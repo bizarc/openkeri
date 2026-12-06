@@ -145,6 +145,7 @@ fn outcome(o: &Outcome) -> &'static str {
         Outcome::Duplicate => "duplicate",
         Outcome::Recovered(_) => "recovered",
         Outcome::Duplicitous => "fork",
+        Outcome::Receipted(_) => "receipted",
     }
 }
 

@@ -63,8 +63,8 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 |---|---|---|---|---|---|---|
 | Data structure format | A field map serializes in the order its fields were created; the kinds are JSON, CBOR, MessagePack and native CESR | definition | both | partial | JSON in field order (`src/said.rs`, `serde_json` with `preserve_order`); no CBOR, MessagePack or native CESR | K1 |
 | Field labels | A field label never changes its value type from one context to another | MUST | both | done | `src/event.rs` builders; `src/said.rs` typed readers `text`, `texts`, `hex` | - |
-| Field labels | Field order is enforced in every structure | MUST | both | partial | Events are written in order (`keripy_events.rs inception_events_match_byte_for_byte`); `Event::parse` does not check the order of an event it receives | K3 |
-| Special label ordering | Every top-level field of a message type is required and appears in that type's order | MUST | both | partial | Written so; a received event with a field missing fails only where that field is read | K3 |
+| Field labels | Field order is enforced in every structure | MUST | both | partial | `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused`: an event read is held to its field set and order; seals and attachments are not | K3 |
+| Special label ordering | Every top-level field of a message type is required and appears in that type's order | MUST | both | done | `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused`, for the event types the crate reads | - |
 | Version string field | `v` is the first field of every message body | MUST | both | done | `src/event.rs` `Message::parse_one` requires the body to open with `{"v":"` | - |
 | Version string field | The version string is `KERIMmmGggKKKKSSSS.`: protocol, protocol version, CESR genus version, kind, size | MUST | both | missing | `src/said.rs` `parse_version` reads the 17-character version 1 string only | K8 |
 | Version string field | Each message body in a stream may use a different serialization kind | MAY | validator | missing | JSON only | K1 |
@@ -84,7 +84,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Backer threshold field | A ledger registrar backer may show support by anchoring the event on its ledger | MAY | validator | missing | Witness signatures are the only support counted | new |
 | Backer threshold field | With an empty backer list `bt` is 0 | MUST | both | done | `src/kel.rs` `witness_terms`. The crate also refuses `bt` of 0 with witnesses, which the specification does not ask | - |
 | Backer list | No identifier appears twice in a backer list | MUST | both | done | `src/kel.rs` `witness_terms` | - |
-| Backer list | A witness identifier is a non-transferable qualified public key | MUST | both | missing | `src/kel.rs` accepts a `D` witness and verifies its receipts | K3 |
+| Backer list | A witness identifier is a non-transferable qualified public key | MUST | both | done | `k1.rs a_witness_with_a_transferable_key_is_refused` | - |
 | Backer remove list | No identifier appears twice in `br`; removals are applied before additions | MUST | both | partial | `src/kel.rs` `rotation_state` removes, then adds, and refuses to remove a non-witness; a repeat inside `br` is not refused | K3 |
 | Backer add list | No identifier appears twice in `ba`; additions are appended in order, skipping any already in the list | MUST | both | partial | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it`; an addition already in the list is refused, where the specification skips it | K3 |
 | Configuration traits | A validator drops any event that breaks a constraint its log's traits impose | MUST | validator | partial | `EO` and `DND` are enforced in `src/kel.rs` with no test; `DID`, `RB` and `NRB` are not read | K3 |
@@ -108,14 +108,14 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Key event messages | A key event's type is one of `icp rot ixn dip drt` | MUST | both | done | `src/kel.rs` `Log::process` | - |
 | Key event messages | A validator may drop an event with no signature by the current keys | MAY | validator | done | `keripy_logs.rs a_message_with_a_changed_signature_is_refused` | - |
 | Key event messages | The examples serialize as JSON with no whitespace | definition | both | done | `src/said.rs` `serialize`; `Event::parse` refuses bytes that are not the compact form | - |
-| Inception | `icp` fields, all required, in order `v t d i s kt k nt n bt b c a`; no others | MUST | both | partial | `keripy_events.rs inception_events_match_byte_for_byte`; order and extra fields are not checked on a received event | K3 |
+| Inception | `icp` fields, all required, in order `v t d i s kt k nt n bt b c a`; no others | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; order and extra fields are not checked on a received event | - |
 | Delegated Inception | `dip` fields in order `v t d i s kt k nt n bt b c a di`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K3 |
 | Interaction | `ixn` fields in order `v t d i s p a`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K3 |
 | Rotation | `rot` fields in order `v t d i s p kt k nt n bt br ba c a`; no others | MUST | both | partial | The version 1 shape, which has no `c` (`keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`) | K8 |
 | Delegated Rotation | `drt` has the fields of `rot`, no `di`, and is validated by the rules for delegated events | MUST | both | partial | The version 1 shape, no `c`; `src/kel.rs` `rotation_state` holds a delegated identifier to `drt` | K8 |
 | Key event messages | Signatures and other attachments are attached with CESR attachment codes | MUST | both | partial | `-A -B -C -G` and the pipeline count `-V` (`keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes`); the rest is in `cesr.md` | K1 |
 | Receipt Message | `rct` fields in order `v t d i s`; `d`, `i`, `s` name the event receipted, and the body has no digest of its own | MUST | both | done | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match` | - |
-| Receipt Message | Signatures and seals attached to a receipt are over the event it names, not over the receipt | MUST | validator | missing | `src/kel.rs` `Log::process` refuses `rct`; a receipt counts only as an attachment to the event itself | K3 |
+| Receipt Message | Signatures and seals attached to a receipt are over the event it names, not over the receipt | MUST | validator | partial | `k1.rs a_receipt_message_adds_its_receipts_to_the_event_it_names`: witness receipts in a `rct` message are checked and added; receipts by validators with rotating keys, and a receipt for an event not yet held, are not handled | K3 |
 | Routed Messages | A routed message has a route `r` and may have a return route `rr`; the types are `qry rpy pro bar xip exn` | MUST | both | missing | None is built | K6 |
 | Routing Security | Query, reply and exchange carry data public to a log; prod and bare carry data sealed in a log, kept apart by type at the parser | definition | both | missing | None is built | K6 |
 | Reserved field labels | Labels `u ri x p dt r rr q a` with their value types | definition | both | missing | None is built | K6 |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 75 |
-| partial | 48 |
-| missing | 87 |
+| done | 78 |
+| partial | 47 |
+| missing | 85 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 135 rows that are partial or missing: K3 44, K6 38, K7 14, `new` 12, K8 8, K1 7, K9 6, K2 5, K5 1.
+By roadmap row, for the 132 rows that are partial or missing: K3 41, K6 38, K7 14, `new` 12, K8 8, K1 7, K9 6, K2 5, K5 1.
 
 ## What the roadmap missed or misordered
 
@@ -277,8 +277,8 @@ By roadmap row, for the 135 rows that are partial or missing: K3 44, K6 38, K7 1
 2. **Seals other than the event seal.** The digest seal, Merkle root seal, source event seal as a map, latest establishment event seal and typed seal are in no row. The table assigns them to K3; the Merkle root seal (with inclusion proofs) is marked `new`.
 3. **Ledger registrar backers for a key event log.** The `RB` and `NRB` traits, the registrar backer seal (`bi`, `d`) and the registrar's metadata in a `bar` message make a log backed by a ledger in place of witnesses. K3 says "every configuration trait", but these traits need the seal and a registrar's anchoring; K4 is about credential registries, which is a different thing. Marked `new`.
 4. **Nested weighted thresholds.** A weight may be a weighted list of weights. No row names it; assigned to K3.
-5. **Witnesses must be non-transferable.** The crate accepts a witness with a transferable key code. This is a rule the crate breaks today, not a feature it lacks; it belongs at the head of K3.
-6. **Field order and field set on received events.** The specification forbids any extra top-level field and fixes the order. The crate writes events correctly and does not check events it reads. Assigned to K3; it is small and could be done first.
+5. **Witnesses must be non-transferable.** The crate accepts a witness with a transferable key code. Fixed in the first row of fixes: an inception or rotation that names a witness with a key that can rotate is refused.
+6. **Field order and field set on received events.** The specification forbids any extra top-level field and fixes the order. Fixed in the first row of fixes: an event the crate reads is held to the field set and order of its type. Seals and attachments are not yet held to theirs.
 7. **Sequence numbers to 2^128 - 1.** The crate holds 64 bits. Assigned to K3.
 8. **Local and remote events, and the per-role rules** (controller, witness, delegate, delegator), including the delegator's rule not to approve by default a rotation that replaces too much of the witness pool. K7 covers the witness as a state machine; the delegator's approval step and event locality are in no row. Locality is assigned to K3 and the role rules to K7.
 9. **Watchers, jurors and judges.** The gap list in `ROADMAP.md` names them and no row builds them. The specification's requirements here are light (`MAY`, plus the `MUST` that a validator can protect itself by comparing what observers hold). Marked `new`.
@@ -294,7 +294,7 @@ By roadmap row, for the 135 rows that are partial or missing: K3 44, K6 38, K7 1
 **Order.**
 
 15. **K6 depends on the version 2 formats, which are K8.** `pro`, `bar` and `xip` exist only in version 2, and the field lists for `qry`, `rpy` and `exn` given here are the version 2 ones. Either the version 2 version string and message shapes move ahead of K6, or K6 builds the keripy version 1 shapes and K8 rebuilds them.
-16. **Processing of receipt messages should lead K3**, and K7 depends on it. Today a receipt counts only when attached to the event itself; `rct` is written and never read. Witness agreement, validator receipts and delegator receipts all rest on it.
+16. **Processing of receipt messages should lead K3**, and K7 depends on it. Since the first row of fixes a `rct` message is read and its witness receipts are added to the event it names; a receipt for an event not yet held is refused, not kept. Witness agreement, validator receipts and delegator receipts all rest on it.
 17. **The first-seen number should come before escrows and delegated recovery inside K3**: replay order and the "latest-seen delegated rotation" rule (B) both need it.
 18. **The rotation's `c` field arrives with K8**, so "every configuration trait" in K3 can be finished for inception-only traits only; `RB` and `NRB` in a rotation wait for K8.
 

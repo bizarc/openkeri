@@ -68,6 +68,8 @@ pub enum Outcome {
     Recovered(usize),
     /// A second valid event at a sequence number the log holds: a fork.
     Duplicitous,
+    /// A receipt message added this many receipts to the event it names.
+    Receipted(usize),
 }
 
 /// One identifier's accepted events, each with the state it produced.
@@ -149,6 +151,9 @@ impl Log {
         let event = &message.event;
         let pre = event.pre().to_string();
         let sn = event.sn()?;
+        if event.ilk() == "rct" {
+            return self.receipt(&message);
+        }
         if !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt") {
             return err(format!("'{}' is not a key event", event.ilk()));
         }
@@ -207,6 +212,75 @@ impl Log {
             .entries
             .push((message, state));
         Ok(Outcome::Accepted)
+    }
+
+    /// A receipt message: each receipt it carries is checked against the witnesses in force at the
+    /// event it names, and those that are new are added to that event. A receipt for an event the log
+    /// does not hold is refused; nothing here waits for an event to arrive.
+    fn receipt(&mut self, message: &Message) -> Result<Outcome> {
+        let (pre, sn, said) = (
+            message.event.pre(),
+            message.event.sn()?,
+            message.event.said(),
+        );
+        let Some((held, state)) = self
+            .kels
+            .get_mut(pre)
+            .and_then(|k| k.entries.get_mut(sn as usize))
+            .filter(|(m, _)| m.event.said() == said)
+        else {
+            return err(format!(
+                "the receipt names an event that the log of {pre} does not hold at sequence number {sn}"
+            ));
+        };
+        let raw = held.event.raw.clone();
+        let mut added = 0;
+        for signature in &message.witness_signatures {
+            let Some(witness) = state.witnesses.get(signature.index as usize) else {
+                return err(format!(
+                    "a receipt names witness {} and the event has {} witnesses",
+                    signature.index,
+                    state.witnesses.len()
+                ));
+            };
+            if !verify(witness, raw.as_bytes(), &signature.raw)? {
+                return err(format!(
+                    "the receipt of witness {} does not verify",
+                    signature.index
+                ));
+            }
+        }
+        for (key, signature) in &message.receipts {
+            if !verify(key, raw.as_bytes(), signature)? {
+                return err(format!("the receipt by {key} does not verify"));
+            }
+        }
+        // A witness has receipted once, whether by its place in the list or by its key.
+        let has = |held: &Message, index: usize, key: &str| {
+            held.witness_signatures
+                .iter()
+                .any(|s| s.index as usize == index)
+                || held.receipts.iter().any(|(k, _)| k == key)
+        };
+        for signature in &message.witness_signatures {
+            let key = &state.witnesses[signature.index as usize];
+            if !has(held, signature.index as usize, key) {
+                held.witness_signatures.push(signature.clone());
+                added += 1;
+            }
+        }
+        for (key, signature) in &message.receipts {
+            let index = state.witnesses.iter().position(|w| w == key);
+            let known = match index {
+                Some(index) => has(held, index, key),
+                None => held.receipts.iter().any(|(k, _)| k == key),
+            };
+            if !known {
+                held.receipts.push((key.clone(), signature.clone()));
+                added += 1;
+            }
+        }
+        Ok(Outcome::Receipted(added))
     }
 
     /// The state `message` produces from `prior`, or why it does not follow.
@@ -339,6 +413,12 @@ fn witness_terms(witnesses: &[String], threshold: u64) -> Result<()> {
     for (i, w) in witnesses.iter().enumerate() {
         if witnesses[..i].contains(w) {
             return err(format!("the witness {w} is listed twice"));
+        }
+        // A witness is named by a key that cannot rotate: its receipts are checked against that key alone.
+        if !w.starts_with(cesr::KEY_NON_TRANSFERABLE) {
+            return err(format!(
+                "the witness {w} is not named by a non-transferable key: a witness's key cannot rotate"
+            ));
         }
     }
     let n = witnesses.len() as u64;

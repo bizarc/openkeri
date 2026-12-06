@@ -45,6 +45,23 @@ pub struct Edge {
     pub name: String,
     pub said: String,
     pub schema: Option<String>,
+    /// The operators the edge states in `o`, in order; none when it states none.
+    pub operators: Vec<String>,
+}
+
+/// The fields of an edge block that are not edges: its digest, its nonce, its operator and its weight.
+const RESERVED: [&str; 4] = ["d", "u", "o", "w"];
+
+/// The operators a field `o` holds: one as text, or several as a list.
+fn operators(block: &Value) -> Vec<String> {
+    match block.get("o") {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(many)) => many
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => vec![],
+    }
 }
 
 /// A block with its own digest filled in, where it has a `d` field.
@@ -154,22 +171,73 @@ impl Credential {
         self.sad.get("a").and_then(Value::as_object)
     }
 
-    /// The credentials this one points to. An edge is an entry of the `e` block that carries a digest in `n`.
+    /// The identifier the credential is issued to, where it names one.
+    pub fn recipient(&self) -> Option<&str> {
+        self.attributes()?.get("i")?.as_str()
+    }
+
+    /// The credentials this one points to. An edge is an entry of the `e` block that is a block
+    /// carrying a digest in `n`. What else the block holds is in `unread_edges`.
     pub fn edges(&self) -> Vec<Edge> {
         let Some(Value::Object(block)) = self.sad.get("e") else {
             return vec![];
         };
         block
             .iter()
+            .filter(|(name, _)| !RESERVED.contains(&name.as_str()))
             .filter_map(|(name, v)| {
-                let said = v.get("n")?.as_str()?.to_string();
+                let said = v.as_object()?.get("n")?.as_str()?.to_string();
                 let schema = v.get("s").and_then(Value::as_str).map(str::to_string);
                 Some(Edge {
                     name: name.clone(),
                     said,
                     schema,
+                    operators: operators(v),
                 })
             })
             .collect()
+    }
+
+    /// What the edges block holds that this crate does not read, each in words: the block given
+    /// other than as a map, an edge given as text, a nested group, and a rule for the group other
+    /// than "every edge must hold". A verifier reports these; it does not pass over them.
+    pub fn unread_edges(&self) -> Vec<String> {
+        let block = match self.sad.get("e") {
+            None => return vec![],
+            Some(Value::Object(block)) => block,
+            Some(_) => {
+                return vec![
+                    "The edges block is not written as a map of edges, which this crate does not read, so the credentials it names are not followed."
+                        .to_string(),
+                ]
+            }
+        };
+        let mut out = Vec::new();
+        for operator in operators(&Value::Object(block.clone())) {
+            if operator != "AND" {
+                out.push(format!(
+                    "The edges block states the operator '{operator}', which this crate does not apply."
+                ));
+            }
+        }
+        for (name, v) in block {
+            if RESERVED.contains(&name.as_str()) {
+                continue;
+            }
+            let read = v
+                .as_object()
+                .is_some_and(|e| e.get("n").is_some_and(Value::is_string));
+            if !read {
+                let form = if v.is_object() {
+                    "a nested group"
+                } else {
+                    "text in place of a block"
+                };
+                out.push(format!(
+                    "The edge '{name}' is written as {form}, which this crate does not read, so the credential it names is not followed."
+                ));
+            }
+        }
+        out
     }
 }

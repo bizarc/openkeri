@@ -35,7 +35,8 @@ Two ACDC requirements are out of scope.
   | `new` | named in `ROADMAP.md` under the row that takes it |
 
 - **`unverified`** marks a row that rests on keripy's practice or on
-  memory, not on text that was read. There are nine.
+  memory, not on text that was read. There are few, mostly in the CESR
+  table, where the version 1 count codes are keripy's.
 - **What was not read:** the figures and the documents the specifications
   refer to. The IPEX and PTEL drafts of 2023 were read for the ACDC table;
   the ACDC specification cites neither.

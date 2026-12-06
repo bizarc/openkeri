@@ -3,91 +3,119 @@
 The goal is a full implementation of KERI, CESR and ACDC. This file lists
 the rows that take the crate there, in order. It lives with the crate so it
 moves with the crate. A row is built one at a time, after a recommendation
-is agreed; none is started yet.
+is agreed.
+
+Row K0 read the three specifications against the crate. Its result is
+`CONFORMANCE.md` and the three tables in `conformance/`, one row per
+requirement, each with the row below that builds it. The rows and their
+order here follow that read.
 
 ## What "full" is measured against
 
-- **The specifications.** The Trust over IP KERI, CESR and ACDC
-  specifications, each at a dated revision named in row K0. Every
-  requirement on a controller and on a validator maps to a test in a
-  conformance table.
+- **The specifications**, as read on 6 December 2026. All three carry
+  "Specification Status: v1.1" and were last changed on 28 August 2026. The
+  working group's repositories were renamed from `tswg-` to `kswg-`.
+
+  | specification | address | source commit |
+  |---|---|---|
+  | KERI | `trustoverip.github.io/kswg-keri-specification` | `fbdd4a6` |
+  | CESR | `trustoverip.github.io/kswg-cesr-specification` | `bad6edd` |
+  | ACDC | `trustoverip.github.io/kswg-acdc-specification` | `f0bd097` |
+
+- **keripy, where the specifications are silent.** The specifications
+  describe the version 2 formats only. They leave the version 1 count codes
+  to "the original reference implementation", and they do not define key
+  state notices, multi-signature group coordination, the witness tally,
+  most escrows, registries with backers, or the states of the credential
+  exchange protocol. For each of those, keripy's behavior is the measure,
+  and the row says so.
 - **keripy's test vectors.** Release `v1.0.0` for the version 1 formats
-  (already in `tests/vectors/`), and one later named release for the
-  version 2 formats, chosen when row K8 opens. The vectors are text; keripy
-  is not a dependency.
+  (already in `tests/vectors/`). For version 2, a later release is needed:
+  the recommendation is the first keripy release whose own tests write the
+  version 2 version string (`KERICAACAAJSON`) for events and `ACDCCAACAA`
+  for credentials, pinned by commit when row K4 opens. This is a
+  recommendation, not yet a decision. The vectors are text; keripy is not a
+  dependency.
+
+## Where the crate stands
+
+What the crate builds today is keripy's version 1 practice. The
+specifications' current text is version 2, which the crate does not yet
+read or write.
+
+| specification | requirements | done | partial | missing |
+|---|---|---|---|---|
+| KERI | 210 | 75 | 48 | 87 |
+| CESR | 113 | 16 | 28 | 69 |
+| ACDC | 167 | 18 | 43 | 104 |
+
+Two ACDC requirements are out of scope and are counted in none of the three
+columns.
 
 ## Rows
 
 | row | builds | status |
 |---|---|---|
-| K0 | Read the three specifications clause by clause; write the conformance table; correct the gap list below | open |
-| K1 | CESR complete: the full code tables, the binary domain, a stream reader for mixed serializations, CBOR and MessagePack | open |
-| K2 | Other algorithms for keys, signatures and digests | open |
-| K3 | The key event log complete: every configuration trait, receipts from validators with rotating keys, first-seen ordering and replay, escrows, recovery of a delegated identifier by its delegator | open |
-| K4 | Registries with backers, and registry rotation | open |
-| K5 | ACDC complete: compact and partly disclosed forms, selective disclosure, edge operators, schema validation | open |
-| K6 | Messages: query, reply and exchange, key state notices, endpoint and location records, introductions by URL (OOBI) as data | open |
-| K7 | Witness agreement, multi-signature group coordination and the credential exchange protocol (IPEX), each as a state machine | open |
-| K8 | The version 2 formats: events, CESR counters, the CESR-native serialization, credentials and registries | open |
-| K9 | Key keeping: salt-derived key sequences and encryption at rest | open |
+| K0 | Read the three specifications clause by clause; write the conformance table; correct this roadmap | done |
+| K1 | Rules the crate breaks today. A witness must have a non-transferable key. An event that is read is held to the field set and field order. An edge is held to the default rule that the issuer of a credential is the recipient of the credential its edge names. An edge the crate cannot read is reported, not skipped. The credential an edge names is matched by its digest. Receipt messages (`rct`) are processed, not only written | open |
+| K2 | CESR framing complete. The size of every primitive and indexed code, so any of them is carried whether or not its algorithm is built. Both count code tables, chosen by the genus and version code: version 1.00 from keripy, version 2.00 from the specification. Both forms of the version string. Large counts. The binary domain. A stream reader for JSON, CBOR, MessagePack and CESR in one stream. Groups for transport and the Trust Spanning Protocol are framed and carried, not acted on | open |
+| K3 | Other algorithms behind the codes: keys, signatures and digests, and the encryption keys and ciphers | open |
+| K4 | The version 2 formats. Key events with the version 2 fields. The ACDC 2.0 credential: the registry reference `rd`, the digest over the most compact form, the message type. The CESR-native serialization. The version 1 formats stay as a second reader and writer, for keripy's vectors and for existing logs | open |
+| K5 | The key event log complete. The first-seen number and replay. Every kind of seal. Nested weighted thresholds. Sequence numbers to 128 bits. Every configuration trait. Receipts from validators with rotating keys. The two escrows the specification asks for, and keripy's others. Recovery of a delegated identifier by its delegator. Local and remote events | open |
+| K6 | ACDC complete, on the version 2 shape. Compact and partly disclosed forms. Each section by its own digest. Schema validation. Edge operators and edge groups. Selective disclosure and blinded attributes. Issuance with no registry. The registry the specification defines (`rip`, `upd`, `bup`) with blindable state. Bulk issuance. Nonces derived from a salt | open |
+| K7 | Messages: query, reply, prod, bare, exchange and exchange transaction inception, with the acceptance rules for a reply. Endpoint and location records. Introductions by URL (OOBI) as data. Key state notices, from keripy | open |
+| K8 | Protocols as state machines. The witness's part and witness agreement. The delegator's approval. Multi-signature group coordination, from keripy. The credential exchange protocol (IPEX), from keripy. Watchers, jurors and judges | open |
+| K9 | Backers. Registries with backers and registry rotation (`vcp` with backers, `vrt`, `bis`, `brv`), from keripy version 1 and the PTEL draft: the ACDC specification has neither. Ledger registrar backers for a key event log (`RB`, `NRB` and the registrar backer seal), from the KERI specification | open |
+| K10 | Key keeping: salt-derived key sequences and encryption at rest | open |
 
-## The gaps
+After K10 come the sibling crates: storage, transport, and runnable witness,
+watcher, registrar and observer services.
 
-This list comes from knowledge of the specifications, not from the
-clause-by-clause read. Row K0 corrects it.
+## What the read changed
 
-**CESR**
+- **Version 2 moved forward.** It was the last format row. The
+  specifications are written in version 2 only, and the messages of K7 and
+  every item of K6 are defined on version 2 shapes. Building them on
+  version 1 first would mean building them twice. Version 2 is now K4,
+  before the log, the credentials and the messages are completed.
+- **Fixes come first.** Six rules that the crate breaks or skips today are
+  K1, ahead of any new feature.
+- **CESR is split by framing and operation, not by table.** The code tables
+  mix algorithms, numbers, labels and text by size. A reader needs the size
+  of every code to frame a stream, so K2 holds every size and K3 adds the
+  operations.
+- **Encryption has a row.** The code tables require encryption keys and
+  ciphers; they are in K3.
+- **Registries with backers moved back** and are named as keripy's, since
+  the ACDC specification does not have them. The registry it does have is
+  in K6.
+- **Added, from the specifications:** three more message types, every kind
+  of seal, nested thresholds, ledger registrar backers, bulk issuance,
+  issuance with no registry, watchers and judges.
+- **Named as keripy's, since no specification defines them:** key state
+  notices, multi-signature coordination, the witness tally, most escrows,
+  and the states of IPEX.
 
-- The full code tables: other key, digest and signature algorithms,
-  variable-length codes, dates, text, salts and other number sizes.
-- Signatures indexed separately in the current and the prior key lists.
-- The full counter table, with large counts and the version 2 codes.
-- The binary domain. Only the text domain is here.
-- A stream reader that detects what comes next and reads JSON, CBOR and
-  MessagePack in one stream.
-- Signatures attached to a path inside a document.
+The specifications contradict themselves in a few places (a field present
+in an example and absent from its list, a code printed two ways). Each
+table lists those it found. A row that meets one settles it against keripy
+and records the choice.
 
-**KERI**
+## Decided
 
-- CBOR and MessagePack events.
-- Every configuration trait, with establishment-only and do-not-delegate.
-- Receipts from validators with rotating keys.
-- First-seen ordering and replay.
-- Escrows for an event that arrives out of order, partly signed, partly
-  receipted, or waiting on its delegator.
-- Recovery of a delegated identifier by its delegator.
-- Query, reply and exchange messages, with the acceptance rules for a reply.
-- Key state notices, and endpoint and location records.
-- Introductions by URL (OOBI).
-- The witness agreement protocol.
-- Multi-signature group coordination.
-- The rules for watchers and judges.
-- Key creation and keeping.
+Decided by the owner on 6 December 2026.
 
-**ACDC**
-
-- Compact and partly disclosed forms, with a self-addressing identifier for
-  each section.
-- Selective disclosure and blinded attributes.
-- Edge operators.
-- Schema validation.
-- The exchange protocol (IPEX).
-- Registries with backers, and registry rotation.
-- The version 2 credential and registry shapes.
-
-## Open decisions
-
-Each has a recommendation and waits for the owner.
-
-- **Network and storage.** Recommended: the crate holds each protocol as a
-  state machine that takes messages in and gives messages out, with storage
-  behind a trait and an in-memory version included. Transport, a database
-  and runnable witness and watcher services go in sibling crates beside
-  this one.
-- **Dependencies.** Recommended: the new curves and hashes, CBOR,
-  MessagePack, Argon2 and a JSON Schema validator come from vetted crates,
-  by the rule already applied to Ed25519 and Blake3. No KERI package is
-  used.
-- **The edge of "full".** Recommended: `did:webs` and `did:keri`, the agent
-  interface of KERIA and Signify, and the Trust Spanning Protocol stay out.
-  They are separate specifications built on KERI.
+- **Network and storage live in sibling crates.** This crate holds each
+  protocol as a state machine that takes messages in and gives messages out,
+  with storage behind a trait and an in-memory version included. Transport,
+  a database, and runnable witness and watcher services are separate crates
+  in this repository that depend on this one. Each is published when it has
+  working code, not before.
+- **New primitives come from vetted crates.** The other curves and hashes,
+  CBOR, MessagePack, Argon2 and JSON Schema validation are not written here.
+  Each heavy piece sits behind a feature that is on by default, so a plain
+  dependency on the crate gets everything and a constrained build can turn
+  off what it does not need. No KERI package is used.
+- **Full means the three specifications.** `did:webs` and `did:keri`, the
+  agent interface of KERIA and Signify, and the Trust Spanning Protocol stay
+  out. They are separate specifications built on KERI.

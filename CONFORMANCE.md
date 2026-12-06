@@ -1,0 +1,44 @@
+# Conformance
+
+How the crate stands against the three specifications, one row per
+requirement. Row K0 of `ROADMAP.md` produced these tables on 6 December
+2026 by reading each specification in full against the crate's source and
+tests. Each row gives the section, the requirement, its level, the crate's
+status, the test or source file that shows it, and the roadmap row that
+builds what is lacking.
+
+| specification | table | requirements | done | partial | missing |
+|---|---|---|---|---|---|
+| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 75 | 48 | 87 |
+| CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 16 | 28 | 69 |
+| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 18 | 43 | 104 |
+
+Two ACDC requirements are out of scope.
+
+## Reading the tables
+
+- **The row names in the tables are the old ones.** The tables were written
+  against the roadmap as it stood before the read, and the read reordered
+  it. `ROADMAP.md` gives the rows as they are now.
+
+  | in the tables | now |
+  |---|---|
+  | K1 (code tables, binary domain, stream reader, CBOR, MessagePack) | K2 |
+  | K2 (algorithms) | K3 |
+  | K3 (key event log) | K5; the rules broken today are K1 |
+  | K4 (registries with backers) | K9 |
+  | K5 (ACDC) | K6; the verification holes are K1 |
+  | K6 (messages) | K7 |
+  | K7 (protocols) | K8 |
+  | K8 (version 2 formats) | K4; the version 2 count table is K2; the specification's registry is K6 |
+  | K9 (key keeping) | K10; salt-derived nonces are K6 |
+  | `new` | named in `ROADMAP.md` under the row that takes it |
+
+- **`unverified`** marks a row that rests on keripy's practice or on
+  memory, not on text that was read. There are nine.
+- **What was not read:** the figures and the documents the specifications
+  refer to. The IPEX and PTEL drafts of 2023 were read for the ACDC table;
+  the ACDC specification cites neither.
+- **A status is a reading of the source, not a test run.** `done` names the
+  test or file that shows it. Each row is checked again when its roadmap
+  row is built, and the table is updated in the same change.

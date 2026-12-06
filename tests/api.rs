@@ -256,3 +256,23 @@ fn a_wrong_argument_is_an_error_in_words() {
     let answer: Value = serde_json::from_str(&call("nothing", "{}")).unwrap();
     assert!(s(&answer["error"]).contains("not an operation"));
 }
+
+#[test]
+fn a_map_gets_its_own_digest_under_the_label_asked_for() {
+    let answer: Value = serde_json::from_str(&call(
+        "said",
+        &json!({ "data": { "$id": "", "type": "object" }, "label": "$id" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(answer["ok"], true);
+    let said = s(&answer["said"]);
+    assert!(said.starts_with('E') && said.len() == 44);
+    assert_eq!(answer["data"]["$id"], answer["said"]);
+    // The digest is over the map with the field filled by a placeholder, so it does not depend on what the field held.
+    let again: Value = serde_json::from_str(&call(
+        "said",
+        &json!({ "data": { "$id": "anything", "type": "object" }, "label": "$id" }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(again["said"], answer["said"]);
+}

@@ -16,6 +16,7 @@
 //! | `issue` | `credential`, `registry`, `dt` | `event`, `said` |
 //! | `revoke` | `credential`, `registry`, `prior`, `dt` | `event`, `said` |
 //! | `credential` | `issuer`, `schema`, `dt`, `data`, and optionally `registry`, `recipient`, `nonce`, `edges`, `rules` | `credential`, `said` |
+//! | `said` | `data` (a map), and optionally `label` (the field that holds the digest; `d` if absent) | `data`, `said` |
 //! | `verify` | `messages` (a stream), `registry_events`, `credentials`, and optionally `check` (digests) | `identifiers`, `refused`, `reports` |
 //!
 //! Seeds are `A...` primitives. `verify` takes no seed: it is what a party
@@ -309,6 +310,19 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             };
             let made = acdc::credential(&terms)?;
             Ok(json!({ "credential": made.raw, "said": made.said() }))
+        }
+        "said" => {
+            let label = optional_text(args, "label")?.unwrap_or_else(|| "d".into());
+            let mut data = args
+                .get("data")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::Error("the argument 'data' is missing or is not a map".into())
+                })?;
+            data.entry(label.clone()).or_insert(Value::Null);
+            let done = crate::said::saidify(&data, &[&label])?;
+            Ok(json!({ "said": done.get(&label), "data": done }))
         }
         "verify" => verify_all(args),
         other => err(format!("'{other}' is not an operation of this crate")),

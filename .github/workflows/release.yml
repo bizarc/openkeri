@@ -1,0 +1,74 @@
+name: release
+
+# Publishes the crate compiled to WebAssembly as a release asset, with a
+# SHA256SUMS.txt beside it, so a host can pin a version and check what it
+# downloads. Runs on a version tag; the tag must match Cargo.toml.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          crate="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [[ "${version}" != "${crate}" ]]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${crate}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Rust (stable, wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+
+      # One build for a page and for Node: an ES module that takes the
+      # compiled bytes, or their address, when it starts.
+      - name: Build
+        run: |
+          wasm-pack build --release --target web --out-dir stage/web --out-name openkeri -- --locked --features wasm
+          rm -f stage/web/.gitignore stage/web/README.md stage/web/LICENSE
+          cat > stage/web/package.json <<EOF
+          {
+            "name": "openkeri-wasm",
+            "version": "${{ steps.version.outputs.version }}",
+            "private": true,
+            "type": "module",
+            "main": "openkeri.js",
+            "types": "openkeri.d.ts"
+          }
+          EOF
+          cp LICENSE stage/LICENSE
+
+      - name: Package
+        run: |
+          asset="openkeri-wasm-${{ steps.version.outputs.version }}.tar.gz"
+          tar -czf "${asset}" -C stage web LICENSE
+          sha256sum "${asset}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" SHA256SUMS.txt \
+            --title "openkeri ${version}" \
+            --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. Check the archive against SHA256SUMS.txt."

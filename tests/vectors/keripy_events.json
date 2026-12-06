@@ -1,0 +1,19 @@
+{
+  "source": "WebOfTrust/keripy v1.0.0 (15b36fd9bac9a214a6bbf1d2f4fa858cae5f7180), tests/core/test_eventing.py, test_keyeventfuncs. Apache-2.0.",
+  "seed0": "9f7ba8a7a843399626fab199ebaa20c41b4711c4ae534152c9bd049d85297e93",
+  "seed1": "83427e0494e3ce55517911660c935d1ebfac51b5d6595ea245fa01359859dde8",
+  "seed2": "be9602a988cef94f1e0f6fc0ff98b6fa1ea279f265f9414c1a654baf6aa17042",
+  "key0_non_transferable": "BFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH",
+  "key0": "DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH",
+  "next1": "EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W",
+  "icp_non_transferable": "{\"v\":\"KERI10JSON0000fd_\",\"t\":\"icp\",\"d\":\"EMW0zK3bagYPO6gx3w7Ua90f-I7x5kGIaI4Xeq9W8_As\",\"i\":\"BFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"BFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\"],\"nt\":\"0\",\"n\":[],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[]}",
+  "icp_abandoned": "{\"v\":\"KERI10JSON0000fd_\",\"t\":\"icp\",\"d\":\"EPLRRJFe2FHdXKVTkSEX4xb4x-YaPFJ2Xds1vhtNTd4n\",\"i\":\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\"],\"nt\":\"0\",\"n\":[],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[]}",
+  "icp_self_addressing": "{\"v\":\"KERI10JSON00012b_\",\"t\":\"icp\",\"d\":\"EAKCxMOuoRzREVHsHCkLilBrUXTvyenBiuM2QtV8BB0C\",\"i\":\"EAKCxMOuoRzREVHsHCkLilBrUXTvyenBiuM2QtV8BB0C\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\"],\"nt\":\"1\",\"n\":[\"EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W\"],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[]}",
+  "icp_basic": "{\"v\":\"KERI10JSON00012b_\",\"t\":\"icp\",\"d\":\"EJQUyxnzIAtmZPoq9f4fExeGN0qfJmaFnUEKTwIiTBPj\",\"i\":\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\"],\"nt\":\"1\",\"n\":[\"EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W\"],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[]}",
+  "rot": "{\"v\":\"KERI10JSON000160_\",\"t\":\"rot\",\"d\":\"EFl8nvRCbN2xQJI75nBXp-gaXuHJw8zheVjwMN_rB-pb\",\"i\":\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"1\",\"p\":\"EJQUyxnzIAtmZPoq9f4fExeGN0qfJmaFnUEKTwIiTBPj\",\"kt\":\"1\",\"k\":[\"DB4GWvru73jWZKpNgMQp8ayDRin0NG0Ymn_RXQP_v-PQ\"],\"nt\":\"1\",\"n\":[\"EIsKL3B6Zz5ICGxCQp-SoLXjwOrdlSbLJrEn21c2zVaU\"],\"bt\":\"0\",\"br\":[],\"ba\":[],\"a\":[]}",
+  "ixn": "{\"v\":\"KERI10JSON0000cb_\",\"t\":\"ixn\",\"d\":\"EKKccCumVQdgxvsrSXvuTtjmS28Xqf3zRJ8T6peKgl9J\",\"i\":\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"2\",\"p\":\"ECauhEzA4DJDXVDnNQiGQ0sKXa6sx_GgS8Ebdzm4E-kQ\",\"a\":[]}",
+  "rct": "{\"v\":\"KERI10JSON000091_\",\"t\":\"rct\",\"d\":\"EKKccCumVQdgxvsrSXvuTtjmS28Xqf3zRJ8T6peKgl9J\",\"i\":\"DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH\",\"s\":\"2\"}",
+  "dip": "{\"v\":\"KERI10JSON00015f_\",\"t\":\"dip\",\"d\":\"EN3PglLbr4mJblS4dyqbqlpUa735hVmLOhYUbUztxaiH\",\"i\":\"EN3PglLbr4mJblS4dyqbqlpUa735hVmLOhYUbUztxaiH\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"DB4GWvru73jWZKpNgMQp8ayDRin0NG0Ymn_RXQP_v-PQ\"],\"nt\":\"1\",\"n\":[\"EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W\"],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[],\"di\":\"EAdHxtdjCQUM-TVO8CgJAKb8ykXsFe4u9epTUQFCL7Yd\"}",
+  "signature0_over_icp_self_addressing": "AAAPitVKfl6dG9dY4-7Ppg5tAANHsqEUptTfR05wLb0fbmKFt4DbZdBNjJaCDrEc7kAIqbLsCMCKf26-Onxz-DoP",
+  "drt": "{\"v\":\"KERI10JSON000160_\",\"t\":\"drt\",\"d\":\"EMBBBkaLV7i6wNgfz3giib2ItrHsr548mtIflW0Hrbuv\",\"i\":\"EN3PglLbr4mJblS4dyqbqlpUa735hVmLOhYUbUztxaiH\",\"s\":\"4\",\"p\":\"EANkcl_QewzrRSKH2p9zUskHI462CuIMS_HQIO132Z30\",\"kt\":\"1\",\"k\":[\"DPLt4YqQsWZ5DPztI32mSyTJPRESONvE9KbETtCVYIeH\"],\"nt\":\"1\",\"n\":[\"EIsKL3B6Zz5ICGxCQp-SoLXjwOrdlSbLJrEn21c2zVaU\"],\"bt\":\"0\",\"br\":[],\"ba\":[],\"a\":[]}"
+}

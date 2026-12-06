@@ -1,0 +1,23 @@
+[package]
+name = "openkeri"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Key event logs, witness receipts, chained credentials and their registries (KERI, CESR, ACDC), validated from the bytes a caller hands in."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "cesr", "acdc", "identity", "credentials"]
+categories = ["cryptography", "authentication"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The WebAssembly interface: one JSON-in, JSON-out function.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+blake3 = { version = "1", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+wasm-bindgen = { version = "0.2", optional = true }

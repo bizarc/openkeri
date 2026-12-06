@@ -1,0 +1,120 @@
+# openkeri
+
+Key event logs, witness receipts, chained credentials and their registries,
+written from the KERI, CESR and ACDC specifications. The crate validates
+what a caller hands it. It holds no network code, no storage and no source of
+randomness, depends on nothing else in this repository, and is licensed
+Apache-2.0 so it can move to a repository of its own.
+
+It uses no KERI, CESR or ACDC package. The primitives come from vetted
+crates: `ed25519-dalek` for signatures, `blake3` for digests, and
+`serde_json` (with field order preserved) for JSON.
+
+## What is built
+
+| module | holds |
+|---|---|
+| `cesr` | text codes for an Ed25519 seed, public key (transferable and not) and signature, a Blake3-256 digest, a 16-byte number, indexed signatures, and the attachment counters |
+| `said` | self-addressing identifiers: the digest of the data that holds it, over compact JSON in field order |
+| `keys` | a signer made from a 32-byte seed the caller supplies; verification |
+| `threshold` | simple and weighted signing thresholds, summed exactly |
+| `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments |
+| `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
+| `acdc` | credentials with issuer, schema, registry, attributes, edges and rules, each block with its own digest |
+| `tel` | a registry without backers: inception, issuance and revocation, each counted only when the issuer's log anchors it |
+| `verify` | a report on a credential and every credential its edges name; whether a signature was made by the keys current at a point in a log |
+| `api` | all of the above as one function over JSON, which the `wasm` feature exports |
+
+The rules a log enforces:
+
+- **Inception.** The identifier is the event's digest, or its one key. The
+  signatures meet the event's own threshold.
+- **Rotation (pre-rotation).** The keys revealed are the ones the prior
+  establishment event committed to by digest, enough of them to meet that
+  event's next threshold. The current signing key cannot rotate; only a
+  committed key can.
+- **Interaction.** The signatures meet the current threshold.
+- **Order.** The sequence number and the prior digest continue the log.
+- **Witnesses.** Enough of the identifier's witnesses signed the event.
+- **Delegation.** The delegator's log anchors a delegated event in a seal.
+- **Forks.** A second validly signed event at a sequence number the log
+  holds makes the log duplicitous. The log keeps the event it saw first and
+  holds the other as evidence.
+- **Recovery.** A rotation supersedes an interaction at its sequence number,
+  and every event after it, when no rotation has been accepted there or
+  later. An interaction offered where the log holds a rotation is refused.
+
+## What is left out
+
+The goal is a full implementation. Each item below is owed work, listed with
+its row in `ROADMAP.md`; none changes what is here.
+
+- **CBOR and MessagePack.** Events are JSON.
+- **Multi-signature groups.** One identifier with several keys and a
+  threshold is supported. The protocol by which separate members coordinate
+  a signature is not.
+- **Network discovery** and **the witness agreement protocol.** The crate
+  verifies receipts against the threshold, which is the result of that
+  protocol; it does not run it.
+- **Registries with backers**, and registry rotation.
+- **Version 2 of the event format.** Events carry the version 1 string
+  (`KERI10JSON...`).
+- **Other algorithms.** Ed25519 and Blake3-256 only.
+- **Recovery of a delegated identifier by its delegator.** A delegated
+  rotation supersedes an interaction by the same rule as any rotation.
+
+## Limits
+
+- A digest covers the exact bytes of compact JSON. Numbers in a
+  credential's attributes are written as `serde_json` writes them, which is
+  what keripy writes for the same value in every case tested here; a
+  producer in another language should write decimal values as text when in
+  doubt.
+- A credential carries no signature of its own. It is vouched for by its
+  registry's issuance event, which the issuer's signed log anchors.
+
+## Tests
+
+`cargo test` runs two kinds of test.
+
+**keripy's published vectors**, copied into `tests/vectors/` from the test
+suite of the reference implementation at release `v1.0.0` (commit
+`15b36fd9bac9a214a6bbf1d2f4fa858cae5f7180`, Apache-2.0). Each file names the
+tests its entries come from. keripy is not a dependency and does not run in
+this crate's tests: the vectors are text.
+
+- Keys, next-key digests, a signature, and every event type, byte for byte.
+- A credential, a private credential, and registry events, byte for byte.
+- Signed logs as keripy wrote them, read and validated here with none of
+  the keys: a single-key log, a log with weighted thresholds through three
+  rotations, and a delegated identifier with its delegator.
+
+**The crate's own rules**, each with the failure it exists to catch: a key
+that was not committed to, too few receipts, a fork, recovery, an abandoned
+identifier, a credential that is not issued or is revoked, and a credential
+that hangs from one that is.
+
+## Use
+
+```rust
+use openkeri::event::{incept, Inception, Message};
+use openkeri::kel::Log;
+use openkeri::keys::{key_digest, Signer};
+
+let now = Signer::from_seed(&[1; 32], true);
+let next = Signer::from_seed(&[2; 32], true);
+let icp = incept(&Inception::single(&now.public_key(), &key_digest(&next.public_key())))?;
+let signature = now.sign_indexed(icp.raw.as_bytes(), 0);
+
+let mut log = Log::new();
+log.process(Message::new(icp, vec![signature]))?;
+# Ok::<(), openkeri::Error>(())
+```
+
+From a host that is not Rust, `api::call(operation, arguments)` takes and
+returns JSON; `src/api.rs` lists the operations. Build it to WebAssembly
+with:
+
+```
+cargo build --release --target wasm32-unknown-unknown --features wasm
+```

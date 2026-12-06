@@ -1,0 +1,332 @@
+//! The crate as one function over JSON, for a host that is not Rust: `call`
+//! takes the name of an operation and its arguments, and answers
+//! `{"ok":true,...}` or `{"ok":false,"error":"..."}`. The WebAssembly build
+//! exports exactly this function.
+//!
+//! | operation | arguments | answer |
+//! |---|---|---|
+//! | `key` | `seed`, `transferable` | `key`, `digest` |
+//! | `incept` | `keys`, `next`, and optionally `threshold`, `next_threshold`, `witnesses`, `witness_threshold`, `config`, `data`, `self_addressing`, `delegator` | `event`, `pre`, `said` |
+//! | `rotate` | `pre`, `sn`, `prior`, `keys`, `next`, and optionally the thresholds, `cuts`, `adds`, `data`, `delegated` | `event`, `said` |
+//! | `interact` | `pre`, `sn`, `prior`, `data` | `event`, `said` |
+//! | `seal` | `pre`, `sn`, `said` | `seal` |
+//! | `sign` | `seed`, `text`, `index` | `signature` (indexed) |
+//! | `message` | `event`, `signatures`, `witness_signatures` | `message` |
+//! | `registry` | `issuer`, `nonce` | `event`, `pre`, `said` |
+//! | `issue` | `credential`, `registry`, `dt` | `event`, `said` |
+//! | `revoke` | `credential`, `registry`, `prior`, `dt` | `event`, `said` |
+//! | `credential` | `issuer`, `schema`, `dt`, `data`, and optionally `registry`, `recipient`, `nonce`, `edges`, `rules` | `credential`, `said` |
+//! | `verify` | `messages` (a stream), `registry_events`, `credentials`, and optionally `check` (digests) | `identifiers`, `refused`, `reports` |
+//!
+//! Seeds are `A...` primitives. `verify` takes no seed: it is what a party
+//! with no keys runs.
+
+use serde_json::{json, Map, Value};
+
+use crate::acdc::{self, Credential};
+use crate::cesr::IndexedSignature;
+use crate::error::{err, Result};
+use crate::event::{self, Event, Inception, Message, Rotation};
+use crate::kel::{Log, Outcome};
+use crate::keys::{key_digest, Signer};
+use crate::tel::{self, Registries, Status};
+use crate::threshold::Threshold;
+use crate::verify::{self, Report};
+
+type Args = Map<String, Value>;
+
+fn text(args: &Args, name: &str) -> Result<String> {
+    match args.get(name) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        _ => err(format!("the argument '{name}' is missing or is not text")),
+    }
+}
+
+fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => text(args, name).map(Some),
+    }
+}
+
+fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => Ok(s.clone()),
+                _ => err(format!(
+                    "the argument '{name}' holds an entry that is not text"
+                )),
+            })
+            .collect(),
+        _ => err(format!("the argument '{name}' is not a list")),
+    }
+}
+
+fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
+    match (args.get(name).and_then(Value::as_u64), default) {
+        (Some(n), _) => Ok(n),
+        (None, Some(n)) if !args.contains_key(name) => Ok(n),
+        _ => err(format!(
+            "the argument '{name}' is missing or is not a whole number"
+        )),
+    }
+}
+
+fn flag(args: &Args, name: &str, default: bool) -> bool {
+    args.get(name).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn list(args: &Args, name: &str) -> Vec<Value> {
+    args.get(name)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A threshold argument; absent, it is one signature, or none where there are no keys.
+fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(Threshold::Simple(keys.min(1) as u64)),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(Threshold::Simple)
+            .ok_or_else(|| crate::Error(format!("the argument '{name}' is not a whole number"))),
+        Some(other) => Threshold::from_json(other),
+    }
+}
+
+fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
+    texts(args, name)?
+        .iter()
+        .map(|s| match IndexedSignature::parse(s)? {
+            (signature, used) if used == s.len() => Ok(signature),
+            _ => err("an indexed signature has trailing text"),
+        })
+        .collect()
+}
+
+fn made(event: Event) -> Value {
+    json!({ "event": event.raw, "pre": event.pre(), "said": event.said() })
+}
+
+fn status(status: &Status) -> Value {
+    match status {
+        Status::NotIssued => json!({ "state": "not issued" }),
+        Status::Issued { anchored_at } => json!({ "state": "issued", "issued_at": anchored_at }),
+        Status::Revoked {
+            issued_at,
+            revoked_at,
+        } => json!({ "state": "revoked", "issued_at": issued_at, "revoked_at": revoked_at }),
+    }
+}
+
+fn report(r: &Report) -> Value {
+    let edges: Vec<Value> = r.edges.iter().map(|(e, target)| json!({ "name": e.name, "said": e.said, "report": target.as_ref().map(report) })).collect();
+    json!({
+        "said": r.said,
+        "issuer": r.issuer,
+        "status": status(&r.status),
+        "keys_at_issuance": r.keys_at_issuance,
+        "keys_now": r.keys_now,
+        "issuer_duplicitous": r.issuer_duplicitous,
+        "edges": edges,
+        "problems": r.problems,
+        "ok": r.ok,
+    })
+}
+
+fn outcome(o: &Outcome) -> &'static str {
+    match o {
+        Outcome::Accepted => "accepted",
+        Outcome::Duplicate => "duplicate",
+        Outcome::Recovered(_) => "recovered",
+        Outcome::Duplicitous => "fork",
+    }
+}
+
+/// Everything a verifier is handed, checked: each message and registry event is taken in or refused
+/// with its reason, and each credential asked about gets a report.
+fn verify_all(args: &Args) -> Result<Value> {
+    let mut log = Log::new();
+    let mut refused = Vec::new();
+    let mut outcomes = Vec::new();
+    for message in Message::parse_stream(&text(args, "messages")?)? {
+        let name = json!({ "pre": message.event.pre(), "sn": message.event.sn()?, "said": message.event.said(), "type": message.event.ilk() });
+        match log.process(message) {
+            Ok(o) => outcomes.push(json!({ "event": name, "outcome": outcome(&o) })),
+            Err(e) => refused.push(json!({ "event": name, "reason": e.0 })),
+        }
+    }
+    let mut registries = Registries::new();
+    for raw in texts(args, "registry_events")? {
+        let event = Event::parse(&raw)?;
+        let name = json!({ "pre": event.pre(), "sn": event.sn()?, "said": event.said(), "type": event.ilk() });
+        if let Err(e) = registries.process(event, &log) {
+            refused.push(json!({ "event": name, "reason": e.0 }));
+        }
+    }
+    let credentials: Vec<Credential> = texts(args, "credentials")?
+        .iter()
+        .map(|raw| Credential::parse(raw))
+        .collect::<Result<_>>()?;
+    let resolve = |said: &str| credentials.iter().find(|c| c.said() == said).cloned();
+    let asked = texts(args, "check")?;
+    let reports: Vec<Value> = credentials
+        .iter()
+        .filter(|c| asked.is_empty() || asked.iter().any(|a| a == c.said()))
+        .map(|c| report(&verify::credential(c, &log, &registries, &resolve)))
+        .collect();
+    let identifiers: Vec<Value> = log
+        .identifiers()
+        .map(|pre| {
+            let kel = log.kel(pre).expect("listed");
+            let state = kel.state().expect("a held log has an event");
+            let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": m.event.sn().unwrap_or(0), "type": m.event.ilk(), "said": m.event.said() })).collect();
+            let keys: Vec<Value> = (0..=state.sn).filter_map(|sn| kel.state_at(sn)).map(|s| json!(s.keys)).collect();
+            json!({
+                "pre": pre,
+                "sn": state.sn,
+                "keys": state.keys,
+                "keys_at": keys,
+                "witnesses": state.witnesses,
+                "witness_threshold": state.witness_threshold,
+                "delegator": state.delegator,
+                "duplicitous": kel.is_duplicitous(),
+                "forks": kel.forks.iter().map(|m| json!({ "sn": m.event.sn().unwrap_or(0), "said": m.event.said() })).collect::<Vec<_>>(),
+                "superseded": kel.superseded.len(),
+                "events": history,
+            })
+        })
+        .collect();
+    Ok(
+        json!({ "identifiers": identifiers, "outcomes": outcomes, "refused": refused, "reports": reports }),
+    )
+}
+
+fn run(operation: &str, args: &Args) -> Result<Value> {
+    match operation {
+        "key" => {
+            let key = Signer::from_qb64(&text(args, "seed")?, flag(args, "transferable", true))?
+                .public_key();
+            Ok(json!({ "digest": key_digest(&key), "key": key }))
+        }
+        "incept" => {
+            let keys = texts(args, "keys")?;
+            let next = texts(args, "next")?;
+            let terms = Inception {
+                threshold: threshold(args, "threshold", keys.len())?,
+                next_threshold: threshold(args, "next_threshold", next.len())?,
+                witnesses: texts(args, "witnesses")?,
+                witness_threshold: number(args, "witness_threshold", Some(0))?,
+                config: texts(args, "config")?,
+                data: list(args, "data"),
+                self_addressing: flag(args, "self_addressing", true),
+                delegator: optional_text(args, "delegator")?,
+                keys,
+                next,
+            };
+            event::incept(&terms).map(made)
+        }
+        "rotate" => {
+            let keys = texts(args, "keys")?;
+            let next = texts(args, "next")?;
+            let terms = Rotation {
+                pre: text(args, "pre")?,
+                sn: number(args, "sn", None)?,
+                prior: text(args, "prior")?,
+                threshold: threshold(args, "threshold", keys.len())?,
+                next_threshold: threshold(args, "next_threshold", next.len())?,
+                witness_threshold: number(args, "witness_threshold", Some(0))?,
+                cuts: texts(args, "cuts")?,
+                adds: texts(args, "adds")?,
+                data: list(args, "data"),
+                delegated: flag(args, "delegated", false),
+                keys,
+                next,
+            };
+            event::rotate(&terms).map(made)
+        }
+        "interact" => event::interact(
+            &text(args, "pre")?,
+            number(args, "sn", None)?,
+            &text(args, "prior")?,
+            list(args, "data"),
+        )
+        .map(made),
+        "seal" => Ok(
+            json!({ "seal": event::seal(&text(args, "pre")?, number(args, "sn", None)?, &text(args, "said")?) }),
+        ),
+        "sign" => {
+            let signer = Signer::from_qb64(&text(args, "seed")?, true)?;
+            let signature = signer.sign_indexed(
+                text(args, "text")?.as_bytes(),
+                number(args, "index", Some(0))? as u32,
+            );
+            Ok(json!({ "signature": signature.encode()? }))
+        }
+        "message" => {
+            let mut message = Message::new(
+                Event::parse(&text(args, "event")?)?,
+                signatures(args, "signatures")?,
+            );
+            message.witness_signatures = signatures(args, "witness_signatures")?;
+            Ok(json!({ "message": message.encode()? }))
+        }
+        "registry" => tel::registry_incept(&text(args, "issuer")?, &text(args, "nonce")?).map(made),
+        "issue" => tel::issue(
+            &text(args, "credential")?,
+            &text(args, "registry")?,
+            &text(args, "dt")?,
+        )
+        .map(made),
+        "revoke" => tel::revoke(
+            &text(args, "credential")?,
+            &text(args, "registry")?,
+            &text(args, "prior")?,
+            &text(args, "dt")?,
+        )
+        .map(made),
+        "credential" => {
+            let terms = acdc::Terms {
+                issuer: text(args, "issuer")?,
+                schema: text(args, "schema")?,
+                registry: optional_text(args, "registry")?,
+                recipient: optional_text(args, "recipient")?,
+                nonce: optional_text(args, "nonce")?,
+                dt: text(args, "dt")?,
+                data: args
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .ok_or_else(|| {
+                        crate::Error("the argument 'data' is missing or is not a map".into())
+                    })?,
+                edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
+                rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
+            };
+            let made = acdc::credential(&terms)?;
+            Ok(json!({ "credential": made.raw, "said": made.said() }))
+        }
+        "verify" => verify_all(args),
+        other => err(format!("'{other}' is not an operation of this crate")),
+    }
+}
+
+/// One operation over JSON: see the module's table.
+pub fn call(operation: &str, arguments: &str) -> String {
+    let answer = serde_json::from_str::<Args>(arguments)
+        .or_else(|e| err(format!("the arguments are not a JSON map: {e}")))
+        .and_then(|args| run(operation, &args));
+    let value = match answer {
+        Ok(Value::Object(mut map)) => {
+            map.insert("ok".into(), Value::Bool(true));
+            Value::Object(map)
+        }
+        Ok(other) => json!({ "ok": true, "value": other }),
+        Err(e) => json!({ "ok": false, "error": e.0 }),
+    };
+    value.to_string()
+}

@@ -172,11 +172,14 @@ fn verify_all(args: &Args) -> Result<Value> {
         }
     }
     let mut registries = Registries::new();
+    // A registry event may carry the place of its anchoring event and its backers' signatures.
     for raw in texts(args, "registry_events")? {
-        let event = Event::parse(&raw)?;
-        let name = json!({ "pre": event.pre(), "sn": count(event.sn()?), "said": event.said(), "type": event.ilk() });
-        if let Err(e) = registries.process(event, &log) {
-            refused.push(json!({ "event": name, "reason": e.0 }));
+        for message in Message::parse_stream(&raw)? {
+            let event = &message.event;
+            let name = json!({ "pre": event.pre(), "sn": count(event.sn()?), "said": event.said(), "type": event.ilk() });
+            if let Err(e) = registries.process_message(&message, &log) {
+                refused.push(json!({ "event": name, "reason": e.0 }));
+            }
         }
     }
     let credentials: Vec<Credential> = texts(args, "credentials")?

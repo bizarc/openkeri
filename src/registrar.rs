@@ -1,0 +1,183 @@
+//! Ledger registrar backers of a key event log.
+//!
+//! A log's backers are witnesses unless an establishment event states the
+//! trait `RB`: from then on they are ledger registrars, until an event
+//! states `NRB`. A registrar supports an event by anchoring it on its
+//! ledger, where a witness signs it. The event that names a registrar
+//! carries a registrar backer seal for it (`bi`, `d`): the registrar, and
+//! the digest of a block of metadata about it, such as the address its
+//! entries come from and where its ledger is read. The block travels in a
+//! bare (`bar`) message, under `sd`.
+//!
+//! This crate reads no ledger. A [`Registrar`] verifies an event as a
+//! witness does and gives the [`Entry`] to write on the ledger; the caller
+//! writes it. A validator reads the ledger itself, or through an oracle it
+//! trusts, and tells its log what it found with
+//! [`Log::anchored_on_ledger`](crate::kel::Log::anchored_on_ledger): each
+//! registrar that anchored an event counts toward that event's backer
+//! threshold.
+
+use serde_json::Value;
+
+use crate::error::{err, Result};
+use crate::event::{Event, Format, Message};
+use crate::kel::{Escrow, Log, Outcome, Source};
+use crate::keys;
+use crate::routed::{self, Heading};
+use crate::said::{self, Sad};
+use crate::seal::Seal;
+
+/// The digest of a registrar's metadata, as this event seals it. Where the event has more than
+/// one registrar backer seal for the registrar, the first is the one that counts.
+pub fn seal(event: &Event, registrar: &str) -> Option<String> {
+    event.anchors().iter().find_map(|a| match Seal::of(a) {
+        Some(Seal::Backer { bi, d }) if bi == registrar => Some(d),
+        _ => None,
+    })
+}
+
+/// Where a log names `registrar` as a backer now, the sequence number of the establishment
+/// event that sealed its metadata last, and the digest sealed. Nothing where the log's backers
+/// are witnesses or `registrar` is not one of them.
+pub fn designation(log: &Log, pre: &str, registrar: &str) -> Option<(u128, String)> {
+    let kel = log.kel(pre)?;
+    let state = kel.state()?;
+    if !state.registrar_backers || !state.witnesses.iter().any(|w| w == registrar) {
+        return None;
+    }
+    (0..=state.sn).rev().find_map(|sn| {
+        let event = kel.event_at(sn)?;
+        if event.ilk() == "ixn" {
+            return None;
+        }
+        Some((sn, seal(event, registrar)?))
+    })
+}
+
+/// A block of metadata about a registrar, with its digest in `d`. The digest is what the
+/// registrar backer seal holds.
+pub fn describe(fields: Vec<(&str, Value)>) -> Result<Sad> {
+    let mut block = Sad::new();
+    block.insert("d".into(), Value::String(String::new()));
+    for (label, value) in fields {
+        if label == "d" {
+            return err("'d' is the block's own digest");
+        }
+        block.insert(label.to_string(), value);
+    }
+    said::saidify(&block, &["d"])
+}
+
+/// The bare message that carries a registrar's metadata: the block under `sd`.
+pub fn announce(heading: Heading, metadata: &Sad, format: Format) -> Result<Event> {
+    let mut a = Sad::new();
+    a.insert("sd".into(), Value::Object(metadata.clone()));
+    routed::bare(heading, a, format)
+}
+
+/// The metadata a bare message carries, checked against the digest a registrar backer seal
+/// holds: the block's `d` is the digest of the block, and is the digest sealed.
+pub fn metadata(bare: &Event, sealed: &str) -> Result<Sad> {
+    if bare.ilk() != "bar" {
+        return err("a registrar's metadata comes in a 'bar' message");
+    }
+    let block = bare
+        .ked
+        .get("a")
+        .and_then(|a| a.get("sd"))
+        .and_then(Value::as_object);
+    let Some(block) = block else {
+        return err("the message carries no seal data 'sd'");
+    };
+    if !said::verify(block, &["d"]) {
+        return err("the digest of the metadata is not the digest of the block");
+    }
+    if said::text(block, "d")? != sealed {
+        return err("the metadata is not the block the registrar backer seal names");
+    }
+    Ok(block.clone())
+}
+
+/// What a registrar writes on its ledger for one event: the event's identifier, sequence number
+/// and digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub pre: String,
+    pub sn: u128,
+    pub said: String,
+}
+
+/// What a registrar did with an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Registered {
+    /// It holds the event, and this is the entry to anchor on its ledger.
+    Anchor(Entry),
+    /// It holds the event as any validator does. The event does not name it as a registrar.
+    NotRegistrar,
+    /// It holds another version first seen at that place. This one is not anchored.
+    Discarded,
+    /// The event waits: it is out of order, short of signatures, or came from a remote source.
+    Waits(Escrow),
+}
+
+/// One ledger registrar: its identifier, and the logs it holds.
+pub struct Registrar {
+    pre: String,
+    pub log: Log,
+}
+
+impl Registrar {
+    /// A registrar with this identifier, which must be a key that cannot rotate.
+    pub fn new(pre: &str) -> Result<Self> {
+        if keys::is_transferable(pre)? {
+            return err("a registrar backer is named by a key that cannot rotate");
+        }
+        let mut log = Log::new();
+        log.own(pre);
+        Ok(Self {
+            pre: pre.to_string(),
+            log,
+        })
+    }
+
+    pub fn pre(&self) -> &str {
+        &self.pre
+    }
+
+    /// Takes a key event. A local event that verifies is stored where it is the first version
+    /// seen, or a rotation that supersedes, and the entry to anchor is given; it is given again
+    /// for an event already held. A remote event the registrar backs waits for a local copy. A
+    /// delegated event that lacks only its delegator's seal is anchored while it waits, as a
+    /// witness receipts one.
+    pub fn register(&mut self, message: Message, source: Source) -> Result<Registered> {
+        let event = message.event.clone();
+        if !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt") {
+            return err(format!("'{}' is not a key event", event.ilk()));
+        }
+        let (pre, sn) = (event.pre().to_string(), event.sn()?);
+        let (state, said) = match self.log.receive(message.clone(), source)? {
+            Outcome::Escrowed(Escrow::Delegation) => {
+                (self.log.state_after(&message)?, event.said().to_string())
+            }
+            Outcome::Escrowed(reason) => return Ok(Registered::Waits(reason)),
+            Outcome::Duplicitous => return Ok(Registered::Discarded),
+            _ => {
+                let kel = self.log.kel(&pre).expect("the event was just taken");
+                let (Some(state), Some(held)) = (kel.state_at(sn), kel.event_at(sn)) else {
+                    return err("the log does not hold the event");
+                };
+                (state.clone(), held.said().to_string())
+            }
+        };
+        if !state.registrar_backers || !state.witnesses.contains(&self.pre) {
+            return Ok(Registered::NotRegistrar);
+        }
+        Ok(Registered::Anchor(Entry { pre, sn, said }))
+    }
+
+    /// Records that the registrar wrote this entry on its ledger.
+    pub fn anchored(&mut self, entry: &Entry) {
+        self.log
+            .anchored_on_ledger(&entry.pre, &entry.said, &self.pre);
+    }
+}

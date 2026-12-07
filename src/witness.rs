@@ -165,7 +165,8 @@ pub struct Tally {
     pub witnesses: u64,
 }
 
-/// The tally of the event of `pre` at `sn`, where the log holds it.
+/// The tally of the event of `pre` at `sn`, where the log holds it. For a log backed by ledger
+/// registrars, a registrar that anchored the event on its ledger counts as a receipt.
 pub fn tally(log: &Log, pre: &str, sn: u128) -> Option<Tally> {
     let kel = log.kel(pre)?;
     let (state, held) = (kel.state_at(sn)?, kel.message_at(sn)?);
@@ -179,6 +180,16 @@ pub fn tally(log: &Log, pre: &str, sn: u128) -> Option<Tally> {
             .iter()
             .filter_map(|(key, _)| state.witnesses.iter().position(|w| w == key)),
     );
+    if state.registrar_backers {
+        by.extend(
+            state
+                .witnesses
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| log.on_ledger(pre, held.event.said(), r))
+                .map(|(index, _)| index),
+        );
+    }
     Some(Tally {
         receipts: by.len() as u64,
         threshold: state.witness_threshold,

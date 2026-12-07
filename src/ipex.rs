@@ -38,6 +38,7 @@ use crate::kel::Log;
 use crate::routed::{self, Checked, Exchanges, Heading};
 use crate::said::{self, Sad};
 use crate::seal::Seal;
+use crate::store::{self, Change, Persist, Saved, Store};
 use crate::verify::{self, Held, Report};
 
 /// The six messages.
@@ -392,6 +393,9 @@ pub struct Ipex {
     taken: BTreeMap<String, Taken>,
     answered: BTreeSet<String>,
     contingent: Vec<Contingent>,
+    /// How many messages were taken, and those taken since the store was last told.
+    kept: u64,
+    fresh: Vec<(u64, Vec<u8>)>,
 }
 
 impl Ipex {
@@ -564,6 +568,8 @@ impl Ipex {
                 step,
             },
         );
+        self.fresh.push((self.kept, message.encode_bytes()?));
+        self.kept += 1;
         Ok(checked)
     }
 
@@ -629,5 +635,80 @@ pub fn issuance(grant: &Event) -> Issuance {
     Issuance {
         iss: part("iss"),
         anc: part("anc"),
+    }
+}
+
+// ---- the store ----
+
+const MESSAGES: &str = "ipex.message";
+const OWED: &str = "ipex.owed";
+
+impl Persist for Ipex {
+    /// Each message taken is one record under its place among those taken, as it arrived, with
+    /// its signatures. Each contingent disclosure is a record under its place in the list.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        // The exchanges inside are made again from the messages: they keep no records of their own.
+        let mut within = Saved::default();
+        self.exchanges.changes(&mut within)?;
+        let mut changes = routed::journal_changes(MESSAGES, std::mem::take(&mut self.fresh));
+        let owed = self
+            .contingent
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let fields = json!({
+                    "commitment": c.commitment,
+                    "responsible": c.responsible,
+                    "to": c.to,
+                    "due": c.due,
+                    "fulfilled": c.fulfilled,
+                });
+                (
+                    store::key(&[&store::number(n as u128)]),
+                    fields.to_string().into_bytes(),
+                )
+            })
+            .collect();
+        changes.extend(saved.diff(OWED, owed));
+        Ok(changes)
+    }
+}
+
+impl Ipex {
+    /// The exchanges a store holds. Each stored message is taken in again in the order it was
+    /// taken: its signatures must verify against `log` and it must hold its place in its
+    /// exchange as before. A message that does not is an error. The contingent disclosures are
+    /// the application's own record, and are taken as stored.
+    pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
+        let mut held = Self::new();
+        for (place, message) in routed::journal(store, MESSAGES)? {
+            let said = message.event.said().to_string();
+            held.kept = place;
+            let checked = held.accept(&message, log).map_err(|e| {
+                crate::Error(format!(
+                    "the store holds the message {said}, which does not hold: {}",
+                    e.0
+                ))
+            })?;
+            if held.kept != place + 1 {
+                return err(format!(
+                    "the store holds the message {said}, which is not taken again: {checked:?}"
+                ));
+            }
+        }
+        held.fresh.clear();
+        for (_, value) in store.range(OWED, &[])? {
+            let fields: Value = serde_json::from_slice(&value)
+                .map_err(|_| crate::Error("a stored contingent disclosure is not JSON".into()))?;
+            let text = |label: &str| fields[label].as_str().unwrap_or("").to_string();
+            held.contingent.push(Contingent {
+                commitment: text("commitment"),
+                responsible: text("responsible"),
+                to: text("to"),
+                due: fields["due"].as_bool().unwrap_or(false),
+                fulfilled: fields["fulfilled"].as_str().map(String::from),
+            });
+        }
+        Ok(held)
     }
 }

@@ -1,0 +1,138 @@
+//! The file store holds what the store in memory holds, keeps it across a
+//! close, and takes a batch whole.
+
+use openkeri::event::{incept, interact, Event, Inception, Message};
+use openkeri::kel::{Log, Outcome};
+use openkeri::keys::{key_digest, Signer};
+use openkeri::store::{Change, Memory, Scoped, Store, Stored};
+use openkeri_store::File;
+
+/// A path for one test's file, removed when the test ends.
+struct Temp(std::path::PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("openkeri-store-{name}-{}.redb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        Self(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn signer(n: u8) -> Signer {
+    Signer::from_seed(&[n; 32], true)
+}
+
+fn signed(event: Event, by: &Signer) -> Message {
+    let signature = by.sign_indexed(&event.raw, 0);
+    Message::new(event, vec![signature])
+}
+
+#[test]
+fn the_file_holds_what_the_store_in_memory_holds() {
+    let temp = Temp::new("parity");
+    let mut file = File::open(&temp.0).unwrap();
+    let mut memory = Memory::new();
+    assert_eq!(file.get("t", b"a").unwrap(), None);
+    assert!(file.range("t", b"").unwrap().is_empty());
+    assert!(file.tables().unwrap().is_empty());
+    let batches = [
+        vec![
+            Change::put("t", b"b\x002".to_vec(), b"two".to_vec()),
+            Change::put("t", b"a".to_vec(), vec![0, 255, b'\n']),
+            Change::put("t", b"b\x001".to_vec(), Vec::new()),
+            Change::put("u", b"a".to_vec(), b"other".to_vec()),
+        ],
+        vec![
+            Change::put("t", b"a".to_vec(), b"again".to_vec()),
+            Change::delete("t", b"b\x002".to_vec()),
+            Change::delete("t", b"never".to_vec()),
+            Change::delete("none", b"a".to_vec()),
+            Change::put("t", b"c".to_vec(), b"three".to_vec()),
+        ],
+    ];
+    for batch in &batches {
+        file.apply(batch).unwrap();
+        memory.apply(batch).unwrap();
+        for table in ["t", "u", "none"] {
+            for prefix in [&b""[..], b"b", b"b\x00", b"z"] {
+                assert_eq!(
+                    file.range(table, prefix).unwrap(),
+                    memory.range(table, prefix).unwrap(),
+                    "{table}"
+                );
+            }
+            assert_eq!(
+                file.get(table, b"a").unwrap(),
+                memory.get(table, b"a").unwrap()
+            );
+        }
+    }
+    assert_eq!(file.tables().unwrap(), ["none", "t", "u"]);
+    // A clone is the same file.
+    let mut other = file.clone();
+    other
+        .apply(&[Change::put("t", b"d".to_vec(), b"four".to_vec())])
+        .unwrap();
+    assert_eq!(file.get("t", b"d").unwrap().as_deref(), Some(&b"four"[..]));
+}
+
+#[test]
+fn two_logs_share_a_file_and_come_back_after_a_close() {
+    let temp = Temp::new("log");
+    let icp = incept(&Inception::single(
+        &signer(1).public_key(),
+        &key_digest(&signer(2).public_key()),
+    ))
+    .unwrap();
+    let pre = icp.pre().to_string();
+    let ixn = interact(&pre, 1, icp.said(), vec![]).unwrap();
+    {
+        let file = File::open(&temp.0).unwrap();
+        // While the file is held, a second open is refused.
+        assert!(File::open(&temp.0).is_err());
+        let mut log = Stored::open(file.clone(), |store| Log::open(store)).unwrap();
+        let taken = log
+            .update(|l| l.process(signed(icp.clone(), &signer(1))))
+            .unwrap();
+        assert_eq!(taken.unwrap(), Outcome::Accepted);
+        // A second holder keeps its tables under a scope of its own in the same file.
+        let mut watcher =
+            Stored::open(Scoped::new(file, "watcher"), |store| Log::open(store)).unwrap();
+        for event in [&icp, &ixn] {
+            watcher
+                .update(|l| l.process(signed(event.clone(), &signer(1))))
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    // The file was closed with its holders. Opened again, each log verifies and holds what it
+    // held: one event in the first, two in the watcher's.
+    let file = File::open(&temp.0).unwrap();
+    assert_eq!(file.tables().unwrap(), ["kel.event", "watcher/kel.event"]);
+    let mut log = Stored::open(file.clone(), |store| Log::open(store)).unwrap();
+    assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 0);
+    let watcher = Log::open(&Scoped::new(file.clone(), "watcher")).unwrap();
+    assert_eq!(watcher.kel(&pre).unwrap().state().unwrap().sn, 1);
+    // The log goes on from where it was.
+    log.update(|l| l.process(signed(ixn.clone(), &signer(1))))
+        .unwrap()
+        .unwrap();
+    assert_eq!(log.kel(&pre).unwrap().first_seen(ixn.said()), Some(1));
+    assert_eq!(file.range("kel.event", b"").unwrap().len(), 2);
+
+    // A stored event changed in the file: the log does not open.
+    let mut file = file;
+    let (key, mut value) = file.range("kel.event", b"").unwrap().remove(1);
+    let last = value.len() - 3;
+    value[last] = if value[last] == b'A' { b'B' } else { b'A' };
+    file.apply(&[Change::put("kel.event", key, value)]).unwrap();
+    assert!(Log::open(&file).is_err());
+}

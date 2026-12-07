@@ -372,6 +372,44 @@ impl World {
         )
     }
 
+    /// Writes the log and both kinds of registry to a store, opens them again, and holds
+    /// each registry to what it was.
+    fn reopens(&self) {
+        use openkeri::store::{Memory, Scoped, Stored};
+        let (_, log) = Stored::new(self.log.clone(), Memory::new())
+            .unwrap()
+            .into_parts();
+        let (_, v1) = Stored::new(self.v1.clone(), Scoped::new(Memory::new(), "v1"))
+            .unwrap()
+            .into_parts();
+        let (_, states) = Stored::new(self.states.clone(), Memory::new())
+            .unwrap()
+            .into_parts();
+        let log = Log::open(&log).unwrap();
+        let again = tel::Registries::open(&v1, &log).unwrap();
+        assert_eq!(
+            again.identifiers().collect::<Vec<_>>(),
+            self.v1.identifiers().collect::<Vec<_>>()
+        );
+        for id in self.v1.identifiers() {
+            assert_eq!(
+                format!("{:?}", again.registry(id)),
+                format!("{:?}", self.v1.registry(id))
+            );
+        }
+        let again = registry::Registries::open(&states, &log).unwrap();
+        assert_eq!(
+            again.identifiers().collect::<Vec<_>>(),
+            self.states.identifiers().collect::<Vec<_>>()
+        );
+        for rd in self.states.identifiers() {
+            assert_eq!(
+                format!("{:?}", again.registry(rd)),
+                format!("{:?}", self.states.registry(rd))
+            );
+        }
+    }
+
     fn problems(&self, credential: &Credential) -> Vec<String> {
         self.report(credential, false).problems
     }
@@ -468,6 +506,7 @@ fn a_registry_states_a_credential_issued_and_revoked_in_the_open() {
     let inside = credential_as(&terms, format).unwrap();
     assert_eq!(inside.registry(), Some(rd.as_str()));
     assert!(!inside.sad.contains_key("rd"));
+    w.reopens();
 }
 
 #[test]
@@ -554,6 +593,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
     issuer.anchor(vec![open.anchor().unwrap()], &mut w.log);
     w.states.process(open, &w.log).unwrap();
     assert_eq!(w.report(&made, false).state.as_deref(), Some("issued"));
+    w.reopens();
 }
 
 #[test]
@@ -580,6 +620,7 @@ fn a_bound_update_names_a_key_event_the_recipient_log_holds() {
     w.states.process(bup, &w.log).unwrap();
     w.states.disclose(rip.said(), block).unwrap();
     assert!(w.problems(&made)[0].contains("bound to a key event"));
+    w.reopens();
 }
 
 #[test]
@@ -643,6 +684,7 @@ fn a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest() {
         .contains("in that order"));
     // Its most compact form has the same digest, so the same seal issues it.
     assert!(w.report(&made.compact().unwrap(), false).ok);
+    w.reopens();
 }
 
 // ---- forms of one credential ----
@@ -1376,6 +1418,7 @@ fn edge_groups_and_operators_decide_whether_a_chain_holds() {
     };
     holds(&by_delegate("DI2I", &mut w));
     assert!(by_delegate("I2I", &mut w).problems[0].contains("issued to another identifier"));
+    w.reopens();
 }
 
 #[test]
@@ -1429,6 +1472,7 @@ fn a_chain_that_leads_back_to_itself_is_reported() {
         "{:?}",
         report.problems
     );
+    w.reopens();
 }
 
 #[test]
@@ -1608,6 +1652,7 @@ fn a_chain_verifies_with_registries_schemas_and_groups_together() {
     board.anchor(vec![rev.anchor().unwrap()], &mut w.log);
     w.states.process(rev, &w.log).unwrap();
     assert!(w.report(&issued, true).problems[0].contains("does not verify"));
+    w.reopens();
 }
 
 // ---- bulk issuance ----
@@ -1753,4 +1798,5 @@ fn a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies() {
     );
     assert_eq!(set.credentials[1].aggregate().unwrap()[1]["score"], 96);
     assert!(bulk::issue(&template, 0, SALT, Tier::Test, format).is_err());
+    w.reopens();
 }

@@ -27,6 +27,7 @@ use crate::error::{err, Result};
 use crate::event::{self, Event, Message};
 use crate::kel::{Escrow, Log, Outcome, Source};
 use crate::keys::{self, Signer};
+use crate::store::{Change, Persist, Saved};
 
 /// What a witness did with an event.
 #[derive(Debug, Clone, PartialEq)]
@@ -444,4 +445,13 @@ fn own_signature(
         return err("the witness's receipt does not verify");
     }
     Ok(signature)
+}
+
+// ---- the store ----
+
+impl Persist for Witness {
+    /// A witness's records are its log's. Its key is not stored here: `keep` holds keys.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        self.log.changes(saved)
+    }
 }

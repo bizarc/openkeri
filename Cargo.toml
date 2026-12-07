@@ -9,6 +9,9 @@ readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "identity", "credentials"]
 categories = ["cryptography", "authentication"]
 
+[workspace]
+members = ["openkeri-store"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

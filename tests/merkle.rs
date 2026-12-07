@@ -505,4 +505,19 @@ fn one_root_seal_anchors_the_events_of_many_registries() {
         panic!("the registry states the credential");
     };
     assert_eq!(standing.state, "issued");
+
+    // Stored and opened again, each event is taken in under its proof as before.
+    use openkeri::store::{Memory, Stored};
+    let (_, store) = Stored::new(states.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = registry::Registries::open(&store, &log).unwrap();
+    for rd in states.identifiers() {
+        assert_eq!(
+            format!("{:?}", again.registry(rd)),
+            format!("{:?}", states.registry(rd))
+        );
+    }
+    // Against a log that does not anchor the roots, the store does not open.
+    assert!(registry::Registries::open(&store, &Log::new()).is_err());
 }

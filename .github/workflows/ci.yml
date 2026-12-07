@@ -25,14 +25,20 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Lint
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
+      - name: Lint the sibling crates
+        run: cargo clippy --locked --all-targets -p openkeri-store -- -D warnings
+
       # keripy's published vectors and the crate's own rules.
       - name: Test
         run: cargo test --locked
+
+      - name: Test the sibling crates
+        run: cargo test --locked -p openkeri-store
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm

@@ -32,6 +32,7 @@ pub mod said;
 pub mod salt;
 pub mod schema;
 pub mod seal;
+pub mod store;
 pub mod stream;
 pub mod tel;
 pub mod threshold;

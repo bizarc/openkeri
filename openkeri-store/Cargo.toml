@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-store"
-version = "0.4.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -11,7 +11,7 @@ keywords = ["keri", "cesr", "acdc", "storage", "database"]
 categories = ["cryptography", "database"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.6", default-features = false }
+openkeri = { path = "..", version = "0.5", default-features = false }
 redb = "5"
 
 [dev-dependencies]

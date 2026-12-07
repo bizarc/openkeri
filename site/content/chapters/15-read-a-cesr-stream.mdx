@@ -79,9 +79,11 @@ In "The same stream twice", the two messages have nothing between them. The veri
 
 Try a change. In the step "A verifier reads the stream", write the stream by hand. Set `messages` to `${icp.event}-AAB${signature.signature}-BAB${receipt.signature}`. The verifier accepts it: this is all that the step "The stream" does. Then put `-AAC` in place of `-AAB`. The count is now 2, so the reader looks for a second signature, finds `-BAB` in its place, and the call fails with `the text does not start with an indexed signature code`.
 
+The last two steps let the crate do the reading. `stream.annotate` puts each group and each primitive on its own line, with a note that says what its code is. `stream.deannotate` takes the notes off, and the stream is the same as before, character for character.
+
 ## What is Rust only
 
-In release 0.5.0 the JSON interface reads a stream only through `verify`. It does not expose `stream::frames`, the code tables of `cesr`, the binary form or `stream::cut`.
+In release 0.5.1 the JSON interface reads a stream through `verify`, `party.take` and `stream.annotate`. It does not give the frames as data (`stream::frames`), the code tables of `cesr`, the binary form or `stream::cut`.
 
 ## What you ran
 
@@ -89,5 +91,6 @@ In release 0.5.0 the JSON interface reads a stream only through `verify`. It doe
 - A primitive read by its code, with no separator.
 - Attachments converted to binary and back.
 - A stream cut short, read up to the last whole message.
+- The same stream with a note on every code, written by `stream.annotate`.
 
 This is the last chapter. The [reference](/reference/) lists every module, and the [roadmap](/reference/roadmap/) says what is not built.

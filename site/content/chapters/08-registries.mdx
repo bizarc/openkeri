@@ -49,7 +49,7 @@ The module also has a blinded update, which gives the state to the parties that 
 
 ## In the browser
 
-The JSON interface has the registry of version 1: the operations `registry`, `issue` and `revoke`. Each registry event is followed by four steps that anchor it: the seal, the interaction event, the signature and the signed message.
+The steps start with the registry of version 1: the operations `registry`, `issue` and `revoke`. Each registry event is followed by four steps that anchor it: the seal, the interaction event, the signature and the signed message.
 
 <Run sample="ch08-registries" />
 
@@ -65,14 +65,21 @@ After the revocation, the state is `revoked`, with `issued_at` 2 and `revoked_at
 
 Try a change. In the step "A verifier after the revocation", take `${revoke.event}` out of `registry_events`. The verifier is then not shown the revocation, and it reports the credential as issued. A verifier reports on what it holds. [Chapter 12](/chapters/watchers-and-duplicity/) has watchers, which keep an issuer from showing different histories to different parties.
 
-## What is Rust only
+### The specification's registry in the browser
 
-In release 0.5.0 the JSON interface does not expose the registry of the specification, so the second half of the Rust sample has no browser steps. It also leaves out registries with backers, which are in `tel`.
+The steps from "A nonce for the second registry" on run the second half of the Rust sample.
+
+`registry.incept` writes the inception, of type `rip`. `registry.update` writes an update, of type `upd`, that gives one credential a state. Each call also gives the seal to anchor, and the issuer anchors it in its log as before.
+
+The verifier here is a party. It is given the issuer's log and the registry events with `party.take`, and `party.registry` reads the state of the credential. Read `stated` in the answer: `issued` after the first update, at event 5 of the issuer's log, and `revoked` after the second, at event 6. The field `status` in the same answer is for a registry of version 1, and this credential is in none.
+
+The JSON interface also writes registries with backers (`registry` with `backers`, and `registry.rotate`) and blinded updates (`registry.blind`, `registry.block`, `registry.unblind`). The steps do not use them.
 
 ## What you ran
 
 - A registry that is refused before its anchor and accepted after it.
 - A credential that is made, then issued, then revoked, with the state read at each point.
 - The same life of a credential in the registry of the specification.
+- The registry of the specification in the browser, read by a verifier that is a party.
 
 Next: [Verify a chain of credentials through its edges](/chapters/verify-a-chain/).

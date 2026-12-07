@@ -65,11 +65,19 @@ After the rotation, entry 2 of `witnesses` is the fourth witness. Its receipt ca
 
 Try a change. In the step "Witness 3 signs the rotation", set `index` to 3. The signature is then checked against a place that the list does not have, and the verifier refuses the rotation.
 
-## What is Rust only
+### Witnesses as parties
 
-The witness's own part is in the module `witness`: what it signs, what it discards, and the controller's round. The JSON interface does not expose that module in release 0.5.0. The browser steps above play the witness by signing with its seed.
+The steps so far play each witness by signing with its seed. From the step "The inception with no receipts" on, each witness is a party: a state machine that the page opens with `party.open` and that keeps its log between calls.
 
-A witness in service is a server. The sibling crate `openkeri-serve` runs one from a configuration file, with its store in one file.
+The controller is a party too. `party.promulgate` starts the round and gives the first visit: a request for one witness, with a method, a path, headers and a body. The page hands that request to the witness with `party.request`, and hands the answer back with `party.visited`, which gives the next visit. Nothing is sent over a network. A host with a network would send each visit as an HTTP request.
+
+The round takes five visits for three witnesses, as in the Rust sample. The first three answers carry a receipt each. The last two visits bring the first two witnesses the receipts they have not seen, and their answers are empty, with the status 204.
+
+After the round, `party.tally` gives three receipts at the controller and three at witness 2.
+
+## A witness in service
+
+A witness in service is a server. The sibling crate `openkeri-serve` runs one from a configuration file, with its store in one file. It answers the same requests that the witness parties on this page answer.
 
 ## What you ran
 
@@ -77,5 +85,6 @@ A witness in service is a server. The sibling crate `openkeri-serve` runs one fr
 - An event that waits with one receipt and is accepted with two.
 - The controller's round, in five visits.
 - A rotation that replaces one witness.
+- The same round in the browser, with each witness a party that answers requests.
 
 Next: [Delegate an identifier, and form a multi-signature group](/chapters/delegation-and-groups/).

@@ -60,7 +60,7 @@ Chapter 4 described a rotation that replaces an interaction event, to recover fr
 
 ## In the browser
 
-The JSON interface does not expose `watch`. Its `verify` operation does report a fork, so the steps show the same three views with three calls to `verify`.
+The first 18 steps make the two versions and show them to `verify`, which reports a fork. The rest run watchers, a juror and a judge.
 
 <Run sample="ch12-watchers-and-duplicity" />
 
@@ -72,9 +72,15 @@ Read three answers.
 
 Try a change. In the last step, put `${bMessage.message}` before `${aMessage.message}`. The verifier then keeps version B and lists version A as the fork.
 
-## What is Rust only
+### Watchers, a juror and a judge as parties
 
-In release 0.5.0 the JSON interface does not expose watchers, the poll, the juror or the judge.
+The steps from "Watcher 0" on run the Rust sample's parts with the same names.
+
+Three watchers are opened with `party.open` and the kind `watcher`. `party.poll` compares them. Its answers follow the Rust sample: `agreed`, then `short` for one watcher where two are needed, then `lagging`, then `conflict` at sequence number 1.
+
+The juror is a party that is shown both versions. `party.examine` gives its evidence: the event it holds and the other event, each as a signed message.
+
+The judge is a party that holds only the inception. `party.judge` is given the two messages and answers `duplicitous: true`. Given one message twice, it answers `false`, with the reason `the two events are one event`. The last step reads the judge's own log, which is still at the inception.
 
 ## What you ran
 
@@ -82,5 +88,6 @@ In release 0.5.0 the JSON interface does not expose watchers, the poll, the juro
 - A poll of three watchers that moves from agreement to a conflict.
 - A juror's evidence, and a judge that confirms it without trusting the juror.
 - Two kinds of evidence that prove nothing.
+- The same poll, evidence and verdict in the browser, with each role a party.
 
 Next: [Keep keys: the keeper, a passcode, encryption at rest](/chapters/keep-keys/).

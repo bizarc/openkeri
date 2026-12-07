@@ -327,6 +327,247 @@
         "reports.0.ok": false,
         "reports.0.problems.0": "The credential is revoked."
       }
+    },
+    {
+      "id": "specNonce",
+      "title": "A nonce for the second registry",
+      "note": "Stretched from a salt, so the issuer can make it again.",
+      "operation": "salt.nonce",
+      "arguments": {
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "path": "registry",
+        "tier": "test"
+      }
+    },
+    {
+      "id": "rip",
+      "title": "The registry of the specification",
+      "note": "Its inception has the type `rip`. The answer has the registry's identifier and the seal to anchor.",
+      "operation": "registry.incept",
+      "arguments": {
+        "issuer": "${issuerIcp.pre}",
+        "nonce": "${specNonce.nonce}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "version": 2
+      }
+    },
+    {
+      "id": "ripIxn",
+      "title": "Anchor the registry",
+      "note": "An interaction event at sequence number 4 of the issuer's log, with the seal the call gave.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 4,
+        "prior": "${revokeIxn.said}",
+        "data": [
+          "${rip.seal}"
+        ]
+      }
+    },
+    {
+      "id": "ripIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${ripIxn.event}"
+      }
+    },
+    {
+      "id": "ripIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "It goes into the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${ripIxn.event}",
+        "signatures": [
+          "${ripIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "specCredential",
+      "title": "A credential in that registry",
+      "note": "A version 2 credential. Its field `rd` names the registry.",
+      "operation": "credential",
+      "arguments": {
+        "issuer": "${issuerIcp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "registry": "${rip.registry}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "course": "Key management",
+          "grade": 86
+        },
+        "version": 2
+      }
+    },
+    {
+      "id": "upd",
+      "title": "An update: the credential is issued",
+      "note": "One event type, `upd`, carries every change of state. This one says `issued`.",
+      "operation": "registry.update",
+      "arguments": {
+        "registry": "${rip.registry}",
+        "sn": 1,
+        "prior": "${rip.said}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "credential": "${specCredential.said}",
+        "state": "issued",
+        "version": 2
+      }
+    },
+    {
+      "id": "updIxn",
+      "title": "Anchor the update",
+      "note": "An interaction event at sequence number 5 of the issuer's log, with the seal the call gave.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 5,
+        "prior": "${ripIxn.said}",
+        "data": [
+          "${upd.seal}"
+        ]
+      }
+    },
+    {
+      "id": "updIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${updIxn.event}"
+      }
+    },
+    {
+      "id": "updIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "It goes into the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${updIxn.event}",
+        "signatures": [
+          "${updIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "verifier",
+      "title": "A verifier as a party",
+      "note": "It keeps the issuer's log and the registry between calls.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "verifierTakes",
+      "title": "The verifier is given the log and the registry events",
+      "note": "The issuer's whole log, then the two registry events.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${verifier.party}",
+        "stream": "${issuerIcpMessage.message}${registryIxnMessage.message}${issueIxnMessage.message}${revokeIxnMessage.message}${ripIxnMessage.message}${updIxnMessage.message}${rip.event}${upd.event}"
+      },
+      "expect": {
+        "refused.length": 0
+      }
+    },
+    {
+      "id": "statedIssued",
+      "title": "The state of the credential",
+      "note": "The registry says `issued`.",
+      "operation": "party.registry",
+      "arguments": {
+        "party": "${verifier.party}",
+        "registry": "${rip.registry}",
+        "credential": "${specCredential.said}"
+      },
+      "expect": {
+        "stated.known": true,
+        "stated.state": "issued"
+      }
+    },
+    {
+      "id": "upd2",
+      "title": "A second update: the credential is revoked",
+      "note": "The same event type, with the state `revoked`.",
+      "operation": "registry.update",
+      "arguments": {
+        "registry": "${rip.registry}",
+        "sn": 2,
+        "prior": "${upd.said}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "credential": "${specCredential.said}",
+        "state": "revoked",
+        "version": 2
+      }
+    },
+    {
+      "id": "upd2Ixn",
+      "title": "Anchor the second update",
+      "note": "An interaction event at sequence number 6 of the issuer's log, with the seal the call gave.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 6,
+        "prior": "${updIxn.said}",
+        "data": [
+          "${upd2.seal}"
+        ]
+      }
+    },
+    {
+      "id": "upd2IxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${upd2Ixn.event}"
+      }
+    },
+    {
+      "id": "upd2IxnMessage",
+      "title": "The signed anchoring event",
+      "note": "It goes into the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${upd2Ixn.event}",
+        "signatures": [
+          "${upd2IxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "verifierTakesMore",
+      "title": "The verifier is given the new events",
+      "note": "The anchoring event, then the update.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${verifier.party}",
+        "stream": "${upd2IxnMessage.message}${upd2.event}"
+      },
+      "expect": {
+        "refused.length": 0
+      }
+    },
+    {
+      "id": "statedRevoked",
+      "title": "The state of the credential now",
+      "note": "The registry says `revoked`.",
+      "operation": "party.registry",
+      "arguments": {
+        "party": "${verifier.party}",
+        "registry": "${rip.registry}",
+        "credential": "${specCredential.said}"
+      },
+      "expect": {
+        "stated.known": true,
+        "stated.state": "revoked"
+      }
     }
   ]
 }

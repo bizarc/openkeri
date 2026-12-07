@@ -1,0 +1,235 @@
+{
+  "title": "Issue three copies of one credential under one seal",
+  "steps": [
+    {
+      "id": "key",
+      "title": "The issuer's key",
+      "note": "It signs the issuer's log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "next",
+      "title": "The issuer's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "icp",
+      "title": "The issuer's inception",
+      "note": "The identifier that issues.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${key.key}"
+        ],
+        "next": [
+          "${next.digest}"
+        ]
+      }
+    },
+    {
+      "id": "icpSignature",
+      "title": "The issuer signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The signed inception",
+      "note": "Event 0 of the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "nonce",
+      "title": "A nonce from a salt",
+      "note": "A nonce is a random-looking value. This one is stretched from a salt and a path, so the issuer can make it again and stores only the salt.",
+      "operation": "salt.nonce",
+      "arguments": {
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "path": "0",
+        "tier": "test"
+      }
+    },
+    {
+      "id": "nonceAgain",
+      "title": "The same salt and path",
+      "note": "The same nonce.",
+      "operation": "salt.nonce",
+      "arguments": {
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "path": "0",
+        "tier": "test"
+      },
+      "expect": {
+        "nonce": "${nonce.nonce}"
+      }
+    },
+    {
+      "id": "set",
+      "title": "Three copies of one credential",
+      "note": "One template, one salt, three copies. Each copy has nonces of its own, so each has a digest of its own.",
+      "operation": "bulk.issue",
+      "arguments": {
+        "issuer": "${icp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "name": "Ada Brown",
+          "grade": 86
+        },
+        "copies": 3,
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "tier": "test",
+        "version": 2
+      },
+      "expect": {
+        "copies.length": 3,
+        "blinded.length": 3
+      }
+    },
+    {
+      "id": "verifier",
+      "title": "A verifier",
+      "note": "A party with no keys.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "verifierLog",
+      "title": "The verifier holds the issuer's inception",
+      "note": "The seal is not in the log yet.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${verifier.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "early",
+      "title": "Copy 1, before the seal",
+      "note": "Refused. The issuer has anchored nothing for the set.",
+      "operation": "party.bulk",
+      "arguments": {
+        "party": "${verifier.party}",
+        "credential": "${set.copies.1.credential}",
+        "factor": "${set.copies.1.factor}",
+        "blinded": "${set.blinded}"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "ixn",
+      "title": "The issuer anchors the set",
+      "note": "One interaction event with one seal, for all three copies.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "data": [
+          "${set.seal}"
+        ]
+      }
+    },
+    {
+      "id": "ixnSignature",
+      "title": "The issuer signs the event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${ixn.event}"
+      }
+    },
+    {
+      "id": "ixnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 1 of the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${ixn.event}",
+        "signatures": [
+          "${ixnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "verifierSeal",
+      "title": "The verifier holds the anchoring event",
+      "note": "It now has the seal.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${verifier.party}",
+        "stream": "${ixnMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "proved",
+      "title": "Copy 1, after the seal",
+      "note": "The holder hands over the copy, its factor and the list of blinded digests. The seal is in event 1.",
+      "operation": "party.bulk",
+      "arguments": {
+        "party": "${verifier.party}",
+        "credential": "${set.copies.1.credential}",
+        "factor": "${set.copies.1.factor}",
+        "blinded": "${set.blinded}"
+      },
+      "expect": {
+        "anchored_at": 1
+      }
+    },
+    {
+      "id": "wrongFactor",
+      "title": "Copy 2 with copy 1's factor",
+      "note": "Refused. A proof belongs to one copy.",
+      "operation": "party.bulk",
+      "arguments": {
+        "party": "${verifier.party}",
+        "credential": "${set.copies.2.credential}",
+        "factor": "${set.copies.1.factor}",
+        "blinded": "${set.blinded}"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "inTree",
+      "title": "The same proof as a Merkle path",
+      "note": "The list can be replaced by a path in a Merkle tree, which is shorter for a large set. The blinded digest of copy 1 is under the root.",
+      "operation": "merkle.verify",
+      "arguments": {
+        "proof": "${set.copies.1.inclusion}",
+        "root": "${set.root}",
+        "leaf": "${set.blinded.1}"
+      },
+      "expect": {
+        "holds": true
+      }
+    }
+  ]
+}

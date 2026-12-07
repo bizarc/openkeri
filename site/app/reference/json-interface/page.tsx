@@ -20,7 +20,7 @@ export default async function JsonInterfacePage() {
       lead="One function takes the name of an operation and its arguments as JSON, and answers in JSON. The WebAssembly build exports exactly this function."
       toc={[
         { id: "operations", text: "Operations", depth: 2 },
-        ...(notExposed ? [{ id: "not-exposed", text: "What it does not expose", depth: 2 }] : []),
+        ...(notExposed ? [{ id: "limits", text: "Limits", depth: 2 }] : []),
       ]}
     >
       <Rendered files={["src/api.rs", "README.md"]} />
@@ -28,12 +28,8 @@ export default async function JsonInterfacePage() {
       {await render(apiDocumentation(), "md")}
       {notExposed && (
         <>
-          <M.h2 id="not-exposed">What it does not expose</M.h2>
+          <M.h2 id="limits">Limits</M.h2>
           {await render(notExposed, "md")}
-          <M.p>
-            The <M.a href="/reference/roadmap/">roadmap</M.a> has the row that builds the rest. Until then, a step of
-            this site that needs one of those modules is shown as Rust.
-          </M.p>
         </>
       )}
     </DocShell>

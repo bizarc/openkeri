@@ -58,14 +58,39 @@ After the grant, the employer verifies what it was given, against the college's 
 
 A message is answered once, so a second `admit` for the same grant is refused.
 
+## In the browser
+
+The steps run the same three parts. The employer is a party: it keeps the four logs, the endpoint records and the exchange between calls. The other three parties are played by their seeds, as in earlier chapters.
+
+There are 70 steps. Most of them come in threes: write a message, sign it, attach the signature.
+
+<Run sample="ch11-exchange" />
+
+Read five answers.
+
+"What the employer holds for the holder's agent" has two empty lists. After the signed role, `authorized` names the agent and `endpoints` is still empty. After the signed address, in "The introduction is proven", `endpoints` has the address `https://new.example.com/agent`.
+
+"The employer is given the forged role" takes nothing: `taken` is empty, and `refused` says that the message is not signed by the sender it names.
+
+"The employer checks the reply" gives the outcome `checked`, and `by` names the holder.
+
+"The employer verifies what it was granted" gives a report that is ok.
+
+"The exchange, in order" lists five messages, and `step` is `/ipex/admit`.
+
+Two things differ from the Rust sample. A signed message here names its signer with the argument `signer` of the `message` operation. And the offer carries the degree itself: the interface has no operation that makes the metadata form.
+
+Try a change. In the step "The employer holds the other three logs", take `${holderLog.message}` out of the stream and run all the steps again. The employer cannot check the holder's signature without the holder's log. The signed role now has the outcome `waits`, and the later steps that need the holder's log fail.
+
 ## What is Rust only
 
-This whole chapter is Rust only. In release 0.5.0 the JSON interface does not expose `endpoint`, `routed` or `ipex`. The page has no browser steps.
+In release 0.5.1 the JSON interface has no operation that makes the metadata form of a credential, so an offer that hides the credential's digest is shown as Rust.
 
 ## What you ran
 
 - An introduction by URL that is proven only when the holder and the agent have both signed.
 - A query and a reply, each checked against its sender's log, and two messages that fail.
 - A degree that passes from holder to employer in five signed messages, and is verified on arrival.
+- The same introduction, reply and exchange in the browser, with the employer as a party.
 
 Next: [Watchers and duplicity](/chapters/watchers-and-duplicity/).

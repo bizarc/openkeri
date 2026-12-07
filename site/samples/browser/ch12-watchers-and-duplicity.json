@@ -250,6 +250,266 @@
         "outcomes.2.outcome": "fork",
         "identifiers.0.events.1.said": "${a.said}"
       }
+    },
+    {
+      "id": "watcher0",
+      "title": "Watcher 0",
+      "note": "A watcher is a party that keeps the first version it sees of every event.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "watcher"
+      }
+    },
+    {
+      "id": "watcher1",
+      "title": "Watcher 1",
+      "note": "Another watcher.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "watcher"
+      }
+    },
+    {
+      "id": "watcher2",
+      "title": "Watcher 2",
+      "note": "Another watcher.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "watcher"
+      }
+    },
+    {
+      "id": "watcher0Inception",
+      "title": "Watcher 0 is shown the inception",
+      "note": "It accepts it.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher0.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "watcher1Inception",
+      "title": "Watcher 1 is shown the inception",
+      "note": "It accepts it.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher1.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "watcher2Inception",
+      "title": "Watcher 2 is shown the inception",
+      "note": "It accepts it.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher2.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "pollAgreed",
+      "title": "Ask the three watchers",
+      "note": "A validator asks for at least two watchers to agree. All three hold the inception as the latest event.",
+      "operation": "party.poll",
+      "arguments": {
+        "parties": [
+          "${watcher0.party}",
+          "${watcher1.party}",
+          "${watcher2.party}"
+        ],
+        "pre": "${icp.pre}",
+        "quorum": 2
+      },
+      "expect": {
+        "agreement": "agreed"
+      }
+    },
+    {
+      "id": "pollShort",
+      "title": "Ask one watcher",
+      "note": "One watcher answers where two are needed.",
+      "operation": "party.poll",
+      "arguments": {
+        "parties": [
+          "${watcher0.party}"
+        ],
+        "pre": "${icp.pre}",
+        "quorum": 2
+      },
+      "expect": {
+        "agreement": "short"
+      }
+    },
+    {
+      "id": "watcher0A",
+      "title": "Watcher 0 is shown version A",
+      "note": "It is now one event ahead of the others.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher0.party}",
+        "stream": "${aMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "pollLagging",
+      "title": "Ask the three watchers again",
+      "note": "One is ahead. No watcher contradicts another.",
+      "operation": "party.poll",
+      "arguments": {
+        "parties": [
+          "${watcher0.party}",
+          "${watcher1.party}",
+          "${watcher2.party}"
+        ],
+        "pre": "${icp.pre}",
+        "quorum": 2
+      },
+      "expect": {
+        "agreement": "lagging"
+      }
+    },
+    {
+      "id": "watcher1B",
+      "title": "Watcher 1 is shown version B",
+      "note": "It accepts it. Its own log has no fault.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher1.party}",
+        "stream": "${bMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "pollConflict",
+      "title": "Ask the three watchers a third time",
+      "note": "Two watchers hold different events at sequence number 1.",
+      "operation": "party.poll",
+      "arguments": {
+        "parties": [
+          "${watcher0.party}",
+          "${watcher1.party}",
+          "${watcher2.party}"
+        ],
+        "pre": "${icp.pre}",
+        "quorum": 2
+      },
+      "expect": {
+        "agreement": "conflict",
+        "sn": 1
+      }
+    },
+    {
+      "id": "juror",
+      "title": "A juror",
+      "note": "A party that is shown both versions.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "jurorTakes",
+      "title": "The juror is shown both versions",
+      "note": "It keeps version A, which it saw first, and records version B as a fork.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${juror.party}",
+        "stream": "${icpMessage.message}${aMessage.message}${bMessage.message}"
+      },
+      "expect": {
+        "taken.2.outcome": "fork"
+      }
+    },
+    {
+      "id": "examined",
+      "title": "The juror's evidence",
+      "note": "The pair of events at sequence number 1, each with its signatures and receipts.",
+      "operation": "party.examine",
+      "arguments": {
+        "party": "${juror.party}",
+        "pre": "${icp.pre}"
+      },
+      "expect": {
+        "found": 1,
+        "evidence.0.sn": 1
+      }
+    },
+    {
+      "id": "judge",
+      "title": "A judge",
+      "note": "A party that holds only the inception.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "judgeInception",
+      "title": "The judge is shown the inception",
+      "note": "It has not seen either version of event 1.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${judge.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "verdict",
+      "title": "The judge weighs the evidence",
+      "note": "It processes the two events in a copy of its own log. The copy shows a fork.",
+      "operation": "party.judge",
+      "arguments": {
+        "party": "${judge.party}",
+        "held": "${examined.evidence.0.held}",
+        "other": "${examined.evidence.0.other}"
+      },
+      "expect": {
+        "duplicitous": true,
+        "sn": 1
+      }
+    },
+    {
+      "id": "unproven",
+      "title": "The same event given twice",
+      "note": "Two copies of one event are not two versions. The answer says why.",
+      "operation": "party.judge",
+      "arguments": {
+        "party": "${judge.party}",
+        "held": "${examined.evidence.0.held}",
+        "other": "${examined.evidence.0.held}"
+      },
+      "expect": {
+        "duplicitous": false
+      }
+    },
+    {
+      "id": "judgeState",
+      "title": "The judge's own log",
+      "note": "Weighing the evidence did not change it: it is still at the inception.",
+      "operation": "party.state",
+      "arguments": {
+        "party": "${judge.party}",
+        "pre": "${icp.pre}"
+      },
+      "expect": {
+        "identifier.sn": 0,
+        "identifier.duplicitous": false
+      }
     }
   ]
 }

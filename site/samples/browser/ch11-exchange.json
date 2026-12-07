@@ -1,0 +1,833 @@
+{
+  "title": "Prove an introduction, check a reply, and exchange a credential",
+  "steps": [
+    {
+      "id": "collegeKey",
+      "title": "The college's key",
+      "note": "It signs for this party.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "collegeNext",
+      "title": "The college's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "collegeIcp",
+      "title": "The college's inception",
+      "note": "The party's identifier.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${collegeKey.key}"
+        ],
+        "next": [
+          "${collegeNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "collegeIcpSignature",
+      "title": "The college signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${collegeIcp.event}"
+      }
+    },
+    {
+      "id": "collegeLog",
+      "title": "The college's log",
+      "note": "One signed event.",
+      "operation": "message",
+      "arguments": {
+        "event": "${collegeIcp.event}",
+        "signatures": [
+          "${collegeIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "holderKey",
+      "title": "The holder's key",
+      "note": "It signs for this party.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL"
+      }
+    },
+    {
+      "id": "holderNext",
+      "title": "The holder's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+      }
+    },
+    {
+      "id": "holderIcp",
+      "title": "The holder's inception",
+      "note": "The party's identifier.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${holderKey.key}"
+        ],
+        "next": [
+          "${holderNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "holderIcpSignature",
+      "title": "The holder signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${holderIcp.event}"
+      }
+    },
+    {
+      "id": "holderLog",
+      "title": "The holder's log",
+      "note": "One signed event.",
+      "operation": "message",
+      "arguments": {
+        "event": "${holderIcp.event}",
+        "signatures": [
+          "${holderIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "employerKey",
+      "title": "The employer's key",
+      "note": "It signs for this party.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV"
+      }
+    },
+    {
+      "id": "employerNext",
+      "title": "The employer's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYW"
+      }
+    },
+    {
+      "id": "employerIcp",
+      "title": "The employer's inception",
+      "note": "The party's identifier.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${employerKey.key}"
+        ],
+        "next": [
+          "${employerNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "employerIcpSignature",
+      "title": "The employer signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${employerIcp.event}"
+      }
+    },
+    {
+      "id": "employerLog",
+      "title": "The employer's log",
+      "note": "One signed event.",
+      "operation": "message",
+      "arguments": {
+        "event": "${employerIcp.event}",
+        "signatures": [
+          "${employerIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "agentKey",
+      "title": "The agent's key",
+      "note": "It signs for this party.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f"
+      }
+    },
+    {
+      "id": "agentNext",
+      "title": "The agent's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+      }
+    },
+    {
+      "id": "agentIcp",
+      "title": "The agent's inception",
+      "note": "The party's identifier.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${agentKey.key}"
+        ],
+        "next": [
+          "${agentNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "agentIcpSignature",
+      "title": "The agent signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f",
+        "text": "${agentIcp.event}"
+      }
+    },
+    {
+      "id": "agentLog",
+      "title": "The agent's log",
+      "note": "One signed event.",
+      "operation": "message",
+      "arguments": {
+        "event": "${agentIcp.event}",
+        "signatures": [
+          "${agentIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "employer",
+      "title": "The employer as a party",
+      "note": "It keeps logs, endpoint records and the exchange between calls.",
+      "operation": "party.open",
+      "arguments": {
+        "own": [
+          "${employerIcp.pre}"
+        ]
+      }
+    },
+    {
+      "id": "ownLog",
+      "title": "The employer holds its own log",
+      "note": "The call says `local`: the event is the party's own, and did not come from another party.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${employerLog.message}",
+        "local": true
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "logs",
+      "title": "The employer holds the other three logs",
+      "note": "It needs a party's log to check that party's signature.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${collegeLog.message}${holderLog.message}${agentLog.message}"
+      },
+      "expect": {
+        "taken.length": 3
+      }
+    },
+    {
+      "id": "intro",
+      "title": "An introduction by URL",
+      "note": "The URL names the holder, the role `agent`, and an address. Anyone could have written it.",
+      "operation": "oobi.parse",
+      "arguments": {
+        "url": "https://old.example.com/oobi/${holderIcp.pre}/agent"
+      },
+      "expect": {
+        "id": "${holderIcp.pre}",
+        "role": "agent"
+      }
+    },
+    {
+      "id": "before",
+      "title": "What the employer holds for the holder's agent",
+      "note": "Nothing. The URL proved nothing.",
+      "operation": "party.endpoints",
+      "arguments": {
+        "party": "${employer.party}",
+        "cid": "${holderIcp.pre}",
+        "role": "agent"
+      },
+      "expect": {
+        "authorized.length": 0,
+        "endpoints.length": 0
+      }
+    },
+    {
+      "id": "role",
+      "title": "The holder names its agent",
+      "note": "A reply message on the route `/end/role/add`.",
+      "operation": "endpoint.role",
+      "arguments": {
+        "cid": "${holderIcp.pre}",
+        "role": "agent",
+        "eid": "${agentIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "roleSignature",
+      "title": "The holder signs the role",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${role.message}"
+      }
+    },
+    {
+      "id": "roleSigned",
+      "title": "The role, signed",
+      "note": "The signature names the holder as its signer.",
+      "operation": "message",
+      "arguments": {
+        "event": "${role.message}",
+        "signatures": [
+          "${roleSignature.signature}"
+        ],
+        "signer": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "forgedSignature",
+      "title": "The employer signs the same role",
+      "note": "A party that is not the holder.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${role.message}"
+      }
+    },
+    {
+      "id": "forged",
+      "title": "The role with the wrong signature",
+      "note": "It still names the holder as its signer.",
+      "operation": "message",
+      "arguments": {
+        "event": "${role.message}",
+        "signatures": [
+          "${forgedSignature.signature}"
+        ],
+        "signer": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "forgedTaken",
+      "title": "The employer is given the forged role",
+      "note": "It is not taken.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${forged.message}"
+      },
+      "expect": {
+        "taken.length": 0
+      }
+    },
+    {
+      "id": "roleTaken",
+      "title": "The employer is given the signed role",
+      "note": "Accepted.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${roleSigned.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "afterRole",
+      "title": "The agent is authorized, with no address",
+      "note": "One identifier is authorized. No address is proven yet.",
+      "operation": "party.endpoints",
+      "arguments": {
+        "party": "${employer.party}",
+        "cid": "${holderIcp.pre}",
+        "role": "agent"
+      },
+      "expect": {
+        "authorized.0": "${agentIcp.pre}",
+        "endpoints.length": 0
+      }
+    },
+    {
+      "id": "location",
+      "title": "The agent states its address",
+      "note": "A reply message on the route `/loc/scheme`.",
+      "operation": "endpoint.location",
+      "arguments": {
+        "eid": "${agentIcp.pre}",
+        "scheme": "https",
+        "url": "https://new.example.com/agent",
+        "dt": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "locationSignature",
+      "title": "The agent signs the address",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f",
+        "text": "${location.message}"
+      }
+    },
+    {
+      "id": "locationSigned",
+      "title": "The address, signed",
+      "note": "Signed by the agent, since the address is the agent's to state.",
+      "operation": "message",
+      "arguments": {
+        "event": "${location.message}",
+        "signatures": [
+          "${locationSignature.signature}"
+        ],
+        "signer": "${agentIcp.pre}"
+      }
+    },
+    {
+      "id": "locationTaken",
+      "title": "The employer is given the signed address",
+      "note": "Accepted.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${locationSigned.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "proven",
+      "title": "The introduction is proven",
+      "note": "The address is the one the agent signed.",
+      "operation": "party.endpoints",
+      "arguments": {
+        "party": "${employer.party}",
+        "cid": "${holderIcp.pre}",
+        "role": "agent"
+      },
+      "expect": {
+        "endpoints.length": 1,
+        "endpoints.0.url": "https://new.example.com/agent"
+      }
+    },
+    {
+      "id": "reply",
+      "title": "The holder writes a reply",
+      "note": "A reply has a route and a body.",
+      "operation": "routed.reply",
+      "arguments": {
+        "sender": "${holderIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "route": "/answers",
+        "a": {
+          "d": "",
+          "degree": "BSc Mathematics"
+        }
+      }
+    },
+    {
+      "id": "replySignature",
+      "title": "The holder signs the reply",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${reply.message}"
+      }
+    },
+    {
+      "id": "replySigned",
+      "title": "The reply, signed",
+      "note": "A signed reply.",
+      "operation": "message",
+      "arguments": {
+        "event": "${reply.message}",
+        "signatures": [
+          "${replySignature.signature}"
+        ],
+        "signer": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "replyTaken",
+      "title": "The employer checks the reply",
+      "note": "The outcome is `checked`, and `by` names the holder.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${replySigned.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "checked",
+        "taken.0.by.0": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "degree",
+      "title": "The college makes a degree for the holder",
+      "note": "A credential with a recipient and no registry.",
+      "operation": "credential",
+      "arguments": {
+        "issuer": "${collegeIcp.pre}",
+        "recipient": "${holderIcp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "degree": "BSc Mathematics"
+        }
+      }
+    },
+    {
+      "id": "anchor",
+      "title": "The college seals the degree's digest in its log",
+      "note": "This event issues the credential.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${collegeIcp.pre}",
+        "sn": 1,
+        "prior": "${collegeIcp.said}",
+        "data": [
+          {
+            "d": "${degree.said}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "anchorSignature",
+      "title": "The college signs the event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${anchor.event}"
+      }
+    },
+    {
+      "id": "anchorMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 1 of the college's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${anchor.event}",
+        "signatures": [
+          "${anchorSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "anchorTaken",
+      "title": "The employer holds the college's event",
+      "note": "A verifier needs the issuer's log.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${anchorMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "apply",
+      "title": "apply: the employer says what it wants",
+      "note": "By schema and by attribute.",
+      "operation": "ipex.apply",
+      "arguments": {
+        "from": "${employerIcp.pre}",
+        "to": "${holderIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "attributes": {
+          "degree": ""
+        }
+      }
+    },
+    {
+      "id": "applySignature",
+      "title": "The employer signs the apply",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${apply.message}"
+      }
+    },
+    {
+      "id": "applySigned",
+      "title": "The apply, signed",
+      "note": "The first message of the exchange.",
+      "operation": "message",
+      "arguments": {
+        "event": "${apply.message}",
+        "signatures": [
+          "${applySignature.signature}"
+        ],
+        "signer": "${employerIcp.pre}"
+      }
+    },
+    {
+      "id": "applyTaken",
+      "title": "The employer records its own apply",
+      "note": "A party records what it sends as well as what it receives.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${applySigned.message}",
+        "local": true
+      }
+    },
+    {
+      "id": "offer",
+      "title": "offer: the holder answers",
+      "note": "The offer carries a credential and holds the digest of the apply.",
+      "operation": "ipex.offer",
+      "arguments": {
+        "from": "${holderIcp.pre}",
+        "to": "${employerIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "credential": "${degree.credential}",
+        "answers": "${apply.message}"
+      }
+    },
+    {
+      "id": "offerSignature",
+      "title": "The holder signs the offer",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${offer.message}"
+      }
+    },
+    {
+      "id": "offerSigned",
+      "title": "The offer, signed",
+      "note": "The second message.",
+      "operation": "message",
+      "arguments": {
+        "event": "${offer.message}",
+        "signatures": [
+          "${offerSignature.signature}"
+        ],
+        "signer": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "offerTaken",
+      "title": "The employer takes the offer",
+      "note": "Checked against the holder's log.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${offerSigned.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "checked"
+      }
+    },
+    {
+      "id": "agree",
+      "title": "agree: the employer agrees to the offer",
+      "note": "It holds the digest of the offer.",
+      "operation": "ipex.agree",
+      "arguments": {
+        "from": "${employerIcp.pre}",
+        "to": "${holderIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "answers": "${offer.message}"
+      }
+    },
+    {
+      "id": "agreeSignature",
+      "title": "The employer signs the agree",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${agree.message}"
+      }
+    },
+    {
+      "id": "agreeSigned",
+      "title": "The agree, signed",
+      "note": "The third message.",
+      "operation": "message",
+      "arguments": {
+        "event": "${agree.message}",
+        "signatures": [
+          "${agreeSignature.signature}"
+        ],
+        "signer": "${employerIcp.pre}"
+      }
+    },
+    {
+      "id": "agreeTaken",
+      "title": "The employer records its agree",
+      "note": "Its own message.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${agreeSigned.message}",
+        "local": true
+      }
+    },
+    {
+      "id": "grant",
+      "title": "grant: the holder hands over the degree",
+      "note": "It holds the digest of the agree.",
+      "operation": "ipex.grant",
+      "arguments": {
+        "from": "${holderIcp.pre}",
+        "to": "${employerIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "credential": "${degree.credential}",
+        "answers": "${agree.message}"
+      }
+    },
+    {
+      "id": "grantSignature",
+      "title": "The holder signs the grant",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${grant.message}"
+      }
+    },
+    {
+      "id": "grantSigned",
+      "title": "The grant, signed",
+      "note": "The fourth message.",
+      "operation": "message",
+      "arguments": {
+        "event": "${grant.message}",
+        "signatures": [
+          "${grantSignature.signature}"
+        ],
+        "signer": "${holderIcp.pre}"
+      }
+    },
+    {
+      "id": "grantTaken",
+      "title": "The employer takes the grant",
+      "note": "Checked against the holder's log.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${grantSigned.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "checked"
+      }
+    },
+    {
+      "id": "report",
+      "title": "The employer verifies what it was granted",
+      "note": "Against the college's log. The report is ok.",
+      "operation": "party.admit",
+      "arguments": {
+        "party": "${employer.party}",
+        "grant": "${grant.said}"
+      },
+      "expect": {
+        "report.ok": true
+      }
+    },
+    {
+      "id": "admit",
+      "title": "admit: the employer confirms",
+      "note": "It holds the digest of the grant.",
+      "operation": "ipex.admit",
+      "arguments": {
+        "from": "${employerIcp.pre}",
+        "to": "${holderIcp.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "answers": "${grant.message}"
+      }
+    },
+    {
+      "id": "admitSignature",
+      "title": "The employer signs the admit",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${admit.message}"
+      }
+    },
+    {
+      "id": "admitSigned",
+      "title": "The admit, signed",
+      "note": "The fifth message.",
+      "operation": "message",
+      "arguments": {
+        "event": "${admit.message}",
+        "signatures": [
+          "${admitSignature.signature}"
+        ],
+        "signer": "${employerIcp.pre}"
+      }
+    },
+    {
+      "id": "admitTaken",
+      "title": "The employer records its admit",
+      "note": "The exchange is complete.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${employer.party}",
+        "stream": "${admitSigned.message}",
+        "local": true
+      }
+    },
+    {
+      "id": "thread",
+      "title": "The exchange, in order",
+      "note": "Five messages, each holding the digest of the one before.",
+      "operation": "party.ipex",
+      "arguments": {
+        "party": "${employer.party}",
+        "said": "${admit.said}"
+      },
+      "expect": {
+        "thread.length": 5,
+        "step": "/ipex/admit"
+      }
+    }
+  ]
+}

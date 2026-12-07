@@ -9,9 +9,6 @@ repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "storage", "database"]
 categories = ["cryptography", "database"]
-# Not published until the owner says so, and not before a release of openkeri holds the
-# storage trait this crate implements.
-publish = false
 
 [dependencies]
 openkeri = { path = "..", version = "0.3", default-features = false }

@@ -30,6 +30,7 @@ off.
 | `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR, MessagePack or the CESR-native form; version strings in the version 1 and version 2 forms |
 | `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
+| `namespace` | an identifier taken off the front of a namespaced identifier |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |

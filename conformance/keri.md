@@ -22,8 +22,8 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | Scope | An implementation depends on no more than libraries for random numbers, digests and signatures | definition | both | done | `Cargo.toml`: `ed25519-dalek`, `blake3`, `serde_json`; no source of randomness, seeds come from the caller | - |
-| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | partial | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: Ed25519 and both ECDSA curves for keys and signatures, nine digest codes. Ed448 is carried and not computed | K3 |
-| Normative references | CESR, CBOR (RFC 8949), MessagePack, JSON, RFC 3339 date-times and Blake3 are normative | definition | both | partial | JSON and Blake3 only; see `cesr.md` | K2 |
+| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | done | Three algorithms for keys and signatures (Ed25519 and ECDSA on two curves) and nine digest codes, and a log may change among them (`k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`). Ed448 is carried and not computed: see `cesr.md` | - |
+| Normative references | CESR, CBOR (RFC 8949), MessagePack, JSON, RFC 3339 date-times and Blake3 are normative | definition | both | done | CESR in both domains (`k2.rs text_and_binary_convert_as_a_whole`), CBOR and MessagePack (`k2.rs cbor_and_messagepack_maps_match_keripy`), JSON, date-times (`cesr::datetime`) and Blake3; the rows are in `cesr.md` | - |
 
 ## KERI foundational overview
 
@@ -41,8 +41,8 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Indirect exchange | A validator trusts a key state with no evidence of duplicity and does not trust one with evidence until it is reconciled | MUST | validator | done | `rules.rs a_credential_of_an_issuer_whose_log_forks_does_not_verify`; `api.rs a_fork_in_the_issuers_log_fails_its_credentials` | - |
 | End-verifiable | What a verifier needs to verify is under the verifier's own control | MUST | validator | done | `api.rs two_parties_chained_credentials_verify_with_no_keys`: verification takes text only, no keys and no network | - |
 | Self-certifying identifier | A basic identifier with no rotation is abandoned once its key is weak or compromised | MUST | controller | done | `src/kel.rs` `KeyState::transferable`: a `B` identifier takes no event after inception | - |
-| Qualified Cryptographic Primitives | Every cryptographic primitive is expressed in CESR with a code that names its algorithm | MUST | both | partial | Six codes (`codes.rs primitives_round_trip_and_refuse_what_is_malformed`); the code tables are in `cesr.md` | K2 |
-| CESR Encoding | Primitives convert without loss between text, binary and raw forms | definition | both | partial | Text and raw only; see `cesr.md` | K2 |
+| Qualified Cryptographic Primitives | Every cryptographic primitive is expressed in CESR with a code that names its algorithm | MUST | both | done | Every code of the primitive tables is carried (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`, `indexed_codes_of_every_algorithm_are_carried`); the codes whose algorithm is not computed are named in `cesr.md` | - |
+| CESR Encoding | Primitives convert without loss between text, binary and raw forms | definition | both | done | `k2.rs primitives_match_keripy_in_both_domains`, `text_and_binary_convert_as_a_whole` | - |
 | KERI's secure bindings | A public key is derived from its private key by a one-way function of about 128 bits of strength | MUST | controller | done | `keripy_events.rs keys_and_next_key_digests_match` (Ed25519) | - |
 | KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | done | `keep::Sequence` stretches a 128-bit salt with Argon2id at keripy's paths and tiers, checked against keripy's keys (`k10.rs keys_stretched_from_a_salt_are_keripys`); under protection no salt or seed is stored in the clear (`k10.rs every_secret_is_a_cipher_at_rest`) | - |
 | KERI's secure bindings | The incepting information includes the list of qualified public keys; the identifier is normally the digest of that information | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
@@ -55,7 +55,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Tetrad bindings | A rotation to an empty next list abandons the identifier | MAY | both | done | `k5.rs rotations_may_add_keys_hold_keys_back_and_keep_keys_that_only_rotate`: a rotation to an empty next list is accepted, and the event after it is refused | - |
 | Tetrad bindings | Each event's sequence number is one more than the last, and each event after inception holds the digest of the event before it | MUST | both | done | `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |
 | Tetrad bindings | There is at most one valid log for an identifier; with duplicity that cannot be reconciled a validator relies on none | MUST | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork`; `Kel::is_duplicitous` | - |
-| Autonomic Namespaces | An identifier may be the prefix of a longer namespaced identifier; a library takes the prefix out to use it | definition | both | missing | No reading of a namespaced identifier | new |
+| Autonomic Namespaces | An identifier may be the prefix of a longer namespaced identifier; a library takes the prefix out to use it | definition | both | done | `namespace::split` takes the identifier off the front of a namespaced identifier by its code; `namespace.rs an_identifier_is_the_prefix_of_its_namespace`. The specification fixes no syntax for what follows the prefix | - |
 
 ## KERI data structures and labels
 
@@ -113,7 +113,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Interaction | `ixn` fields in order `v t d i s p a`; no others | MUST | both | done | `k5.rs a_delegated_inception_and_an_interaction_are_held_to_their_fields` | - |
 | Rotation | `rot` fields in order `v t d i s p kt k nt n bt br ba c a`; no others | MUST | both | done | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` (the version 2 shape, with `c`); `k4.rs the_two_versions_keep_their_own_fields`; the version 1 shape, which has no `c`, in `keripy_events.rs` | - |
 | Delegated Rotation | `drt` has the fields of `rot`, no `di`, and is validated by the rules for delegated events | MUST | both | done | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` (the version 2 shape, with `c`); `k4.rs the_two_versions_keep_their_own_fields`; the version 1 shape, which has no `c`, in `keripy_events.rs` | - |
-| Key event messages | Signatures and other attachments are attached with CESR attachment codes | MUST | both | partial | `-A -B -C -G` and the pipeline count `-V` (`keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes`); the rest is in `cesr.md` | K2 |
+| Key event messages | Signatures and other attachments are attached with CESR attachment codes | MUST | both | done | Both count code tables are read and written (`k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`, `version_1_groups_are_framed_by_the_codes_inside_them`; `keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes`) | - |
 | Receipt Message | `rct` fields in order `v t d i s`; `d`, `i`, `s` name the event receipted, and the body has no digest of its own | MUST | both | done | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match` | - |
 | Receipt Message | Signatures and seals attached to a receipt are over the event it names, not over the receipt | MUST | validator | done | `k1.rs a_receipt_message_adds_its_receipts_to_the_event_it_names`; `k5.rs a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held` for signatures by identifiers whose keys rotate; `k5.rs a_delegated_event_waits_for_its_delegators_seal` for a seal | - |
 | Routed Messages | A routed message has a route `r` and may have a return route `rr`; the types are `qry rpy pro bar xip exn` | MUST | both | done | `k7.rs the_specifications_routed_messages_read_and_are_made_again`: `src/routed.rs` | - |
@@ -141,7 +141,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Indexed Signatures | With a witness list that is not empty, witness signatures meet the witness threshold | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
 | Indexed Signatures | An event with some signatures but too few is held in escrow until more arrive, on the event or on a receipt | SHOULD | validator | done | `k5.rs an_event_with_too_few_signatures_waits_for_more`: `Log::receive` holds it (`Escrow::PartlySigned`) until a second copy or a receipt message brings enough; with no signature that verifies it is refused | - |
 | Indexed Signatures | A message with no verifiable controller signature is dropped and never held in escrow | MUST | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork`; `keripy_logs.rs a_message_with_a_changed_signature_is_refused` | - |
-| Non-indexed signatures | A signature with no index comes in a CESR group with what is needed to verify it, such as the public key | MUST | both | partial | Couples of a witness key and its signature under `-C` (`rules.rs an_event_needs_receipts_from_enough_of_its_witnesses`); no other group | K2 |
+| Non-indexed signatures | A signature with no index comes in a CESR group with what is needed to verify it, such as the public key | MUST | both | done | A signature with no index travels as a couple with its key: `-C` in version 1 and `-M` in version 2, on a message or under a path (`rules.rs an_event_needs_receipts_from_enough_of_its_witnesses`; `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`) | - |
 | Endorsements | A signature by an identifier that is neither controller nor witness carries the endorser's identifier and what is needed to find its key state | MUST | both | done | `k5.rs a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held`: an endorsement names its signer and the establishment event whose keys signed (`-F`, `-D`, `-X`, `-N`), or the signer alone (`-H`, `-Y`), and is checked against the signer's log; a couple by a key that is no witness is verified too | - |
 | Sealing | A seal holds a digest, or digest proof, of the sealed data; the SAID where the data has one | MUST | controller | done | `src/event.rs` `seal`; `rules.rs a_credential_verifies_when_issued_and_fails_when_revoked` | - |
 | Sealing | A delegator approves a delegated event by sealing its digest; the validator needs only an attached reference to the sealing event | definition | validator | done | `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
@@ -228,7 +228,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | KAWA Witnessing Policy | The controller may spread receipts round-robin, at most two passes over the witnesses, or by gossip | MAY | controller | done | `witness::Promulgation`: round-robin, two passes at most, 2N visits at most, as data (`k8.rs the_controller_spreads_receipts_round_robin_in_two_passes`). Gossip is not built; the requirement allows either | - |
 | KAWA Immunity | A controller may choose a tally M for N witnesses that allows at most one sufficient agreement with F faulty witnesses | MAY | controller | done | `witness::immune(n, f)` gives the tallies from (N + F + 1) / 2, rounded up, to N - F, from the KERI white paper, since this revision states no formula; `witness::ample` is keripy's default (`k8.rs a_tally_can_make_agreement_immune_and_a_validator_may_ask_for_more`) | - |
 | KAWA Security Properties | Validation gives the validator a means to protect itself from a dishonest controller; it may set its own sufficient tally | MUST | validator | done | `witness::agreed(log, pre, sn, own)` holds an event to the validator's own tally where it is more than the event's `bt`; `watch::poll` and `watch::judge` are its other means (same test) | - |
-| KAWA Security Properties | Where controller and witnesses collude, protection comes from duplicity detection across observers the validator controls | MUST | validator | partial | Forks are detected inside one `Log`; nothing compares logs from several observers | new |
+| KAWA Security Properties | Where controller and witnesses collude, protection comes from duplicity detection across observers the validator controls | MUST | validator | done | `watch::poll` compares what several watchers were shown, a `Juror` gathers the two versions of a fork as evidence, and `watch::judge` checks that evidence against its own logs (`k8.rs watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence`) | - |
 | Working Examples Setup | The examples are made by keripy's `tests/spec/keri` with protocol version 2.0 | definition | both | done | `k7.rs the_specifications_routed_messages_read_and_are_made_again`: the six routed messages, byte for byte in JSON and in the native form, with the key events of `k4.rs` | - |
 | Native CESR Encodings | A message body may be native CESR: the top-level field values in the type's fixed order, with no labels | MUST | both | done | `k7.rs the_specifications_routed_messages_read_and_are_made_again`, with `k4.rs` for the key events and the receipt | - |
 | Native CESR Encodings | The version, date-time, threshold and route fields each have a compact CESR form | MUST | both | done | `k7.rs a_route_and_a_date_take_their_native_forms`; `k7.rs the_specifications_routed_messages_read_and_are_made_again`: `cesr::datetime`, `native::route`, with `k4.rs` for the version and the threshold | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 198 |
-| partial | 10 |
-| missing | 2 |
+| done | 206 |
+| partial | 3 |
+| missing | 1 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 12 rows that are partial or missing: `new` 3, K2 5, K3 3, and 1 that waits for the sibling crates after K10.
+By roadmap row, the 4 rows that are partial or missing: 2 need signing keys that are safe against a quantum computer, for which CESR has no code yet (K3); 1 is the Merkle tree behind a root seal, which the specification leaves to the seal's type (`new`); and 1 waits for the sibling crates after K10.
 
 ## What the roadmap missed or misordered
 

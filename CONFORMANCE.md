@@ -9,7 +9,7 @@ builds what is lacking.
 
 | specification | table | requirements | done | partial | missing |
 |---|---|---|---|---|---|
-| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 198 | 10 | 2 |
+| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 206 | 3 | 1 |
 | CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 104 | 8 | 1 |
 | ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 151 | 8 | 6 |
 

@@ -1,0 +1,11 @@
+a receipt is a message of type       rct
+validator, one receipt               Escrowed(PartlyWitnessed)
+validator, the second receipt        Accepted
+tally                                Tally { receipts: 2, threshold: 2, witnesses: 3 }
+visits for 3 witnesses               5
+receipts on the event                3
+visits after the change              5
+validator, the rotation              Accepted
+the fourth witness is in force       true
+the third witness is in force        false
+tallies for 4 witnesses, 1 faulty    Some(3..=3)

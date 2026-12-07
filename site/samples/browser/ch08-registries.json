@@ -1,0 +1,332 @@
+{
+  "title": "Registries: issue, revoke, and read a credential's state",
+  "steps": [
+    {
+      "id": "issuerKey",
+      "title": "The issuer's key",
+      "note": "It signs every event of this log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "issuerNext",
+      "title": "The issuer's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "issuerIcp",
+      "title": "The issuer's inception",
+      "note": "The identifier that issues.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${issuerKey.key}"
+        ],
+        "next": [
+          "${issuerNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "issuerIcpSignature",
+      "title": "The issuer signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${issuerIcp.event}"
+      }
+    },
+    {
+      "id": "issuerIcpMessage",
+      "title": "The issuer's signed inception",
+      "note": "Event 0 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${issuerIcp.event}",
+        "signatures": [
+          "${issuerIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "issuerRegistry",
+      "title": "The issuer's registry",
+      "note": "A registry event of type `vcp`. It names its issuer, and a nonce makes its identifier unique.",
+      "operation": "registry",
+      "arguments": {
+        "issuer": "${issuerIcp.pre}",
+        "nonce": "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U"
+      }
+    },
+    {
+      "id": "unanchored",
+      "title": "A verifier before the registry is anchored",
+      "note": "The issuer's log holds no seal of the registry event, so the verifier refuses it.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${issuerIcpMessage.message}",
+        "registry_events": [
+          "${issuerRegistry.event}"
+        ]
+      },
+      "expect": {
+        "refused.0.event.type": "vcp",
+        "refused.0.reason": "the issuer's key event log does not anchor this registry event"
+      }
+    },
+    {
+      "id": "registrySeal",
+      "title": "The seal of the registry's inception",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${issuerRegistry.pre}",
+        "sn": 0,
+        "said": "${issuerRegistry.said}"
+      }
+    },
+    {
+      "id": "registryIxn",
+      "title": "The issuer anchors the seal",
+      "note": "An interaction event, event 1 of The issuer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 1,
+        "prior": "${issuerIcp.said}",
+        "data": [
+          "${registrySeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "registryIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${registryIxn.event}"
+      }
+    },
+    {
+      "id": "registryIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 1 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${registryIxn.event}",
+        "signatures": [
+          "${registryIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "credential",
+      "title": "A credential that names the registry",
+      "note": "The field `ri` holds the registry's identifier.",
+      "operation": "credential",
+      "arguments": {
+        "issuer": "${issuerIcp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "registry": "${issuerRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "course": "Key management",
+          "grade": 86
+        }
+      }
+    },
+    {
+      "id": "made",
+      "title": "A verifier before the issuance",
+      "note": "The registry holds no event for the credential.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${issuerIcpMessage.message}${registryIxnMessage.message}",
+        "registry_events": [
+          "${issuerRegistry.event}"
+        ],
+        "credentials": [
+          "${credential.credential}"
+        ]
+      },
+      "expect": {
+        "refused.length": 0,
+        "reports.0.status.state": "not issued",
+        "reports.0.ok": false
+      }
+    },
+    {
+      "id": "issue",
+      "title": "The issuance event",
+      "note": "A registry event of type `iss`. Its identifier is the credential's digest.",
+      "operation": "issue",
+      "arguments": {
+        "credential": "${credential.said}",
+        "registry": "${issuerRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "issueSeal",
+      "title": "The seal of the issuance",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${issue.pre}",
+        "sn": 0,
+        "said": "${issue.said}"
+      }
+    },
+    {
+      "id": "issueIxn",
+      "title": "The issuer anchors the seal",
+      "note": "An interaction event, event 2 of The issuer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 2,
+        "prior": "${registryIxn.said}",
+        "data": [
+          "${issueSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "issueIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${issueIxn.event}"
+      }
+    },
+    {
+      "id": "issueIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 2 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${issueIxn.event}",
+        "signatures": [
+          "${issueIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "issued",
+      "title": "A verifier after the issuance",
+      "note": "The state is issued, and `issued_at` is the event of the issuer's log that anchors it.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${issuerIcpMessage.message}${registryIxnMessage.message}${issueIxnMessage.message}",
+        "registry_events": [
+          "${issuerRegistry.event}",
+          "${issue.event}"
+        ],
+        "credentials": [
+          "${credential.credential}"
+        ]
+      },
+      "expect": {
+        "refused.length": 0,
+        "reports.0.status.state": "issued",
+        "reports.0.status.issued_at": 2,
+        "reports.0.ok": true
+      }
+    },
+    {
+      "id": "revoke",
+      "title": "The revocation event",
+      "note": "A registry event of type `rev`. It names the issuance event before it.",
+      "operation": "revoke",
+      "arguments": {
+        "credential": "${credential.said}",
+        "registry": "${issuerRegistry.pre}",
+        "prior": "${issue.said}",
+        "dt": "2027-09-01T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "revokeSeal",
+      "title": "The seal of the revocation",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${revoke.pre}",
+        "sn": 1,
+        "said": "${revoke.said}"
+      }
+    },
+    {
+      "id": "revokeIxn",
+      "title": "The issuer anchors the seal",
+      "note": "An interaction event, event 3 of The issuer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 3,
+        "prior": "${issueIxn.said}",
+        "data": [
+          "${revokeSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "revokeIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${revokeIxn.event}"
+      }
+    },
+    {
+      "id": "revokeIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 3 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${revokeIxn.event}",
+        "signatures": [
+          "${revokeIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "revoked",
+      "title": "A verifier after the revocation",
+      "note": "The state is revoked. The report keeps both places in the issuer's log.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${issuerIcpMessage.message}${registryIxnMessage.message}${issueIxnMessage.message}${revokeIxnMessage.message}",
+        "registry_events": [
+          "${issuerRegistry.event}",
+          "${issue.event}",
+          "${revoke.event}"
+        ],
+        "credentials": [
+          "${credential.credential}"
+        ]
+      },
+      "expect": {
+        "refused.length": 0,
+        "reports.0.status.state": "revoked",
+        "reports.0.status.issued_at": 2,
+        "reports.0.status.revoked_at": 3,
+        "reports.0.ok": false,
+        "reports.0.problems.0": "The credential is revoked."
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+registry, no anchor   refused: the issuer's key event log does not anchor this registry event
+registry, anchored    at event 1 of the issuer's log
+made, not issued      NotIssued
+issued                Issued { anchored_at: 2 }
+revoked               Revoked { issued_at: 2, revoked_at: 3 }
+specification, type   rip
+before an update      Unstated
+after the first       Stated(Standing { state: "issued", at: 1, anchored_at: 5, first_anchored_at: 5, bound: None })
+after the second      Stated(Standing { state: "revoked", at: 2, anchored_at: 6, first_anchored_at: 5, bound: None })

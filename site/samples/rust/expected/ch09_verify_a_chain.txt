@@ -1,0 +1,30 @@
+as issued
+  ok        true
+  edge      degree: ok true
+the degree is not handed over
+  ok        false
+  problem   The credential that the edge 'degree' names is not held.
+  edge      degree: not held
+the degree is revoked
+  ok        false
+  problem   The credential that the edge 'degree' names does not verify.
+  edge      degree: ok false
+  there     The credential is revoked.
+the college's log forks
+  ok        false
+  problem   The credential that the edge 'degree' names does not verify.
+  edge      degree: ok false
+  there     The issuer's key event log holds two different events at one sequence number.
+the college rotates
+  ok        true
+  edge      degree: ok true
+  keys      at issuance and now differ: true
+a degree issued with the old key
+  ok        false
+  problem   The registry does not show the credential as issued.
+  refused   the signature of key 0 does not verify
+  refused   the issuer's key event log does not anchor this registry event
+an edge with NOT, to the revoked degree
+  ok        true
+  edge      degree: ok false
+  there     The credential is revoked.

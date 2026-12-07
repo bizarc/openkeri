@@ -7,7 +7,7 @@ description: "Take a signed event apart, code by code, in text and in binary."
 
 Every signed message in these chapters is one run of characters: a JSON event, and then a tail such as `-AABAAB1kSH…`. Earlier chapters handed that text to a function and read the result. This chapter reads the text itself.
 
-The format is CESR. It has one idea: every value starts with a short code, and the code says what the value is and how long it is. A reader therefore needs no commas, no quotes and no length fields. It reads a code, takes that many characters, and reads the next code.
+The format is CESR. Every value in it starts with a short code, and the code says what the value is and how long it is. A reader therefore needs no separators and no length fields. It reads a code, takes that many characters, and reads the next code.
 
 ## In Rust
 
@@ -43,7 +43,7 @@ A single value is called a primitive. The controller's key is `DIqI4910CfGV…`,
 
 The sample puts the key and the event's digest in a row with nothing between them. The reader takes 44 characters for the code `D`, and the next character is `E`, the code of the digest.
 
-A signature attached to an event is an indexed signature. Its code is `A`, and the next character is the place of the key that made it in the event's list of keys. `AA` is key 0. That is how a verifier with three keys knows which one to check a signature against.
+A signature attached to an event is an indexed signature. Its code is `A`, and the next character is the place of the key that made it in the event's list of keys. `AA` is key 0. A verifier with three keys checks each signature against the key at that place.
 
 ### Text and binary
 
@@ -81,7 +81,7 @@ Try a change. In the step "A verifier reads the stream", write the stream by han
 
 ## What is Rust only
 
-In release 0.4.0 the JSON interface reads a stream only through `verify`. It does not expose `stream::frames`, the code tables of `cesr`, the binary form or `stream::cut`.
+In release 0.5.0 the JSON interface reads a stream only through `verify`. It does not expose `stream::frames`, the code tables of `cesr`, the binary form or `stream::cut`.
 
 ## What you ran
 

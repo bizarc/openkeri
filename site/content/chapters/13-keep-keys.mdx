@@ -33,9 +33,9 @@ The keeper now holds one key in use and one next key.
 
 The keeper keeps the keys that a rotation retires for one rotation more, and then erases them. The sample asks for the first key twice. After one rotation it is held. After two it is erased.
 
-An erased key is not lost. Every key comes from the salt and a path: the number of the identifier, the number of the rotation, and the number of the key. `reproduce` makes the first key again from those. The sample prints `true`.
+An erased key can be made again. Every key comes from the salt and a path: the number of the identifier, the number of the rotation, and the number of the key. `reproduce` makes the first key again from those, and the sample prints `true`.
 
-So the salt is the one secret to protect. Anyone with the salt has every key of every identifier the keeper made.
+Anyone with the salt has every key of every identifier the keeper made, so the salt is the secret to protect.
 
 ### A passcode protects what is stored
 
@@ -49,11 +49,11 @@ A passcode has at least 21 characters. `keep::passcode` stretches it into a key 
 
 The stored form opens with the passcode and with nothing else. With no passcode it is refused. With another passcode it is refused. With the right one, the keeper signs as before.
 
-The cost of this is plain: a keeper under protection cannot be opened without the passcode, by anyone, the owner included.
+A keeper under protection cannot be opened without the passcode, even by its owner. A lost passcode means lost keys.
 
 ## What is Rust only
 
-All of this chapter. In release 0.4.0 the JSON interface does not expose `keep`. Its `key` operation makes one key from one seed, and holds nothing. The page has no browser steps.
+This whole chapter is Rust only. In release 0.5.0 the JSON interface does not expose `keep`. Its `key` operation makes one key from one seed, and holds nothing. The page has no browser steps.
 
 ## What you ran
 

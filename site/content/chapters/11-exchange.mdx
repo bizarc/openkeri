@@ -23,12 +23,12 @@ The crate opens no connection. Each function gives a message as data, and the sa
 
 The employer is given a URL. It names the holder's identifier, the role `agent`, and a web address. In KERI this is an out-of-band introduction, or OOBI.
 
-A URL proves nothing. Anyone can write one. So `proven` gives an empty list for the URL alone. Two signed statements are needed:
+Anyone can write a URL, so `proven` gives an empty list for the URL alone. Two signed statements are needed:
 
 - The holder signs a reply that says: this identifier is my agent.
 - The agent signs a reply that says: I am at this address.
 
-After the first statement the list is still empty. After both it has one entry. The address that is proven is the one the agent signed, `https://new.example.com/agent`, and not the one in the URL. The URL only says where to ask first.
+After the first statement the list is still empty. After both it has one entry. The address that is proven is the one the agent signed, `https://new.example.com/agent`. The URL gave an older address, which only says where to ask first.
 
 The sample then offers the role statement again, signed by the employer. It is refused. The message names the holder as its sender, and the holder did not sign it.
 
@@ -56,11 +56,11 @@ The agreement matters when the credential has rules. The employer has signed a m
 
 After the grant, the employer verifies what it was given, against the college's log. The report is ok. The exchange then lists its five routes in order.
 
-A message is answered once. A second `admit` for the same grant is refused.
+A message is answered once, so a second `admit` for the same grant is refused.
 
 ## What is Rust only
 
-All of this chapter. In release 0.4.0 the JSON interface does not expose `endpoint`, `routed` or `ipex`. The page has no browser steps.
+This whole chapter is Rust only. In release 0.5.0 the JSON interface does not expose `endpoint`, `routed` or `ipex`. The page has no browser steps.
 
 ## What you ran
 

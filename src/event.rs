@@ -543,6 +543,13 @@ pub struct Pathed {
     pub signatures: Vec<IndexedSignature>,
     pub receipts: Vec<(String, Vec<u8>)>,
     pub endorsements: Vec<Endorsement>,
+    /// What a part that is itself a message brings besides signatures, as a message forwarded
+    /// inside another does: its witness signatures, its seal source, its other seals and its
+    /// first-seen couple.
+    pub witness_signatures: Vec<IndexedSignature>,
+    pub seal_source: Option<(u128, String)>,
+    pub seals: Vec<Seal>,
+    pub first_seen: Option<(u128, String)>,
 }
 
 impl Pathed {
@@ -552,7 +559,45 @@ impl Pathed {
             signatures: vec![],
             receipts: vec![],
             endorsements: vec![],
+            witness_signatures: vec![],
+            seal_source: None,
+            seals: vec![],
+            first_seen: None,
         }
+    }
+
+    /// The attachments of `message`, for the place `path` where its event sits in another.
+    pub fn of(path: &str, message: &Message) -> Self {
+        Self {
+            path: path.into(),
+            signatures: message.signatures.clone(),
+            receipts: message.receipts.clone(),
+            endorsements: message.endorsements.clone(),
+            witness_signatures: message.witness_signatures.clone(),
+            seal_source: message.seal_source.clone(),
+            seals: message.seals.clone(),
+            first_seen: message.first_seen.clone(),
+        }
+    }
+
+    /// The part of `event` at the path as a message of its own, with these attachments.
+    pub fn message(&self, event: &Event) -> Result<Message> {
+        let mut message = Message::new(
+            Event::from_bytes(said::kind_of(&event.ked)?, &self.part(event)?)?,
+            vec![],
+        );
+        self.attach_to(&mut message);
+        Ok(message)
+    }
+
+    fn attach_to(&self, message: &mut Message) {
+        message.signatures = self.signatures.clone();
+        message.receipts = self.receipts.clone();
+        message.endorsements = self.endorsements.clone();
+        message.witness_signatures = self.witness_signatures.clone();
+        message.seal_source = self.seal_source.clone();
+        message.seals = self.seals.clone();
+        message.first_seen = self.first_seen.clone();
     }
 
     /// The same signatures for a message that holds the signed one at `root`: only the path
@@ -720,9 +765,8 @@ impl Message {
             group('E', 'O', 1, body)?;
         }
         for pathed in &self.pathed {
-            let mut inner = Message::new(self.event.clone(), pathed.signatures.clone());
-            inner.receipts = pathed.receipts.clone();
-            inner.endorsements = pathed.endorsements.clone();
+            let mut inner = Message::new(self.event.clone(), vec![]);
+            pathed.attach_to(&mut inner);
             let body = format!(
                 "{}{}",
                 crate::path::encode(&pathed.path)?,
@@ -967,13 +1011,8 @@ impl Message {
                         }
                     }
                 }
-                if inner.seal_source.is_some()
-                    || !inner.seals.is_empty()
-                    || !inner.witness_signatures.is_empty()
-                    || inner.first_seen.is_some()
-                    || !inner.pathed.is_empty()
-                {
-                    return err("pathed material holds signatures and nothing else");
+                if !inner.pathed.is_empty() {
+                    return err("pathed material does not hold pathed material");
                 }
                 let path = path.as_base64_text()?;
                 crate::path::resolve(&Value::Object(self.event.ked.clone()), &path)?;
@@ -982,6 +1021,10 @@ impl Message {
                     signatures: inner.signatures,
                     receipts: inner.receipts,
                     endorsements: inner.endorsements,
+                    witness_signatures: inner.witness_signatures,
+                    seal_source: inner.seal_source,
+                    seals: inner.seals,
+                    first_seen: inner.first_seen,
                 });
             }
             (Table::V1, 'V') | (Table::V2, 'C') => {

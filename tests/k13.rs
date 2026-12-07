@@ -9,6 +9,7 @@ use openkeri::event::{incept, interact, Event, Format, Inception, Message};
 use openkeri::http::{self, Introduced, Request, Response, Url};
 use openkeri::kel::{Log, Source};
 use openkeri::keys::{key_digest, Signer};
+use openkeri::mailbox::Mailbox;
 use openkeri::notice::{self, Standing};
 use openkeri::routed::Heading;
 use openkeri::stream;
@@ -59,6 +60,7 @@ fn ask(pre: &str, to: &str) -> Request {
 struct Host {
     witness: Witness,
     endpoints: Endpoints,
+    mailbox: Mailbox,
 }
 
 impl Host {
@@ -66,11 +68,18 @@ impl Host {
         Self {
             witness: Witness::new(witness_key(n)).unwrap(),
             endpoints: Endpoints::new(),
+            mailbox: Mailbox::new(),
         }
     }
 
     fn answer(&mut self, request: &Request) -> Response {
-        http::witness(&mut self.witness, &mut self.endpoints, request, NOW)
+        http::witness(
+            &mut self.witness,
+            &mut self.endpoints,
+            &mut self.mailbox,
+            request,
+            NOW,
+        )
     }
 
     /// The witness's own signed reply that gives its URL.
@@ -551,7 +560,14 @@ fn a_watcher_takes_what_it_is_sent_and_answers_from_what_it_holds() {
 
     let request = http::post(&message, None, "/").unwrap();
     assert_eq!(
-        http::watcher(&mut watcher, &mut endpoints, &request, NOW).status,
+        http::watcher(
+            &mut watcher,
+            &mut endpoints,
+            &mut Mailbox::new(),
+            &request,
+            NOW
+        )
+        .status,
         204
     );
     assert!(watcher.log.kel(&pre).is_some());
@@ -559,18 +575,32 @@ fn a_watcher_takes_what_it_is_sent_and_answers_from_what_it_holds() {
     let mut misplaced = request.clone();
     misplaced.path = "/receipts".into();
     assert_eq!(
-        http::watcher(&mut watcher, &mut endpoints, &misplaced, NOW).status,
+        http::watcher(
+            &mut watcher,
+            &mut endpoints,
+            &mut Mailbox::new(),
+            &misplaced,
+            NOW
+        )
+        .status,
         405
     );
 
     let own = watcher.pre().unwrap();
     let query = ask(&pre, &own);
-    let response = http::watcher(&mut watcher, &mut endpoints, &query, NOW);
+    let response = http::watcher(
+        &mut watcher,
+        &mut endpoints,
+        &mut Mailbox::new(),
+        &query,
+        NOW,
+    );
     let state = http::key_state(&response, &own, &Log::new()).unwrap();
     assert_eq!((state.pre.as_str(), state.sn), (pre.as_str(), 0));
     let log = http::watcher(
         &mut watcher,
         &mut endpoints,
+        &mut Mailbox::new(),
         &http::log_query(&pre, None),
         NOW,
     );
@@ -578,15 +608,33 @@ fn a_watcher_takes_what_it_is_sent_and_answers_from_what_it_holds() {
 
     // A watcher with no key has nothing to sign a notice with.
     let mut keyless = Watcher::new();
-    http::watcher(&mut keyless, &mut endpoints, &request, NOW);
-    let refusal = http::watcher(&mut keyless, &mut endpoints, &query, NOW);
+    http::watcher(
+        &mut keyless,
+        &mut endpoints,
+        &mut Mailbox::new(),
+        &request,
+        NOW,
+    );
+    let refusal = http::watcher(
+        &mut keyless,
+        &mut endpoints,
+        &mut Mailbox::new(),
+        &query,
+        NOW,
+    );
     assert_eq!(refusal.status, 400);
 
     // On a direct connection the answers come back as a stream, and a query in the stream
     // is answered in its turn.
     let mut stream = message.encode_bytes().unwrap();
     stream.extend(http::posted(&query).unwrap()[0].encode_bytes().unwrap());
-    let back = http::watcher_stream(&mut watcher, &mut endpoints, &stream, NOW);
+    let back = http::watcher_stream(
+        &mut watcher,
+        &mut endpoints,
+        &mut Mailbox::new(),
+        &stream,
+        NOW,
+    );
     let back = Message::parse_bytes(&back).unwrap();
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].event.ilk(), "rpy");
@@ -600,7 +648,13 @@ fn a_direct_connection_gets_the_witnesss_receipts_back() {
     let mut stream = signed(icp.clone(), &signer(1)).encode_bytes().unwrap();
     stream.extend(signed(ixn.clone(), &signer(1)).encode_bytes().unwrap());
 
-    let back = http::witness_stream(&mut host.witness, &mut host.endpoints, &stream, NOW);
+    let back = http::witness_stream(
+        &mut host.witness,
+        &mut host.endpoints,
+        &mut host.mailbox,
+        &stream,
+        NOW,
+    );
     let receipts = Message::parse_bytes(&back).unwrap();
     assert_eq!(receipts.len(), 2);
     assert_eq!(receipts[0].event.said(), icp.said());

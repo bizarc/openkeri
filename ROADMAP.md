@@ -101,7 +101,7 @@ owner on 7 December 2026.
 |---|---|---|
 | Post-quantum signing keys | KERI: "Surprise Quantum Attack Recovery" (missing) and "KERI Security Properties" (partial) | CESR assigns a code to a post-quantum signature. A code invented here would not interoperate |
 | Ed448 keys and signatures, X448 keys | CESR: 4 partial rows, the `K` seed, the `L` key, `1AAC`, `1AAD`, `1AAE` and the four indexed codes | A stable, vetted crate that signs with Ed448, and another implementation to test against. keripy does not compute them either |
-| HPKE ciphers | CESR: "Variable: HPKE base cipher" (partial) | The specification or keripy names the HPKE suite. A suite chosen here would make ciphers nobody else opens |
+| HPKE ciphers | CESR: "Variable: HPKE base cipher" (partial) | The specification or keripy names the HPKE suite. A suite chosen here would make ciphers that only this crate opens |
 | A sparse Merkle tree over every registry event of an issuer | none: the ACDC specification describes it and names no construction | A construction named by the specification |
 
 The X25519 derivation (CESR: "encryption keys and ciphers") is built and is

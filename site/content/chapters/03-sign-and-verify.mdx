@@ -5,9 +5,7 @@ description: "Verify a signature against the keys that an identifier's log puts 
 
 ## Signed by whom?
 
-A signature check needs a public key. The question is where the verifier gets it.
-
-In KERI the verifier gets it from the identifier's log. The log gives the key state, and the verifier checks the signature against the keys in force. The signer sends an identifier and a log, not a bare key.
+A signature check needs a public key, and in KERI the verifier gets it from the identifier's log. The log gives the key state, and the verifier checks the signature against the keys in force. The signer sends an identifier and its log.
 
 ## In Rust
 

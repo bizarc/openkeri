@@ -13,7 +13,7 @@ export function Rendered({ files }: { files: string[] }) {
           </a>
         </span>
       ))}{" "}
-      at the commit this site is built from. Nothing on it is typed in by hand.
+      at the commit this site is built from.
     </p>
   );
 }

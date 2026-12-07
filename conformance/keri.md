@@ -155,7 +155,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Labelling the digest | Each pre-rotated public key is hidden as a qualified digest of that key | MUST | controller | done | `keripy_events.rs keys_and_next_key_digests_match` | - |
+| Labeling the digest | Each pre-rotated public key is hidden as a qualified digest of that key | MUST | controller | done | `keripy_events.rs keys_and_next_key_digests_match` | - |
 | Pre-rotation | Each establishment event lists the current keys, their threshold, the next-key digests, their threshold, and the identifier | MUST | both | done | `src/kel.rs` `key_terms`; `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | Pre-rotation | An integer threshold is M of N over the key list | definition | both | done | `src/kel.rs` `key_terms`; `codes.rs thresholds_read_write_and_count_exactly` | - |
 | Pre-rotation | A non-establishment event is signed, to the threshold, by the current keys of the latest establishment event | MUST | both | done | `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |

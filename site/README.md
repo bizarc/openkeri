@@ -59,6 +59,8 @@ To add a Rust sample, add `samples/rust/examples/<name>.rs` and run
 To move the site to a new release of the WebAssembly build, change
 `scripts/openkeri-version.mjs`.
 
-The prose follows a controlled English: US spellings, short sentences in the
-active voice, no contractions, and no claim that a sample does not show.
-`scripts/check-prose.mjs` holds the part of that a machine can check.
+The prose follows the repository's controlled English, stated in
+`../tools/english/README.md`: US spellings, short sentences in the active
+voice, no contractions, and no claim that a sample does not show.
+`../tools/check-english.py` holds the part of that a machine can check, and
+`npm run check:prose` runs it.

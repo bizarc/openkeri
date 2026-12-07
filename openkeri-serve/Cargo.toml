@@ -9,8 +9,6 @@ repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "witness", "watcher"]
 categories = ["cryptography", "network-programming"]
-# Not published until the owner says so.
-publish = false
 
 [[bin]]
 name = "openkeri-serve"

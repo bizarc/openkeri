@@ -110,6 +110,8 @@ jobs:
       # introduction, posts its events to the witness, and reads the receipts
       # from the mailbox the witness keeps for it.
       - name: Start this crate's witness
+        # Each direction reports, whatever the other did.
+        if: ${{ !cancelled() }}
         run: |
           cargo build --locked -p openkeri-serve
           home="$RUNNER_TEMP/openkeri"
@@ -136,6 +138,8 @@ jobs:
           exit 1
 
       - name: A keripy controller uses this crate's witness
+        # Each direction reports, whatever the other did.
+        if: ${{ !cancelled() }}
         run: |
           home="$RUNNER_TEMP/openkeri"
           wit="$(cat "$home/identifier")"

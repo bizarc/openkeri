@@ -176,7 +176,38 @@ async fn a_keripy_witness_receipts_this_crates_events_over_http() {
             break;
         }
     }
-    let notice = notice.expect("the witness left a key state notice in the mailbox");
+    let Some(notice) = notice else {
+        // What the mailbox holds, under every topic the witness writes, for whoever reads the
+        // failure.
+        let all = ["/reply", "/receipt", "/replay"]
+            .into_iter()
+            .map(|topic| (topic.to_string(), 0))
+            .collect();
+        let now = openkeri_net::now();
+        let reads = sign(openkeri::mailbox::query(&pre, &now, &pre, &wit, &all).unwrap());
+        let held = client
+            .mailbox(&http_url, &reads, Duration::from_secs(3))
+            .await;
+        let mut seen = String::new();
+        for delivery in held.iter().flatten() {
+            let judged = openkeri::http::key_state(
+                &openkeri::http::Response::stream(delivery.message.clone()),
+                &wit,
+                &fresh,
+            );
+            seen.push_str(&format!(
+                "\n{} {}: {}\n  read as a key state notice: {:?}",
+                delivery.topic,
+                delivery.place,
+                String::from_utf8_lossy(&delivery.message),
+                judged.map(|n| (n.pre, n.sn)),
+            ));
+        }
+        panic!(
+            "the witness left no key state notice in the mailbox; the read gave {:?} and the mailbox holds:{seen}",
+            held.as_ref().map(Vec::len)
+        );
+    };
     assert_eq!((notice.pre.as_str(), notice.sn), (pre.as_str(), 2));
     eprintln!(
         "key state of {pre} read from the mailbox at sequence number {}",

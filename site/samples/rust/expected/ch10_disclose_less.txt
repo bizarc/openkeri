@@ -1,0 +1,17 @@
+full      a: in full, r: in full
+compact   a: digest, r: digest
+one digest for both    true
+sizes in characters    537 and 343
+rules only   a: digest, r: in full
+the same digest        true
+expanded later, equal  true
+a changed block        refused: a block holds the digest EP2Fx5uaayLgcsAMX9IuGfADfb8rimDWYA9THIlU874Z, and the digest of its most compact form is EMexD6q05xAhHM-DSHi_AWdq9FkXJskJqbhi8ZzgaGEu
+three blocks, one shown  ["digest", "digest", "in full"]
+the block shown          86
+the same digest          true
+the same aggregate       true
+copies with their own digest  3
+copy 1, before the seal       refused: the issuer's key event log holds no seal of the aggregate of the set
+copy 1, after the seal        Direct { anchored_at: 1 }
+a copy's digest in the list   false
+copy 2 with copy 1's proof    refused: the credential's blinded digest is not in the list of the set

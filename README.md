@@ -111,44 +111,46 @@ waited too long: the crate reads no clock.
 
 ## What is left out
 
-The goal is a full implementation. Each item below is owed work, listed with
-its row in `ROADMAP.md`; none changes what is here.
+The goal is a full implementation. The first list is work the crate owes,
+each item with its place in `ROADMAP.md`. The second list is limits of
+parts that are built; no row of the roadmap holds them yet. Neither list
+changes what is here.
 
 - **The Ed448 seed code, X448 and HPKE.** Their codes are carried. An
   Ed448 signer is made from the 57 bytes of RFC 8032, not from the seed
   code `K`, which holds 56. The crate does not derive X448 keys or open an
   HPKE cipher: no reference names the HPKE suite. Post-quantum algorithms
   have no codes in the tables.
+  Roadmap: "Waiting on others".
 - **Sparse Merkle trees.** `merkle` builds one tree, that of RFC 6962.
   The ACDC specification also describes a sparse tree that an issuer keeps
   over every registry event; it names no construction, and none is built.
+  Roadmap: "Waiting on others".
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
   `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
   `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar` and
-  `keep`, nor the registry events with backers.
-- **Storing keys.** `keep::Keeper` is stored as one record, with every
-  secret a cipher once it is under protection. Keeping the seed that opens
-  it on another device is the caller's.
+  `keep`, nor the registry events with backers. Row K16.
+
+Limits of what is built:
+
+- **The seed of a keeper.** `keep::Keeper` is stored as one record, with
+  every secret a cipher once it is under protection. Keeping the seed that
+  opens it on another device is the caller's.
 - **A store that is read through.** With a store behind it, a state
   machine still holds its whole state in memory, and the store is its
   record. A log larger than memory is not served.
   Secrets in memory are not wiped when they are dropped.
-- **Running a service.** The crate opens no connection. `http` gives each
-  message as a request and says what a witness or a watcher answers, and
-  the sibling crate `openkeri-net` carries that over HTTP, HTTPS and TCP,
-  fetches introductions, and puts each party behind a server with a store
-  behind it. The sibling crate `openkeri-serve` is the binary: a witness,
-  a watcher, a registrar and an observer of credential registries, and a
-  ledger registrar, each run from a configuration file.
-- **The mailbox.** `mailbox` keeps messages for a party with no server of
-  its own and gives them to it when it asks, in keripy's form. A mailbox
-  grows without limit: nothing is removed once read. A message that is
-  not text, such as an event in CBOR, cannot travel in the answer, which
-  is server-sent events. Any host keeps a mailbox; the `mailbox` role in
-  a signed reply is recorded like any role, and a sender picks the host
-  itself.
-- **keripy, checked.** CI runs this crate's client against one witness of
-  keripy 1.3.6: its introduction, receipts for an inception, an
+- **Connections.** This crate opens no connection: `http` gives each
+  message as a request and says what a witness or a watcher answers. The
+  sibling crates `openkeri-net` and `openkeri-serve` carry the messages
+  and run the services.
+- **The mailbox.** A mailbox grows without limit: nothing is removed once
+  read. A message that is not text, such as an event in CBOR, cannot
+  travel in the answer, which is server-sent events. Any host keeps a
+  mailbox; the `mailbox` role in a signed reply is recorded like any role,
+  and a sender picks the host itself.
+- **Checks against keripy.** CI runs this crate's client against one
+  witness of keripy 1.3.6: its introduction, receipts for an inception, an
   interaction and a rotation over HTTP and for an inception over TCP, the
   log it replays, its receipt query, and a key state read from the
   mailbox. It runs the other direction too: keripy's command line as a

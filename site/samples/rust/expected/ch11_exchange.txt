@@ -1,0 +1,15 @@
+the introduction names  Some("agent")
+proven, URL alone       0
+proven, the role signed 0
+proven, both signed     1
+the address proven      https://new.example.com/agent
+a role signed by another  refused: the message names ENpcEAtb2R8ZonPxIgyFUnpM_SaOt0Mbdy1M1mKn0JJV as its sender and is not signed or sealed by it
+a query has the type    qry
+the query is by         the employer
+the reply is by         the holder
+a forged reply          refused: the message names ENpcEAtb2R8ZonPxIgyFUnpM_SaOt0Mbdy1M1mKn0JJV as its sender and is not signed or sealed by it
+an unsigned reply       refused: the message has no signature that verifies, so it is dropped
+the offer shows the degree's digest  false
+the granted degree verifies          true []
+the exchange                         ["/ipex/apply", "/ipex/offer", "/ipex/agree", "/ipex/grant", "/ipex/admit"]
+a second admit                       refused: the message EDnjjAGS87Uz7w_pzkNSOZ6q0S_AQr9nYEiQ4yKo4mNu is already answered

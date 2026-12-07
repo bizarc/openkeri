@@ -1,0 +1,255 @@
+{
+  "title": "Show two versions of one event, and find the fork",
+  "steps": [
+    {
+      "id": "first",
+      "title": "The controller's key",
+      "note": "It signs every event of this log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "second",
+      "title": "The controller's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "w0",
+      "title": "Witness 0",
+      "note": "A witness has a key that cannot rotate.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "transferable": false
+      }
+    },
+    {
+      "id": "w1",
+      "title": "Witness 1",
+      "note": "A witness has a key that cannot rotate.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVl",
+        "transferable": false
+      }
+    },
+    {
+      "id": "w2",
+      "title": "Witness 2",
+      "note": "A witness has a key that cannot rotate.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm",
+        "transferable": false
+      }
+    },
+    {
+      "id": "icp",
+      "title": "Inception with three witnesses and a tally of one",
+      "note": "One receipt is enough for each event. A tally this low is what lets the controller do what follows.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${first.key}"
+        ],
+        "next": [
+          "${second.digest}"
+        ],
+        "witnesses": [
+          "${w0.key}",
+          "${w1.key}",
+          "${w2.key}"
+        ],
+        "witness_threshold": 1
+      }
+    },
+    {
+      "id": "icpSignature",
+      "title": "The controller signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "icpReceipt",
+      "title": "Witness 0 signs the inception",
+      "note": "One receipt, at place 0 of the witness list.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "text": "${icp.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The inception with its receipt",
+      "note": "Every watcher is shown this message.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${icpReceipt.signature}"
+        ]
+      }
+    },
+    {
+      "id": "a",
+      "title": "Version A of event 1",
+      "note": "An interaction event with no data.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "data": []
+      }
+    },
+    {
+      "id": "aSignature",
+      "title": "The controller signs version A",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${a.event}"
+      }
+    },
+    {
+      "id": "aReceipt",
+      "title": "Witness 0 signs version A",
+      "note": "Witness 0 is shown this version only.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "text": "${a.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "aMessage",
+      "title": "Version A with its receipt",
+      "note": "A valid event 1.",
+      "operation": "message",
+      "arguments": {
+        "event": "${a.event}",
+        "signatures": [
+          "${aSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${aReceipt.signature}"
+        ]
+      }
+    },
+    {
+      "id": "b",
+      "title": "Version B of event 1",
+      "note": "The same sequence number and the same prior event, with other data. Its digest differs.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "data": [
+          {
+            "d": "${icp.said}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bSignature",
+      "title": "The controller signs version B",
+      "note": "With the same key. The controller has now signed two events for one place in its log.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${b.event}"
+      }
+    },
+    {
+      "id": "bReceipt",
+      "title": "Witness 1 signs version B",
+      "note": "Witness 1 is shown this version only. Its place in the list is 1.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVl",
+        "text": "${b.event}",
+        "index": 1
+      }
+    },
+    {
+      "id": "bMessage",
+      "title": "Version B with its receipt",
+      "note": "Also a valid event 1.",
+      "operation": "message",
+      "arguments": {
+        "event": "${b.event}",
+        "signatures": [
+          "${bSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${bReceipt.signature}"
+        ]
+      }
+    },
+    {
+      "id": "shownA",
+      "title": "A verifier that is shown version A",
+      "note": "It accepts both events and finds no fault.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${aMessage.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 1,
+        "identifiers.0.duplicitous": false,
+        "identifiers.0.events.1.said": "${a.said}"
+      }
+    },
+    {
+      "id": "shownB",
+      "title": "A verifier that is shown version B",
+      "note": "It also finds no fault. The two verifiers now hold different logs of one identifier.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${bMessage.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 1,
+        "identifiers.0.duplicitous": false,
+        "identifiers.0.events.1.said": "${b.said}"
+      }
+    },
+    {
+      "id": "shownBoth",
+      "title": "A verifier that is shown both",
+      "note": "It keeps the version it saw first and records the other as a fork. The identifier is duplicitous.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${aMessage.message}${bMessage.message}"
+      },
+      "expect": {
+        "identifiers.0.duplicitous": true,
+        "identifiers.0.forks.length": 1,
+        "identifiers.0.forks.0.said": "${b.said}",
+        "outcomes.2.outcome": "fork",
+        "identifiers.0.events.1.said": "${a.said}"
+      }
+    }
+  ]
+}

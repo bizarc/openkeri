@@ -1,7 +1,86 @@
 ---
 title: "Watchers and duplicity"
 description: "Sign two versions of one event, and see how watchers, a juror and a judge find the fork."
-status: planned
 ---
 
-This chapter will sign two valid events at one sequence number and show each to a different watcher. It will compare what the watchers hold, record the fork as a juror's evidence, and check that evidence as a judge that takes nothing on the juror's word. The steps use `kel` and `watch`. The `verify` operation of the JSON interface already reports a log's forks, so that part can run in the browser. The watcher, the juror and the judge are Rust only today.
+## One controller, two histories
+
+A controller holds its own keys. So it can sign two different events for the same place in its log, and show one to a bank and the other to a supplier. Each party checks what it was shown, and each finds a valid log.
+
+This is called duplicity. KERI does not prevent it. It makes it easy to find, and once found it cannot be denied: both events carry the controller's signature.
+
+Chapter 5 gave witnesses the job of making this hard. A high tally means the controller would need most of its witnesses to sign both versions. This chapter uses a tally of 1 out of 3 on purpose, so that the controller can do it, and then shows how it is caught.
+
+Three roles catch it:
+
+- A watcher keeps a copy of the logs it sees, and keeps the first version of each event.
+- A juror reads a watcher's log and keeps the evidence of a fork.
+- A judge is given evidence and checks it for itself.
+
+## In Rust
+
+<Sample name="ch12_watchers_and_duplicity" />
+
+### Two versions of event 1
+
+The controller signs an inception and two interaction events at sequence number 1. The two have different data, so they have different digests. Witness 0 signs version A. Witness 1 signs version B. Each version has the one receipt it needs.
+
+### What the watchers say
+
+A validator asks several watchers about one identifier with `watch::poll`, and says how many must agree. The sample asks for two. The answers, in order:
+
+- `Unknown`: no watcher holds the log.
+- `Agreed`: all three hold the inception as the latest event.
+- `Short`: one watcher was asked where two are needed.
+- `Lagging`: watcher 0 has event 1 and the others do not. One watcher is ahead. No watcher contradicts another.
+- `Conflict { sn: 1 }`: watcher 0 holds version A and watcher 1 holds version B.
+
+At the moment of the conflict, each watcher holds a log with no fault in it. The sample prints `false` for watcher 0 alone. The conflict is found only by comparing. A validator that asks one watcher learns nothing, which is why it asks several, and why it chooses them itself.
+
+### The juror
+
+Watcher 0 is then shown version B. It keeps version A, which it saw first, and gives the outcome `Duplicitous`.
+
+The juror reads the watcher's log before and after. It finds nothing, then one case. Its evidence is the pair: the event that was held, the other event, and the signatures and receipts of both.
+
+### The judge
+
+The judge in the sample holds only the inception. It is given the evidence and trusts none of it. It processes the two events in a copy of its own log, as it would process events from any source. The copy shows a fork, so the verdict is `Duplicitous { sn: 1 }`. The judge's own log is not changed.
+
+Evidence that does not prove itself fails:
+
+- With the signature removed from the second event, the verdict is `Unproven`.
+- With the same event given twice, the verdict is `Unproven`: two copies of one event are one event.
+
+A juror therefore cannot accuse a controller falsely. The evidence is the controller's own two signatures.
+
+### Recovery is not duplicity
+
+Chapter 4 described a rotation that replaces an interaction event, to recover from a stolen key. That also puts two events at one sequence number, and the sample runs it. The rules allow it, and the log records it as `Recovered`. A juror finds nothing in that log.
+
+## In the browser
+
+The JSON interface does not expose `watch`. Its `verify` operation does report a fork, so the steps show the same three views with three calls to `verify`.
+
+<Run sample="ch12-watchers-and-duplicity" />
+
+Read three answers.
+
+"A verifier that is shown version A" and "A verifier that is shown version B" each accept two events. In both, `duplicitous` is false. The digest of event 1 differs between them.
+
+"A verifier that is shown both" gives three outcomes: `accepted`, `accepted` and `fork`. In its answer `duplicitous` is true, and `forks` lists the digest of version B at sequence number 1.
+
+Try a change. In the last step, put `${bMessage.message}` before `${aMessage.message}`. The verifier then keeps version B and lists version A as the fork. The first version seen is the one that is kept.
+
+## What is Rust only
+
+In release 0.4.0 the JSON interface does not expose watchers, the poll, the juror or the judge.
+
+## What you ran
+
+- Two valid versions of one event, each with a receipt.
+- A poll of three watchers that moves from agreement to a conflict.
+- A juror's evidence, and a judge that confirms it without trusting the juror.
+- Two kinds of evidence that prove nothing.
+
+Next: [Keep keys: the keeper, a passcode, encryption at rest](/chapters/keep-keys/).

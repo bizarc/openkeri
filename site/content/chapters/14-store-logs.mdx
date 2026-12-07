@@ -1,7 +1,76 @@
 ---
 title: "Store logs: the storage trait and `openkeri-store`"
 description: "Put a store behind a log, close it, open it again, and see every stored event verified again."
-status: planned
 ---
 
-This chapter will put a store behind a key event log, process events, and open the log again from the store. It will show that each stored event is verified again on open, as when it arrived. It will run first with the store in memory, then with the database crate `openkeri-store`, which keeps one file. The steps use `store`. The trait and the store in memory are in the crate `openkeri`. `openkeri-store` is a sibling crate on crates.io. The steps are Rust only.
+## A log that outlasts the program
+
+The logs in earlier chapters live in memory. When the program ends, they are gone. A witness, a watcher or a verifier that runs for months needs its logs on disk.
+
+Storage raises a question of its own. Events are checked when they arrive. If they are then written to a file, and someone changes the file, is the changed log accepted the next time the program starts?
+
+In this crate the answer is no. A store is a record, and every event in it is verified again when it is opened.
+
+## In Rust
+
+<Sample name="ch14_store_logs" />
+
+### A log behind a store
+
+The trait `Store` is small: named tables of keys, each key with one value, and a batch of changes that is written whole or not at all. `Memory` is a store in memory. `Stored` puts a log and a store together.
+
+Every change goes through `update`. After the change, the wrapper writes what the change touched. The sample prints the number of records after each step:
+
+- The inception is accepted, and the store has one event.
+- The same event again is a duplicate. Nothing is written.
+- An event with a wrong signature is refused. Nothing is written.
+- Event 2 arrives before event 1. It waits in an escrow, and the store holds it there. A program that stops now does not forget it.
+- Event 1 arrives. Both are accepted. The store has three events and nothing waiting, written in one batch.
+
+Reading does not go through `update`. The log is read through the wrapper as any log is.
+
+### The store opens again
+
+`Log::open` builds a log from a store. The sample compares it with the log that was written: the same events in the same order, and the same key state.
+
+### A store that was altered does not open
+
+The sample changes the store in two ways, and opens each.
+
+- One character of a stored signature is changed. The log is refused: `the signature of key 0 does not verify`.
+- An event is removed from the middle. The log is refused: the event after it is out of order.
+
+A store is therefore not a place of trust. A party that can write to the file can stop the log from opening. It cannot make the program accept an event that the keys did not sign.
+
+### The same log in a file
+
+`openkeri-store` is a sibling crate. Its type `File` is a store in one file, a database on `redb`. It implements the same trait, so the code does not change: `File::open(path)` goes where `Memory::new()` was.
+
+The sample writes two events, closes the file, and opens it again. The log is at sequence number 1. The next event is accepted and written.
+
+To use the file store, add both crates:
+
+```toml
+[dependencies]
+openkeri = "0.4"
+openkeri-store = "0.2"
+```
+
+### What else is stored
+
+Registries, endpoint records, exchanges, a juror's evidence, a witness and a keeper are stored in the same way. Each writes what a change touched, and each opens again from a store. The keeper is one record, and under protection every secret in it is a cipher, as in chapter 13.
+
+The state stays in memory while the program runs. The store is its record. A log that is larger than memory is not served.
+
+## What is Rust only
+
+All of this chapter. A page in a browser has no file to write to, and in release 0.4.0 the JSON interface does not expose `store`. The page has no browser steps.
+
+## What you ran
+
+- A log that writes each change to a store as it happens.
+- An event that waits, kept in the store while it waits.
+- A store opened again as the same log, and two altered stores that do not open.
+- The same log in a file, closed and opened again.
+
+Next: [Read a CESR stream by hand](/chapters/read-a-cesr-stream/).

@@ -1,0 +1,20 @@
+the stream, in characters  529
+message   KERI 1.0, Json, 345 characters
+group     -A  count 1  controller indexed signatures  88 characters
+            code A, key 0, 64 bytes
+group     -B  count 1  witness indexed signatures  88 characters
+            code A, key 0, 64 bytes
+the key                    DIqI4910CfGV_VLbLTy6XXLKZwm_HZQSG_N0iAG0D29c
+its code                   D, and the code gives the full size: Some(44)
+decoded                    code D, 32 bytes
+two primitives in a row    44 characters, then code E
+the first is the key       true
+the count code -AAB        letter A, count 1, 4 characters
+attachments                184 characters, or 138 bytes
+back to the same text      true
+read from binary, the same message  true
+a log takes the binary form         [Accepted]
+the last message starts at          the end of the first message
+whole frames end                    82 characters before the cut
+messages before that place          1
+the cut stream, read whole          refused: the text ends inside an indexed signature of 88 characters

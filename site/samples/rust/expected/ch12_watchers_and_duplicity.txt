@@ -1,0 +1,19 @@
+two events at sequence number 1, with one digest  false
+before any watcher has the log    Unknown
+three watchers, the inception     Agreed { sn: 0, said: EEip… }
+one watcher, where two are asked  Short { have: 1, need: 2 }
+watcher 0 sees version A          Accepted
+three watchers                    Lagging { least: 0, most: 1 }
+watcher 1 sees version B          Accepted
+three watchers                    Conflict { sn: 1 }
+watcher 0 alone finds duplicity   false
+the juror finds, before           0
+watcher 0 sees version B          Duplicitous
+the juror finds, after            1
+the evidence                      sequence number 1, held EOXF…, other EMla…
+the judge's verdict               Duplicitous { sn: 1 }
+the judge's own log holds event 1 false
+evidence with no signature        Unproven("the signatures do not meet the signing threshold")
+evidence with one version twice   Unproven("the two events are one event")
+a rotation at sequence number 1   Recovered(1)
+a juror finds in that log         0

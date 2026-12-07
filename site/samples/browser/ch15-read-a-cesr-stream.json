@@ -1,0 +1,114 @@
+{
+  "title": "Build a CESR stream and read it",
+  "steps": [
+    {
+      "id": "first",
+      "title": "The controller's key",
+      "note": "A public key is a primitive. Its first character, `D`, is its code.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "second",
+      "title": "The controller's next key",
+      "note": "Its digest starts with the code `E`.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "witness",
+      "title": "A witness's key",
+      "note": "A key that cannot rotate has the code `B`.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "transferable": false
+      }
+    },
+    {
+      "id": "icp",
+      "title": "An inception with one witness",
+      "note": "The event is JSON. Its version string, in the field `v`, gives its size.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${first.key}"
+        ],
+        "next": [
+          "${second.digest}"
+        ],
+        "witnesses": [
+          "${witness.key}"
+        ],
+        "witness_threshold": 1
+      }
+    },
+    {
+      "id": "signature",
+      "title": "The controller signs it",
+      "note": "An indexed signature. The code `A` is for an Ed25519 signature, and the next character is the place of the key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "receipt",
+      "title": "The witness signs it",
+      "note": "The same form, with the witness's place in the witness list.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "text": "${icp.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "message",
+      "title": "The stream",
+      "note": "The event, then `-AAB` and the controller's signature, then `-BAB` and the witness's signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${signature.signature}"
+        ],
+        "witness_signatures": [
+          "${receipt.signature}"
+        ]
+      }
+    },
+    {
+      "id": "read",
+      "title": "A verifier reads the stream",
+      "note": "It reads the event by its size, then each group by its count code.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${message.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "outcomes.0.outcome": "accepted",
+        "identifiers.0.witnesses.length": 1
+      }
+    },
+    {
+      "id": "twice",
+      "title": "The same stream twice",
+      "note": "Two messages with nothing between them. The second is a duplicate of the first.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${message.message}${message.message}"
+      },
+      "expect": {
+        "outcomes.1.outcome": "duplicate",
+        "identifiers.length": 1
+      }
+    }
+  ]
+}

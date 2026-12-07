@@ -15,8 +15,10 @@ export function modules(): Module[] {
 
 /**
  * The module groups of the home page. The grouping is the site's; the modules
- * are the README's. `moduleGroups` stops the build when the README has a
- * module that no group names, or a group names a module the README lacks.
+ * are the README's. A module that the README gains and no group names is
+ * shown in a last group, "More", so a new module never stops the build of a
+ * change that does not touch the site; give it a group when the site is next
+ * edited. A name here that the README no longer has is not shown.
  */
 const GROUPS: { title: string; summary: string; names: string[] }[] = [
   {
@@ -36,8 +38,8 @@ const GROUPS: { title: string; summary: string; names: string[] }[] = [
   },
   {
     title: "Messages",
-    summary: "Queries, replies and exchanges, introductions by URL, and the credential exchange protocol.",
-    names: ["routed", "bada", "endpoint", "ipex"],
+    summary: "Queries, replies and exchanges, introductions by URL, the credential exchange protocol, and messages as HTTP.",
+    names: ["routed", "bada", "endpoint", "ipex", "http"],
   },
   {
     title: "Credentials",
@@ -54,19 +56,16 @@ const GROUPS: { title: string; summary: string; names: string[] }[] = [
 export function moduleGroups(): { title: string; summary: string; modules: Module[] }[] {
   const all = modules();
   const grouped = GROUPS.flatMap((g) => g.names);
-  const unplaced = all.filter((m) => !grouped.includes(m.name)).map((m) => m.name);
-  const unknown = grouped.filter((name) => !all.some((m) => m.name === name));
-  if (unplaced.length || unknown.length) {
-    throw new Error(
-      `lib/modules.ts: the groups do not match README.md (in no group: ${unplaced.join(", ") || "none"}; ` +
-        `not in the README: ${unknown.join(", ") || "none"})`,
-    );
-  }
-  return GROUPS.map((g) => ({
+  const groups = GROUPS.map((g) => ({
     title: g.title,
     summary: g.summary,
-    modules: g.names.map((name) => all.find((m) => m.name === name)!),
+    modules: all.filter((m) => g.names.includes(m.name)).sort((a, b) => g.names.indexOf(a.name) - g.names.indexOf(b.name)),
   }));
+  const unplaced = all.filter((m) => !grouped.includes(m.name));
+  if (unplaced.length) {
+    groups.push({ title: "More", summary: "Modules that the crate gained since this page was last arranged.", modules: unplaced });
+  }
+  return groups;
 }
 
 export interface Feature {
@@ -118,10 +117,12 @@ export function apiDocumentation(): string {
     .join("\n");
 }
 
-/** One item of the README's "What is left out" list, by its bold title. */
-export function leftOut(title: string): string {
+/**
+ * One item of the README's "What is left out" list, by its bold title, or
+ * null once the README no longer has it: the item goes when its row is built.
+ */
+export function leftOut(title: string): string | null {
   const items = section(repoFile("README.md"), "What is left out").split(/\n(?=- \*\*)/);
   const item = items.find((text) => text.startsWith(`- **${title}.**`));
-  if (!item) throw new Error(`README.md: "What is left out" has no item '${title}'`);
-  return item.replace(/^- /, "").replace(/\n\s+/g, " ");
+  return item ? item.replace(/^- /, "").replace(/\n\s+/g, " ") : null;
 }

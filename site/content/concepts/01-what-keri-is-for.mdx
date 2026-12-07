@@ -1,0 +1,93 @@
+---
+title: "What KERI is for"
+description: "KERI is a way to prove who signed something."
+---
+
+A digital signature shows that a key signed a file. It does not show whose key it is. KERI closes that gap. Each party keeps a public, signed record of its own keys, and anyone can read that record to check that a signature came from that party's keys.
+
+## An example
+
+A company's accounts team receives a letter from a long-standing supplier. The letter says the supplier has changed banks, and gives new account details for future payments. The letter has a digital signature, and the signature is valid.
+
+That shows that some key signed the letter. It does not show that the key is the supplier's. A fraudster can make a key and sign a letter too.
+
+So the accounts team needs to know three things.
+
+1. Is this the supplier's key?
+2. Is it the key the supplier uses now, or an old one that was stolen and replaced?
+3. Who says so, and why believe them?
+
+A signature alone answers none of these. Every signed contract, invoice, filing and software release raises the same questions.
+
+## How this is handled today
+
+A third party fills the gap. A certificate authority, a platform or a ledger says which key belongs to which name. Everyone who checks a signature relies on that third party.
+
+This works, with some costs.
+
+- **The answer is the word of the third party.** If the third party is wrong, or is fooled, the signature is still valid.
+- **The name depends on the third party.** If the platform closes the account, the name is gone.
+- **A stolen key is hard to undo.** After a theft is found, it is often not possible to tell a signature made before it from one made after.
+- **Checking needs a connection.** The checker has to reach the third party and ask.
+
+## What KERI does
+
+KERI removes the third party. Each party keeps a public, signed record of its own keys. Anyone can read the record and check a signature against it.
+
+The record gives three things.
+
+- **A name that outlasts its keys.** A party has one identifier for good. It replaces the keys behind it when they are old, lost or stolen, and the identifier does not change.
+- **No one in the middle.** The identifier is made from the party's first keys, and each change to the keys is signed. The record is its own proof. No authority issues it, and no authority can alter it.
+- **A history.** The record shows which keys were in use at each point. A signature made before a key was replaced still counts. A signature made later with the old key does not.
+
+In the example, the supplier gave the company its identifier when they first did business. The accounts team reads the supplier's record, finds the keys in use now, and checks the letter against them. A fraudster's key is not in that record. A key that was stolen from the supplier last year and replaced since then is in the record, as a key that is no longer in use.
+
+One more safeguard matters here. A key that signs today cannot replace itself. The record names in advance, in hidden form, the key that comes next, and only that key can make the change. So a thief who copies the key in use can sign letters until the supplier replaces it, and cannot take over the identifier.
+
+KERI calls the record a key event log. [Identifiers and key event logs](/concepts/identifiers-and-key-event-logs/) explains it, and [Pre-rotation](/concepts/pre-rotation/) explains the safeguard.
+
+## Where KERI sits
+
+KERI is one layer of four.
+
+| Layer | The question it answers | What answers it |
+|---|---|---|
+| Cryptography | Did this key sign this file? | Signature algorithms |
+| Identifiers and keys | Whose key is it, and was it in use then? | **KERI** |
+| Credentials | What does one party say about another? | ACDC, built on KERI |
+| Governance | Should I rely on what that party says? | People and agreements |
+
+KERI does not replace signature algorithms. It uses the existing ones. It also does not decide who deserves belief. It proves that a party made a statement, and leaves the judgment to the reader.
+
+The third layer is where a name in the world comes in. A KERI identifier is a string of characters. A credential is a signed statement that ties it to something a person recognizes: "this identifier belongs to the company registered under this number". Credentials can depend on other credentials, and a checker follows the chain. [ACDC credentials](/concepts/acdc-credentials/) explains them.
+
+## Two more problems
+
+### An officer signs for a company
+
+A company files a report with a regulator, signed by its finance director. The regulator must know that the signer holds that role, and that the company is the registered business it says it is.
+
+The regulator asks four questions.
+
+1. Did the finance director's own keys sign this, and were they in use at the time?
+2. Does a credential say that this person holds that role at this company?
+3. Does the company's own credential come from an issuer the regulator accepts?
+4. Has any credential in the chain been withdrawn?
+
+The verifiable LEI (vLEI) of the Global Legal Entity Identifier Foundation works this way. Approved issuers give credentials to registered companies, and further credentials name the people who act for each company. Chapters [7](/chapters/issue-a-credential/), [8](/chapters/registries/) and [9](/chapters/verify-a-chain/) build a chain like this and break it in each of these ways.
+
+### A department signs for an organization
+
+A hospital's pharmacy signs orders to drug suppliers. The hospital wants to control which keys the pharmacy uses, to require two pharmacists on a large order, and to shut out a key that was copied. Suppliers keep the same identifier for the pharmacy through all of it.
+
+A supplier asks three questions.
+
+1. Did the hospital approve the pharmacy's keys?
+2. Did enough people sign this order?
+3. Was the signing key still in use, or had it been replaced?
+
+Chapters [4](/chapters/rotate-keys/), [5](/chapters/witnesses-and-receipts/) and [6](/chapters/delegation-and-groups/) run each of these: replacing keys, an identifier that another identifier must approve, and a group that needs two of three signers.
+
+## Where to start
+
+The concept pages that follow explain each part in more depth. The step-by-step chapters run each part, in Rust and in the browser, starting with [Install and make the first call](/chapters/install-and-first-call/).

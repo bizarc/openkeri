@@ -9,9 +9,9 @@ builds what is lacking.
 
 | specification | table | requirements | done | partial | missing |
 |---|---|---|---|---|---|
-| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 128 | 22 | 60 |
-| CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 100 | 10 | 3 |
-| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 135 | 11 | 19 |
+| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 170 | 15 | 25 |
+| CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 104 | 8 | 1 |
+| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 138 | 10 | 17 |
 
 Two ACDC requirements are out of scope.
 

@@ -86,7 +86,7 @@
 | Schema ID Field Label | The top-level `$id` of a schema is its bare SAID, and the ACDC's `s` equals it | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::saidify`, `schema::said`; `verify::credential_with` refuses a schema whose digest is not the credential's `s` | - |
 | Schema ID Field Label | A bundled subschema's `$id` includes its SAID and the subschema verifies against it | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` holds a bundled schema to the digest in its `$id` | - |
 | Static (Immutable) Schema | A schema is self-contained and fixed; dynamic references and non-local `$id` or `$ref` without a SAID are not used | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` refuses dynamic references and a reference that leaves the schema without a digest | - |
-| Static (Immutable) Schema | A `$ref` may use a bare SAID, a `sad:` URI or an OOBI URL | MAY | all | partial | A bare digest and a `sad:` URI are resolved from the schemas the verifier holds (`k6.rs a_credential_validates_against_its_schema_in_every_form`). A reference by OOBI URL is not followed: nothing is fetched | K7 |
+| Static (Immutable) Schema | A `$ref` may use a bare SAID, a `sad:` URI or an OOBI URL | MAY | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` for a bare digest and a `sad:` URI; `k7.rs an_introduction_is_data_until_it_is_proven` for an OOBI URL. Each names a schema the verifier holds, checked by its digest; the crate fetches nothing | - |
 | Static (Immutable) Schema | A `$ref` may use a `did:` URL (`did:webs`, `did:keri`) | MAY | all | out of scope | Excluded by the roadmap's "Decided" section | - |
 | Schema dialect | `$schema`, when present, is `https://json-schema.org/draft/2020-12/schema`; it is an identifier and is never fetched | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` refuses another dialect; nothing is fetched | - |
 | Schema dialect | The validator controls the validation code; a mismatch with `$schema` fails validation | SHOULD | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: the validator is built for 2020-12 whatever the schema says, and `check` fails a schema that names another | - |
@@ -166,7 +166,7 @@
 | Rule, UUID | A `u` in a rule or rule group follows `d` and has about 128 bits of entropy | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `salt::is_nonce` on every `u` | - |
 | Compact Rule | A rule with `d` can be given by its SAID; the schema says so with `oneOf` | MAY | holder | done | `k6.rs rules_are_a_tree_of_clauses` | - |
 | Simple Compact Rule | A rule with only `l` may be written as the legal text alone | MAY | issuer | done | `k6.rs rules_are_a_tree_of_clauses`: `Credential::rules` reads it as a rule | - |
-| Rule Discovery | A rule section or rule can be found by its SAID through an OOBI, or attached at issuance | MAY | issuer | missing | No discovery | K7 |
+| Rule Discovery | A rule section or rule can be found by its SAID through an OOBI, or attached at issuance | MAY | issuer | done | `k7.rs an_introduction_is_data_until_it_is_proven`: `endpoint::fetched` checks a rule block fetched by its digest; attaching at issuance is `acdc` | - |
 
 ## Disclosure and protection from exploitation
 
@@ -188,7 +188,7 @@ The section says it is non-normative, and normative only "in the sense that it s
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| IPEX Protocol Messages | The messages are KERI exchange (`exn`) messages; the route is the value of the `r` field | MUST | all | missing | No `exn` message | K7 |
+| IPEX Protocol Messages | The messages are KERI exchange (`exn`) messages; the route is the value of the `r` field | MUST | all | done | `k7.rs an_exchange_transaction_is_a_chain_between_two_parties`: exchange messages at `/ipex/` routes. The protocol itself is K8 | - |
 | IPEX Protocol Messages | `apply`, from the disclosee: schema or its SAID, attribute and aggregate label lists, a signature; may start an exchange | SHOULD | verifier | missing | No IPEX | K8 |
 | IPEX Protocol Messages | `offer`, from the discloser: metadata ACDC or its SAID, schema, partial disclosure, a signature; may start an exchange | SHOULD | holder | missing | No IPEX | K8 |
 | IPEX Protocol Messages | `agree`, from the disclosee: a signature or anchored seal on the offer or its SAID; never starts an exchange | SHOULD | verifier | missing | No IPEX | K8 |
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 135 |
-| partial | 11 |
-| missing | 19 |
+| done | 138 |
+| partial | 10 |
+| missing | 17 |
 | out of scope | 2 |
 | all | 167 |
 

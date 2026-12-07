@@ -5,18 +5,22 @@
 
 pub mod acdc;
 pub mod api;
+pub mod bada;
 pub mod bulk;
 pub mod cesr;
 #[cfg(feature = "x25519")]
 pub mod cipher;
 pub mod digest;
+pub mod endpoint;
 pub mod error;
 pub mod event;
 pub mod kel;
 pub mod keys;
 pub mod native;
+pub mod notice;
 pub mod path;
 pub mod registry;
+pub mod routed;
 pub mod said;
 pub mod salt;
 pub mod schema;

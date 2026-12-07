@@ -25,13 +25,17 @@ own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
 | `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on |
 | `path` | SAD paths: resolved against a map, and written as a primitive |
 | `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR, MessagePack or the CESR-native form; version strings in the version 1 and version 2 forms |
-| `native` | CESR-native messages: key events and receipts with fixed fields, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
+| `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
-| `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol |
+| `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
+| `routed` | query, reply, prod, bare, exchange inception and exchange messages, in version 2 and in keripy's version 1; their signatures checked against the key state that made them, by reference to an establishment event, by the latest one, by a key that never rotates, or by a seal in the sender's log; exchange transactions as chains; data sealed in a log |
+| `bada` | stored records that take only a later update: later in the log for a sealed one, a later key state or a later date for a signed one; nullified, never deleted |
+| `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
+| `notice` | keripy's key state notice, made from a log and compared with one |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
 | `acdc` | credentials with issuer, schema, registry, attributes or an aggregate of blinded blocks, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form. A version 2 credential is compacted, partly or selectively disclosed and expanded block by block, read as a tree of edge groups and a tree of rules, sent section by section, and reduced to a metadata credential |
 | `schema` | JSON Schema 2020-12 as the ACDC specification uses it: a schema held to its digest, its dialect and its references, and a credential validated in any of its forms |
@@ -101,9 +105,9 @@ its row in `ROADMAP.md`; none changes what is here.
 - **CBOR and MessagePack credentials.** A key event is read and written
   in JSON, CBOR, MessagePack or the CESR-native form; a credential is JSON
   or CESR-native.
-- **Native routed messages.** Key events, receipts and credentials are
-  written natively. Query, reply, prod, bare and exchange messages are
-  not built in any form yet.
+- **An escrow for routed messages.** A reply or an exchange whose signer's
+  log is not yet held is handed back as waiting; the caller keeps it and
+  offers it again. The log's own escrows are for key events.
 - **Merkle-root aggregates.** The aggregate of a selectively disclosable
   credential, and of a bulk-issued set, is the digest of a list. The
   specification also allows a Merkle root, which is not built.
@@ -112,18 +116,20 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
   the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
-  `registry`, `bulk` and `salt`.
+  `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint` and `notice`.
 - **Multi-signature groups.** One identifier with several keys and a
   threshold is supported. The protocol by which separate members coordinate
   a signature is not.
-- **Network discovery** and **the witness agreement protocol.** The crate
-  verifies receipts against the threshold, which is the result of that
-  protocol; it does not run it.
+- **Fetching.** An introduction (OOBI) is read, written and proven
+  against signed replies. The crate fetches nothing from the URL in it.
+- **The witness agreement protocol** and **the credential exchange
+  protocol (IPEX).** The crate verifies receipts against the threshold,
+  which is the result of the first; it carries the exchange messages the
+  second rides on. It runs neither.
 - **Registries with backers**, and registry rotation.
 - **Ledger registrar backers.** The traits `RB` and `NRB` and the
   registrar backer seal are read and enforced; anchoring a log to a
   registrar's ledger is not built.
-- **Pathed material.** The group is framed; nothing acts on it.
 
 ## Limits
 
@@ -165,9 +171,11 @@ that hangs from one that is, each escrow and what empties it, and a
 delegated identifier recovered by its delegator.
 
 **The examples of the specifications**, copied into `tests/vectors/` as
-text: the version 2 events and credentials, and for ACDC the registry
+text: the version 2 events and credentials; for ACDC the registry
 events, blinded blocks, compact and disclosed forms, aggregates and
-schemas (`tests/k4.rs`, `tests/k6.rs`).
+schemas; for KERI the routed messages in JSON and in the native form,
+the introductions and the endpoint authorizations (`tests/k4.rs`,
+`tests/k6.rs`, `tests/k7.rs`).
 
 ## Use
 

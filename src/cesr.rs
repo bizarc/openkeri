@@ -515,6 +515,26 @@ pub fn datetime(iso: &str) -> Result<String> {
     ))
 }
 
+/// The instant a date and time names, in microseconds since 1970 in UTC, so that two of them with
+/// different offsets compare.
+pub fn instant(iso: &str) -> Result<i128> {
+    datetime(iso)?;
+    let n = |range: std::ops::Range<usize>| -> i128 { iso[range].parse().unwrap_or(0) };
+    let (year, month, day) = (n(0..4), n(5..7), n(8..10));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || n(11..13) > 23 || n(14..16) > 59 {
+        return err(format!("'{iso}' is not a date and time"));
+    }
+    // Days since 1970-01-01 of a date in the Gregorian calendar.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let of_era = y.rem_euclid(400);
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let seconds = days * 86_400 + n(11..13) * 3_600 + n(14..16) * 60 + n(17..19);
+    let offset = (n(27..29) * 3_600 + n(30..32) * 60) * if &iso[26..27] == "-" { -1 } else { 1 };
+    Ok((seconds - offset) * 1_000_000 + n(20..26))
+}
+
 /// The date and time a `1AAG` primitive holds.
 pub fn datetime_of(text: &str) -> Result<String> {
     match text.strip_prefix("1AAG") {

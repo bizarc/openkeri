@@ -9,6 +9,16 @@ pub fn now() -> String {
     at(since.as_secs(), since.subsec_micros())
 }
 
+/// The time that was `span` before now, written as [`now`] writes it. A span longer than the
+/// time since 1970 gives 1970.
+pub fn ago(span: std::time::Duration) -> String {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .saturating_sub(span);
+    at(since.as_secs(), since.subsec_micros())
+}
+
 /// The date and time of a count of seconds since 1970, by the proleptic Gregorian calendar.
 pub(crate) fn at(seconds: u64, micros: u32) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);

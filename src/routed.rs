@@ -427,12 +427,22 @@ pub fn sender(event: &Event) -> &str {
 /// threshold of that event; those that name only their signer, to its latest establishment
 /// event; those with no reference at all are the sender's. A signature by a key that cannot
 /// rotate stands alone. A seal source couple names the event of the sender's log that seals the
-/// message's digest. A message that names a sender must be signed or sealed by it.
+/// message's digest, and so does a seal source triple that names the sender's log. The event
+/// seals the message where it anchors its digest, or an event of a log the digest names, as
+/// the issuance of a credential in a registry of keripy's is. A message that names a sender
+/// must be signed or sealed by it.
 pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
     let event = &message.event;
     let from = sender(event);
     let mut sealed = None;
-    if let Some((sn, said)) = &message.seal_source {
+    // The place may come as a couple, or, as keripy attaches it to a credential, as a triple
+    // that also names the log, which is then the sender's.
+    let triple = message.seals.iter().find_map(|seal| match seal {
+        Seal::Event { i, s, d } if !from.is_empty() && i == from => Some((*s, d.clone())),
+        _ => None,
+    });
+    if let Some((sn, said)) = message.seal_source.clone().or(triple) {
+        let (sn, said) = (&sn, &said);
         if from.is_empty() {
             return err(
                 "a seal names an event of the sender's log, and this message names no sender",
@@ -443,10 +453,13 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
                 "the log of {from} does not reach sequence number {sn}"
             )));
         };
-        let place = sealing
-            .anchors()
-            .iter()
-            .position(|a| Seal::of(a) == Seal::digest(event.said()).ok());
+        // The event seals the message where it anchors the message's digest, or an event of
+        // a log that the digest names: a registry's record of a credential is such a log.
+        let digest = Seal::digest(event.said()).ok();
+        let place = sealing.anchors().iter().position(|a| {
+            let seal = Seal::of(a);
+            seal == digest || matches!(&seal, Some(Seal::Event { i, .. }) if i == event.said())
+        });
         match place {
             Some(place) if sealing.said() == said => {
                 let state = log.kel(from).and_then(|kel| kel.state_at(*sn));

@@ -121,6 +121,12 @@
 //! | `party.request` | `path`, `now`, and optionally `method`, `headers`, `body` | `status`, `headers`, `body` |
 //! | `party.stream` | `stream`, `now` | `stream` |
 //! | `party.due` | optionally `anchored` (how many of the entries due were written) | `due` |
+//! | `party.trim` | `now`, and optionally `before` (a date and time), `bytes` | `removed` |
+//!
+//! `party.trim` removes from the mailbox what the host no longer keeps: the
+//! messages that came before `before`, and the oldest messages of a recipient
+//! that holds more than `bytes`. A watcher answers the path
+//! `/duplicity?pre=` of `party.request` with the evidence its juror holds.
 //!
 //! A controller has these besides:
 //!
@@ -133,6 +139,7 @@
 //! | `party.disclose` | `registry`, `attachment` | `disclosed` |
 //! | `party.bulk` | `credential`, `factor`, and `blinded` or `inclusion`, and optionally `registry` | `anchored_at`, and `state` |
 //! | `party.endpoints` | `cid`, `role` | `endpoints`, `authorized` |
+//! | `party.reach` | `pre` | `each` (every host that takes a message for `pre`), or `one_of` (its witnesses, of which one is enough); each with `eid`, `forward`, `urls` |
 //! | `party.compare` | `notice` | `standing` |
 //! | `party.approve` | `message`, and optionally `local`, `any_witness_change` | `seal` |
 //! | `party.approval` | `delegator`, `event` | `approved`, `message` |

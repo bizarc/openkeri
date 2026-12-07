@@ -89,6 +89,32 @@ pub struct Config {
     pub every: Duration,
     /// For a ledger registrar: its ledger file.
     pub ledger: Option<PathBuf>,
+    /// For a watcher: the URLs of the other watchers it compares what it holds with.
+    pub peers: Vec<String>,
+    /// How long a message stays in the mailbox. With none, a message is not removed for its age.
+    pub mailbox_age: Option<Duration>,
+    /// How many bytes of messages the mailbox keeps for one recipient: the oldest go first.
+    /// With none, a recipient's messages are not removed for their size.
+    pub mailbox_bytes: Option<usize>,
+}
+
+/// How many days a message stays in a mailbox, unless the configuration says another count.
+pub const MAILBOX_DAYS: f64 = 30.0;
+
+/// How many megabytes a mailbox keeps for one recipient, unless the configuration says.
+pub const MAILBOX_MEGABYTES: f64 = 10.0;
+
+/// A limit of the mailbox: the default where it is not set, none where it is set to 0.
+fn limit(value: &Value, label: &str, default: f64) -> Result<Option<f64>> {
+    match &value["mailbox"][label] {
+        Value::Null => Ok(Some(default)),
+        Value::Number(n) => match n.as_f64() {
+            Some(0.0) => Ok(None),
+            Some(n) if n > 0.0 => Ok(Some(n)),
+            _ => Err(wrong(format!("'mailbox.{label}' is a count of 0 or more"))),
+        },
+        _ => Err(wrong(format!("'mailbox.{label}' is a count of 0 or more"))),
+    }
 }
 
 fn wrong(what: impl std::fmt::Display) -> Error {
@@ -137,10 +163,22 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 13] = [
+        const KNOWN: [&str; 15] = [
             "store", "key", "http", "tcp", "tls", "urls", "serves", "fanout", "hold", "watch",
-            "follow", "every", "ledger",
+            "follow", "every", "ledger", "peers", "mailbox",
         ];
+        match &value["mailbox"] {
+            Value::Null => {}
+            Value::Object(limits) => {
+                if let Some(unknown) = limits
+                    .keys()
+                    .find(|k| !["days", "megabytes"].contains(&k.as_str()))
+                {
+                    return Err(wrong(format!("'mailbox.{unknown}' is not a setting")));
+                }
+            }
+            _ => return Err(wrong("'mailbox' holds 'days' and 'megabytes'")),
+        }
         if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(wrong(format!("'{unknown}' is not a setting")));
         }
@@ -214,6 +252,11 @@ impl Config {
             follow,
             every: seconds(&value, "every", 60)?,
             ledger: text("ledger")?.map(|t| path(&t)),
+            peers: texts(&value, "peers")?,
+            mailbox_age: limit(&value, "days", MAILBOX_DAYS)?
+                .map(|days| Duration::from_secs_f64(days * 86_400.0)),
+            mailbox_bytes: limit(&value, "megabytes", MAILBOX_MEGABYTES)?
+                .map(|megabytes| (megabytes * 1_048_576.0) as usize),
         })
     }
 }

@@ -12,7 +12,7 @@ categories = ["cryptography", "authentication"]
 exclude = ["site/", ".github/"]
 
 [workspace]
-members = ["openkeri-net", "openkeri-store"]
+members = ["openkeri-net", "openkeri-serve", "openkeri-store"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

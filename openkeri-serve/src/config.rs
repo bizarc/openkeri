@@ -1,0 +1,219 @@
+//! A service's configuration: one JSON file.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use openkeri::{Error, Result};
+use serde_json::Value;
+
+/// Which service to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A witness, with the mailbox it keeps for the controllers it serves.
+    Witness,
+    /// A watcher: it keeps the first version it sees of each log it follows.
+    Watcher,
+    /// A registrar of credential registries: issuers send it their registries.
+    Registrar,
+    /// An observer of credential registries: it keeps a copy of the registries it follows.
+    Observer,
+    /// A ledger registrar: a backer that anchors events on a ledger.
+    Ledger,
+}
+
+impl Kind {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "witness" => Self::Witness,
+            "watcher" => Self::Watcher,
+            "registrar" => Self::Registrar,
+            "observer" => Self::Observer,
+            "ledger" => Self::Ledger,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Witness => "witness",
+            Self::Watcher => "watcher",
+            Self::Registrar => "registrar",
+            Self::Observer => "observer",
+            Self::Ledger => "ledger",
+        }
+    }
+}
+
+/// A registrar or observer to fetch from, and what to fetch there.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Source {
+    /// The URL of the registrar or observer.
+    pub url: String,
+    /// The issuers whose key event logs are fetched.
+    pub issuers: Vec<String>,
+    /// The registries of keripy's kind that are fetched.
+    pub registries: Vec<String>,
+    /// The registries of the ACDC specification that are fetched.
+    pub specification: Vec<String>,
+}
+
+/// What a service is told. Paths are as written, and a relative one is under the directory
+/// of the configuration file where the configuration was read from one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// The file the service's state is kept in.
+    pub store: PathBuf,
+    /// The file that holds the service's signing seed. A witness and a ledger registrar need
+    /// one; a watcher with one signs its key state notices.
+    pub key: Option<PathBuf>,
+    /// The address the HTTP server listens on, such as `0.0.0.0:5642`.
+    pub http: String,
+    /// The address a witness or a watcher takes direct connections on, where it does.
+    pub tcp: Option<String>,
+    /// For HTTPS: the certificate chain and the private key, each a file in DER.
+    pub tls: Option<(Vec<PathBuf>, PathBuf)>,
+    /// The URLs the service is reached at from outside, which it signs and gives to whoever
+    /// asks for its introduction.
+    pub urls: Vec<String>,
+    /// For a witness: the identifiers it signs for. With none, every identifier that names it.
+    pub serves: Option<Vec<String>>,
+    /// For a witness: how many other witnesses of an event it tells in one round.
+    pub fanout: Option<usize>,
+    /// How long a mailbox query's connection is kept open.
+    pub hold: Duration,
+    /// For a watcher: the introductions of the identifiers it follows.
+    pub watch: Vec<String>,
+    /// For an observer: the registrars it follows.
+    pub follow: Vec<Source>,
+    /// How long a watcher or an observer waits between rounds of fetching.
+    pub every: Duration,
+    /// For a ledger registrar: its ledger file.
+    pub ledger: Option<PathBuf>,
+}
+
+fn wrong(what: impl std::fmt::Display) -> Error {
+    Error(format!("the configuration is not right: {what}"))
+}
+
+fn texts(value: &Value, label: &str) -> Result<Vec<String>> {
+    match &value[label] {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(String::from)
+                    .ok_or_else(|| wrong(format!("'{label}' is a list of text")))
+            })
+            .collect(),
+        _ => Err(wrong(format!("'{label}' is a list of text"))),
+    }
+}
+
+fn seconds(value: &Value, label: &str, default: u64) -> Result<Duration> {
+    match &value[label] {
+        Value::Null => Ok(Duration::from_secs(default)),
+        Value::Number(n) => n
+            .as_f64()
+            .filter(|n| *n >= 0.0)
+            .map(Duration::from_secs_f64)
+            .ok_or_else(|| wrong(format!("'{label}' is a number of seconds"))),
+        _ => Err(wrong(format!("'{label}' is a number of seconds"))),
+    }
+}
+
+impl Config {
+    /// Reads a configuration file.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error(format!("{} could not be read: {e}", path.display())))?;
+        Self::parse(&text, path.parent())
+    }
+
+    /// Reads a configuration from JSON text. Relative paths are taken under `base`.
+    pub fn parse(text: &str, base: Option<&Path>) -> Result<Self> {
+        let value: Value = serde_json::from_str(text).map_err(wrong)?;
+        let Some(fields) = value.as_object() else {
+            return Err(wrong("it is one JSON object"));
+        };
+        const KNOWN: [&str; 13] = [
+            "store", "key", "http", "tcp", "tls", "urls", "serves", "fanout", "hold", "watch",
+            "follow", "every", "ledger",
+        ];
+        if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+            return Err(wrong(format!("'{unknown}' is not a setting")));
+        }
+        let path = |text: &str| match base {
+            Some(base) if Path::new(text).is_relative() => base.join(text),
+            _ => PathBuf::from(text),
+        };
+        let text = |label: &str| -> Result<Option<String>> {
+            match &value[label] {
+                Value::Null => Ok(None),
+                Value::String(text) => Ok(Some(text.clone())),
+                _ => Err(wrong(format!("'{label}' is text"))),
+            }
+        };
+        let tls = match &value["tls"] {
+            Value::Null => None,
+            tls => {
+                let chain = match &tls["certificate"] {
+                    Value::String(one) => vec![path(one)],
+                    _ => texts(tls, "certificate")?.iter().map(|t| path(t)).collect(),
+                };
+                let key = tls["key"].as_str().map(path);
+                match (chain.is_empty(), key) {
+                    (false, Some(key)) => Some((chain, key)),
+                    _ => return Err(wrong("'tls' names a 'certificate' and a 'key'")),
+                }
+            }
+        };
+        let follow = match &value["follow"] {
+            Value::Null => Vec::new(),
+            Value::Array(sources) => sources
+                .iter()
+                .map(|source| {
+                    Ok(Source {
+                        url: source["url"]
+                            .as_str()
+                            .ok_or_else(|| wrong("each of 'follow' has a 'url'"))?
+                            .to_string(),
+                        issuers: texts(source, "issuers")?,
+                        registries: texts(source, "registries")?,
+                        specification: texts(source, "specification")?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            _ => return Err(wrong("'follow' is a list")),
+        };
+        Ok(Self {
+            store: text("store")?
+                .map(|t| path(&t))
+                .ok_or_else(|| wrong("'store' names the file the state is kept in"))?,
+            key: text("key")?.map(|t| path(&t)),
+            http: text("http")?.ok_or_else(|| wrong("'http' is the address to listen on"))?,
+            tcp: text("tcp")?,
+            tls,
+            urls: texts(&value, "urls")?,
+            serves: match &value["serves"] {
+                Value::Null => None,
+                _ => Some(texts(&value, "serves")?),
+            },
+            fanout: match &value["fanout"] {
+                Value::Null => None,
+                n => Some(
+                    n.as_u64()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| wrong("'fanout' is a count of one or more"))?
+                        as usize,
+                ),
+            },
+            hold: seconds(&value, "hold", 30)?,
+            watch: texts(&value, "watch")?,
+            follow,
+            every: seconds(&value, "every", 60)?,
+            ledger: text("ledger")?.map(|t| path(&t)),
+        })
+    }
+}

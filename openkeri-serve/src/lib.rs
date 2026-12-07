@@ -1,0 +1,408 @@
+//! Runnable KERI services on [`openkeri`]: each a party of the core crate
+//! behind the servers of `openkeri-net`, with its state in a file of
+//! `openkeri-store`.
+//!
+//! - A **witness** signs the events of the identifiers that name it, tells
+//!   the other witnesses, and keeps a mailbox for its controllers.
+//! - A **watcher** follows identifiers by their introductions, keeps the
+//!   first version it sees of each log, and answers for what it holds.
+//! - A **registrar** takes credential registries from their issuers, and an
+//!   **observer** keeps a copy of the registries it follows, so a verifier
+//!   checks a credential's state without reaching its issuer.
+//! - A **ledger** registrar anchors the events that name it on a ledger.
+//!
+//! [`run`] starts one from a [`Config`]; the binary `openkeri-serve` reads
+//! the configuration from a file and runs until it is interrupted.
+
+mod config;
+mod ledger;
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use openkeri::cesr::Primitive;
+use openkeri::endpoint::{Endpoints, Oobi};
+use openkeri::event::{Format, Message};
+use openkeri::http::{self, Request};
+use openkeri::keys::Signer;
+use openkeri::observer::Observer;
+use openkeri::routed::Heading;
+use openkeri::watch::Watcher;
+use openkeri::{keep, Error, Result};
+use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use openkeri_net::rustls::ServerConfig;
+use openkeri_net::{
+    open_registrar, open_witness, Client, Handler, Host, RegistrarHost, Shelf, WitnessHost,
+};
+use openkeri_store::File;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+pub use config::{Config, Kind, Source};
+pub use ledger::FileLedger;
+
+fn failed(what: &str, error: impl std::fmt::Display) -> Error {
+    Error(format!("{what}: {error}"))
+}
+
+/// Writes a new signing seed to a file that only its owner can read, and gives the public key
+/// of a key that cannot rotate, which is the identifier of a witness or a ledger registrar
+/// that signs with it. A file already there is left as it is, and that is an error.
+pub fn new_key(path: impl AsRef<Path>) -> Result<String> {
+    let mut seed = [0u8; 32];
+    keep::entropy(&mut seed)?;
+    let text = Primitive::new("A", &seed).text()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path.as_ref())
+        .map_err(|e| failed("the key file could not be made", e))?;
+    std::io::Write::write_all(&mut file, format!("{text}\n").as_bytes())
+        .map_err(|e| failed("the key file could not be written", e))?;
+    Ok(Signer::from_qb64(&text, false)?.public_key())
+}
+
+/// The signer a key file holds, for a key that cannot rotate.
+pub fn read_key(path: impl AsRef<Path>) -> Result<Signer> {
+    let text = std::fs::read_to_string(path.as_ref())
+        .map_err(|e| failed("the key file could not be read", e))?;
+    Signer::from_qb64(text.trim(), false)
+}
+
+/// A service that is running.
+pub struct Running {
+    /// Which service it is.
+    pub kind: Kind,
+    /// The address its HTTP server listens on.
+    pub http: SocketAddr,
+    /// The address it takes direct connections on, where it does.
+    pub tcp: Option<SocketAddr>,
+    /// The identifier it signs as, where it has a key.
+    pub identifier: Option<String>,
+    /// What answers its requests: the same handler its servers call.
+    pub handler: Arc<dyn Handler>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Stops the servers and the rounds of fetching, and waits until nothing of the service
+    /// holds its store, so that the store can be opened again at once. A connection a peer
+    /// keeps open is waited for two seconds at most. What was written to the store stays.
+    pub async fn stop(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        for task in self.tasks {
+            let _ = task.await;
+        }
+        for _ in 0..200 {
+            if Arc::strong_count(&self.handler) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Runs until a server ends, which it does only when its listener fails.
+    pub async fn wait(mut self) {
+        if !self.tasks.is_empty() {
+            let _ = (&mut self.tasks[0]).await;
+        }
+        self.stop().await;
+    }
+}
+
+fn scheme_of(url: &str) -> &str {
+    url.split_once("://").map_or("http", |(scheme, _)| scheme)
+}
+
+/// The signed replies by which a party with a key gives the URLs it is reached at, and says
+/// it is its own controller there: what its introduction is answered with.
+fn own_replies(
+    pre: &str,
+    urls: &[String],
+    sign: impl Fn(&[u8]) -> Vec<u8>,
+) -> Result<Vec<Message>> {
+    let now = openkeri_net::now();
+    let heading = Heading {
+        sender: pre,
+        dt: &now,
+        route: "",
+    };
+    let mut events = Vec::new();
+    for url in urls {
+        events.push(Endpoints::location_reply(
+            heading,
+            pre,
+            scheme_of(url),
+            url,
+            Format::V1,
+        )?);
+    }
+    if !urls.is_empty() {
+        events.push(Endpoints::role_reply(
+            heading,
+            pre,
+            "controller",
+            pre,
+            true,
+            Format::V1,
+        )?);
+    }
+    Ok(events
+        .into_iter()
+        .map(|event| {
+            let signature = sign(&event.raw);
+            let mut message = Message::new(event, vec![]);
+            message.receipts.push((pre.to_string(), signature));
+            message
+        })
+        .collect())
+}
+
+fn tls_of(config: &Config) -> Result<Option<Arc<ServerConfig>>> {
+    let Some((chain, key)) = &config.tls else {
+        return Ok(None);
+    };
+    let read = |path: &Path| {
+        std::fs::read(path).map_err(|e| failed(&format!("{} could not be read", path.display()), e))
+    };
+    let chain = chain
+        .iter()
+        .map(|path| read(path).map(CertificateDer::from))
+        .collect::<Result<Vec<_>>>()?;
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read(key)?));
+    let provider = Arc::new(openkeri_net::rustls::crypto::aws_lc_rs::default_provider());
+    let tls = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| failed("TLS could not be set up", e))?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|e| failed("the certificate and key were not taken", e))?;
+    Ok(Some(Arc::new(tls)))
+}
+
+fn needs<'a, T>(kind: Kind, setting: &str, value: &'a Option<T>) -> Result<&'a T> {
+    value.as_ref().ok_or_else(|| {
+        Error(format!(
+            "a {} needs '{setting}' in its configuration",
+            kind.name()
+        ))
+    })
+}
+
+/// Hands a fetched stream to the service's own handler, as if it had been sent to it.
+fn hand(handler: &Arc<dyn Handler>, stream: &[u8], path: &str) {
+    if !stream.is_empty() {
+        handler.request(http::put(stream, path));
+    }
+}
+
+/// One round of a watcher: each introduction is fetched and taken in, then the log of each
+/// identifier it names is fetched from every witness the watcher has a URL for.
+async fn watch_round<T: openkeri_net::Service>(
+    client: &Client,
+    host: &Host<T>,
+    handler: &Arc<dyn Handler>,
+    watch: &[String],
+) {
+    for url in watch {
+        let Ok(oobi) = Oobi::parse(url) else {
+            continue;
+        };
+        if let Ok(response) = client.fetch(&oobi.url).await {
+            if response.status == 200 {
+                hand(handler, &response.body, "/");
+            }
+        }
+        let Some(pre) = oobi.id.clone() else {
+            continue;
+        };
+        let witnesses: Vec<String> = host.with(|party, endpoints| {
+            let state = party.log().kel(&pre).and_then(|kel| kel.state().cloned());
+            state
+                .map(|state| state.witnesses)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|witness| Client::place(endpoints, witness))
+                .filter(|url| !url.starts_with("tcp://"))
+                .collect()
+        });
+        for witness in witnesses {
+            if let Ok(response) = client.send(&witness, &http::log_query(&pre, None)).await {
+                if response.status == 200 {
+                    hand(handler, &response.body, "/");
+                }
+            }
+        }
+    }
+}
+
+/// One round of an observer: from each registrar it follows, the issuers' logs first, since
+/// they anchor the registries, then the registries.
+async fn follow_round(client: &Client, handler: &Arc<dyn Handler>, follow: &[Source]) {
+    for source in follow {
+        let mut fetches: Vec<(Request, &str)> = Vec::new();
+        for issuer in &source.issuers {
+            fetches.push((http::log_query(issuer, None), "/"));
+        }
+        for registry in &source.registries {
+            fetches.push((Request::get(&format!("/query?typ=tel&reg={registry}")), "/"));
+        }
+        for rd in &source.specification {
+            fetches.push((Request::get(&format!("/registry/{rd}")), "/registry"));
+        }
+        for (request, path) in fetches {
+            if let Ok(response) = client.send(&source.url, &request).await {
+                if response.status == 200 {
+                    hand(handler, &response.body, path);
+                }
+            }
+        }
+    }
+}
+
+/// Starts a service: opens its store, takes up the state it holds, and listens. It runs on
+/// the tokio runtime it is called in, until [`Running::stop`].
+pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
+    let file = File::open(&config.store)?;
+    let store = || -> Shelf { Box::new(file.clone()) };
+    let client = Client::new();
+    let tls = tls_of(config)?;
+    let mut tasks: Vec<JoinHandle<()>> = Vec::new();
+    let mut streams = false;
+
+    let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
+        Kind::Witness => {
+            let signer = read_key(needs(kind, "key", &config.key)?)?;
+            let host = Host::open(store(), |store| open_witness(signer, store))?.hold(config.hold);
+            let pre = host.with(|witness, _| witness.pre().to_string());
+            let replies = host.with(|witness, _| {
+                witness.serve_only(config.serves.clone());
+                own_replies(&pre, &config.urls, |bytes| witness.sign(bytes))
+            })?;
+            host.with(|witness, endpoints| {
+                replies
+                    .iter()
+                    .try_for_each(|reply| endpoints.process(reply, &witness.log).map(|_| ()))
+            })?;
+            let mut host = WitnessHost::over(host, client.clone());
+            if let Some(fanout) = config.fanout {
+                host = host.fanout(fanout);
+            }
+            streams = true;
+            (Arc::new(host), Some(pre))
+        }
+        Kind::Watcher => {
+            let signer = config.key.as_ref().map(read_key).transpose()?;
+            let host = Host::open(store(), |store| {
+                let mut watcher = match signer {
+                    Some(signer) => Watcher::with_key(signer)?,
+                    None => Watcher::new(),
+                };
+                watcher.log = openkeri::kel::Log::open(store)?;
+                Ok(watcher)
+            })?
+            .hold(config.hold);
+            let pre = host.with(|watcher, _| watcher.pre());
+            if let Some(pre) = &pre {
+                let replies = host.with(|watcher, _| {
+                    own_replies(pre, &config.urls, |bytes| {
+                        watcher.sign(bytes).unwrap_or_default()
+                    })
+                })?;
+                host.with(|watcher, endpoints| {
+                    replies
+                        .iter()
+                        .try_for_each(|reply| endpoints.process(reply, &watcher.log).map(|_| ()))
+                })?;
+            }
+            let handler: Arc<dyn Handler> = Arc::new(host.clone());
+            if !config.watch.is_empty() {
+                let (client, handler, watch, every) = (
+                    client.clone(),
+                    handler.clone(),
+                    config.watch.clone(),
+                    config.every,
+                );
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        watch_round(&client, &host, &handler, &watch).await;
+                        tokio::time::sleep(every.max(Duration::from_millis(50))).await;
+                    }
+                }));
+            }
+            streams = true;
+            (handler, pre)
+        }
+        Kind::Registrar | Kind::Observer => {
+            let host = Host::open(store(), |store| Observer::open(store))?.hold(config.hold);
+            let handler: Arc<dyn Handler> = Arc::new(host);
+            if !config.follow.is_empty() {
+                let (client, handler, follow, every) = (
+                    client.clone(),
+                    handler.clone(),
+                    config.follow.clone(),
+                    config.every,
+                );
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        follow_round(&client, &handler, &follow).await;
+                        tokio::time::sleep(every.max(Duration::from_millis(50))).await;
+                    }
+                }));
+            }
+            (handler, None)
+        }
+        Kind::Ledger => {
+            let pre = read_key(needs(kind, "key", &config.key)?)?.public_key();
+            let ledger = FileLedger::open(needs(kind, "ledger", &config.ledger)?)?;
+            let host = Host::open(store(), |store| open_registrar(&pre, store))?.hold(config.hold);
+            let host = RegistrarHost::new(host, Box::new(ledger));
+            // What was owed when the service last stopped is written first.
+            host.settle();
+            (Arc::new(host), Some(pre))
+        }
+    };
+
+    let bind = |address: String| async move {
+        TcpListener::bind(&address)
+            .await
+            .map_err(|e| failed(&format!("{address} could not be listened on"), e))
+    };
+    let listener = bind(config.http.clone()).await?;
+    let http = listener
+        .local_addr()
+        .map_err(|e| failed("the listener has no address", e))?;
+    let serving = handler.clone();
+    tasks.insert(
+        0,
+        tokio::spawn(async move {
+            let _ = openkeri_net::serve(listener, serving, tls).await;
+        }),
+    );
+    let mut tcp = None;
+    if let (true, Some(address)) = (streams, &config.tcp) {
+        let listener = bind(address.clone()).await?;
+        tcp = listener.local_addr().ok();
+        let serving = handler.clone();
+        tasks.push(tokio::spawn(async move {
+            let _ = openkeri_net::tcp::serve(listener, serving).await;
+        }));
+    }
+    Ok(Running {
+        kind,
+        http,
+        tcp,
+        identifier,
+        handler,
+        tasks,
+    })
+}

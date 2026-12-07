@@ -21,7 +21,7 @@ The credential has an attribute section, `a`, and a rule section, `r`. In the fu
 
 The two forms have one digest. The sample prints `true` for that, and the sizes: 537 characters in full and 343 compact. An issuer anchors the digest once, and the anchor covers every form.
 
-This credential is private. It has a nonce in the field `u` at the top and another in the attribute section. A nonce is a random value. Without it, a party that sees only the digest of a small section could try likely values until one matches. With it, the digest shows nothing.
+This credential is private. It has a nonce in the field `u` at the top and another in the attribute section. A nonce is a random value. Without one, a party that sees only the digest of a small section could try likely values until one matches.
 
 ### Partial disclosure
 
@@ -49,13 +49,13 @@ The sample checks copy 1 in three states:
 
 - Before the seal is in the issuer's log, the copy is refused.
 - After the seal, the check gives `Direct { anchored_at: 1 }`: the seal is in event 1 of the log.
-- The proof of copy 1 with copy 2 is refused. A proof belongs to one copy.
+- The proof of copy 1, offered with copy 2, is refused.
 
 The list in the proof does not hold the digest of any copy. A verifier that is shown copy 1 cannot recognize copy 2 from it.
 
 ## What is Rust only
 
-All of this chapter. In release 0.4.0 the JSON interface makes a credential in one form, and it does not expose `compact`, `disclose`, `expand`, the aggregate section, `bulk` or `salt`. The page has no browser steps.
+This whole chapter is Rust only. In release 0.4.0 the JSON interface makes a credential in one form, and it does not expose `compact`, `disclose`, `expand`, the aggregate section, `bulk` or `salt`. The page has no browser steps.
 
 ## What you ran
 

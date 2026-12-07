@@ -8,11 +8,17 @@
 //! | Ed25519 | `A` | `D`, `B` | `0B` | always |
 //! | ECDSA secp256k1 | `J` | `1AAB`, `1AAA` | `0C` | `secp256k1` |
 //! | ECDSA secp256r1 | `Q` | `1AAJ`, `1AAI` | `0I` | `secp256r1` |
-//! | Ed448 | `K` | `1AAD`, `1AAC` | `1AAE` | carried, not computed |
+//! | Ed448 | none: see below | `1AAD`, `1AAC` | `1AAE` | `ed448` |
 //!
 //! An ECDSA key is the 33 bytes of its compressed point, and an ECDSA
 //! signature is the 64 bytes of `r` and `s` over the SHA-256 digest of the
 //! message.
+//!
+//! An Ed448 key is the 57 bytes of RFC 8032, and a signature its 114 bytes,
+//! with no context and no prehash. An Ed448 signer is made from the 57 bytes
+//! of the RFC's private key ([`Signer::new`]). The seed code `K` holds 56
+//! bytes, and neither the specification nor keripy says how 56 bytes become
+//! that key, so a `K` primitive is carried and makes no signer.
 
 use ed25519_dalek::{Signer as _, Verifier as _};
 
@@ -129,6 +135,8 @@ enum Key {
     Secp256k1(k256::ecdsa::SigningKey),
     #[cfg(feature = "secp256r1")]
     Secp256r1(p256::ecdsa::SigningKey),
+    #[cfg(feature = "ed448")]
+    Ed448(Box<ed448_goldilocks_plus::SigningKey>),
 }
 
 pub struct Signer {
@@ -172,15 +180,26 @@ impl Signer {
             Algorithm::Secp256r1 => {
                 Key::Secp256r1(p256::ecdsa::SigningKey::from_slice(seed).map_err(|_| bad())?)
             }
+            #[cfg(feature = "ed448")]
+            Algorithm::Ed448 => {
+                let seed: [u8; 57] = seed.try_into().map_err(|_| bad())?;
+                Key::Ed448(Box::new(ed448_goldilocks_plus::SigningKey::from_bytes(
+                    &seed.into(),
+                )))
+            }
             #[allow(unreachable_patterns)]
             other => return not_built(other),
         };
         Ok(Self { key, transferable })
     }
 
-    /// A signer from a seed primitive (`A...`, `J...` or `Q...`).
+    /// A signer from a seed primitive (`A...`, `J...` or `Q...`). An Ed448 seed primitive
+    /// (`K...`) makes none: its 56 bytes are not the 57 of an Ed448 private key.
     pub fn from_qb64(seed: &str, transferable: bool) -> Result<Self> {
         let (code, raw) = cesr::decode(seed)?;
+        if code == Algorithm::Ed448.seed_code() {
+            return err("an Ed448 seed primitive is carried and makes no signer");
+        }
         match Algorithm::ALL.into_iter().find(|a| a.seed_code() == code) {
             Some(algorithm) => Self::new(algorithm, &raw, transferable),
             None => err(format!("'{code}' is not the code of a signing seed")),
@@ -194,6 +213,8 @@ impl Signer {
             Key::Secp256k1(_) => Algorithm::Secp256k1,
             #[cfg(feature = "secp256r1")]
             Key::Secp256r1(_) => Algorithm::Secp256r1,
+            #[cfg(feature = "ed448")]
+            Key::Ed448(_) => Algorithm::Ed448,
         }
     }
 
@@ -213,6 +234,8 @@ impl Signer {
                 .to_encoded_point(true)
                 .as_bytes()
                 .to_vec(),
+            #[cfg(feature = "ed448")]
+            Key::Ed448(key) => key.verifying_key().as_bytes().to_vec(),
         };
         cesr::encode(self.algorithm().key_code(self.transferable), &raw)
             .expect("a public key fits its code")
@@ -231,6 +254,8 @@ impl Signer {
                 let signature: p256::ecdsa::Signature = key.sign(message);
                 signature.to_bytes().to_vec()
             }
+            #[cfg(feature = "ed448")]
+            Key::Ed448(key) => key.sign_raw(message).to_bytes().to_vec(),
         }
     }
 
@@ -293,6 +318,15 @@ pub fn verify(public_key: &str, message: &[u8], signature: &[u8]) -> Result<bool
             let signature =
                 p256::ecdsa::Signature::from_slice(signature).map_err(|_| bad_signature(64))?;
             Ok(key.verify(message, &signature).is_ok())
+        }
+        #[cfg(feature = "ed448")]
+        Algorithm::Ed448 => {
+            let raw: [u8; 57] = raw.try_into().map_err(|_| bad_key())?;
+            let key =
+                ed448_goldilocks_plus::VerifyingKey::from_bytes(&raw).map_err(|_| bad_key())?;
+            let signature = ed448_goldilocks_plus::Signature::from_slice(signature)
+                .map_err(|_| bad_signature(114))?;
+            Ok(key.verify_raw(&signature, message).is_ok())
         }
         #[allow(unreachable_patterns)]
         other => not_built(other),

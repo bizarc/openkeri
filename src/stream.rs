@@ -68,19 +68,41 @@ fn table_of(counter: &Counter) -> Result<Table> {
 }
 
 /// How much of `rest` the group under `counter` frames: characters of text, or bytes of binary.
-fn body_size(table: Table, counter: &Counter, rest: &[u8], binary: bool) -> Result<usize> {
+fn body_size(
+    table: Table,
+    minor: u16,
+    counter: &Counter,
+    rest: &[u8],
+    binary: bool,
+) -> Result<usize> {
     let unit = if binary { 3 } else { 4 };
     let letter = counter.letter();
-    let kind = match table.group(letter) {
+    let kind = match table.group_at(letter, minor) {
         Some(kind) => kind,
-        // Every version 2.00 count is of whole groups, so a code the table lacks is still lifted off.
-        None if table == Table::V2 => return Ok(counter.count as usize * unit),
-        None => {
-            return err(format!(
-                "the count code '{}' is not in the version 1.00 table",
-                counter.code
-            ))
-        }
+        None => match table.group(letter) {
+            Some(later) => {
+                return err(format!(
+                    "the count code '{}' was added by minor version {} of the table, and the stream states minor version {minor}",
+                    counter.code, later.since
+                ))
+            }
+            // Every version 2 count is of whole groups, so a code the table lacks is still
+            // lifted off: a later minor version may have added it.
+            None if table == Table::V2 => return Ok(counter.count as usize * unit),
+            None if minor > table.minor() => {
+                return err(format!(
+                    "the count code '{}' is not in the version 1.{:02} table this crate holds, and the stream states version 1.{minor:02}, which may add it: a version 1 group of an unknown code cannot be sized",
+                    counter.code,
+                    table.minor()
+                ))
+            }
+            None => {
+                return err(format!(
+                    "the count code '{}' is not in the version 1.00 table",
+                    counter.code
+                ))
+            }
+        },
     };
     if kind.counts_groups {
         return Ok(counter.count as usize * unit);
@@ -110,7 +132,7 @@ fn body_size(table: Table, counter: &Counter, rest: &[u8], binary: bool) -> Resu
                 Counter::parse_ascii(next(at))?
             };
             at += used;
-            at += body_size(table, &inner, next(at), binary)?;
+            at += body_size(table, minor, &inner, next(at), binary)?;
         }
     }
     Ok(at)
@@ -160,7 +182,7 @@ impl Group {
                         out.push(Element::GenusVersion(counter));
                         continue;
                     }
-                    let size = body_size(table, &counter, &text[at..], false)?;
+                    let size = body_size(table, table.minor(), &counter, &text[at..], false)?;
                     let Some(body) = text.get(at..at + size) else {
                         return err("a nested group runs past the end of the group that holds it");
                     };
@@ -215,6 +237,73 @@ pub fn deannotate(text: &str) -> String {
     out
 }
 
+/// A stream as annotated text. It starts with a line feed, then holds one frame to a line, each count code with a comment that names
+/// it, and what a group holds on the lines below it, set in by two spaces for each level. A
+/// field map in JSON is on a line of its own, as it stands. [`deannotate`] gives the stream
+/// back, and a reader takes the annotated text as it is. A field map in CBOR or MessagePack,
+/// or a group in the binary domain, has no place in text and is refused.
+pub fn annotate(bytes: &[u8]) -> Result<String> {
+    fn lines(group: &Group, depth: usize, out: &mut String) -> Result<()> {
+        let pad = "  ".repeat(depth);
+        let name = group.name().unwrap_or("a code the table does not list");
+        out.push_str(&format!(
+            "{pad}{}  # {name}, count {}\n",
+            group.counter.text()?,
+            group.counter.count
+        ));
+        let pad = "  ".repeat(depth + 1);
+        let Ok(elements) = group.elements() else {
+            // Carried whole: its text as it stands.
+            if !group.text.is_empty() {
+                out.push_str(&format!("{pad}{}  # carried whole\n", group.text));
+            }
+            return Ok(());
+        };
+        for element in elements {
+            match element {
+                Element::Primitive(p) => {
+                    out.push_str(&format!("{pad}{}  # code {}\n", p.text()?, p.code))
+                }
+                Element::Indexed(i) => out.push_str(&format!(
+                    "{pad}{}  # code {}, index {}\n",
+                    i.text()?,
+                    i.code,
+                    i.index
+                )),
+                Element::Group(inner) => lines(&inner, depth + 1, out)?,
+                Element::GenusVersion(counter) => {
+                    out.push_str(&format!("{pad}{}  # genus and version\n", counter.text()?))
+                }
+            }
+        }
+        Ok(())
+    }
+    // A line feed first: the start bits `000` are what tell a reader the text is annotated.
+    let mut out = String::from("\n");
+    for frame in frames(bytes)? {
+        match frame {
+            Frame::Message(body) if body.version.kind == Kind::Json => {
+                out.push_str(&String::from_utf8_lossy(&body.bytes));
+                out.push('\n');
+            }
+            Frame::Message(body) => {
+                return err(format!(
+                    "a field map in {} is not text, and has no place in an annotated stream",
+                    body.version.kind.name()
+                ))
+            }
+            Frame::Group(g) if g.binary => {
+                return err("a group in the binary domain has no place in an annotated stream")
+            }
+            Frame::Group(g) => lines(&g, 0, &mut out)?,
+            Frame::GenusVersion(counter) => {
+                out.push_str(&format!("{}  # genus and version\n", counter.text()?))
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A reader over the bytes of a stream.
 pub struct Reader {
     bytes: Vec<u8>,
@@ -222,6 +311,8 @@ pub struct Reader {
     table: Table,
     /// Whether a genus and version code has set the table, which a version string then leaves be.
     stated: bool,
+    /// The minor version of the table the stream states; the latest held where it states none.
+    minor: u16,
 }
 
 impl Reader {
@@ -242,12 +333,19 @@ impl Reader {
             at: 0,
             table,
             stated: false,
+            minor: table.minor(),
         }
     }
 
     /// The count code table in force for the next frame.
     pub fn table(&self) -> Table {
         self.table
+    }
+
+    /// The minor version of that table the stream states, or the latest this crate holds where
+    /// the stream states none.
+    pub fn minor(&self) -> u16 {
+        self.minor
     }
 
     /// How many bytes the frames read so far took.
@@ -303,9 +401,9 @@ impl Reader {
             return err("the stream ends inside a field map");
         };
         if !self.stated {
-            self.table = match version.genus {
-                Some((major, _)) => Table::of_version(major)?,
-                None => Table::V1,
+            (self.table, self.minor) = match version.genus {
+                Some((major, minor)) => (Table::of_version(major)?, minor),
+                None => (Table::V1, Table::V1.minor()),
             };
         }
         self.at += version.size;
@@ -324,6 +422,7 @@ impl Reader {
         };
         if counter.is_genus_version() {
             self.table = table_of(&counter)?;
+            self.minor = counter.version().1;
             self.stated = true;
             self.at += used;
             return Ok(Frame::GenusVersion(counter));
@@ -331,9 +430,10 @@ impl Reader {
         if !self.stated && matches!(counter.letter(), 'F' | 'G') {
             if let Some(major) = native_genus(&rest[used..], binary) {
                 self.table = Table::of_version(major)?;
+                self.minor = self.table.minor();
             }
         }
-        let size = body_size(self.table, &counter, &rest[used..], binary)?;
+        let size = body_size(self.table, self.minor, &counter, &rest[used..], binary)?;
         let Some(body) = rest.get(used..used + size) else {
             return err(format!(
                 "the stream ends inside the group '{}'",

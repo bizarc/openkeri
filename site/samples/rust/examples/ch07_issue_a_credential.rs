@@ -104,7 +104,7 @@ fn main() -> openkeri::Result<()> {
     );
 
     // A changed credential does not parse: its digest no longer holds.
-    let altered = made.raw.replace("\"grade\":86", "\"grade\":99");
+    let altered = made.text()?.replace("\"grade\":86", "\"grade\":99");
     match Credential::parse(&altered) {
         Ok(_) => println!("grade changed to 99      parsed"),
         Err(refused) => println!("grade changed to 99      refused: {refused}"),

@@ -1,6 +1,6 @@
 [package]
 name = "openkeri"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Key event logs, witness receipts, chained credentials and their registries (KERI, CESR, ACDC), validated from the bytes a caller hands in."
@@ -18,10 +18,12 @@ members = ["openkeri-net", "openkeri-serve", "openkeri-store"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "x25519", "argon2", "schema", "entropy"]
+default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "ed448", "x25519", "argon2", "schema", "entropy"]
 # ECDSA signing keys on the two curves.
 secp256k1 = ["dep:k256"]
 secp256r1 = ["dep:p256"]
+# Ed448 signing keys.
+ed448 = ["dep:ed448-goldilocks-plus"]
 # X25519 encryption keys and sealed box ciphers.
 x25519 = ["dep:crypto_box", "dep:curve25519-dalek", "dep:sha2"]
 # Digests other than Blake3: Blake2b and Blake2s, SHA-2, SHA-3.
@@ -57,5 +59,6 @@ getrandom = { version = "0.2", optional = true }
 jsonschema = { version = "0.64", optional = true, default-features = false }
 k256 = { version = "0.13", optional = true, default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.13", optional = true, default-features = false, features = ["ecdsa"] }
+ed448-goldilocks-plus = { version = "0.18", optional = true, default-features = false, features = ["signing"] }
 rmp-serde = { version = "1", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }

@@ -37,15 +37,18 @@ use serde_json::Value;
 use crate::cesr;
 use crate::digest;
 use crate::error::{err, Result};
-use crate::event::Format;
+use crate::event::{Event, Format, Message};
+use crate::kel::Log;
 use crate::merkle;
 use crate::native;
+use crate::routed::{self, Checked};
 use crate::said::{self, Kind, Sad, Version};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Credential {
     pub sad: Sad,
-    pub raw: String,
+    /// The credential's bytes, in the kind its version string states.
+    pub raw: Vec<u8>,
 }
 
 /// What a credential is made from.
@@ -93,6 +96,9 @@ pub struct Edge {
     pub weight: Option<f64>,
     /// The digest of the edge block itself, where it has a `d`.
     pub block: Option<String>,
+    /// The fields of the edge block beyond the reserved ones, in order: what the edge's schema
+    /// adds, such as a reference into the credential it points to ([`Credential::at`]).
+    pub properties: Sad,
 }
 
 /// A group of edges: how the validity of its members combines.
@@ -154,6 +160,7 @@ impl EdgeGroup {
                     operators: vec![],
                     weight: None,
                     block: None,
+                    properties: Sad::new(),
                 }),
             }
         }
@@ -194,6 +201,42 @@ impl EdgeGroup {
             )),
         }
     }
+
+    /// The average the group's operator asks for, of one property of the credentials its
+    /// members point to. `reference` names the property inside each far credential, as a JSON
+    /// Pointer or a SAD path ([`Credential::at`]); the schema or the governance framework says
+    /// which property that is. `far` gives the credential with a digest. A member that is a
+    /// group gives its own average. A credential that is not held, or does not disclose a
+    /// number there, is an error: an average over some of the members is not the group's.
+    pub fn average_of<'a>(
+        &self,
+        reference: &str,
+        far: &impl Fn(&str) -> Option<&'a Credential>,
+    ) -> Result<f64> {
+        let one = |name: &str, said: &str| -> Result<f64> {
+            let Some(credential) = far(said) else {
+                return err(format!(
+                    "the credential {said} that the edge '{name}' points to is not held"
+                ));
+            };
+            match credential.at(reference)?.as_f64() {
+                Some(number) => Ok(number),
+                None => err(format!(
+                    "the credential {said} holds no number at {reference}"
+                )),
+            }
+        };
+        let values = self
+            .members
+            .iter()
+            .map(|member| match member {
+                EdgeNode::Edge(edge) => one(&edge.name, &edge.said),
+                EdgeNode::Compact { name, said } => one(name, said),
+                EdgeNode::Group(group) => group.average_of(reference, far),
+            })
+            .collect::<Result<Vec<f64>>>()?;
+        self.average(&values)
+    }
 }
 
 /// One clause of the rule section.
@@ -214,7 +257,8 @@ pub struct Rule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub sad: Sad,
-    pub raw: String,
+    /// The message's bytes, in the kind its version string states.
+    pub raw: Vec<u8>,
 }
 
 /// The labels with a set meaning at every level of a credential.
@@ -320,6 +364,11 @@ fn edge_of(name: &str, block: &Sad) -> Result<Edge> {
         operators: stated,
         weight: weight_of(block, &what)?,
         block: own_said(block),
+        properties: block
+            .iter()
+            .filter(|(label, _)| !["d", "u", "n", "s", "o", "w"].contains(&label.as_str()))
+            .map(|(label, value)| (label.clone(), value.clone()))
+            .collect(),
     })
 }
 
@@ -702,17 +751,12 @@ fn structure(sad: &Sad) -> Result<()> {
             nonces(value)?;
         }
     }
-    if let Some(Value::String(dt)) = sad.get("a").and_then(|a| a.get("dt")) {
-        cesr::datetime(dt)?;
+    if let Some(section) = sad.get("a") {
+        reserved_attributes(section, "the attribute section")?;
     }
-    if let Some(Value::String(recipient)) = sad.get("a").and_then(|a| a.get("i")) {
-        match cesr::Primitive::parse_text(recipient) {
-            Ok((_, used)) if used == recipient.len() => {}
-            _ => {
-                return err(format!(
-                    "the recipient '{recipient}' in the attribute section is not an identifier"
-                ))
-            }
+    if let Some(Value::Array(blocks)) = sad.get("A") {
+        for block in blocks {
+            reserved_attributes(block, "a block of the aggregate section")?;
         }
     }
     if let Some(Value::Object(block)) = sad.get("e") {
@@ -720,6 +764,58 @@ fn structure(sad: &Sad) -> Result<()> {
     }
     if let Some(Value::Object(block)) = sad.get("r") {
         rules_of("", block, &mut Vec::new())?;
+    }
+    Ok(())
+}
+
+/// Holds the reserved labels among attributes to their meaning, at every level: `i` is an
+/// identifier, `dt` a date and time, `rd` the digest of a registry, and `n`, `o`, `w` and `l`
+/// belong to edges and rules, so no attribute has one of those names. (`d` and `u` are held to
+/// their place and form with every other block.)
+fn reserved_attributes(value: &Value, what: &str) -> Result<()> {
+    let Value::Object(block) = value else {
+        return Ok(());
+    };
+    for (label, held) in block {
+        let text = held.as_str();
+        match label.as_str() {
+            "i" => {
+                let whole = text.is_some_and(|i| {
+                    matches!(cesr::Primitive::parse_text(i), Ok((_, used)) if used == i.len())
+                });
+                if !whole {
+                    return err(format!("the 'i' in {what} is not an identifier"));
+                }
+            }
+            "dt" => match text {
+                Some(dt) => cesr::datetime(dt).map(|_| ())?,
+                None => return err(format!("the 'dt' in {what} is not a date and time")),
+            },
+            "rd" => {
+                if !text.is_some_and(|rd| rd.is_empty() || is_said(rd)) {
+                    return err(format!("the 'rd' in {what} is not the digest of a registry"));
+                }
+            }
+            "n" | "o" | "w" | "l" => {
+                return err(format!(
+                    "'{label}' is reserved for edges and rules, and {what} has an attribute of that name"
+                ))
+            }
+            _ => reserved_attributes(held, what)?,
+        }
+    }
+    Ok(())
+}
+
+/// The labels a caller does not write among the attributes it gives: each has a field of its
+/// own in [`Terms`].
+fn own_attributes(data: &Sad) -> Result<()> {
+    for (label, field) in [("u", "nonce"), ("i", "recipient"), ("dt", "dt")] {
+        if data.contains_key(label) {
+            return err(format!(
+                "the attribute '{label}' is reserved: it is given in the '{field}' of the terms"
+            ));
+        }
     }
     Ok(())
 }
@@ -804,9 +900,27 @@ fn expanded_inside(value: &Value, blocks: &[(String, Value)], filled: &mut [usiz
     }
 }
 
-fn as_text(kind: Kind, sad: &Sad) -> Result<String> {
-    String::from_utf8(said::serialize_as(kind, sad)?)
-        .or_else(|_| err("a credential is written in JSON or in the CESR-native form"))
+fn as_bytes(kind: Kind, sad: &Sad) -> Result<Vec<u8>> {
+    said::serialize_as(kind, sad)
+}
+
+/// The kind of the message at the head of `bytes`: CESR-native where it starts with a count
+/// code, and otherwise the kind its version string states.
+fn kind_at(bytes: &[u8]) -> Result<Kind> {
+    if bytes.first() == Some(&b'-') {
+        return Ok(Kind::Cesr);
+    }
+    // The version string follows the first label: one byte of map head in JSON, CBOR and
+    // MessagePack, then the label `v` in two to four bytes.
+    (2..=8)
+        .find_map(|at| Version::at(bytes.get(at..)?))
+        .map(|version| version.kind)
+        .map_or_else(|| err("the bytes do not start with a version string"), Ok)
+}
+
+fn text_of(raw: &[u8]) -> Result<&str> {
+    std::str::from_utf8(raw)
+        .or_else(|_| err("the message is in CBOR or MessagePack, and has no text"))
 }
 
 pub fn credential(terms: &Terms) -> Result<Credential> {
@@ -818,12 +932,14 @@ pub fn credential(terms: &Terms) -> Result<Credential> {
 /// in `rd`, holds `dt` in its attributes only where one is given, and has the digest of its most
 /// compact form.
 pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
-    if !matches!(format.kind, Kind::Json | Kind::Cesr) {
-        return err("a credential is written in JSON or in the CESR-native form");
-    }
     if format.version == 1 {
+        if format.kind != Kind::Json {
+            return err("a version 1 credential is written in JSON");
+        }
+        // keripy writes `i` where the caller's attributes put it, so version 1 takes it there.
         return version_1(terms);
     }
+    own_attributes(&terms.data)?;
     let text = |s: &str| Value::String(s.to_string());
     let mut subject = Sad::new();
     subject.insert("d".into(), text(""));
@@ -893,7 +1009,7 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
     let (sad, _) = version_2(&sad, format.kind, false)?;
     structure(&sad)?;
     Ok(Credential {
-        raw: as_text(format.kind, &sad)?,
+        raw: as_bytes(format.kind, &sad)?,
         sad,
     })
 }
@@ -934,27 +1050,160 @@ fn version_1(terms: &Terms) -> Result<Credential> {
     }
     let sad = said::saidify(&sad, &["d"])?;
     Ok(Credential {
-        raw: said::serialize(&sad),
+        raw: said::serialize(&sad).into_bytes(),
         sad,
     })
 }
 
+/// Whether a field map lifted off a stream is a credential or a section message: it states the
+/// ACDC protocol and has no message type, or one of `acm`, `act`, `acg`, `sch`, `att`, `agg`,
+/// `edg` and `rul`. A registry event states the ACDC protocol too, and is an event.
+pub fn is_credential_body(sad: &Sad) -> bool {
+    let acdc = sad
+        .get("v")
+        .and_then(Value::as_str)
+        .and_then(|v| Version::parse(v).ok())
+        .is_some_and(|version| version.protocol == "ACDC");
+    let ilk = sad.get("t").and_then(Value::as_str);
+    acdc && ilk.is_none_or(|t| {
+        matches!(t, "acm" | "act" | "acg") || SECTIONS.iter().any(|(section, _)| *section == t)
+    })
+}
+
+/// A credential as it travels in a stream: its bytes, then attachments of its own. The
+/// attachments are those of any message that is not a key event: signatures by its issuer's
+/// keys under an event of the issuer's log, signatures by keys that cannot rotate, or the place
+/// in the issuer's log that seals the credential's digest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Signed {
+    pub credential: Credential,
+    /// The credential as a message body, with the attachments.
+    pub message: Message,
+}
+
+impl Signed {
+    /// A credential with no attachments yet. They are added to `message`.
+    pub fn new(credential: Credential) -> Self {
+        let body = Event {
+            ked: credential.sad.clone(),
+            raw: credential.raw.clone(),
+        };
+        Self {
+            credential,
+            message: Message::new(body, vec![]),
+        }
+    }
+
+    /// The credential a message carries, read and verified. Nothing where the message is not
+    /// a credential.
+    pub fn of(message: Message) -> Result<Option<Self>> {
+        let typed = message.event.ked.get("t").and_then(Value::as_str);
+        let section = SECTIONS.iter().any(|(t, _)| Some(*t) == typed);
+        if section || !is_credential_body(&message.event.ked) {
+            return Ok(None);
+        }
+        let credential = Credential::from_bytes(&message.event.raw)?;
+        Ok(Some(Self {
+            credential,
+            message,
+        }))
+    }
+
+    /// The credential's bytes, then its attachments as text.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.message.encode_bytes()
+    }
+
+    /// Checks the attachments against the log: who signed the credential, or which event of
+    /// its issuer's log seals it. A credential with no attachments is refused, as its issuer
+    /// has neither signed nor sealed it here.
+    pub fn authenticate(&self, log: &Log) -> Result<Checked> {
+        routed::authenticate(&self.message, log)
+    }
+}
+
+/// Every credential in a stream, each with the attachments that follow it. The credentials may
+/// differ in serialization: each is found and read by its version string, or by its count
+/// code where it is CESR-native. Key events and other messages in the stream are passed over;
+/// [`Message::parse_bytes`] gives those.
+pub fn read_stream(bytes: &[u8]) -> Result<Vec<Signed>> {
+    let mut out = Vec::new();
+    for message in Message::parse_bytes(bytes)? {
+        if let Some(signed) = Signed::of(message)? {
+            out.push(signed);
+        }
+    }
+    Ok(out)
+}
+
 impl Credential {
-    /// A credential from its bytes, in JSON or in the CESR-native form. Its digest, and the digest
+    /// The part of the credential a reference points to. A reference is a JSON Pointer
+    /// (`/a/name`) or a SAD path (`-a-name`), from the top of the credential. An edge of
+    /// another credential refers into this one so. A part inside a block that this form of the
+    /// credential holds only as a digest is not there to point to.
+    pub fn at(&self, reference: &str) -> Result<&Value> {
+        // The top of the credential is borrowed as a value through its sections.
+        let (first, rest) = if let Some(pointer) = reference.strip_prefix('/') {
+            let (label, rest) = pointer.split_once('/').unwrap_or((pointer, ""));
+            let label = label.replace("~1", "/").replace("~0", "~");
+            (label, (!rest.is_empty()).then(|| format!("/{rest}")))
+        } else if let Some(path) = reference.strip_prefix('-') {
+            let (label, rest) = path.split_once('-').unwrap_or((path, ""));
+            (
+                label.to_string(),
+                (!rest.is_empty()).then(|| format!("-{rest}")),
+            )
+        } else {
+            return err(format!(
+                "'{reference}' is not a JSON Pointer, which starts with '/', or a SAD path, which starts with '-'"
+            ));
+        };
+        let absent = || crate::Error(format!("the credential holds nothing at {reference}"));
+        let section = match first.parse::<usize>() {
+            Ok(place) if reference.starts_with('-') => self.sad.values().nth(place),
+            _ => self.sad.get(&first),
+        }
+        .ok_or_else(absent)?;
+        match rest {
+            None => Ok(section),
+            Some(rest) if rest.starts_with('/') => section.pointer(&rest).ok_or_else(absent),
+            Some(rest) => crate::path::resolve(section, &rest).map_err(|_| absent()),
+        }
+    }
+
+    /// The message type: `acm`, `act` or `acg`. A version 2 credential that states none is of
+    /// type `acm`. A version 1 credential has no message type.
+    pub fn message_type(&self) -> Option<&str> {
+        let version = Version::parse(self.sad.get("v")?.as_str()?).ok()?;
+        match self.sad.get("t").and_then(Value::as_str) {
+            Some(stated) => Some(stated),
+            None if version.major == 2 => Some("acm"),
+            None => None,
+        }
+    }
+
+    /// A credential from its text, in JSON or in the CESR-native form. Its digest, and the digest
     /// of each block that has one, must hold.
     pub fn parse(raw: &str) -> Result<Self> {
-        let kind = if raw.starts_with('-') {
-            Kind::Cesr
-        } else {
-            Kind::Json
-        };
-        let sad = said::deserialize(kind, raw.as_bytes())?;
+        Self::from_bytes(raw.as_bytes())
+    }
+
+    /// The credential's text, where it is written in JSON or in the CESR-native form.
+    pub fn text(&self) -> Result<&str> {
+        text_of(&self.raw)
+    }
+
+    /// A credential from its bytes: JSON, CBOR, MessagePack or the CESR-native form, as its
+    /// version string states. Its digest, and the digest of each block that has one, must hold.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self> {
+        let kind = kind_at(raw)?;
+        let sad = said::deserialize(kind, raw)?;
         let version = Version::parse(said::text(&sad, "v")?)?;
         if Format::of(&version)?.version == 2 {
             return Self::parse_version_2(sad, &version, kind, raw);
         }
         let (protocol, size) = said::parse_version(said::text(&sad, "v")?)?;
-        if protocol != "ACDC" || size != raw.len() || said::serialize(&sad) != raw {
+        if protocol != "ACDC" || size != raw.len() || said::serialize(&sad).as_bytes() != raw {
             return err(
                 "the credential's bytes are not its compact serialization at the stated size",
             );
@@ -973,11 +1222,11 @@ impl Credential {
         said::text(&sad, "s")?;
         Ok(Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         })
     }
 
-    fn parse_version_2(sad: Sad, version: &Version, kind: Kind, raw: &str) -> Result<Self> {
+    fn parse_version_2(sad: Sad, version: &Version, kind: Kind, raw: &[u8]) -> Result<Self> {
         if version.protocol != "ACDC" || version.kind != kind {
             return err(
                 "the credential's version string does not say ACDC in the kind it is written in",
@@ -1015,7 +1264,7 @@ impl Credential {
         if !matches!(sad.get("s"), Some(Value::String(_) | Value::Object(_))) {
             return err("the credential has no schema");
         }
-        if version.size != raw.len() || as_text(kind, &sad)? != raw {
+        if version.size != raw.len() || as_bytes(kind, &sad)? != raw {
             return err(
                 "the credential's bytes are not its compact serialization at the stated size",
             );
@@ -1026,7 +1275,7 @@ impl Credential {
         }
         Ok(Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         })
     }
 
@@ -1039,7 +1288,7 @@ impl Credential {
         }
         let (_, compacted) = version_2(&self.sad, version.kind, true)?;
         Ok(Self {
-            raw: as_text(version.kind, &compacted)?,
+            raw: as_bytes(version.kind, &compacted)?,
             sad: compacted,
         })
     }
@@ -1073,7 +1322,7 @@ impl Credential {
         }
         let (sad, _) = version_2(&sad, version.kind, true)?;
         Ok(Self {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1215,7 +1464,7 @@ impl Credential {
             return err("the form made does not have the digest of the credential");
         }
         Ok(Self {
-            raw: as_text(kind, &sad)?,
+            raw: as_bytes(kind, &sad)?,
             sad,
         })
     }
@@ -1333,7 +1582,7 @@ impl Credential {
         sad.insert(label.to_string(), value);
         let sad = said::saidify_in(version.kind, &sad, &["d"], cesr::DIGEST)?;
         Ok(Section {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1396,7 +1645,7 @@ impl Credential {
         }
         let (sad, _) = version_2(&sad, version.kind, false)?;
         Ok(Self {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1457,12 +1706,18 @@ impl Section {
     /// A section message from its text, in JSON or in the CESR-native form. Its own digest must
     /// hold, and so must the digest of the section inside it and of each block of that.
     pub fn parse(raw: &str) -> Result<Self> {
-        let kind = if raw.starts_with('-') {
-            Kind::Cesr
-        } else {
-            Kind::Json
-        };
-        let sad = said::deserialize(kind, raw.as_bytes())?;
+        Self::from_bytes(raw.as_bytes())
+    }
+
+    /// The message's text, where it is written in JSON or in the CESR-native form.
+    pub fn text(&self) -> Result<&str> {
+        text_of(&self.raw)
+    }
+
+    /// A section message from its bytes, in the kind its version string states.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self> {
+        let kind = kind_at(raw)?;
+        let sad = said::deserialize(kind, raw)?;
         let version = Version::parse(said::text(&sad, "v")?)?;
         if version.protocol != "ACDC" || Format::of(&version)?.version != 2 || version.kind != kind
         {
@@ -1479,7 +1734,7 @@ impl Section {
                 "the fields of a '{ilk}' message are v t d {label}, all present and in that order"
             ));
         }
-        if version.size != raw.len() || as_text(kind, &sad)? != raw {
+        if version.size != raw.len() || as_bytes(kind, &sad)? != raw {
             return err("the section message's bytes are not its serialization at the stated size");
         }
         if !said::verify_in(kind, &sad, &["d"]) {
@@ -1487,7 +1742,7 @@ impl Section {
         }
         let section = Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         };
         section.section_said()?;
         Ok(section)

@@ -328,6 +328,7 @@ fn group(
                         operators: vec![],
                         weight: None,
                         block: None,
+                        properties: Default::default(),
                     };
                     edge(&short, issuer, held, trail, reports)
                 }

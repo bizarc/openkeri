@@ -415,7 +415,7 @@ fn a_credential_verifies_when_issued_and_fails_when_revoked() {
     let none = |_: &str| None;
 
     // The same bytes parse back, and a verifier with the logs accepts them.
-    let read = Credential::parse(&made.raw).unwrap();
+    let read = Credential::from_bytes(&made.raw).unwrap();
     let report = verify::credential(&read, &log, &registries, &none);
     assert!(report.ok, "{:?}", report.problems);
     assert_eq!(report.status, Status::Issued { anchored_at: 2 });

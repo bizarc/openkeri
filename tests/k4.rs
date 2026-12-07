@@ -391,15 +391,21 @@ fn a_version_2_credential_is_written_natively_and_verifies_against_its_registry(
         assert_eq!(made.sad["t"], "acm");
         assert_eq!(made.registry(), Some(vcp.pre()));
         if kind == Kind::Cesr {
-            assert!(made.raw.starts_with("-G"), "{}", made.raw);
             assert!(
-                made.raw.contains("0J_v0OACDCCAACAA0J_tXacm0J_d"),
+                made.text().unwrap().starts_with("-G"),
                 "{}",
-                made.raw
+                made.text().unwrap()
+            );
+            assert!(
+                made.text()
+                    .unwrap()
+                    .contains("0J_v0OACDCCAACAA0J_tXacm0J_d"),
+                "{}",
+                made.text().unwrap()
             );
         }
         // Read back: the same credential, its numbers, lists and text as they were.
-        let read = Credential::parse(&made.raw).unwrap();
+        let read = Credential::from_bytes(&made.raw).unwrap();
         assert_eq!(read, made);
         assert_eq!(read.attributes().unwrap()["coverage"], json!(0.88));
         assert_eq!(read.attributes().unwrap()["tags"], json!(["a", null, true]));
@@ -408,23 +414,27 @@ fn a_version_2_credential_is_written_natively_and_verifies_against_its_registry(
         let compact = made.compact().unwrap();
         assert_eq!(compact.said(), made.said());
         assert!(compact.sad["a"].is_string() && compact.sad["r"].is_string());
-        assert_eq!(Credential::parse(&compact.raw).unwrap(), compact);
+        assert_eq!(Credential::from_bytes(&compact.raw).unwrap(), compact);
 
         // With fixed fields: every field present, the absent ones empty, and no labels natively.
         let fixed = made.fixed().unwrap();
         assert_eq!(fixed.sad["t"], "act");
         assert_eq!(fixed.sad["e"], json!({}));
         assert_ne!(fixed.said(), made.said());
-        assert_eq!(Credential::parse(&fixed.raw).unwrap(), fixed);
+        assert_eq!(Credential::from_bytes(&fixed.raw).unwrap(), fixed);
         if kind == Kind::Cesr {
-            assert!(fixed.raw.starts_with("-F"), "{}", fixed.raw);
             assert!(
-                fixed.raw[4..].starts_with("0OACDCCAACAAXactE"),
+                fixed.text().unwrap().starts_with("-F"),
                 "{}",
-                fixed.raw
+                fixed.text().unwrap()
             );
             assert!(
-                fixed.raw.contains("-IAA-I"),
+                fixed.text().unwrap()[4..].starts_with("0OACDCCAACAAXactE"),
+                "{}",
+                fixed.text().unwrap()
+            );
+            assert!(
+                fixed.text().unwrap().contains("-IAA-I"),
                 "an empty edge section, then the rules"
             );
         }

@@ -188,6 +188,20 @@ impl Event {
         Ok(Self { ked, raw })
     }
 
+    /// A message body lifted off a stream. A credential or a section message is carried as it
+    /// came, unread: it is not an event of a log, and [`crate::acdc`] reads and verifies it.
+    /// Anything else is an event, held to its fields and its digest.
+    pub(crate) fn body(kind: Kind, raw: &[u8]) -> Result<Self> {
+        let ked = said::deserialize(kind, raw)?;
+        if crate::acdc::is_credential_body(&ked) {
+            return Ok(Self {
+                ked,
+                raw: raw.to_vec(),
+            });
+        }
+        Self::from_bytes(kind, raw)
+    }
+
     /// An event from its serialized JSON. The text must be the compact form in which the digest was made.
     pub fn parse(raw: &str) -> Result<Self> {
         Self::from_bytes(Kind::Json, raw.as_bytes())
@@ -791,7 +805,7 @@ impl Message {
         while let Some(frame) = reader.next_frame()? {
             match frame {
                 Frame::Message(body) => out.push(Message::new(
-                    Event::from_bytes(body.version.kind, &body.bytes)?,
+                    Event::body(body.version.kind, &body.bytes)?,
                     vec![],
                 )),
                 Frame::GenusVersion(_) => {}
@@ -799,7 +813,7 @@ impl Message {
                     if group.table == Table::V2 && matches!(group.counter.letter(), 'F' | 'G') =>
                 {
                     out.push(Message::new(
-                        Event::from_bytes(Kind::Cesr, group.to_text()?.as_bytes())?,
+                        Event::body(Kind::Cesr, group.to_text()?.as_bytes())?,
                         vec![],
                     ))
                 }
@@ -815,7 +829,7 @@ impl Message {
                     match Reader::new(&held.raw).next_frame()? {
                         Some(Frame::Message(body)) if body.bytes.len() == held.raw.len() => out
                             .push(Message::new(
-                                Event::from_bytes(body.version.kind, &body.bytes)?,
+                                Event::body(body.version.kind, &body.bytes)?,
                                 vec![],
                             )),
                         _ => return err("the enclosed primitive does not hold one whole message"),

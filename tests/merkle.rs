@@ -377,14 +377,14 @@ fn an_aggregate_section_under_a_root_discloses_one_block_with_a_proof() {
         assert!(made.aggregate_is_tree() && !listed.aggregate_is_tree());
         assert_ne!(made.said(), listed.said());
         assert!(listed.block_proof(1).is_err());
-        assert_eq!(Credential::parse(&made.raw).unwrap(), made);
+        assert_eq!(Credential::from_bytes(&made.raw).unwrap(), made);
         // The forms the list form has still hold: most compact, and blocks as digests.
         let compact = made.compact().unwrap();
         assert_eq!(compact.sad["A"], json!(root));
         assert_eq!(compact.said(), made.said());
         let selective = made.disclose(&["A", "A.2"]).unwrap();
         assert_eq!(selective.said(), made.said());
-        assert_eq!(Credential::parse(&selective.raw).unwrap(), selective);
+        assert_eq!(Credential::from_bytes(&selective.raw).unwrap(), selective);
         assert_eq!(
             selective.block_proof(2).unwrap(),
             made.block_proof(2).unwrap()

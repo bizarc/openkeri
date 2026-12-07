@@ -1,0 +1,436 @@
+//! The witness's part, and KERI's Algorithm for Witness Agreement (KAWA).
+//!
+//! A witness is named in an establishment event by a key that cannot rotate.
+//! It takes the events it witnesses from a local source only: one its own
+//! operator vouches for, such as a connection the controller authenticated
+//! with a second factor. For such an event it verifies the controller's
+//! signatures, and where the event is the first version it has seen at that
+//! place, or a rotation that supersedes by the recovery rules, it signs the
+//! event, stores it with its receipt and gives the receipt back. Every other
+//! version is discarded. Receipts by the other witnesses are added to the
+//! version it holds; receipts for another version are discarded.
+//!
+//! The controller's side is [`Promulgation`]: which witness to visit next and
+//! what to send it, round-robin, in at most two passes. It is a plan as data.
+//! This crate sends nothing; the caller's transport makes each visit.
+//!
+//! The numbers are here too: the tallies that make agreement immune for N
+//! witnesses of which F are faulty ([`immune`]), keripy's default tally
+//! ([`ample`]), and a validator's own count of an event's receipts
+//! ([`tally`], [`agreed`]).
+
+use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
+
+use crate::cesr::IndexedSignature;
+use crate::error::{err, Result};
+use crate::event::{self, Event, Message};
+use crate::kel::{Escrow, Log, Outcome, Source};
+use crate::keys::{self, Signer};
+
+/// What a witness did with an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Witnessed {
+    /// It holds the event and this is its receipt: a `rct` message with its signature at its
+    /// place in the witness list.
+    Receipt(Box<Message>),
+    /// It holds the event as any validator does. The event does not name it as a witness.
+    NotWitness,
+    /// It holds another version first seen at that place. This one is not signed.
+    Discarded,
+    /// The event waits: it is out of order, short of signatures, or came from a remote source.
+    Waits(Escrow),
+}
+
+/// One witness: its key, and the logs it holds.
+pub struct Witness {
+    signer: Signer,
+    pre: String,
+    pub log: Log,
+}
+
+impl Witness {
+    /// A witness with this key, which must be one that cannot rotate.
+    pub fn new(signer: Signer) -> Result<Self> {
+        let pre = signer.public_key();
+        if keys::is_transferable(&pre)? {
+            return err("a witness is named by a key that cannot rotate");
+        }
+        let mut log = Log::new();
+        log.own(&pre);
+        Ok(Self { signer, pre, log })
+    }
+
+    /// The witness's identifier: its public key.
+    pub fn pre(&self) -> &str {
+        &self.pre
+    }
+
+    /// Takes a key event. A local event that verifies is stored and receipted where it is the
+    /// first version seen, or a rotation that supersedes; the receipt is given again for an
+    /// event already held. A remote event the witness would witness is not signed, accepted or
+    /// passed on: it waits for a local copy.
+    ///
+    /// A delegated event that lacks only its delegator's seal is receipted while it waits,
+    /// since the delegator asks for the witnesses' signatures before it approves. Which version
+    /// of such an event is first seen is settled when the delegator's log anchors one.
+    pub fn witness(&mut self, message: Message, source: Source) -> Result<Witnessed> {
+        let event = message.event.clone();
+        if !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt") {
+            return err(format!("'{}' is not a key event", event.ilk()));
+        }
+        let (pre, sn) = (event.pre().to_string(), event.sn()?);
+        match self.log.receive(message.clone(), source)? {
+            Outcome::Escrowed(Escrow::Delegation) => {
+                let witnesses = self.log.state_after(&message)?.witnesses;
+                self.sign(&event, &witnesses)
+            }
+            Outcome::Escrowed(reason) => Ok(Witnessed::Waits(reason)),
+            Outcome::Duplicitous => Ok(Witnessed::Discarded),
+            _ => {
+                let kel = self.log.kel(&pre).expect("the event was just taken");
+                let (Some(state), Some(held)) = (kel.state_at(sn), kel.event_at(sn)) else {
+                    return err("the log does not hold the event");
+                };
+                let (held, witnesses) = (held.clone(), state.witnesses.clone());
+                self.sign(&held, &witnesses)
+            }
+        }
+    }
+
+    fn sign(&mut self, event: &Event, witnesses: &[String]) -> Result<Witnessed> {
+        let Some(index) = witnesses.iter().position(|w| *w == self.pre) else {
+            return Ok(Witnessed::NotWitness);
+        };
+        let signature = self.signer.sign_indexed(&event.raw, index as u32);
+        let mut receipt = Message::new(
+            event::receipt_as(event.pre(), event.sn()?, event.said(), event.format())?,
+            vec![],
+        );
+        receipt.witness_signatures.push(signature);
+        self.log.receive(receipt.clone(), Source::Remote)?;
+        Ok(Witnessed::Receipt(Box::new(receipt)))
+    }
+
+    /// Takes a receipt message from another witness or from the controller. Signatures that
+    /// verify are added to the version of the event the witness holds, and the count of those
+    /// that were new is given. A receipt for another version is discarded, with an error.
+    pub fn receipt(&mut self, receipt: Message) -> Result<usize> {
+        let event = &receipt.event;
+        if event.ilk() != "rct" {
+            return err("a receipt is a 'rct' message");
+        }
+        let held = self
+            .log
+            .kel(event.pre())
+            .and_then(|kel| kel.event_at(event.sn().ok()?));
+        if held.is_some_and(|held| held.said() != event.said()) {
+            return err(
+                "the receipt is for another version of the event than the one first seen, and is discarded",
+            );
+        }
+        match self.log.receive(receipt, Source::Remote)? {
+            Outcome::Receipted(added) => Ok(added),
+            _ => Ok(0),
+        }
+    }
+
+    /// Every witness receipt held for an event, as one `rct` message to pass on.
+    pub fn receipts(&self, pre: &str, sn: u128) -> Option<Message> {
+        receipts(&self.log, pre, sn)
+    }
+}
+
+/// Every witness receipt a log holds for an event, as one `rct` message.
+pub fn receipts(log: &Log, pre: &str, sn: u128) -> Option<Message> {
+    let held = log.kel(pre)?.message_at(sn)?;
+    let event = &held.event;
+    let mut out = Message::new(
+        event::receipt_as(pre, sn, event.said(), event.format()).ok()?,
+        vec![],
+    );
+    out.witness_signatures = held.witness_signatures.clone();
+    out.receipts = held.receipts.clone();
+    Some(out)
+}
+
+/// How an event stands with its witnesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    /// Witnesses whose receipt is held.
+    pub receipts: u64,
+    /// The tally the controller set: the event's `bt`.
+    pub threshold: u64,
+    /// The witnesses in force for the event.
+    pub witnesses: u64,
+}
+
+/// The tally of the event of `pre` at `sn`, where the log holds it.
+pub fn tally(log: &Log, pre: &str, sn: u128) -> Option<Tally> {
+    let kel = log.kel(pre)?;
+    let (state, held) = (kel.state_at(sn)?, kel.message_at(sn)?);
+    let mut by: BTreeSet<usize> = held
+        .witness_signatures
+        .iter()
+        .map(|s| s.index as usize)
+        .collect();
+    by.extend(
+        held.receipts
+            .iter()
+            .filter_map(|(key, _)| state.witnesses.iter().position(|w| w == key)),
+    );
+    Some(Tally {
+        receipts: by.len() as u64,
+        threshold: state.witness_threshold,
+        witnesses: state.witnesses.len() as u64,
+    })
+}
+
+/// Whether the event has receipts enough: the controller's tally, and the validator's own where
+/// it sets one. A validator that asks for more than the controller did protects itself from a
+/// controller whose tally allows two agreements.
+pub fn agreed(log: &Log, pre: &str, sn: u128, own: Option<u64>) -> bool {
+    tally(log, pre, sn).is_some_and(|t| t.receipts >= t.threshold.max(own.unwrap_or(0)))
+}
+
+/// The tallies M that make agreement immune for `n` witnesses of which at most `f` are faulty:
+/// at most one sufficient agreement can form, and one can form with `f` witnesses absent. That
+/// is (n + f + 1) / 2, rounded up, to n - f. None where `f` is too many for `n`.
+pub fn immune(n: u64, f: u64) -> Option<RangeInclusive<u64>> {
+    let low = (n + f + 1).div_ceil(2);
+    let high = n.checked_sub(f)?;
+    (n > 0 && low <= high).then_some(low..=high)
+}
+
+/// keripy's default tally for `n` witnesses: the least tally that is immune for the number of
+/// faulty witnesses `n` can bear, which is about a third.
+pub fn ample(n: u64) -> u64 {
+    let least = (n.saturating_sub(1) / 3).max(1);
+    let most = n.saturating_sub(1).div_ceil(3).max(1);
+    n.min((n + least + 1).div_ceil(2))
+        .min((n + most + 1).div_ceil(2))
+}
+
+/// One visit the controller makes: the witness, and what to send it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Visit {
+    pub witness: String,
+    /// On the first pass, the event with the controller's signatures and the receipts gathered
+    /// so far. On the second, a `rct` message with the receipts the witness has not been sent.
+    pub message: Message,
+}
+
+/// What a witness answered on a visit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// Its receipt of the event.
+    Receipt(Box<Message>),
+    /// It took the receipts sent and had nothing new to give.
+    Taken,
+    /// It did not answer.
+    Silent,
+}
+
+/// The controller's spreading of one of its own events to its witnesses, round-robin: each
+/// witness in turn is sent the event with the receipts gathered so far and answers with its own;
+/// a second pass sends each the receipts gathered after its turn. Two passes at most, so no
+/// more than 2N visits, leave every witness that answered with every receipt.
+#[derive(Debug, Clone)]
+pub struct Promulgation {
+    message: Message,
+    witnesses: Vec<String>,
+    threshold: u64,
+    delegated: bool,
+    /// The receipts each witness holds, by the place of the witness that signed.
+    holds: Vec<BTreeSet<u32>>,
+    /// The visits made, counted over both passes.
+    made: usize,
+}
+
+impl Promulgation {
+    /// Starts with a local event of an identifier this log's holder controls. The controller's
+    /// log takes the event first: it is accepted, or waits there for its receipts or for its
+    /// delegator. A remote event, or one of another's identifier, is not sent.
+    pub fn start(log: &mut Log, message: Message, source: Source) -> Result<Self> {
+        let pre = message.event.pre().to_string();
+        if !log.owns(&pre) {
+            return err(format!(
+                "a controller sends its own events to its witnesses, and this log's holder does not control {pre}"
+            ));
+        }
+        if source == Source::Remote {
+            return err(
+                "a controller does not sign, accept or send a remote event of its own identifier",
+            );
+        }
+        let state = log.state_after(&message)?;
+        match log.receive(message.clone(), Source::Local)? {
+            Outcome::Accepted
+            | Outcome::Duplicate
+            | Outcome::Recovered(_)
+            | Outcome::Escrowed(Escrow::PartlyWitnessed | Escrow::Delegation) => {}
+            Outcome::Escrowed(reason) => {
+                return err(format!(
+                    "the event is not ready to send: it waits ({reason:?})"
+                ))
+            }
+            other => return err(format!("the event is not sent: {other:?}")),
+        }
+        Ok(Self {
+            holds: vec![BTreeSet::new(); state.witnesses.len()],
+            delegated: matches!(message.event.ilk(), "dip" | "drt"),
+            threshold: state.witness_threshold,
+            witnesses: state.witnesses,
+            message,
+            made: 0,
+        })
+    }
+
+    fn gathered(&self) -> BTreeSet<u32> {
+        self.message
+            .witness_signatures
+            .iter()
+            .map(|s| s.index)
+            .collect()
+    }
+
+    /// The next visit due, counted over both passes: the first pass visits every witness, the
+    /// second only those that lack a receipt gathered.
+    fn due(&self) -> Option<usize> {
+        let n = self.witnesses.len();
+        let gathered = self.gathered();
+        (self.made..2 * n).find(|v| *v < n || !gathered.is_subset(&self.holds[v - n]))
+    }
+
+    /// The next visit to make, or nothing when every witness has what was gathered or two
+    /// passes are done.
+    pub fn next(&self) -> Option<Visit> {
+        let n = self.witnesses.len();
+        let visit = self.due()?;
+        let at = visit % n;
+        // A witness that has not answered yet is sent the event itself.
+        let message = if self.holds[at].is_empty() {
+            self.message.clone()
+        } else {
+            let event = &self.message.event;
+            let mut rct = Message::new(
+                event::receipt_as(event.pre(), event.sn().ok()?, event.said(), event.format())
+                    .ok()?,
+                vec![],
+            );
+            rct.witness_signatures = self
+                .message
+                .witness_signatures
+                .iter()
+                .filter(|s| !self.holds[at].contains(&s.index))
+                .cloned()
+                .collect();
+            rct
+        };
+        Some(Visit {
+            witness: self.witnesses[at].clone(),
+            message,
+        })
+    }
+
+    /// Records the visit [`Promulgation::next`] gave, with the witness's answer. A receipt is
+    /// verified against the witness's key, joined to the event, and given to the controller's
+    /// own log.
+    pub fn visited(&mut self, log: &mut Log, answer: Answer) -> Result<()> {
+        let n = self.witnesses.len();
+        let Some(visit) = self.due() else {
+            return err("no visit is due");
+        };
+        let at = visit % n;
+        let sent = self.gathered();
+        let receipt = match answer {
+            Answer::Silent => {
+                self.made = visit + 1;
+                return Ok(());
+            }
+            Answer::Taken if self.holds[at].is_empty() => {
+                return err("a witness answers the event with its receipt");
+            }
+            Answer::Taken => None,
+            Answer::Receipt(receipt) => Some(*receipt),
+        };
+        if let Some(answer) = receipt {
+            let event = &self.message.event;
+            if answer.event.ilk() != "rct"
+                || answer.event.pre() != event.pre()
+                || answer.event.said() != event.said()
+            {
+                return err("the answer is not a receipt of the event sent");
+            }
+            let signature = own_signature(&answer, &self.witnesses[at], at, event)?;
+            if !sent.contains(&(at as u32)) {
+                self.message.witness_signatures.push(signature.clone());
+            }
+            let mut rct = Message::new(answer.event.clone(), vec![]);
+            rct.witness_signatures.push(signature);
+            log.receive(rct, Source::Remote)?;
+            self.holds[at].insert(at as u32);
+        }
+        // The witness now holds what it was sent.
+        self.holds[at].extend(sent);
+        self.made = visit + 1;
+        Ok(())
+    }
+
+    /// The event with the controller's signatures and the receipts gathered.
+    pub fn message(&self) -> &Message {
+        &self.message
+    }
+
+    /// Whether the receipts gathered meet the event's tally.
+    pub fn witnessed(&self) -> bool {
+        self.gathered().len() as u64 >= self.threshold
+    }
+
+    /// A delegated event as its delegator is sent it: with its witnesses' signatures, once they
+    /// meet the tally.
+    pub fn for_delegator(&self) -> Result<Message> {
+        if !self.delegated {
+            return err("the event is not delegated");
+        }
+        if !self.witnessed() {
+            return err(format!(
+                "the delegator is sent the event with its witnesses' signatures: {} of the {} needed are gathered",
+                self.gathered().len(),
+                self.threshold
+            ));
+        }
+        Ok(self.message.clone())
+    }
+}
+
+/// The signature in a receipt by the witness at `at`, verified over the event.
+fn own_signature(
+    answer: &Message,
+    witness: &str,
+    at: usize,
+    event: &Event,
+) -> Result<IndexedSignature> {
+    let indexed = answer
+        .witness_signatures
+        .iter()
+        .find(|s| s.index as usize == at)
+        .cloned();
+    let coupled = answer
+        .receipts
+        .iter()
+        .find(|(key, _)| key == witness)
+        .map(|(_, raw)| IndexedSignature {
+            algorithm: keys::Algorithm::of_key(witness)
+                .map(|(a, _)| a)
+                .unwrap_or(keys::Algorithm::ALL[0]),
+            ..IndexedSignature::both(at as u32, raw.clone())
+        });
+    let Some(signature) = indexed.or(coupled) else {
+        return err("the receipt holds no signature by the witness visited");
+    };
+    if !keys::verify(witness, &event.raw, &signature.raw)? {
+        return err("the witness's receipt does not verify");
+    }
+    Ok(signature)
+}

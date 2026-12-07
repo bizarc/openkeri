@@ -37,6 +37,11 @@ own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
 | `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
 | `notice` | keripy's key state notice, made from a log and compared with one |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
+| `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, as data; the tallies that make agreement immune, and a validator's own tally |
+| `delegation` | the delegator's approval: the delegate's and its witnesses' signatures verified, a remote event or a wholesale change of witnesses refused, the seal to anchor and the receipt that tells where it is |
+| `group` | coordination of a multi-signature group, after keripy: the `/multisig` exchange messages, and members' signatures on one event gathered until they meet its threshold |
+| `ipex` | the credential exchange protocol, after keripy: `apply`, `offer`, `agree`, `grant`, `admit` and `spurn`, each held to its place and its sender; commitments through a digest; the rules of chain-link confidentiality and contingent disclosure |
+| `watch` | watchers that hold logs first seen and are compared as a pool; a juror's evidence of duplicity; a judge that checks evidence against logs of its own |
 | `acdc` | credentials with issuer, schema, registry, attributes or an aggregate of blinded blocks, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form. A version 2 credential is compacted, partly or selectively disclosed and expanded block by block, read as a tree of edge groups and a tree of rules, sent section by section, and reduced to a metadata credential |
 | `schema` | JSON Schema 2020-12 as the ACDC specification uses it: a schema held to its digest, its dialect and its references, and a credential validated in any of its forms |
 | `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments |
@@ -111,21 +116,22 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Merkle-root aggregates.** The aggregate of a selectively disclosable
   credential, and of a bulk-issued set, is the digest of a list. The
   specification also allows a Merkle root, which is not built.
-- **Registrars and observers.** They are services. `registry::Registries`
-  is what an observer would hold.
+- **Registrars.** A registrar is a service. `registry::Registries` is what
+  one would hold.
 - **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
   the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
-  `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint` and `notice`.
-- **Multi-signature groups.** One identifier with several keys and a
-  threshold is supported. The protocol by which separate members coordinate
-  a signature is not.
+  `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
+  `witness`, `delegation`, `group`, `ipex` and `watch`.
 - **Fetching.** An introduction (OOBI) is read, written and proven
   against signed replies. The crate fetches nothing from the URL in it.
-- **The witness agreement protocol** and **the credential exchange
-  protocol (IPEX).** The crate verifies receipts against the threshold,
-  which is the result of the first; it carries the exchange messages the
-  second rides on. It runs neither.
+- **Sending.** The protocols are state machines: a witness, a delegator,
+  a group member or a party to an exchange is given a message and says
+  what follows. The crate sends and receives nothing, and runs no service;
+  transport and the runnable witness and watcher are sibling crates still
+  to come.
+- **Gossip.** Receipts are spread round-robin. The gossip alternative the
+  specification allows is not built.
 - **Registries with backers**, and registry rotation.
 - **Ledger registrar backers.** The traits `RB` and `NRB` and the
   registrar backer seal are read and enforced; anchoring a log to a

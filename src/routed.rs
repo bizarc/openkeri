@@ -664,3 +664,26 @@ impl Exchanges {
         Ok(checked)
     }
 }
+
+/// A block of embedded messages, as keripy's version 1 exchange carries in `e`: each message
+/// under its label, then the block's own digest in `d`.
+pub fn embed(parts: Vec<(&str, Value)>) -> Result<Sad> {
+    let mut block: Sad = parts
+        .into_iter()
+        .map(|(label, value)| (label.to_string(), value))
+        .collect();
+    if block.is_empty() {
+        return Ok(block);
+    }
+    block.insert("d".into(), Value::String(String::new()));
+    said::saidify(&block, &["d"])
+}
+
+/// A message embedded in an exchange message under `label`, with the path to it: in `e` for
+/// version 1, among the attributes for version 2.
+pub fn embedded<'a>(event: &'a Event, label: &str) -> Option<(&'a Value, String)> {
+    ["e", "a"].iter().find_map(|field| {
+        let value = event.ked.get(*field)?.get(label)?;
+        Some((value, format!("-{field}-{label}")))
+    })
+}

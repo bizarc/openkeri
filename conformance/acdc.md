@@ -75,7 +75,7 @@
 | Public ACDC | An ACDC without a top-level `u` is treated as public | SHOULD | all | done | `Terms.nonce: None` in `src/acdc.rs`; `KC::a_credential_with_a_registry_and_a_source_matches_byte_for_byte` | - |
 | Private ACDC | A top-level `u` with enough entropy makes the ACDC private | MAY | issuer | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::is_private`; the compact form hides what the nonce blinds | - |
 | Metadata ACDC | An empty top-level `u` marks a metadata ACDC; its `a` or `A` may be empty or absent | definition | all | done | `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::metadata` and `is_metadata` | - |
-| Metadata ACDC | A metadata ACDC is presented with the discloser's commitments only, never the issuer's | definition | holder | missing | No presentation | K8 |
+| Metadata ACDC | A metadata ACDC is presented with the discloser's commitments only, never the issuer's | definition | holder | done | `Ipex::accept` refuses an offer of a metadata credential that embeds the issuer's events or carries another's signature on the credential (`k8.rs an_exchange_holds_each_message_to_its_place`) | - |
 
 ## Schema section
 
@@ -178,8 +178,8 @@
 | TEL Registrars and TEL Observers | A registrar publishes a registry for the issuer; an observer caches it for verifiers so that checking state does not reach the issuer | definition | all | missing | Services, which the roadmap puts in sibling crates. `registry::Registries` is what an observer would hold | new |
 | Graduated Disclosure | The mechanisms are compact, metadata, partial, nested partial, full, selective and bulk-issued instance disclosure | definition | holder | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`; `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies` | - |
 | Graduated Disclosure | A block disclosed in compact form has a schema with `oneOf` for its compact and full forms | MUST | issuer | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` | - |
-| Contractually Protected Disclosure | Under chain-link confidentiality, each discloser applies the original terms of use to the next recipient | MUST | holder | missing | No exchange | K8 |
-| Contractually Protected Disclosure | A contingent disclosure is made by the responsible party when its condition is met | MUST | holder | missing | No exchange | K8 |
+| Contractually Protected Disclosure | Under chain-link confidentiality, each discloser applies the original terms of use to the next recipient | MUST | holder | done | `ipex::carries_terms` checks that a form disclosed onward holds the rule section received; a metadata form made from a credential keeps it, and `Ipex::accept` refuses a grant whose rules are not those offered (`k8.rs an_exchange_runs_apply_offer_agree_grant_admit`, `an_exchange_holds_each_message_to_its_place`) | - |
+| Contractually Protected Disclosure | A contingent disclosure is made by the responsible party when its condition is met | MUST | holder | done | `Ipex::oblige`, `condition_met` and `outstanding`: a contingent disclosure is owed from the moment its condition is met until the responsible party's grant of what the rule committed to is accepted (`k8.rs commitments_and_contingent_disclosure_are_checked`). Whether the condition is met is the application's to say | - |
 | Three-party Exploitation Model | Encryption of a disclosure to its recipient is left to SPAC and the Trust Spanning Protocol | definition | all | out of scope | Excluded by the roadmap's "Decided" section | - |
 
 ## Issuance and Presentation Exchange (IPEX)
@@ -189,17 +189,17 @@ The section says it is non-normative, and normative only "in the sense that it s
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | IPEX Protocol Messages | The messages are KERI exchange (`exn`) messages; the route is the value of the `r` field | MUST | all | done | `k7.rs an_exchange_transaction_is_a_chain_between_two_parties`: exchange messages at `/ipex/` routes. The protocol itself is K8 | - |
-| IPEX Protocol Messages | `apply`, from the disclosee: schema or its SAID, attribute and aggregate label lists, a signature; may start an exchange | SHOULD | verifier | missing | No IPEX | K8 |
-| IPEX Protocol Messages | `offer`, from the discloser: metadata ACDC or its SAID, schema, partial disclosure, a signature; may start an exchange | SHOULD | holder | missing | No IPEX | K8 |
-| IPEX Protocol Messages | `agree`, from the disclosee: a signature or anchored seal on the offer or its SAID; never starts an exchange | SHOULD | verifier | missing | No IPEX | K8 |
-| IPEX Protocol Messages | `grant`, from the discloser: the full or selectively disclosed ACDC, a signature; may start an exchange | SHOULD | holder | missing | No IPEX | K8 |
-| IPEX Protocol Messages | `admit`, from the disclosee: a signature or anchored seal on the grant or its SAID; never starts an exchange | SHOULD | verifier | missing | No IPEX | K8 |
-| IPEX Protocol Messages | `spurn`, from either side, rejects an `apply`, an `offer` or an `agree`; never starts an exchange | SHOULD | all | missing | No IPEX | K8 |
-| IPEX Protocol Messages | The order is apply, offer, agree, grant, admit, each answering the one before | definition | all | missing | No IPEX; the specification gives the order as a table only, with no states, timeouts or error rules | K8 |
-| Commitments via SAID | A commitment to a SAID is checked by first verifying the SAID against its data, then the signature or seal | MUST | verifier | partial | SAIDs and anchors are verified (`src/said.rs`, `src/tel.rs`); no signature or seal on a variant is handled | K8 |
-| Commitments via SAID | Discloser and disclosee each sign or seal the variant exchanged; the discloser gives proof of issuance and proof of disclosure | SHOULD | all | missing | No IPEX | K8 |
+| IPEX Protocol Messages | `apply`, from the disclosee: schema or its SAID, attribute and aggregate label lists, a signature; may start an exchange | SHOULD | verifier | done | `ipex::apply`, keripy's payload `m`, `s`, `a`, `i`; signed by its sender and checked by `Ipex::accept` (`k8.rs an_exchange_runs_apply_offer_agree_grant_admit`) | - |
+| IPEX Protocol Messages | `offer`, from the discloser: metadata ACDC or its SAID, schema, partial disclosure, a signature; may start an exchange | SHOULD | holder | done | `ipex::offer`: the credential, often its metadata form, embedded as keripy embeds it (same test) | - |
+| IPEX Protocol Messages | `agree`, from the disclosee: a signature or anchored seal on the offer or its SAID; never starts an exchange | SHOULD | verifier | done | `ipex::agree`: the disclosee's signature on a message that holds the offer's digest; it never starts (same test, and `an_exchange_holds_each_message_to_its_place`) | - |
+| IPEX Protocol Messages | `grant`, from the discloser: the full or selectively disclosed ACDC, a signature; may start an exchange | SHOULD | holder | done | `ipex::grant`, with the events that prove issuance where given; `Ipex::verify` checks the credential against the issuer's log and registry (same tests) | - |
+| IPEX Protocol Messages | `admit`, from the disclosee: a signature or anchored seal on the grant or its SAID; never starts an exchange | SHOULD | verifier | done | `ipex::admit` (same tests) | - |
+| IPEX Protocol Messages | `spurn`, from either side, rejects an `apply`, an `offer` or an `agree`; never starts an exchange | SHOULD | all | done | `ipex::spurn` answers an apply, an offer or an agree, and a grant as keripy allows; nothing answers a spurn (`k8.rs an_exchange_holds_each_message_to_its_place`) | - |
+| IPEX Protocol Messages | The order is apply, offer, agree, grant, admit, each answering the one before | definition | all | done | `ipex::Step::answers` and `Ipex::accept`: each message answers the one before, once, from the party it was sent to. The states are keripy's, since the specification gives the order as a table only (`k8.rs an_exchange_holds_each_message_to_its_place`, `version_2_opens_an_exchange_with_an_exchange_inception`) | - |
+| Commitments via SAID | A commitment to a SAID is checked by first verifying the SAID against its data, then the signature or seal | MUST | verifier | done | `ipex::committed` and `committed_credential`: the digest is verified against the data, then the signature or the seal on the digest (`k8.rs commitments_and_contingent_disclosure_are_checked`) | - |
+| Commitments via SAID | Discloser and disclosee each sign or seal the variant exchanged; the discloser gives proof of issuance and proof of disclosure | SHOULD | all | done | Each party signs its messages, and an answer holds the digest of what it answers; `Ipex::verify` is proof of issuance and `ipex::fulfils` proof that the grant discloses what was offered (`k8.rs an_exchange_runs_apply_offer_agree_grant_admit`) | - |
 | Issuer Commitment Rules | The issuer signs or seals the SAID of the most compact form | MUST | issuer | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: the registry event the issuer's log anchors names the digest of the most compact form | - |
-| Issuer Commitment Rules | The issuer also signs or seals other variants | SHOULD | issuer | partial | Every form of a version 2 credential has the one digest, so the one seal commits to each (`k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`). A signature or a separate seal on a form is part of the exchange | K8 |
+| Issuer Commitment Rules | The issuer also signs or seals other variants | SHOULD | issuer | done | The one seal commits to every form (`k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`); a signature or seal on another form, the metadata form included, is checked by `ipex::committed_credential` (`k8.rs commitments_and_contingent_disclosure_are_checked`) | - |
 | Issuer Commitment Rules | Proof of disclosure expands the most compact form block by block, each block verified against its SAID | MAY | verifier | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block` | - |
 | Disclosure-specific (Bespoke) Issued ACDCs | A discloser may issue its own ACDC with an edge to the one it discloses | MAY | holder | partial | An ACDC with an edge can be issued (`RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`); references into the far ACDC by JSON Pointer or SAD path are not read | K6 |
 
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 138 |
-| partial | 10 |
-| missing | 17 |
+| done | 151 |
+| partial | 8 |
+| missing | 6 |
 | out of scope | 2 |
 | all | 167 |
 

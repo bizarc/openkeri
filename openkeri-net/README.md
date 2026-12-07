@@ -50,9 +50,12 @@ assert!(round.witnessed());
   receipted if it verifies.
 - **A mailbox.** A query is answered in the response to the request that
   asked. Messages are not held for a party that is offline.
-- **A check against a live keripy witness.** The requests are tested
-  against the text of keripy's tests in the core crate, and this client
-  against these servers. No test has spoken to a running keripy.
+- **keripy, checked.** CI runs this crate's client against one witness of
+  keripy 1.3.6: its introduction, receipts for an inception, an
+  interaction and a rotation over HTTP and for an inception over TCP, the
+  log it replays, and its receipt query. What is not checked is the other
+  direction, a keripy client against this crate's servers, and a key
+  state query, which keripy answers through a mailbox.
 - **Connections that stay open.** Each request opens a connection and
   closes it. HTTP/2 is not spoken.
 - **TLS for TCP.** The `tcp` scheme is a plain stream, as keripy's is.

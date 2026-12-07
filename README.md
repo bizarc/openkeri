@@ -149,9 +149,12 @@ its row in `ROADMAP.md`; none changes what is here.
 - **A mailbox.** A party with no server of its own is sent replies and
   exchange messages through a mailbox at one of its witnesses. None is
   built: a query is answered in the response to the request that asked.
-- **A check against a live keripy witness.** The requests are tested
-  against the text of keripy's own tests, and this crate's client against
-  this crate's servers. No test has spoken to a running keripy.
+- **keripy, checked.** CI runs this crate's client against one witness of
+  keripy 1.3.6: its introduction, receipts for an inception, an
+  interaction and a rotation over HTTP and for an inception over TCP, the
+  log it replays, and its receipt query. What is not checked is the other
+  direction, a keripy client against this crate's servers, and a key
+  state query, which keripy answers through a mailbox.
 - **Ledgers.** A registrar backer anchors events on a ledger. The crate
   gives the entry to write and counts an anchoring the validator reports;
   it reads and writes no ledger, and trusts the validator's report.

@@ -19,10 +19,10 @@ crates: `ed25519-dalek` for signatures, `blake3` for digests, and
 | `keys` | a signer made from a 32-byte seed the caller supplies; verification |
 | `threshold` | simple and weighted signing thresholds, summed exactly |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments |
-| `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
+| `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
 | `acdc` | credentials with issuer, schema, registry, attributes, edges and rules, each block with its own digest |
 | `tel` | a registry without backers: inception, issuance and revocation, each counted only when the issuer's log anchors it |
-| `verify` | a report on a credential and every credential its edges name; whether a signature was made by the keys current at a point in a log |
+| `verify` | a report on a credential and every credential its edges name, with the rule each edge sets on who may issue (`I2I`, `NI2I`, `DI2I`) and a problem for any edge the crate cannot read; whether a signature was made by the keys current at a point in a log |
 | `api` | all of the above as one function over JSON, which the `wasm` feature exports |
 
 The rules a log enforces:
@@ -36,6 +36,11 @@ The rules a log enforces:
 - **Interaction.** The signatures meet the current threshold.
 - **Order.** The sequence number and the prior digest continue the log.
 - **Witnesses.** Enough of the identifier's witnesses signed the event.
+  A witness is named by a key that cannot rotate. A receipt message adds
+  its receipts to the event it names; a receipt for an event the log does
+  not hold is refused.
+- **Fields.** An event has the fields of its type, in their order, and no
+  others.
 - **Delegation.** The delegator's log anchors a delegated event in a seal.
 - **Forks.** A second validly signed event at a sequence number the log
   holds makes the log duplicitous. The log keeps the event it saw first and

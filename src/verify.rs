@@ -105,6 +105,7 @@ fn check(
         .unwrap_or_default();
 
     let mut edges = Vec::new();
+    problems.extend(credential.unread_edges());
     for edge in credential.edges() {
         let report = match resolve(&edge.said) {
             _ if depth >= MAX_DEPTH => {
@@ -120,7 +121,16 @@ fn check(
                 ));
                 None
             }
+            // The caller finds the credential; this checks that it is the one the edge names.
+            Some(target) if target.said() != edge.said => {
+                problems.push(format!(
+                    "The credential handed over for the edge '{}' is not the one the edge names.",
+                    edge.name
+                ));
+                None
+            }
             Some(target) => {
+                problems.extend(issuer_rule(&edge, &issuer, &target, log));
                 if edge.schema.as_deref().is_some_and(|s| s != target.schema()) {
                     problems.push(format!(
                         "The credential that the edge '{}' names has another schema.",
@@ -150,6 +160,53 @@ fn check(
         problems,
         ok,
     }
+}
+
+/// The rule an edge places on who may issue the credential that carries it, given the credential it
+/// names. With no rule stated, the issuer must be the far credential's recipient where it has one.
+fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option<String> {
+    let other = |name: &str| !matches!(name, "I2I" | "NI2I" | "DI2I");
+    if let Some(operator) = edge.operators.iter().find(|o| other(o)) {
+        return Some(format!(
+            "The edge '{}' states the operator '{operator}', which this crate does not apply.",
+            edge.name
+        ));
+    }
+    let stated = edge.operators.first().map(String::as_str);
+    let rule = match (stated, far.recipient()) {
+        (Some(rule), _) => rule,
+        (None, Some(_)) => "I2I",
+        (None, None) => "NI2I",
+    };
+    if rule == "NI2I" {
+        return None;
+    }
+    let Some(recipient) = far.recipient() else {
+        return Some(format!(
+            "The edge '{}' requires its issuer to be the recipient of the credential it names, and that credential names no recipient.",
+            edge.name
+        ));
+    };
+    // Under the delegated form, an identifier the recipient delegated, at any depth, also holds.
+    let mut holder = Some(issuer.to_string());
+    let mut depth = 0;
+    while let Some(id) = holder {
+        if id == recipient {
+            return None;
+        }
+        if rule != "DI2I" || depth >= MAX_DEPTH {
+            break;
+        }
+        depth += 1;
+        holder = log
+            .kel(&id)
+            .and_then(Kel::state)
+            .and_then(|s| s.delegator.clone());
+    }
+    Some(format!(
+        "The credential that the edge '{}' names was issued to another identifier, not to the issuer of this one.",
+        edge.name
+    ))
 }
 
 /// Whether `signatures` over `message` meet the signing threshold of the identifier's keys as of the

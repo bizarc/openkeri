@@ -132,25 +132,25 @@
 | Edge Section | The edge section can be given by its SAID alone | MUST | all | missing | A compact `e` parses, but `edges()` is then empty and verification passes without following any edge | K5 |
 | Edge-group, SAID | A `d` in an edge group is first and is the SAID of the block | MUST | all | partial | The SAID of the top `e` block is checked (`block_holds`); its position is not; nested groups are not checked | K5 |
 | Edge-group | Reserved fields appear in the order `d, u, o, w`; a group has no `n` | MUST | issuer | missing | Not checked | K5 |
-| Block Types | Edge groups nest, each under a locally unique label that is not reserved | MUST | issuer | missing | `Credential::edges` reads only entries directly under `e`; an edge inside a nested group is skipped without a problem reported | K5 |
+| Block Types | Edge groups nest, each under a locally unique label that is not reserved | MUST | issuer | missing | Not read; a nested group is now reported as a problem (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K5 |
 | Edge-group, Operator | A group's `o` is `AND`, `OR`, `NAND`, `NOR`, `AVG` or `WAVG`; without `o` it is `AND` | MUST | verifier | partial | Every top-level edge must verify, which is `AND` (`src/verify.rs`); `o` is never read | K5 |
 | Edge-group, Weight | `w` follows `d, u, o`; the top group has no `w` | MUST | issuer | missing | Not read | K5 |
 | Labeled nested edge and edge-group fields | Labeled entries follow all reserved fields, and no block has a type field | MUST | issuer | missing | Not checked | K5 |
 | Edge | An edge is a block with `n`; its reserved fields appear in the order `d, u, n, s, o, w` | MUST | issuer | partial | An entry with `n` is read as an edge (`Credential::edges`); order is not checked | K5 |
 | Edge, SAID | An edge's `d` is first and is the SAID of the edge block | MUST | all | missing | An edge's own `d` is not checked | K5 |
-| Compact edge | An edge with `d` can be given by its SAID, public or private | MAY | holder | missing | A text entry is skipped without a problem reported | K5 |
+| Compact edge | An edge with `d` can be given by its SAID, public or private | MAY | holder | missing | Not read; a text entry is now reported as a problem (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K5 |
 | Edge, UUID | An edge's `u` follows `d` and has about 128 bits of entropy | MUST | issuer | missing | Not read | K5 |
 | Edge, Node | `n` is the SAID of the ACDC the edge points to; without `d` it is the first field | MUST | issuer | partial | `n` is read (`RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`); position not checked | K5 |
-| Edge, Node | The verifier confirms that the SAID of the ACDC supplied for an edge equals `n` | MUST | verifier | partial | `verify::credential` trusts the caller's `resolve`; the `api` resolver matches by SAID (`src/api.rs`), the library function does not compare | K5 |
+| Edge, Node | The verifier confirms that the SAID of the ACDC supplied for an edge equals `n` | MUST | verifier | done | `k1.rs a_credential_handed_over_for_an_edge_must_be_the_one_the_edge_names` | - |
 | Edge, Node | The verifier confirms that the ACDC an edge points to satisfies its own schema | MUST | verifier | missing | No schema validation | K5 |
 | Edge, Schema | With `s` on an edge, the ACDC it points to also validates against that schema; two validations when the SAIDs differ | MUST | verifier | partial | `src/verify.rs` compares the two schema SAIDs and reports a difference as a problem; a different but compatible schema fails | K5 |
 | Edge, Operator | An edge's `o` is one unary operator or a list of them; the later of two that conflict wins | definition | verifier | missing | Not read | K5 |
-| Edge, Operator | Without `I2I`, `NI2I` or `DI2I`, the effective operator is `I2I` when the far ACDC has a recipient and `NI2I` when it has none | MUST | verifier | missing | `verify` never compares the near issuer with the far recipient, so a credential chained to one issued to someone else verifies | K5 |
-| Edge, Operator | `I2I`: the issuer of this ACDC is the recipient of the far ACDC | MUST | verifier | missing | As above | K5 |
-| Edge, Operator | `DI2I`: the issuer is the far recipient or an identifier it delegated | MUST | verifier | missing | Delegation is in `src/kel.rs`; nothing joins it to edges | K5 |
-| Edge, Operator | `NI2I` lifts the requirement; `NOT` inverts the validity of the far ACDC | definition | verifier | missing | Not read | K5 |
+| Edge, Operator | Without `I2I`, `NI2I` or `DI2I`, the effective operator is `I2I` when the far ACDC has a recipient and `NI2I` when it has none | MUST | verifier | done | `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify`, `a_credential_issued_to_no_one_may_be_chained_from_by_anyone` | - |
+| Edge, Operator | `I2I`: the issuer of this ACDC is the recipient of the far ACDC | MUST | verifier | done | `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify` | - |
+| Edge, Operator | `DI2I`: the issuer is the far recipient or an identifier it delegated | MUST | verifier | partial | `verify::issuer_rule` walks the delegators in the log; `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify` covers the recipient itself and an identifier it did not delegate, and no test covers a delegate | K5 |
+| Edge, Operator | `NI2I` lifts the requirement; `NOT` inverts the validity of the far ACDC | definition | verifier | partial | `NI2I` is applied (`k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify`); `NOT` is reported as an operator the crate does not apply | K5 |
 | Edge, Weight | An edge's `w` follows the other reserved fields | MUST | issuer | missing | Not read | K5 |
-| Simple compact edge | An edge with only `n` may be written as the far SAID alone | MAY | issuer | missing | A text entry is skipped without a problem reported; keripy's version 1.0.0 vector writes `e` as a list of such entries, which the crate carries but does not follow | K5 |
+| Simple compact edge | An edge with only `n` may be written as the far SAID alone | MAY | issuer | missing | Not read; a text entry, and `e` written as a list as in keripy's version 1.0.0 vector, are now reported as problems (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K5 |
 | Edge-group, Operator | An ACDC whose edge points to an invalid ACDC is invalid, by the default chain logic | MAY | verifier | done | `RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`; `AP::a_revocation_fails_the_credential_and_the_one_that_hangs_from_it` | - |
 | Edge, Node | Edges and ACDCs form a directed graph without cycles | definition | all | partial | `src/verify.rs` stops at depth 16, which ends a cycle; a cycle is not named as such | K5 |
 
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 18 |
-| partial | 43 |
-| missing | 104 |
+| done | 21 |
+| partial | 44 |
+| missing | 100 |
 | out of scope | 2 |
 | all | 167 |
 
@@ -315,11 +315,11 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 - Issuance with no registry, where the issuer's log anchors the ACDC's SAID directly. Today `verify` reports such a credential as not issued. Assigned to K5.
 - The CESR codes the registry needs (`1AAP`, the tag and text codes for `ts`, count codes `-T`, `-a`, `-b`, `-F`, `-G`, `-I`, `-J`) must be in K1's code tables before the registry part of K8.
 
-**Gaps in what is built today.** These are verification holes in the current crate, not future features, and K5 should take them first:
+**Gaps in what was built at version 0.1.1.** These were verification holes, not future features. The first row of fixes closed them as stated under each:
 
-- A recipient is never checked on an edge. The specification's default (`I2I`) requires that the issuer of a credential be the recipient of the credential its edge points to. `verify` does not compare them, so a credential chained to one issued to another party verifies.
-- An edge the crate cannot read is skipped without a problem reported: a compact `e`, a compact or simple compact edge (text in place of a block), and an edge inside a nested group. keripy's own version 1.0.0 vector writes `e` as a list of simple compact edges, so that credential verifies without its source being followed.
-- `verify::credential` trusts the caller's `resolve` to return the credential an edge names. Only the `api` resolver matches by SAID.
+- A recipient is never checked on an edge. The specification's default (`I2I`) requires that the issuer of a credential be the recipient of the credential its edge points to. `verify` did not compare them, so a credential chained to one issued to another party verified. Fixed: `I2I`, `NI2I` and `DI2I` are applied, with the specification's default when an edge states none; any other operator is reported.
+- An edge the crate cannot read is skipped without a problem reported: a compact `e`, a compact or simple compact edge (text in place of a block), and an edge inside a nested group. keripy's own version 1.0.0 vector writes `e` as a list of simple compact edges, so that credential verified without its source being followed. Fixed: each is reported as a problem. Reading them remains missing.
+- `verify::credential` trusts the caller's `resolve` to return the credential an edge names. Only the `api` resolver matched by SAID. Fixed: a credential whose SAID is not the one the edge names is refused.
 
 **IPEX.** The ACDC section is non-normative and the separate draft adds nothing to it: neither defines message fields, states, timeouts or errors. K7 calls for IPEX "as a state machine"; the state machine will have to be taken from keripy's behavior and named as such, not from a specification. The `exn` message it rides on (K6) must exist first, which the roadmap already orders correctly. Witness agreement and multi-signature coordination, grouped with IPEX in K7, are not in the ACDC specification.
 

@@ -39,9 +39,41 @@ fn said_labels(ked: &Sad) -> &'static [&'static str] {
     }
 }
 
+/// The fields of each kind of event this crate reads, in the order they are written. An event with
+/// another field, without one of these, or with them in another order is not that kind of event.
+fn fields_of(ilk: &str) -> Option<&'static [&'static str]> {
+    Some(match ilk {
+        "icp" => &[
+            "v", "t", "d", "i", "s", "kt", "k", "nt", "n", "bt", "b", "c", "a",
+        ],
+        "dip" => &[
+            "v", "t", "d", "i", "s", "kt", "k", "nt", "n", "bt", "b", "c", "a", "di",
+        ],
+        "rot" | "drt" => &[
+            "v", "t", "d", "i", "s", "p", "kt", "k", "nt", "n", "bt", "br", "ba", "a",
+        ],
+        "ixn" => &["v", "t", "d", "i", "s", "p", "a"],
+        "rct" => &["v", "t", "d", "i", "s"],
+        "vcp" => &["v", "t", "d", "i", "ii", "s", "c", "bt", "b", "n"],
+        "iss" => &["v", "t", "d", "i", "s", "ri", "dt"],
+        "rev" => &["v", "t", "d", "i", "s", "ri", "p", "dt"],
+        _ => return None,
+    })
+}
+
 impl Event {
     /// An event from its fields, which must already hold its size and digest.
     pub fn from_sad(ked: Sad) -> Result<Self> {
+        let ilk = ked.get("t").and_then(Value::as_str).unwrap_or("");
+        if let Some(fields) = fields_of(ilk) {
+            if !ked.keys().map(String::as_str).eq(fields.iter().copied()) {
+                return err(format!(
+                    "the fields of a '{ilk}' event are {}, in that order, and this event has {}",
+                    fields.join(" "),
+                    ked.keys().map(String::as_str).collect::<Vec<_>>().join(" ")
+                ));
+            }
+        }
         let (_, size) = said::parse_version(said::text(&ked, "v")?)?;
         let raw = said::serialize(&ked);
         if raw.len() != size {

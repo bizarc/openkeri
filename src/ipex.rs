@@ -341,7 +341,7 @@ pub fn committed_credential(
     how: Commitment,
     log: &Log,
 ) -> Result<u128> {
-    Credential::parse(&credential.raw)?;
+    Credential::from_bytes(&credential.raw)?;
     committed_digest(credential.said(), by, how, log)
 }
 

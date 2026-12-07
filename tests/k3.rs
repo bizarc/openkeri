@@ -120,14 +120,9 @@ fn ecdsa_keys_and_signatures_match_keripy() {
     // A key of one curve does not verify a signature of the other.
     let other = k1.sign(b"abc");
     assert!(!keys::verify(&r1.public_key(), b"abc", &other).unwrap());
-    // Ed448 is carried and not computed.
+    // An Ed448 key is named by its code. Signing and verifying with it are in `k15.rs`.
     let ed448 = cesr::encode("1AAD", &[1u8; 57]).unwrap();
     assert_eq!(Algorithm::of_key(&ed448).unwrap(), (Algorithm::Ed448, true));
-    assert!(keys::verify(&ed448, b"abc", &[0u8; 114])
-        .unwrap_err()
-        .0
-        .contains("carried"));
-    assert!(Signer::new(Algorithm::Ed448, &[1u8; 57], true).is_err());
 }
 
 fn ecdsa(algorithm: Algorithm, n: u8, transferable: bool) -> Signer {

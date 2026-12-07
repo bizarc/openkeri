@@ -71,7 +71,10 @@ fn a_private_credential_with_a_recipient_matches_byte_for_byte() {
         ),
         ..Terms::default()
     };
-    assert_eq!(credential(&terms).unwrap().raw, s(&v, "credential_private"));
+    assert_eq!(
+        credential(&terms).unwrap().text().unwrap(),
+        s(&v, "credential_private")
+    );
 }
 
 #[test]

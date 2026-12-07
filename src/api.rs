@@ -324,7 +324,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                 ..Default::default()
             };
             let made = acdc::credential(&terms)?;
-            Ok(json!({ "credential": made.raw, "said": made.said() }))
+            Ok(json!({ "credential": made.text()?, "said": made.said() }))
         }
         "said" => {
             let label = optional_text(args, "label")?.unwrap_or_else(|| "d".into());

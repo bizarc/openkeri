@@ -45,7 +45,8 @@ use crate::said::{self, Kind, Sad, Version};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Credential {
     pub sad: Sad,
-    pub raw: String,
+    /// The credential's bytes, in the kind its version string states.
+    pub raw: Vec<u8>,
 }
 
 /// What a credential is made from.
@@ -214,7 +215,8 @@ pub struct Rule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub sad: Sad,
-    pub raw: String,
+    /// The message's bytes, in the kind its version string states.
+    pub raw: Vec<u8>,
 }
 
 /// The labels with a set meaning at every level of a credential.
@@ -804,9 +806,27 @@ fn expanded_inside(value: &Value, blocks: &[(String, Value)], filled: &mut [usiz
     }
 }
 
-fn as_text(kind: Kind, sad: &Sad) -> Result<String> {
-    String::from_utf8(said::serialize_as(kind, sad)?)
-        .or_else(|_| err("a credential is written in JSON or in the CESR-native form"))
+fn as_bytes(kind: Kind, sad: &Sad) -> Result<Vec<u8>> {
+    said::serialize_as(kind, sad)
+}
+
+/// The kind of the message at the head of `bytes`: CESR-native where it starts with a count
+/// code, and otherwise the kind its version string states.
+fn kind_at(bytes: &[u8]) -> Result<Kind> {
+    if bytes.first() == Some(&b'-') {
+        return Ok(Kind::Cesr);
+    }
+    // The version string follows the first label: one byte of map head in JSON, CBOR and
+    // MessagePack, then the label `v` in two to four bytes.
+    (2..=8)
+        .find_map(|at| Version::at(bytes.get(at..)?))
+        .map(|version| version.kind)
+        .map_or_else(|| err("the bytes do not start with a version string"), Ok)
+}
+
+fn text_of(raw: &[u8]) -> Result<&str> {
+    std::str::from_utf8(raw)
+        .or_else(|_| err("the message is in CBOR or MessagePack, and has no text"))
 }
 
 pub fn credential(terms: &Terms) -> Result<Credential> {
@@ -818,10 +838,10 @@ pub fn credential(terms: &Terms) -> Result<Credential> {
 /// in `rd`, holds `dt` in its attributes only where one is given, and has the digest of its most
 /// compact form.
 pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
-    if !matches!(format.kind, Kind::Json | Kind::Cesr) {
-        return err("a credential is written in JSON or in the CESR-native form");
-    }
     if format.version == 1 {
+        if format.kind != Kind::Json {
+            return err("a version 1 credential is written in JSON");
+        }
         return version_1(terms);
     }
     let text = |s: &str| Value::String(s.to_string());
@@ -893,7 +913,7 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
     let (sad, _) = version_2(&sad, format.kind, false)?;
     structure(&sad)?;
     Ok(Credential {
-        raw: as_text(format.kind, &sad)?,
+        raw: as_bytes(format.kind, &sad)?,
         sad,
     })
 }
@@ -934,27 +954,34 @@ fn version_1(terms: &Terms) -> Result<Credential> {
     }
     let sad = said::saidify(&sad, &["d"])?;
     Ok(Credential {
-        raw: said::serialize(&sad),
+        raw: said::serialize(&sad).into_bytes(),
         sad,
     })
 }
 
 impl Credential {
-    /// A credential from its bytes, in JSON or in the CESR-native form. Its digest, and the digest
+    /// A credential from its text, in JSON or in the CESR-native form. Its digest, and the digest
     /// of each block that has one, must hold.
     pub fn parse(raw: &str) -> Result<Self> {
-        let kind = if raw.starts_with('-') {
-            Kind::Cesr
-        } else {
-            Kind::Json
-        };
-        let sad = said::deserialize(kind, raw.as_bytes())?;
+        Self::from_bytes(raw.as_bytes())
+    }
+
+    /// The credential's text, where it is written in JSON or in the CESR-native form.
+    pub fn text(&self) -> Result<&str> {
+        text_of(&self.raw)
+    }
+
+    /// A credential from its bytes: JSON, CBOR, MessagePack or the CESR-native form, as its
+    /// version string states. Its digest, and the digest of each block that has one, must hold.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self> {
+        let kind = kind_at(raw)?;
+        let sad = said::deserialize(kind, raw)?;
         let version = Version::parse(said::text(&sad, "v")?)?;
         if Format::of(&version)?.version == 2 {
             return Self::parse_version_2(sad, &version, kind, raw);
         }
         let (protocol, size) = said::parse_version(said::text(&sad, "v")?)?;
-        if protocol != "ACDC" || size != raw.len() || said::serialize(&sad) != raw {
+        if protocol != "ACDC" || size != raw.len() || said::serialize(&sad).as_bytes() != raw {
             return err(
                 "the credential's bytes are not its compact serialization at the stated size",
             );
@@ -973,11 +1000,11 @@ impl Credential {
         said::text(&sad, "s")?;
         Ok(Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         })
     }
 
-    fn parse_version_2(sad: Sad, version: &Version, kind: Kind, raw: &str) -> Result<Self> {
+    fn parse_version_2(sad: Sad, version: &Version, kind: Kind, raw: &[u8]) -> Result<Self> {
         if version.protocol != "ACDC" || version.kind != kind {
             return err(
                 "the credential's version string does not say ACDC in the kind it is written in",
@@ -1015,7 +1042,7 @@ impl Credential {
         if !matches!(sad.get("s"), Some(Value::String(_) | Value::Object(_))) {
             return err("the credential has no schema");
         }
-        if version.size != raw.len() || as_text(kind, &sad)? != raw {
+        if version.size != raw.len() || as_bytes(kind, &sad)? != raw {
             return err(
                 "the credential's bytes are not its compact serialization at the stated size",
             );
@@ -1026,7 +1053,7 @@ impl Credential {
         }
         Ok(Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         })
     }
 
@@ -1039,7 +1066,7 @@ impl Credential {
         }
         let (_, compacted) = version_2(&self.sad, version.kind, true)?;
         Ok(Self {
-            raw: as_text(version.kind, &compacted)?,
+            raw: as_bytes(version.kind, &compacted)?,
             sad: compacted,
         })
     }
@@ -1073,7 +1100,7 @@ impl Credential {
         }
         let (sad, _) = version_2(&sad, version.kind, true)?;
         Ok(Self {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1215,7 +1242,7 @@ impl Credential {
             return err("the form made does not have the digest of the credential");
         }
         Ok(Self {
-            raw: as_text(kind, &sad)?,
+            raw: as_bytes(kind, &sad)?,
             sad,
         })
     }
@@ -1333,7 +1360,7 @@ impl Credential {
         sad.insert(label.to_string(), value);
         let sad = said::saidify_in(version.kind, &sad, &["d"], cesr::DIGEST)?;
         Ok(Section {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1396,7 +1423,7 @@ impl Credential {
         }
         let (sad, _) = version_2(&sad, version.kind, false)?;
         Ok(Self {
-            raw: as_text(version.kind, &sad)?,
+            raw: as_bytes(version.kind, &sad)?,
             sad,
         })
     }
@@ -1457,12 +1484,18 @@ impl Section {
     /// A section message from its text, in JSON or in the CESR-native form. Its own digest must
     /// hold, and so must the digest of the section inside it and of each block of that.
     pub fn parse(raw: &str) -> Result<Self> {
-        let kind = if raw.starts_with('-') {
-            Kind::Cesr
-        } else {
-            Kind::Json
-        };
-        let sad = said::deserialize(kind, raw.as_bytes())?;
+        Self::from_bytes(raw.as_bytes())
+    }
+
+    /// The message's text, where it is written in JSON or in the CESR-native form.
+    pub fn text(&self) -> Result<&str> {
+        text_of(&self.raw)
+    }
+
+    /// A section message from its bytes, in the kind its version string states.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self> {
+        let kind = kind_at(raw)?;
+        let sad = said::deserialize(kind, raw)?;
         let version = Version::parse(said::text(&sad, "v")?)?;
         if version.protocol != "ACDC" || Format::of(&version)?.version != 2 || version.kind != kind
         {
@@ -1479,7 +1512,7 @@ impl Section {
                 "the fields of a '{ilk}' message are v t d {label}, all present and in that order"
             ));
         }
-        if version.size != raw.len() || as_text(kind, &sad)? != raw {
+        if version.size != raw.len() || as_bytes(kind, &sad)? != raw {
             return err("the section message's bytes are not its serialization at the stated size");
         }
         if !said::verify_in(kind, &sad, &["d"]) {
@@ -1487,7 +1520,7 @@ impl Section {
         }
         let section = Self {
             sad,
-            raw: raw.to_string(),
+            raw: raw.to_vec(),
         };
         section.section_said()?;
         Ok(section)

@@ -645,7 +645,7 @@ fn a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest() {
     );
     let carried = credential_as(&carrying, Format::v2(Kind::Json)).unwrap();
     assert_eq!(
-        Credential::parse(&carried.raw)
+        Credential::from_bytes(&carried.raw)
             .unwrap()
             .attributes()
             .unwrap()["cargo"]["blob"],
@@ -732,7 +732,7 @@ fn the_specifications_credentials_compact_and_expand_block_by_block() {
     assert_eq!(full.disclose(&all).unwrap(), full);
     for form in [&rules, &attributes, &edges] {
         assert_eq!(form.said(), full.said());
-        assert_eq!(&Credential::parse(&form.raw).unwrap(), form);
+        assert_eq!(&Credential::from_bytes(&form.raw).unwrap(), form);
     }
 
     // Expansion: blocks handed over beside the compact form go in the place of their digests,
@@ -785,7 +785,7 @@ fn a_section_travels_as_a_message_of_its_own() {
             message.sad.keys().collect::<Vec<_>>(),
             ["v", "t", "d", label]
         );
-        let read = Section::parse(&message.raw).unwrap();
+        let read = Section::from_bytes(&message.raw).unwrap();
         assert_eq!(read, message);
         // The section's digest is what the compact credential holds; the message's is its own.
         assert_eq!(
@@ -798,7 +798,12 @@ fn a_section_travels_as_a_message_of_its_own() {
     assert_eq!(compact.expand(&blocks).unwrap(), full);
     // A compact credential has no section to send, and a changed section is refused.
     assert!(compact.section("a").is_err());
-    let forged = full.section("a").unwrap().raw.replace("Zoe", "Zed");
+    let forged = full
+        .section("a")
+        .unwrap()
+        .text()
+        .unwrap()
+        .replace("Zoe", "Zed");
     assert!(Section::parse(&forged).is_err());
 
     // The schema travels the same way, and in the CESR-native form a message has fixed fields.
@@ -815,7 +820,10 @@ fn a_section_travels_as_a_message_of_its_own() {
     let sch = inline.section("s").unwrap();
     assert_eq!(sch.sad["t"], "sch");
     assert_eq!(
-        Section::parse(&sch.raw).unwrap().section_said().unwrap(),
+        Section::from_bytes(&sch.raw)
+            .unwrap()
+            .section_said()
+            .unwrap(),
         full.schema()
     );
 
@@ -830,11 +838,11 @@ fn a_section_travels_as_a_message_of_its_own() {
     let native = credential_as(&terms, Format::v2(Kind::Cesr)).unwrap();
     let att = native.section("a").unwrap();
     assert!(
-        att.raw.starts_with("-F") && att.raw.contains("Xatt"),
+        att.text().unwrap().starts_with("-F") && att.text().unwrap().contains("Xatt"),
         "{}",
-        att.raw
+        att.text().unwrap()
     );
-    assert_eq!(Section::parse(&att.raw).unwrap(), att);
+    assert_eq!(Section::from_bytes(&att.raw).unwrap(), att);
     assert_eq!(
         att.section_said().unwrap(),
         native.compact().unwrap().sad["a"].as_str().unwrap()
@@ -859,7 +867,7 @@ fn a_metadata_credential_commits_without_the_digest_of_the_real_one() {
     for label in ["i", "s", "e", "r", "rd"] {
         assert_eq!(meta.sad[label], full.sad[label]);
     }
-    assert_eq!(Credential::parse(&meta.raw).unwrap(), meta);
+    assert_eq!(Credential::from_bytes(&meta.raw).unwrap(), meta);
     // The registry can be held back too, until the terms are agreed.
     assert!(!full.metadata(false).unwrap().sad.contains_key("rd"));
     // With fixed fields the sections that say nothing are empty, natively as well.
@@ -868,7 +876,7 @@ fn a_metadata_credential_commits_without_the_digest_of_the_real_one() {
         (&fixed.sad["u"], &fixed.sad["a"], &fixed.sad["rd"]),
         (&json!(""), &json!(""), &json!(""))
     );
-    assert_eq!(Credential::parse(&fixed.raw).unwrap(), fixed);
+    assert_eq!(Credential::from_bytes(&fixed.raw).unwrap(), fixed);
 }
 
 // ---- the aggregate section ----
@@ -910,7 +918,7 @@ fn the_aggregate_identifier_matches_the_specification() {
             made.recipient(),
             Some("ECWJZFBtllh99fESUOrBvT3EtBujWtDKCmyzDAXWhYmf")
         );
-        assert_eq!(Credential::parse(&made.raw).unwrap(), made);
+        assert_eq!(Credential::from_bytes(&made.raw).unwrap(), made);
 
         // Most compact: the identifier alone. Selective disclosure: the list with the chosen
         // blocks in full and the others as digests, as the specification's disclosure shows.
@@ -927,7 +935,7 @@ fn the_aggregate_identifier_matches_the_specification() {
         let selective = made.disclose(&shown).unwrap();
         assert_eq!(selective.sad["A"], disclosed, "{name}");
         assert_eq!(selective.said(), made.said());
-        assert_eq!(Credential::parse(&selective.raw).unwrap(), selective);
+        assert_eq!(Credential::from_bytes(&selective.raw).unwrap(), selective);
         assert_eq!(
             made.disclose(&["A"])
                 .unwrap()
@@ -996,11 +1004,14 @@ fn the_aggregate_identifier_matches_the_specification() {
         // With fixed fields it is an `acg` message; as a section message it is `agg`.
         let fixed = made.fixed().unwrap();
         assert_eq!(fixed.sad["t"], "acg");
-        assert_eq!(Credential::parse(&fixed.raw).unwrap(), fixed);
+        assert_eq!(Credential::from_bytes(&fixed.raw).unwrap(), fixed);
         let agg = made.section("A").unwrap();
         assert_eq!(agg.sad["t"], "agg");
         assert_eq!(
-            Section::parse(&agg.raw).unwrap().section_said().unwrap(),
+            Section::from_bytes(&agg.raw)
+                .unwrap()
+                .section_said()
+                .unwrap(),
             id
         );
     }
@@ -1454,7 +1465,7 @@ fn a_chain_that_leads_back_to_itself_is_reported() {
     looped["e"]["back"]["n"] = json!(second.said());
     let looped = Credential {
         sad: looped,
-        raw: String::new(),
+        raw: Vec::new(),
     };
     let credentials = |_: &str| Some(looped.clone());
     let report = verify::credential_with(

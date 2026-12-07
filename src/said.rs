@@ -3,8 +3,8 @@
 //! and the digest of those bytes replaces the placeholder. The serialization
 //! keeps the fields' own order, so the order of fields is part of the data:
 //! compact JSON, or CBOR or MessagePack where the data's version string
-//! (`v`) says so. Where the data has a version string, its size field is set
-//! to the serialized length first.
+//! (`v`) says so, or the CESR-native form (`native`). Where the data has a
+//! version string, its size field is set to the serialized length first.
 
 use serde_json::{Map, Value};
 
@@ -188,6 +188,9 @@ pub fn serialize_as(kind: Kind, sad: &Sad) -> Result<Vec<u8>> {
         #[cfg(feature = "msgpack")]
         Kind::Mgpk => rmp_serde::to_vec(sad)
             .or_else(|e| err(format!("the map does not serialize as MessagePack: {e}"))),
+        Kind::Cesr if sad.contains_key("v") => Ok(crate::native::write(sad)?.into_bytes()),
+        Kind::Cesr => Ok(crate::native::map(sad)?.into_bytes()),
+        #[allow(unreachable_patterns)]
         other => err(format!(
             "a field map is not written as {} in this build",
             other.name()
@@ -212,6 +215,8 @@ pub fn deserialize(kind: Kind, bytes: &[u8]) -> Result<Sad> {
                 "the bytes are not a MessagePack map with text labels: {e}"
             ))
         }),
+        Kind::Cesr => crate::native::read(bytes),
+        #[allow(unreachable_patterns)]
         other => err(format!(
             "a field map is not read as {} in this build",
             other.name()
@@ -254,6 +259,13 @@ pub fn saidify(sad: &Sad, labels: &[&str]) -> Result<Sad> {
 
 /// As [`saidify`], with the digest algorithm that `code` names.
 pub fn saidify_as(sad: &Sad, labels: &[&str], code: &str) -> Result<Sad> {
+    saidify_in(kind_of(sad)?, sad, labels, code)
+}
+
+/// As [`saidify_as`], for a block with no version string of its own: `kind` is the serialization
+/// of the message that holds it. Where the block has a version string, `kind` must be the one it
+/// states.
+pub fn saidify_in(kind: Kind, sad: &Sad, labels: &[&str], code: &str) -> Result<Sad> {
     let placeholder = "#".repeat(cesr::full_size(code)?);
     let mut out = sad.clone();
     for label in labels {
@@ -269,11 +281,14 @@ pub fn saidify_as(sad: &Sad, labels: &[&str], code: &str) -> Result<Sad> {
         if !matches!(version.protocol.as_str(), "KERI" | "ACDC") {
             return err(format!("'{v}' does not name the KERI or ACDC protocol"));
         }
+        if version.kind != kind {
+            return err("the version string names another serialization kind");
+        }
         // The version string is the same length whatever size it states, so one pass sizes the map.
-        version.size = bytes_of(&out)?.len();
+        version.size = serialize_as(kind, &out)?.len();
         out.insert("v".into(), Value::String(version.text()?));
     }
-    let said = digest::digest(code, &bytes_of(&out)?)?;
+    let said = digest::digest(code, &serialize_as(kind, &out)?)?;
     for label in labels {
         out.insert((*label).to_string(), Value::String(said.clone()));
     }
@@ -294,6 +309,11 @@ pub fn saidify_text(text: &str, at: usize) -> Result<String> {
 /// Whether each field in `labels` holds the SAID of `sad`, and `v`, where present, its size. The
 /// digest is made with the algorithm that the code of the SAID in the data names.
 pub fn verify(sad: &Sad, labels: &[&str]) -> bool {
+    kind_of(sad).is_ok_and(|kind| verify_in(kind, sad, labels))
+}
+
+/// As [`verify`], for a block inside a message of the given kind.
+pub fn verify_in(kind: Kind, sad: &Sad, labels: &[&str]) -> bool {
     let held = labels
         .first()
         .and_then(|l| sad.get(*l))
@@ -301,7 +321,7 @@ pub fn verify(sad: &Sad, labels: &[&str]) -> bool {
     let Some(code) = held.and_then(digest::code_of) else {
         return false;
     };
-    matches!(saidify_as(sad, labels, code), Ok(again) if again == *sad)
+    matches!(saidify_in(kind, sad, labels, code), Ok(again) if again == *sad)
 }
 
 /// A text field of `sad`.

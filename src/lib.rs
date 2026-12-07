@@ -13,6 +13,7 @@ pub mod error;
 pub mod event;
 pub mod kel;
 pub mod keys;
+pub mod native;
 pub mod path;
 pub mod said;
 pub mod stream;

@@ -9,19 +9,22 @@ builds what is lacking.
 
 | specification | table | requirements | done | partial | missing |
 |---|---|---|---|---|---|
-| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 80 | 45 | 85 |
-| CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 92 | 17 | 4 |
-| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 21 | 44 | 100 |
+| KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 86 | 45 | 79 |
+| CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 97 | 13 | 3 |
+| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 32 | 48 | 93 |
 
 Two ACDC requirements are out of scope.
 
 ## Reading the tables
 
-- **The row names in the tables are the old ones.** The tables were written
-  against the roadmap as it stood before the read, and the read reordered
-  it. `ROADMAP.md` gives the rows as they are now.
+- **The `row` column names the roadmap's rows as they are now.** Since row
+  K4 a row that is partial or missing names the row of `ROADMAP.md` that
+  builds it. A row that names K2 or K3, which are built, is what that row
+  left carried and why is in its evidence. The notes under each table
+  ("What the roadmap missed or misordered") were written at row K0 against
+  the roadmap as it stood before the read, and keep the old names:
 
-  | in the tables | now |
+  | in the notes | now |
   |---|---|
   | K1 (code tables, binary domain, stream reader, CBOR, MessagePack) | K2 |
   | K2 (algorithms) | K3 |

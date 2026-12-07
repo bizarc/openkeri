@@ -576,6 +576,20 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
     let witness_threshold = said::hex(ked, "bt")?;
     witness_terms(&witnesses, witness_threshold)?;
 
+    // A version 2 rotation holds configuration traits. The ones that say what kind of log this is
+    // belong to the inception alone.
+    let mut config = prior.config.clone();
+    if ked.contains_key("c") {
+        for trait_ in said::texts(ked, "c")? {
+            if matches!(trait_.as_str(), "EO" | "DND" | "DID") {
+                return err(format!(
+                    "the configuration trait {trait_} is set at inception only, and a rotation states it"
+                ));
+            }
+            config.push(trait_);
+        }
+    }
+
     let sn = event.sn()?;
     Ok(KeyState {
         sn,
@@ -587,6 +601,7 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
         witnesses,
         witness_threshold,
         last_establishment: sn,
+        config,
         ..prior.clone()
     })
 }

@@ -246,6 +246,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                 adds: texts(args, "adds")?,
                 data: list(args, "data"),
                 delegated: flag(args, "delegated", false),
+                config: vec![],
                 keys,
                 next,
             };

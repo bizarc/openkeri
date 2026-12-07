@@ -675,13 +675,10 @@ fn version_strings_come_in_two_forms() {
     assert!(
         matches!(reader.next_frame().unwrap(), Some(Frame::Group(g)) if g.name() == Some("controller indexed signatures"))
     );
-    // Its digest holds, and the log says plainly that it reads version 1 events.
+    // Its digest holds, and since row K4 it reads as a version 2 event.
     let sad: Sad = serde_json::from_str(event).unwrap();
     assert!(said::verify(&sad, &["d"]));
-    assert!(Event::parse(event)
-        .unwrap_err()
-        .0
-        .contains("version 1 events"));
+    assert_eq!(Event::parse(event).unwrap().format().version, 2);
 }
 
 #[test]

@@ -48,6 +48,7 @@ fn rotation(
         adds: vec![],
         data,
         delegated: false,
+        config: vec![],
     })
     .unwrap()
 }
@@ -186,6 +187,7 @@ fn a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it() {
         adds: vec![witness(2).public_key()],
         data: vec![],
         delegated: false,
+        config: vec![],
     })
     .unwrap();
     let mut by_old_witness = signed(rot.clone(), &signer(2));

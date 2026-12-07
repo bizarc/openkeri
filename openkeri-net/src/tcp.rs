@@ -70,15 +70,25 @@ pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>
 }
 
 /// Takes streams on a listener and hands the messages on each connection to the handler, whose
-/// answers go back on the same connection, until the task is dropped.
+/// answers go back on the same connection, until the task is dropped. A connection with
+/// nothing on it for [`IDLE`] is closed.
 pub async fn serve(listener: TcpListener, handler: Arc<dyn Handler>) -> std::io::Result<()> {
+    serve_for(listener, handler, IDLE).await
+}
+
+/// As [`serve`], with another limit on how long a connection with nothing on it is kept open.
+pub async fn serve_for(
+    listener: TcpListener,
+    handler: Arc<dyn Handler>,
+    idle: Duration,
+) -> std::io::Result<()> {
     loop {
         let (connection, _) = listener.accept().await?;
-        tokio::spawn(connected(connection, handler.clone()));
+        tokio::spawn(connected(connection, handler.clone(), idle));
     }
 }
 
-async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>) {
+async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>, idle: Duration) {
     let (mut held, mut buffer) = (Vec::new(), [0u8; 8192]);
     let mut last = Instant::now();
     loop {
@@ -109,7 +119,7 @@ async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>) {
                 return;
             }
         }
-        if last.elapsed() > IDLE {
+        if last.elapsed() > idle {
             return;
         }
     }

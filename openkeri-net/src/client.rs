@@ -5,7 +5,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use openkeri::endpoint::{Endpoints, Oobi};
-use openkeri::event::Message;
+use openkeri::event::{Event, Message};
 use openkeri::http::{self, Introduced, Request, Response, Url};
 use openkeri::kel::Log;
 use openkeri::notice::Notice;
@@ -258,11 +258,22 @@ impl Client {
         Ok(http::messages(&response)?.into_iter().next())
     }
 
-    /// Asks `from`, at `url`, for the key state of `pre` as it holds it. The notice is given
-    /// once its signature by `from` verifies; `log` holds the log of `from` where its key
-    /// rotates.
-    pub async fn key_state(&self, url: &str, pre: &str, from: &str, log: &Log) -> Result<Notice> {
-        let request = http::state_query(pre, from, &crate::now())?;
+    /// Asks `from`, at `url`, for the key state of `pre` as it holds it. `sign` attaches the
+    /// asker's signature to the query. The notice is given once its signature by `from`
+    /// verifies; `log` holds the log of `from` where its key rotates.
+    ///
+    /// The answer is read from the response to the query. A keripy witness answers `204` and
+    /// leaves the notice in a mailbox, which is not read here: against one, this is an error.
+    pub async fn key_state(
+        &self,
+        url: &str,
+        pre: &str,
+        from: &str,
+        log: &Log,
+        sign: impl FnOnce(Event) -> Message,
+    ) -> Result<Notice> {
+        let query = sign(http::state_query(pre, from, &crate::now())?);
+        let request = http::post(&query, Some(from), "/")?;
         http::key_state(&self.send(url, &request).await?, from, log)
     }
 }

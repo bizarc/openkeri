@@ -590,3 +590,119 @@ fn an_empty_value_in_a_blinded_block_is_the_empty_primitive() {
         assert_eq!(read[0].ts, state);
     }
 }
+
+mod streams {
+    use openkeri::cesr::{Counter, Table};
+    use openkeri::event::{incept, Inception, Message};
+    use openkeri::keys::{key_digest, Signer};
+    use openkeri::stream::{self, Frame, Reader};
+
+    fn message() -> Message {
+        let signer = Signer::from_seed(&[31; 32], true);
+        let witness = Signer::from_seed(&[32; 32], false);
+        let mut terms = Inception::single(&signer.public_key(), &key_digest(&signer.public_key()));
+        terms.witnesses = vec![witness.public_key()];
+        terms.witness_threshold = 1;
+        let icp = incept(&terms).unwrap();
+        let mut message = Message::new(icp.clone(), vec![signer.sign_indexed(&icp.raw, 0)]);
+        message.receipts = vec![(witness.public_key(), witness.sign(&icp.raw))];
+        message.first_seen = Some((0, "2026-12-07T00:00:00.000000+00:00".into()));
+        message
+    }
+
+    /// A stream is written as annotated text and read back the same, by the reader and by
+    /// taking the annotation out.
+    #[test]
+    fn a_stream_is_annotated_and_read_back() {
+        let message = message();
+        let plain = message.encode().unwrap();
+        let two = format!("{plain}{plain}");
+        let annotated = stream::annotate(two.as_bytes()).unwrap();
+        // One frame to a line: the event, then each group with its name and what it holds.
+        assert!(annotated.starts_with('\n'));
+        let lines: Vec<&str> = annotated.trim_start().lines().collect();
+        assert!(lines[0].starts_with("{\"v\":\"KERI10JSON"));
+        assert!(lines[1].starts_with("-AAB  # "), "{}", lines[1]);
+        assert!(lines[2].starts_with("  AA") && lines[2].contains("index 0"));
+        assert!(lines
+            .iter()
+            .all(|l| l.starts_with('{') || l.contains("  # ")));
+        assert_eq!(stream::deannotate(&annotated), two);
+        // The text starts with a line feed, and the reader takes it as it is.
+        let with_lead = annotated.clone();
+        assert_eq!(
+            Message::parse_stream(&with_lead).unwrap(),
+            vec![message.clone(), message.clone()]
+        );
+        assert_eq!(
+            stream::frames(with_lead.as_bytes()).unwrap(),
+            stream::frames(two.as_bytes()).unwrap()
+        );
+        // The same under the version 2 table, where groups nest.
+        let signer = Signer::from_seed(&[33; 32], true);
+        let v2 = openkeri::event::incept_as(
+            &Inception::single(&signer.public_key(), &key_digest(&signer.public_key())),
+            openkeri::event::Format::v2(openkeri::said::Kind::Json),
+        )
+        .unwrap();
+        let mut second = Message::new(v2.clone(), vec![signer.sign_indexed(&v2.raw, 0)]);
+        second.first_seen = Some((0, "2026-12-07T00:00:00.000000+00:00".into()));
+        let text = second.encode().unwrap();
+        let annotated = stream::annotate(text.as_bytes()).unwrap();
+        assert!(annotated.lines().any(|l| l.starts_with("  ")));
+        assert_eq!(stream::deannotate(&annotated), text);
+        assert_eq!(Message::parse_stream(&annotated).unwrap(), vec![second]);
+        // Binary has no place in text.
+        let binary = openkeri::cesr::to_binary(&plain[message.event.raw.len()..]).unwrap();
+        assert!(stream::annotate(&binary).is_err());
+    }
+
+    /// A stream states the minor version of its table. A later one than the crate holds is
+    /// read with the codes held, and a code it may have added is carried whole.
+    #[test]
+    fn a_later_minor_version_of_a_table_is_read_with_the_codes_held() {
+        let genus = |major: u64, minor: u64| {
+            Counter {
+                code: "-_AAA".into(),
+                count: (major << 12) | minor,
+            }
+            .text()
+            .unwrap()
+        };
+        assert_eq!((Table::V1.minor(), Table::V2.minor()), (0, 0));
+        // Every code held was in minor version 0 of its table.
+        for table in [Table::V1, Table::V2] {
+            for letter in ('A'..='Z').chain('a'..='z') {
+                if let Some(kind) = table.group(letter) {
+                    assert_eq!(kind.since, 0);
+                    assert!(table.group_at(letter, 0).is_some());
+                }
+            }
+        }
+        // Version 2.01 with a code the 2.00 table lacks: the group is lifted off whole.
+        let unknown = "-zAC";
+        assert!(Table::V2.group('z').is_none());
+        let text = format!("{}{unknown}AAAAAAAA-KAB{}", genus(2, 1), "AAAA");
+        let mut reader = Reader::new(text.as_bytes());
+        assert!(matches!(
+            reader.next_frame().unwrap(),
+            Some(Frame::GenusVersion(_))
+        ));
+        assert_eq!((reader.table(), reader.minor()), (Table::V2, 1));
+        let Some(Frame::Group(carried)) = reader.next_frame().unwrap() else {
+            panic!("a group")
+        };
+        assert_eq!((carried.name(), carried.text.as_str()), (None, "AAAAAAAA"));
+        assert!(carried.elements().is_err());
+        assert!(matches!(
+            reader.next_frame().unwrap(),
+            Some(Frame::Group(_))
+        ));
+        // Version 1.01 with an unknown code cannot be sized, and the error says why.
+        let text = format!("{}-zAB", genus(1, 1));
+        let refused = stream::frames(text.as_bytes()).unwrap_err().0;
+        assert!(refused.contains("states version 1.01"), "{refused}");
+        // A major version the crate does not hold is refused.
+        assert!(stream::frames(genus(3, 0).as_bytes()).is_err());
+    }
+}

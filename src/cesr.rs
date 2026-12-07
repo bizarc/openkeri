@@ -786,6 +786,9 @@ pub struct GroupKind {
     /// Whether a genus and version code that comes first inside the group changes the table for
     /// the rest of the group.
     pub allows_override: bool,
+    /// The minor version of the table that added the code. A stream that states an earlier
+    /// minor version does not hold it.
+    pub since: u16,
 }
 
 impl Table {
@@ -800,6 +803,20 @@ impl Table {
         }
     }
 
+    /// The latest minor version of this table that the crate holds. An added code raises the
+    /// minor version, and a change to a code's meaning raises the major version, so a stream
+    /// that states a later minor version is read with the codes held here, and may hold codes
+    /// that are not.
+    pub fn minor(self) -> u16 {
+        0
+    }
+
+    /// The count code with this letter in the given minor version of the table: nothing where
+    /// the table has no such code, or added it in a later minor version.
+    pub fn group_at(self, letter: char, minor: u16) -> Option<GroupKind> {
+        self.group(letter).filter(|kind| kind.since <= minor)
+    }
+
     /// The count code with this letter, where the table has one.
     pub fn group(self, letter: char) -> Option<GroupKind> {
         use Contents::*;
@@ -811,6 +828,7 @@ impl Table {
                 item,
                 nested,
                 allows_override: false,
+                since: 0,
             })
         };
         let groups = |name, contents, allows_override| {
@@ -821,6 +839,7 @@ impl Table {
                 item: 0,
                 nested: false,
                 allows_override,
+                since: 0,
             })
         };
         match (self, letter) {

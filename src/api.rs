@@ -139,6 +139,14 @@ fn report(r: &Report) -> Value {
     })
 }
 
+/// A sequence number as JSON: a number, or decimal text where it is past 64 bits.
+fn count(n: u128) -> Value {
+    match u64::try_from(n) {
+        Ok(n) => json!(n),
+        Err(_) => json!(n.to_string()),
+    }
+}
+
 fn outcome(o: &Outcome) -> &'static str {
     match o {
         Outcome::Accepted => "accepted",
@@ -146,6 +154,7 @@ fn outcome(o: &Outcome) -> &'static str {
         Outcome::Recovered(_) => "recovered",
         Outcome::Duplicitous => "fork",
         Outcome::Receipted(_) => "receipted",
+        Outcome::Escrowed(_) => "escrowed",
     }
 }
 
@@ -156,7 +165,7 @@ fn verify_all(args: &Args) -> Result<Value> {
     let mut refused = Vec::new();
     let mut outcomes = Vec::new();
     for message in Message::parse_stream(&text(args, "messages")?)? {
-        let name = json!({ "pre": message.event.pre(), "sn": message.event.sn()?, "said": message.event.said(), "type": message.event.ilk() });
+        let name = json!({ "pre": message.event.pre(), "sn": count(message.event.sn()?), "said": message.event.said(), "type": message.event.ilk() });
         match log.process(message) {
             Ok(o) => outcomes.push(json!({ "event": name, "outcome": outcome(&o) })),
             Err(e) => refused.push(json!({ "event": name, "reason": e.0 })),
@@ -165,7 +174,7 @@ fn verify_all(args: &Args) -> Result<Value> {
     let mut registries = Registries::new();
     for raw in texts(args, "registry_events")? {
         let event = Event::parse(&raw)?;
-        let name = json!({ "pre": event.pre(), "sn": event.sn()?, "said": event.said(), "type": event.ilk() });
+        let name = json!({ "pre": event.pre(), "sn": count(event.sn()?), "said": event.said(), "type": event.ilk() });
         if let Err(e) = registries.process(event, &log) {
             refused.push(json!({ "event": name, "reason": e.0 }));
         }
@@ -186,18 +195,18 @@ fn verify_all(args: &Args) -> Result<Value> {
         .map(|pre| {
             let kel = log.kel(pre).expect("listed");
             let state = kel.state().expect("a held log has an event");
-            let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": m.event.sn().unwrap_or(0), "type": m.event.ilk(), "said": m.event.said() })).collect();
+            let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
             let keys: Vec<Value> = (0..=state.sn).filter_map(|sn| kel.state_at(sn)).map(|s| json!(s.keys)).collect();
             json!({
                 "pre": pre,
-                "sn": state.sn,
+                "sn": count(state.sn),
                 "keys": state.keys,
                 "keys_at": keys,
                 "witnesses": state.witnesses,
                 "witness_threshold": state.witness_threshold,
                 "delegator": state.delegator,
                 "duplicitous": kel.is_duplicitous(),
-                "forks": kel.forks.iter().map(|m| json!({ "sn": m.event.sn().unwrap_or(0), "said": m.event.said() })).collect::<Vec<_>>(),
+                "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
                 "superseded": kel.superseded.len(),
                 "events": history,
             })
@@ -237,7 +246,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             let next = texts(args, "next")?;
             let terms = Rotation {
                 pre: text(args, "pre")?,
-                sn: number(args, "sn", None)?,
+                sn: number(args, "sn", None)?.into(),
                 prior: text(args, "prior")?,
                 threshold: threshold(args, "threshold", keys.len())?,
                 next_threshold: threshold(args, "next_threshold", next.len())?,
@@ -254,13 +263,13 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
         }
         "interact" => event::interact(
             &text(args, "pre")?,
-            number(args, "sn", None)?,
+            number(args, "sn", None)?.into(),
             &text(args, "prior")?,
             list(args, "data"),
         )
         .map(made),
         "seal" => Ok(
-            json!({ "seal": event::seal(&text(args, "pre")?, number(args, "sn", None)?, &text(args, "said")?) }),
+            json!({ "seal": event::seal(&text(args, "pre")?, number(args, "sn", None)?.into(), &text(args, "said")?) }),
         ),
         "sign" => {
             let signer = Signer::from_qb64(&text(args, "seed")?, true)?;

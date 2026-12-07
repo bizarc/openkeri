@@ -312,7 +312,7 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 - Bulk issuance (annex): the aggregate `B`, the blinded inclusion proof, and one registry per copy. Seven rows marked `new`. It depends on salt-derived nonces, which the roadmap puts in K9 for keys only.
 - Salt derivation is needed before K9 for three ACDC features: the blind of a `bup` event, the `u` values of a selectively disclosable ACDC, and bulk issuance. K9 names key sequences and encryption at rest, not nonces.
 - Registrars and observers. The specification describes them as the way a verifier checks state without reaching the issuer. They are services, so they belong in a sibling crate, but no row names them.
-- Issuance with no registry, where the issuer's log anchors the ACDC's SAID directly. Today `verify` reports such a credential as not issued. Assigned to K5.
+- Issuance with no registry, where the issuer's log anchors the ACDC's SAID directly. Today `verify` reports such a credential as not issued. Assigned to K6.
 - The CESR codes the registry needs (`1AAP`, the tag and text codes for `ts`, count codes `-T`, `-a`, `-b`, `-F`, `-G`, `-I`, `-J`) must be in K1's code tables before the registry part of K8.
 
 **Gaps in what was built at version 0.1.1.** These were verification holes, not future features. The first row of fixes closed them as stated under each:

@@ -28,9 +28,10 @@ unless a build turns it off.
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
-| `threshold` | simple and weighted signing thresholds, summed exactly |
+| `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
+| `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol |
-| `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
+| `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
 | `acdc` | credentials with issuer, schema, registry, attributes, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form |
 | `tel` | a registry without backers: inception, issuance and revocation, each counted only when the issuer's log anchors it |
 | `verify` | a report on a credential and every credential its edges name, with the rule each edge sets on who may issue (`I2I`, `NI2I`, `DI2I`) and a problem for any edge the crate cannot read; whether a signature was made by the keys current at a point in a log |
@@ -48,8 +49,14 @@ The rules a log enforces:
 - **Order.** The sequence number and the prior digest continue the log.
 - **Witnesses.** Enough of the identifier's witnesses signed the event.
   A witness is named by a key that cannot rotate. A receipt message adds
-  its receipts to the event it names; a receipt for an event the log does
-  not hold is refused.
+  its receipts to the event it names.
+- **Endorsements.** A signature by an identifier that is neither the
+  controller nor a witness names its signer, and is checked against the
+  keys of the signer's establishment event it names, or of the latest one.
+- **Seals.** A seal has the labels of its kind, in their order.
+- **Traits.** `EO` refuses interactions, `DND` refuses delegated events,
+  `RB` asks for a registrar backer seal for each backer, and of `RB` and
+  `NRB` the later holds.
 - **Fields.** An event has the fields of its type, in their order, and no
   others.
 - **Delegation.** The delegator's log anchors a delegated event in a seal.
@@ -59,6 +66,23 @@ The rules a log enforces:
 - **Recovery.** A rotation supersedes an interaction at its sequence number,
   and every event after it, when no rotation has been accepted there or
   later. An interaction offered where the log holds a rotation is refused.
+  A delegated rotation also supersedes the latest delegated rotation at its
+  sequence number when the delegator anchored it later: in a later event,
+  later in one event's seal list, or in an event that superseded the one
+  that anchored the other.
+- **First seen.** Each accepted event gets a first-seen number. Superseded
+  events stay, and the log replays every event in the order it saw them.
+- **Local and remote.** A validator takes an event of an identifier it
+  controls, witnesses or delegates from a local source only.
+
+`Log::process` refuses what it cannot accept now. `Log::receive` holds in
+escrow what a later arrival may cure, and tries it again after each
+acceptance: an event that arrived before the one it follows, an event with
+too few signatures or witness receipts, a delegated event its delegator
+has not yet anchored, a receipt for an event not yet held, an endorsement
+whose signer's log is not yet held, and a remote event that must come from
+a local source. The escrow has a limit, and the caller drops what has
+waited too long: the crate reads no clock.
 
 ## What is left out
 
@@ -85,8 +109,10 @@ its row in `ROADMAP.md`; none changes what is here.
   verifies receipts against the threshold, which is the result of that
   protocol; it does not run it.
 - **Registries with backers**, and registry rotation.
-- **Recovery of a delegated identifier by its delegator.** A delegated
-  rotation supersedes an interaction by the same rule as any rotation.
+- **Ledger registrar backers.** The traits `RB` and `NRB` and the
+  registrar backer seal are read and enforced; anchoring a log to a
+  registrar's ledger is not built.
+- **Pathed material.** The group is framed; nothing acts on it.
 
 ## Limits
 
@@ -120,8 +146,9 @@ this crate's tests: the vectors are text.
 
 **The crate's own rules**, each with the failure it exists to catch: a key
 that was not committed to, too few receipts, a fork, recovery, an abandoned
-identifier, a credential that is not issued or is revoked, and a credential
-that hangs from one that is.
+identifier, a credential that is not issued or is revoked, a credential
+that hangs from one that is, each escrow and what empties it, and a
+delegated identifier recovered by its delegator.
 
 ## Use
 

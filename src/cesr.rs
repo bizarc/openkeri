@@ -483,14 +483,47 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 /// A sequence number as a `0A` primitive: sixteen bytes, big-endian.
-pub fn number(n: u64) -> String {
-    encode(NUMBER, &(n as u128).to_be_bytes()).expect("16 bytes fit the number code")
+pub fn number(n: u128) -> String {
+    encode(NUMBER, &n.to_be_bytes()).expect("16 bytes fit the number code")
 }
 
-pub fn number_of(text: &str) -> Result<u64> {
+pub fn number_of(text: &str) -> Result<u128> {
     let raw = decode_as(NUMBER, text)?;
-    let n = u128::from_be_bytes(raw.try_into().expect("16 bytes"));
-    u64::try_from(n).or_else(|_| err("the sequence number is too large"))
+    Ok(u128::from_be_bytes(raw.try_into().expect("16 bytes")))
+}
+
+/// A date and time as a `1AAG` primitive: ISO 8601 with microseconds and an offset, for example
+/// `2026-12-06T10:00:00.000000+00:00`, with `:` written `c`, `.` written `d` and `+` written `p`.
+pub fn datetime(iso: &str) -> Result<String> {
+    let well_formed = iso.len() == 32
+        && iso.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 | 29 => b == b':',
+            19 => b == b'.',
+            26 => b == b'+' || b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !well_formed {
+        return err(format!(
+            "'{iso}' is not a date and time with microseconds and an offset"
+        ));
+    }
+    Ok(format!(
+        "1AAG{}",
+        iso.replace(':', "c").replace('.', "d").replace('+', "p")
+    ))
+}
+
+/// The date and time a `1AAG` primitive holds.
+pub fn datetime_of(text: &str) -> Result<String> {
+    match text.strip_prefix("1AAG") {
+        Some(body) if body.len() == 32 => {
+            let iso = body.replace('c', ":").replace('d', ".").replace('p', "+");
+            datetime(&iso).map(|_| iso)
+        }
+        _ => err("expected a date and time under the code '1AAG'"),
+    }
 }
 
 /// The sizes of an indexed signature code: the code, the characters of index and other index after
@@ -713,6 +746,8 @@ pub enum Contents {
     Indexed,
     /// Primitives and nested groups, each told by its own code.
     Mixed,
+    /// Items of three primitives and then an indexed signature.
+    Quadruples,
     /// Carried whole and not read inside.
     Opaque,
 }
@@ -773,7 +808,7 @@ impl Table {
             (Table::V1, 'B') => items("witness indexed signatures", Indexed, 1, false),
             (Table::V1, 'C') => items("non-transferable receipt couples", Mixed, 2, false),
             // keripy 1.0.0 had `-D`; its later version 1 table leaves it out.
-            (Table::V1, 'D') => items("transferable receipt quadruples", Mixed, 4, false),
+            (Table::V1, 'D') => items("transferable receipt quadruples", Quadruples, 3, false),
             (Table::V1, 'E') => items("first seen replay couples", Mixed, 2, false),
             (Table::V1, 'F') => items("transferable indexed signature groups", Mixed, 3, true),
             (Table::V1, 'G') => items("seal source couples", Mixed, 2, false),
@@ -798,7 +833,7 @@ impl Table {
             (Table::V2, 'K') => groups("controller indexed signatures", Indexed, false),
             (Table::V2, 'L') => groups("witness indexed signatures", Indexed, false),
             (Table::V2, 'M') => groups("non-transferable receipt couples", Mixed, false),
-            (Table::V2, 'N') => groups("transferable receipt quadruples", Mixed, false),
+            (Table::V2, 'N') => groups("transferable receipt quadruples", Quadruples, false),
             (Table::V2, 'O') => groups("first seen replay couples", Mixed, false),
             (Table::V2, 'P') => groups("pathed material", Mixed, false),
             (Table::V2, 'Q') => groups("digest seals", Mixed, false),

@@ -16,6 +16,7 @@ pub mod keys;
 pub mod native;
 pub mod path;
 pub mod said;
+pub mod seal;
 pub mod stream;
 pub mod tel;
 pub mod threshold;

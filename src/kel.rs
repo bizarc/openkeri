@@ -17,24 +17,41 @@
 //! interaction, and every event after it, when no rotation has been accepted
 //! at or after that sequence number. An interaction offered where the log
 //! holds a rotation is refused as superseded, and is no fork.
+//!
+//! A delegated rotation may also supersede the latest delegated rotation the
+//! log holds at its sequence number, when the delegator's log says so: the
+//! delegator anchored it later, or anchored it in an event that itself
+//! superseded the one that anchored the other. That is how a delegator
+//! recovers a delegated identifier whose rotation keys were taken.
+//!
+//! Each accepted event gets a first-seen number, rising by one, apart from
+//! its sequence number. Superseded events stay, and [`Kel::replay`] gives
+//! every event in the order the log first saw it.
+//!
+//! [`Log::process`] refuses what it cannot accept now. [`Log::receive`] holds
+//! in escrow what a later arrival may cure, and tries it again after each
+//! acceptance. An event is local (from a source the validator protects) or
+//! remote; a validator does not take a remote event for an identifier in
+//! which it has a part of its own ([`Log::own`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::cesr;
+use crate::cesr::{self, IndexedSignature};
 use crate::digest;
-use crate::error::{err, Result};
-use crate::event::{Event, Message};
+use crate::error::{err, Error, Result};
+use crate::event::{self, Endorsement, Event, Message};
 use crate::keys::{self, verify};
 use crate::said;
+use crate::seal::Seal;
 use crate::threshold::Threshold;
 
 /// The state an identifier's log has reached at one event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyState {
     pub pre: String,
-    pub sn: u64,
+    pub sn: u128,
     /// The digest of the event at `sn`.
     pub said: String,
     pub keys: Vec<String>,
@@ -45,10 +62,12 @@ pub struct KeyState {
     pub witnesses: Vec<String>,
     pub witness_threshold: u64,
     /// The sequence number of the latest inception or rotation.
-    pub last_establishment: u64,
+    pub last_establishment: u128,
     pub delegator: Option<String>,
-    /// The inception's configuration traits.
+    /// The configuration traits stated so far, in order.
     pub config: Vec<String>,
+    /// Whether the backers are ledger registrars and not witnesses: the later of `RB` and `NRB`.
+    pub registrar_backers: bool,
 }
 
 impl KeyState {
@@ -56,6 +75,47 @@ impl KeyState {
     pub fn transferable(&self) -> bool {
         !self.next.is_empty() && !matches!(keys::is_transferable(&self.pre), Ok(false))
     }
+
+    fn has(&self, trait_: &str) -> bool {
+        self.config.iter().any(|c| c == trait_)
+    }
+}
+
+/// Where an event came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A source the validator protects: its own device, or a channel it authenticates.
+    Local,
+    /// Anywhere else. The event may come from an attacker.
+    Remote,
+}
+
+/// Why a message waits in escrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escrow {
+    /// The log does not yet hold the event before this one.
+    OutOfOrder,
+    /// Some signatures verify and they do not yet meet a threshold.
+    PartlySigned,
+    /// The witness receipts do not yet meet the witness threshold.
+    PartlyWitnessed,
+    /// The delegator's log does not yet anchor this delegated event.
+    Delegation,
+    /// A receipt for an event the log does not yet hold.
+    Receipt,
+    /// A signature or seal by an identifier whose log is not yet held as far as it names.
+    Endorsement,
+    /// A remote event for an identifier in which the validator has a part of its own. It waits for
+    /// the same event from a local source.
+    Misfit,
+}
+
+/// A message held in escrow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Escrowed {
+    pub reason: Escrow,
+    pub message: Message,
+    pub source: Source,
 }
 
 /// What a log did with a message.
@@ -63,42 +123,110 @@ impl KeyState {
 pub enum Outcome {
     /// The event continues the log.
     Accepted,
-    /// The log already holds this event.
+    /// The log already holds this event. Signatures and receipts it brought that the log lacked
+    /// were added.
     Duplicate,
-    /// A rotation superseded this many events, from an interaction on.
+    /// A rotation superseded this many events.
     Recovered(usize),
     /// A second valid event at a sequence number the log holds: a fork.
     Duplicitous,
-    /// A receipt message added this many receipts to the event it names.
+    /// A receipt message added this many signatures and seals to the event it names.
     Receipted(usize),
+    /// The message waits in escrow.
+    Escrowed(Escrow),
+}
+
+/// Why a message was not taken: an error, and the escrow it may wait in where a later arrival may cure it.
+struct Fail {
+    wait: Option<Escrow>,
+    error: Error,
+}
+
+impl From<Error> for Fail {
+    fn from(error: Error) -> Self {
+        Self { wait: None, error }
+    }
+}
+
+type Taken<T> = std::result::Result<T, Fail>;
+
+fn wait<T>(reason: Escrow, message: impl Into<String>) -> Taken<T> {
+    Err(Fail {
+        wait: Some(reason),
+        error: Error(message.into()),
+    })
+}
+
+/// What validation found: the state the event produces, the place of its delegating seal, its
+/// endorsements that verify (each named by the event whose keys signed), and those that wait for
+/// their signer's log.
+struct Valid {
+    state: KeyState,
+    delegation: Option<Anchor>,
+    endorsements: Vec<Endorsement>,
+    pending: Vec<Endorsement>,
+}
+
+/// The place of a delegating seal: the delegator's event and the seal's position in its list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Anchor {
+    sn: u128,
+    said: String,
+    place: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    message: Message,
+    state: KeyState,
+    first_seen: u128,
+    seen_at: Option<String>,
+    delegation: Option<Anchor>,
 }
 
 /// One identifier's accepted events, each with the state it produced.
 #[derive(Debug, Clone, Default)]
 pub struct Kel {
-    entries: Vec<(Message, KeyState)>,
+    entries: Vec<Entry>,
     /// Valid events that contradict the log.
     pub forks: Vec<Message>,
-    /// Events a recovery rotation replaced.
+    /// Events a recovery rotation replaced: the disputed branches.
     pub superseded: Vec<Message>,
+    /// The first-seen number and time of each superseded event, in step with `superseded`.
+    superseded_seen: Vec<(u128, Option<String>)>,
+    /// The first-seen number the next accepted event gets.
+    seen: u128,
 }
 
 impl Kel {
     pub fn state(&self) -> Option<&KeyState> {
-        self.entries.last().map(|(_, s)| s)
+        self.entries.last().map(|e| &e.state)
+    }
+
+    fn entry(&self, sn: u128) -> Option<&Entry> {
+        self.entries.get(usize::try_from(sn).ok()?)
     }
 
     /// The key state as of the event at `sn`.
-    pub fn state_at(&self, sn: u64) -> Option<&KeyState> {
-        self.entries.get(sn as usize).map(|(_, s)| s)
+    pub fn state_at(&self, sn: u128) -> Option<&KeyState> {
+        self.entry(sn).map(|e| &e.state)
     }
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
-        self.entries.iter().map(|(m, _)| m)
+        self.entries.iter().map(|e| &e.message)
     }
 
-    pub fn event_at(&self, sn: u64) -> Option<&Event> {
-        self.entries.get(sn as usize).map(|(m, _)| &m.event)
+    pub fn message_at(&self, sn: u128) -> Option<&Message> {
+        self.entry(sn).map(|e| &e.message)
+    }
+
+    pub fn event_at(&self, sn: u128) -> Option<&Event> {
+        self.entry(sn).map(|e| &e.message.event)
+    }
+
+    /// The latest inception or rotation.
+    pub fn last_establishment(&self) -> Option<&Event> {
+        self.event_at(self.state()?.last_establishment)
     }
 
     pub fn is_duplicitous(&self) -> bool {
@@ -106,24 +234,121 @@ impl Kel {
     }
 
     /// The sequence number of the accepted event that anchors a seal naming this event.
-    pub fn anchor_of(&self, pre: &str, sn: u64, said: &str) -> Option<u64> {
+    pub fn anchor_of(&self, pre: &str, sn: u128, said: &str) -> Option<u128> {
+        self.anchor_place(pre, sn, said).map(|a| a.sn)
+    }
+
+    fn anchor_place(&self, pre: &str, sn: u128, said: &str) -> Option<Anchor> {
         let s = format!("{sn:x}");
         let names = |a: &Value| {
             a.get("i").and_then(Value::as_str) == Some(pre)
                 && a.get("s").and_then(Value::as_str) == Some(&s)
                 && a.get("d").and_then(Value::as_str) == Some(said)
         };
-        self.entries
+        self.entries.iter().find_map(|e| {
+            let place = e.message.event.anchors().iter().position(names)?;
+            Some(Anchor {
+                sn: e.state.sn,
+                said: e.state.said.clone(),
+                place,
+            })
+        })
+    }
+
+    /// Every seal the accepted events anchor, with the sequence number of its event.
+    pub fn seals(&self) -> impl Iterator<Item = (u128, Seal)> + '_ {
+        self.entries.iter().flat_map(|e| {
+            let sn = e.state.sn;
+            e.message
+                .event
+                .anchors()
+                .iter()
+                .filter_map(Seal::of)
+                .map(move |seal| (sn, seal))
+        })
+    }
+
+    /// The sequence number of the first accepted event that anchors this seal.
+    pub fn find_seal(&self, seal: &Seal) -> Option<u128> {
+        self.seals().find(|(_, s)| s == seal).map(|(sn, _)| sn)
+    }
+
+    /// The first-seen number of the event with this digest, accepted or since superseded.
+    pub fn first_seen(&self, said: &str) -> Option<u128> {
+        self.replay()
+            .into_iter()
+            .find(|(_, m)| m.event.said() == said)
+            .map(|(number, _)| number)
+    }
+
+    /// Every event the log accepted, in the order it first saw them, each with its first-seen
+    /// number. Superseded events are among them.
+    pub fn replay(&self) -> Vec<(u128, &Message)> {
+        let mut all: Vec<(u128, &Message)> = self
+            .entries
             .iter()
-            .position(|(m, _)| m.event.anchors().iter().any(names))
-            .map(|i| i as u64)
+            .map(|e| (e.first_seen, &e.message))
+            .chain(
+                self.superseded
+                    .iter()
+                    .zip(&self.superseded_seen)
+                    .map(|(m, (number, _))| (*number, m)),
+            )
+            .collect();
+        all.sort_by_key(|(number, _)| *number);
+        all
+    }
+
+    /// The replay as messages to send: each carries its first-seen number and time as an
+    /// attachment, where the log was told the time ([`Log::set_time`]).
+    pub fn replay_messages(&self) -> Vec<Message> {
+        let times: BTreeMap<u128, &Option<String>> = self
+            .entries
+            .iter()
+            .map(|e| (e.first_seen, &e.seen_at))
+            .chain(self.superseded_seen.iter().map(|(n, t)| (*n, t)))
+            .collect();
+        self.replay()
+            .into_iter()
+            .map(|(number, message)| {
+                let mut message = message.clone();
+                message.first_seen = times[&number].clone().map(|when| (number, when));
+                message
+            })
+            .collect()
+    }
+
+    /// The identifiers whose endorsements of the event at `sn` verify, with the indices of their
+    /// keys that signed.
+    pub fn endorsements_at(&self, sn: u128) -> &[Endorsement] {
+        self.entry(sn)
+            .map(|e| e.message.endorsements.as_slice())
+            .unwrap_or(&[])
     }
 }
 
 /// The logs a verifier holds, by identifier. A delegated event is checked against its delegator's log here.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Log {
     kels: BTreeMap<String, Kel>,
+    escrows: Vec<Escrowed>,
+    own: BTreeSet<String>,
+    now: Option<String>,
+    /// The most messages the escrows hold. A message past it is refused: an escrow fills on
+    /// references anyone can make up.
+    pub escrow_limit: usize,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            kels: BTreeMap::new(),
+            escrows: Vec::new(),
+            own: BTreeSet::new(),
+            now: None,
+            escrow_limit: 10_000,
+        }
+    }
 }
 
 impl Log {
@@ -137,6 +362,82 @@ impl Log {
 
     pub fn identifiers(&self) -> impl Iterator<Item = &String> {
         self.kels.keys()
+    }
+
+    /// Names an identifier in which this validator has a part of its own: one it controls, one it
+    /// witnesses under, or one that delegates. An event of that identifier, an event it witnesses
+    /// or an event it delegates is then taken from a local source only.
+    pub fn own(&mut self, pre: &str) {
+        self.own.insert(pre.to_string());
+    }
+
+    /// The time the log stores beside each event it accepts from now on, for example
+    /// `2026-12-06T10:00:00.000000+00:00`. The crate reads no clock.
+    pub fn set_time(&mut self, iso: &str) -> Result<()> {
+        cesr::datetime(iso)?;
+        self.now = Some(iso.to_string());
+        Ok(())
+    }
+
+    /// The messages in escrow.
+    pub fn escrowed(&self) -> &[Escrowed] {
+        &self.escrows
+    }
+
+    /// Drops the escrowed messages `keep` does not keep: the caller's timeout.
+    pub fn retain_escrowed(&mut self, keep: impl FnMut(&Escrowed) -> bool) {
+        self.escrows.retain(keep);
+    }
+
+    /// The event a seal names: for a key event seal, the event with that identifier, sequence
+    /// number and digest; for a latest establishment event seal, the latest inception or rotation
+    /// of its identifier as the log holds it now.
+    pub fn resolve(&self, seal: &Seal) -> Option<&Event> {
+        match seal {
+            Seal::Event { i, s, d } => self.resolve_for(
+                i,
+                &Seal::Source {
+                    s: *s,
+                    d: d.clone(),
+                },
+            ),
+            Seal::Last { i } => self.kels.get(i)?.last_establishment(),
+            _ => None,
+        }
+    }
+
+    /// The event a source event seal names in the log of `pre`, the identifier its context gives.
+    pub fn resolve_for(&self, pre: &str, seal: &Seal) -> Option<&Event> {
+        match seal {
+            Seal::Source { s, d } => self.kels.get(pre)?.event_at(*s).filter(|e| e.said() == d),
+            other => self.resolve(other),
+        }
+    }
+
+    /// The identifier a validator may treat `pre` as: its delegator, and so on up, for as long as
+    /// each delegator states the trait `DID` (delegate is delegator).
+    pub fn principal(&self, pre: &str) -> String {
+        let mut at = pre.to_string();
+        loop {
+            let delegator = self
+                .kels
+                .get(&at)
+                .and_then(Kel::state)
+                .and_then(|s| s.delegator.clone());
+            match delegator {
+                Some(d)
+                    if d != at
+                        && self
+                            .kels
+                            .get(&d)
+                            .and_then(Kel::state)
+                            .is_some_and(|s| s.has("DID")) =>
+                {
+                    at = d
+                }
+                _ => return at,
+            }
+        }
     }
 
     /// Every message of a stream, in order; stops at the first that is refused.
@@ -156,54 +457,216 @@ impl Log {
             .collect()
     }
 
-    /// Checks one message against the log of its identifier and, where it holds, takes it in.
+    /// Every message of a stream of bytes, holding in escrow what may yet be cured.
+    pub fn receive_bytes(&mut self, bytes: &[u8], source: Source) -> Result<Vec<Outcome>> {
+        Message::parse_bytes(bytes)?
+            .into_iter()
+            .map(|m| self.receive(m, source))
+            .collect()
+    }
+
+    /// Checks one remote message against the log of its identifier and, where it holds, takes it
+    /// in. What cannot be accepted now is refused.
     pub fn process(&mut self, message: Message) -> Result<Outcome> {
-        let event = &message.event;
-        let pre = event.pre().to_string();
-        let sn = event.sn()?;
-        if event.ilk() == "rct" {
-            return self.receipt(&message);
+        self.strict(message, Source::Remote)
+    }
+
+    /// The same for a message from a local source: the validator's own event, or one that reached
+    /// it over a channel it protects.
+    pub fn process_local(&mut self, message: Message) -> Result<Outcome> {
+        self.strict(message, Source::Local)
+    }
+
+    fn strict(&mut self, message: Message, source: Source) -> Result<Outcome> {
+        let outcome = self.take(message, source).map_err(|f| f.error)?;
+        self.sweep();
+        Ok(outcome)
+    }
+
+    /// Takes a message in, or holds it in escrow when a later arrival may cure what it lacks: the
+    /// event before it, more signatures, more witness receipts, the delegator's seal, the event a
+    /// receipt names, the log of an endorser, or the same event from a local source. Each
+    /// acceptance tries the escrowed messages again. A message nothing can cure is refused.
+    pub fn receive(&mut self, message: Message, source: Source) -> Result<Outcome> {
+        if let Some(result) = self.join_escrowed(&message, source) {
+            return result;
         }
-        if !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt") {
-            return err(format!("'{}' is not a key event", event.ilk()));
+        match self.take(message.clone(), source) {
+            Ok(outcome) => {
+                self.sweep();
+                Ok(outcome)
+            }
+            Err(Fail {
+                wait: Some(reason),
+                error,
+            }) => {
+                if self.escrows.len() >= self.escrow_limit {
+                    return err(format!("{}; and the escrow is full", error.0));
+                }
+                let held = Escrowed {
+                    reason,
+                    message,
+                    source,
+                };
+                if !self.escrows.contains(&held) {
+                    self.escrows.push(held);
+                }
+                Ok(Outcome::Escrowed(reason))
+            }
+            Err(fail) => Err(fail.error),
+        }
+    }
+
+    /// Where an escrowed key event has this message's digest, the two are joined: the signatures,
+    /// receipts and seals of both are tried together. A receipt message joins the event it names.
+    fn join_escrowed(&mut self, message: &Message, source: Source) -> Option<Result<Outcome>> {
+        let at = self.escrows.iter().position(|e| {
+            e.message.event.ilk() != "rct"
+                && e.message.event.pre() == message.event.pre()
+                && e.message.event.said() == message.event.said()
+        })?;
+        let held = &self.escrows[at];
+        let mut joined = held.message.clone();
+        let added = merge(&mut joined, message);
+        // A local copy of either makes the joined event local.
+        let source = match (held.source, source) {
+            (Source::Remote, Source::Remote) => Source::Remote,
+            _ => Source::Local,
+        };
+        if added == 0 && source == held.source {
+            return Some(Ok(Outcome::Escrowed(held.reason)));
+        }
+        Some(match self.take(joined.clone(), source) {
+            Ok(outcome) => {
+                self.escrows.remove(at);
+                self.sweep();
+                Ok(outcome)
+            }
+            Err(Fail {
+                wait: Some(reason), ..
+            }) => {
+                self.escrows[at] = Escrowed {
+                    reason,
+                    message: joined,
+                    source,
+                };
+                Ok(Outcome::Escrowed(reason))
+            }
+            // What was added does not hold: the escrowed event stays as it was.
+            Err(fail) => Err(fail.error),
+        })
+    }
+
+    /// Tries every escrowed message again, until a pass takes none.
+    fn sweep(&mut self) {
+        loop {
+            let mut progress = false;
+            for held in std::mem::take(&mut self.escrows) {
+                match self.take(held.message.clone(), held.source) {
+                    Ok(_) => progress = true,
+                    Err(Fail {
+                        wait: Some(reason), ..
+                    }) => self.escrows.push(Escrowed { reason, ..held }),
+                    // An escrowed message that can no longer hold is dropped.
+                    Err(_) => progress = true,
+                }
+            }
+            if !progress || self.escrows.is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn take(&mut self, mut message: Message, source: Source) -> Taken<Outcome> {
+        let pre = message.event.pre().to_string();
+        let sn = message.event.sn()?;
+        let ilk = message.event.ilk().to_string();
+        if ilk == "rct" {
+            return self.attach(&message).map(Outcome::Receipted);
+        }
+        if !matches!(ilk.as_str(), "icp" | "rot" | "ixn" | "dip" | "drt") {
+            return Err(Error(format!("'{ilk}' is not a key event")).into());
+        }
+        // The sender's first-seen number is the sender's; this log gives its own.
+        message.first_seen = None;
+        if source == Source::Remote && self.own.contains(&pre) {
+            return wait(
+                Escrow::Misfit,
+                format!("the event is remote, and this validator controls {pre}: it takes that identifier's events from a local source"),
+            );
         }
         let held = self
             .kels
             .get(&pre)
-            .map(|k| k.entries.len() as u64)
+            .map(|k| k.entries.len() as u128)
             .unwrap_or(0);
         if sn > held {
-            return err(format!("the event at sequence number {sn} is out of order: the log of {pre} holds {held} events"));
+            return wait(
+                Escrow::OutOfOrder,
+                format!("the event at sequence number {sn} is out of order: the log of {pre} holds {held} events"),
+            );
         }
-        let kel = self.kels.get(&pre);
         let prior = match sn {
             0 => None,
-            _ => kel.and_then(|k| k.state_at(sn - 1)),
+            _ => self
+                .kels
+                .get(&pre)
+                .and_then(|k| k.state_at(sn - 1))
+                .cloned(),
         };
         if sn < held {
-            let kel = kel.expect("held events");
-            if kel.entries[sn as usize].0.event.said() == event.said() {
+            let kel = &self.kels[&pre];
+            let at = kel.entry(sn).expect("held events");
+            if at.message.event.said() == message.event.said() {
+                // Signatures and receipts that arrive late join the event; any that do not hold are left out.
+                let _ = self.attach(&message);
                 return Ok(Outcome::Duplicate);
             }
+            // First seen, never unseen: an event the log superseded does not come back, and is no fork.
+            if kel
+                .superseded
+                .iter()
+                .any(|m| m.event.said() == message.event.said())
+            {
+                return Err(Error("the log holds an event that supersedes this one".into()).into());
+            }
             // A contradicting event counts only when it is itself valid: anyone can write an unsigned one.
-            let state = self.validate(prior, &message)?;
-            let rotation = matches!(event.ilk(), "rot" | "drt");
-            let over_interaction = kel.entries[sn as usize].0.event.ilk() == "ixn";
+            let valid = self.validate(prior.as_ref(), &message, source)?;
+            let kel = &self.kels[&pre];
+            let at = kel.entry(sn).expect("held events");
+            let rotation = matches!(ilk.as_str(), "rot" | "drt");
+            let over = at.message.event.ilk();
+            let latest = kel.state().expect("held events").last_establishment;
             // An interaction where the log holds a rotation is stale: the rotation superseded it, or
             // would have. Taking it as a fork would let a compromised signing key spoil a recovered log.
-            if !rotation && !over_interaction {
-                return err("the log holds a rotation at this sequence number, which supersedes an interaction");
+            if !rotation && over != "ixn" {
+                return Err(Error(
+                    "the log holds a rotation at this sequence number, which supersedes an interaction".into(),
+                )
+                .into());
             }
-            let recovers = rotation
-                && over_interaction
-                && kel.state().expect("held events").last_establishment < sn;
+            // Rule A0: a rotation over an interaction that no rotation follows.
+            let over_interaction = rotation && over == "ixn" && latest < sn;
+            // Rules B and C: a delegated rotation over the latest delegated rotation, as the delegator's log orders the two.
+            let over_delegated = ilk == "drt"
+                && over == "drt"
+                && latest == sn
+                && match (&valid.delegation, &at.delegation, &valid.state.delegator) {
+                    (Some(new), Some(old), Some(delegator)) => {
+                        self.kels.get(delegator).is_some_and(|d| later(d, new, old))
+                    }
+                    _ => false,
+                };
             let kel = self.kels.get_mut(&pre).expect("held events");
-            if recovers {
-                let replaced: Vec<Message> =
-                    kel.entries.drain(sn as usize..).map(|(m, _)| m).collect();
+            if over_interaction || over_delegated {
+                let from = usize::try_from(sn).expect("a held sequence number");
+                let replaced: Vec<Entry> = kel.entries.drain(from..).collect();
                 let count = replaced.len();
-                kel.superseded.extend(replaced);
-                kel.entries.push((message, state));
+                for entry in replaced {
+                    kel.superseded.push(entry.message);
+                    kel.superseded_seen.push((entry.first_seen, entry.seen_at));
+                }
+                self.accept(message, valid);
                 return Ok(Outcome::Recovered(count));
             }
             if !kel
@@ -215,208 +678,566 @@ impl Log {
             }
             return Ok(Outcome::Duplicitous);
         }
-        let state = self.validate(prior, &message)?;
-        self.kels
-            .entry(pre)
-            .or_default()
-            .entries
-            .push((message, state));
+        let valid = self.validate(prior.as_ref(), &message, source)?;
+        self.accept(message, valid);
         Ok(Outcome::Accepted)
     }
 
-    /// A receipt message: each receipt it carries is checked against the witnesses in force at the
-    /// event it names, and those that are new are added to that event. A receipt for an event the log
-    /// does not hold is refused; nothing here waits for an event to arrive.
-    fn receipt(&mut self, message: &Message) -> Result<Outcome> {
+    /// Adds an event to the end of its log, with the next first-seen number. Endorsements whose
+    /// signer's log is not yet held wait in escrow as a receipt of the event.
+    fn accept(&mut self, mut message: Message, valid: Valid) {
+        let Valid {
+            state,
+            delegation,
+            endorsements,
+            pending,
+        } = valid;
+        message.endorsements.clear();
+        for e in endorsements {
+            message.endorse(e.pre, e.at, e.signatures);
+        }
+        if !pending.is_empty() && self.escrows.len() < self.escrow_limit {
+            let event = &message.event;
+            if let Ok(receipt) =
+                event::receipt_as(event.pre(), state.sn, event.said(), event.format())
+            {
+                let mut waiting = Message::new(receipt, vec![]);
+                waiting.endorsements = pending;
+                self.escrows.push(Escrowed {
+                    reason: Escrow::Endorsement,
+                    message: waiting,
+                    source: Source::Remote,
+                });
+            }
+        }
+        let kel = self.kels.entry(state.pre.clone()).or_default();
+        let first_seen = kel.seen;
+        kel.seen += 1;
+        kel.entries.push(Entry {
+            message,
+            state,
+            first_seen,
+            seen_at: self.now.clone(),
+            delegation,
+        });
+    }
+
+    /// An endorsement checked against the endorser's log, and named by the establishment event
+    /// whose keys signed it. One that names no event is checked against the latest the log holds,
+    /// and waits when it does not verify there: the endorser may have rotated since.
+    fn endorsed(&self, endorsement: &Endorsement, raw: &[u8]) -> Taken<Endorsement> {
+        let pre = &endorsement.pre;
+        let Some(kel) = self.kels.get(pre) else {
+            return wait(
+                Escrow::Endorsement,
+                format!("the log of the endorser {pre} is not held"),
+            );
+        };
+        let state = match &endorsement.at {
+            None => kel
+                .state()
+                .and_then(|s| kel.state_at(s.last_establishment))
+                .expect("a held log has an establishment event"),
+            Some((sn, said)) => match kel.state_at(*sn) {
+                None => {
+                    return wait(
+                        Escrow::Endorsement,
+                        format!("the log of the endorser {pre} does not reach sequence number {sn}"),
+                    )
+                }
+                Some(state) if state.said != *said || state.last_establishment != *sn => {
+                    return Err(Error(format!(
+                        "the endorsement names an event of {pre} that is not the establishment event its log holds at sequence number {sn}"
+                    ))
+                    .into())
+                }
+                Some(state) => state,
+            },
+        };
+        for signature in &endorsement.signatures {
+            let Some(key) = state.keys.get(signature.index as usize) else {
+                return Err(Error(format!(
+                    "an endorsement names key {} and {pre} has {} keys",
+                    signature.index,
+                    state.keys.len()
+                ))
+                .into());
+            };
+            if !verify(key, raw, &signature.raw)? {
+                let message = format!(
+                    "the endorsement by key {} of {pre} does not verify",
+                    signature.index
+                );
+                return match endorsement.at {
+                    Some(_) => Err(Error(message).into()),
+                    None => wait(Escrow::Endorsement, message),
+                };
+            }
+        }
+        Ok(Endorsement {
+            at: Some((state.sn, state.said.clone())),
+            ..endorsement.clone()
+        })
+    }
+
+    /// Whether the endorsements of the event at `sn` by `endorser` meet the signing threshold of
+    /// the endorser's keys that signed.
+    pub fn endorsed_by(&self, pre: &str, sn: u128, endorser: &str) -> bool {
+        let Some(kel) = self.kels.get(pre) else {
+            return false;
+        };
+        kel.endorsements_at(sn)
+            .iter()
+            .filter(|e| e.pre == endorser)
+            .any(|e| {
+                let state = self.kels.get(endorser).and_then(|k| match &e.at {
+                    Some((at, _)) => k.state_at(*at),
+                    None => k.state(),
+                });
+                let signed: Vec<u32> = e.signatures.iter().map(|s| s.index).collect();
+                state.is_some_and(|s| s.threshold.satisfied_by(&signed))
+            })
+    }
+
+    /// The sealing event a receipt's attached seal points to, checked: the sealer's log holds that
+    /// event and it anchors the receipted event.
+    fn sealed(&self, sealer: &str, at: u128, said: &str, of: &Event) -> Taken<()> {
+        let held = self.kels.get(sealer).and_then(|k| k.event_at(at));
+        let Some(event) = held else {
+            return wait(
+                Escrow::Endorsement,
+                format!("the log of the sealer {sealer} does not reach sequence number {at}"),
+            );
+        };
+        let names = Seal::Event {
+            i: of.pre().to_string(),
+            s: of.sn()?,
+            d: of.said().to_string(),
+        };
+        if event.said() != said
+            || !event
+                .anchors()
+                .iter()
+                .any(|a| Seal::of(a).as_ref() == Some(&names))
+        {
+            return Err(Error(format!(
+                "the event of {sealer} at sequence number {at} does not seal the receipted event"
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    /// The attachments of `message` (a receipt message, or a second copy of an event) joined to
+    /// the event it names, each verified first as if it had arrived with that event. Gives how many
+    /// were new. A receipt for an event the log does not hold waits.
+    fn attach(&mut self, message: &Message) -> Taken<usize> {
         let (pre, sn, said) = (
             message.event.pre(),
             message.event.sn()?,
             message.event.said(),
         );
-        let Some((held, state)) = self
+        let Some(entry) = self
             .kels
-            .get_mut(pre)
-            .and_then(|k| k.entries.get_mut(sn as usize))
-            .filter(|(m, _)| m.event.said() == said)
+            .get(pre)
+            .and_then(|k| k.entry(sn))
+            .filter(|e| e.message.event.said() == said)
         else {
-            return err(format!(
-                "the receipt names an event that the log of {pre} does not hold at sequence number {sn}"
-            ));
+            return wait(
+                Escrow::Receipt,
+                format!("the receipt names an event that the log of {pre} does not hold at sequence number {sn}"),
+            );
         };
-        let raw = held.event.raw.clone();
-        let mut added = 0;
+        let state = &entry.state;
+        let held = &entry.message;
+        let raw = &held.event.raw;
+        let mut verified = Message::new(held.event.clone(), vec![]);
+        for signature in &message.signatures {
+            let Some(key) = state.keys.get(signature.index as usize) else {
+                return Err(Error(format!(
+                    "a signature names key {} and the event has {} keys",
+                    signature.index,
+                    state.keys.len()
+                ))
+                .into());
+            };
+            if !verify(key, raw, &signature.raw)? {
+                return Err(Error(format!(
+                    "the signature of key {} does not verify",
+                    signature.index
+                ))
+                .into());
+            }
+            verified.signatures.push(signature.clone());
+        }
         for signature in &message.witness_signatures {
             let Some(witness) = state.witnesses.get(signature.index as usize) else {
-                return err(format!(
+                return Err(Error(format!(
                     "a receipt names witness {} and the event has {} witnesses",
                     signature.index,
                     state.witnesses.len()
-                ));
+                ))
+                .into());
             };
-            if !verify(witness, &raw, &signature.raw)? {
-                return err(format!(
+            if !verify(witness, raw, &signature.raw)? {
+                return Err(Error(format!(
                     "the receipt of witness {} does not verify",
                     signature.index
-                ));
+                ))
+                .into());
             }
+            verified.witness_signatures.push(signature.clone());
         }
         for (key, signature) in &message.receipts {
-            if !verify(key, &raw, signature)? {
-                return err(format!("the receipt by {key} does not verify"));
+            if !verify(key, raw, signature)? {
+                return Err(Error(format!("the receipt by {key} does not verify")).into());
+            }
+            verified.receipts.push((key.clone(), signature.clone()));
+        }
+        let mut waiting = None;
+        for endorsement in &message.endorsements {
+            match self.endorsed(endorsement, raw) {
+                Ok(pinned) => verified.endorse(pinned.pre, pinned.at, pinned.signatures),
+                Err(fail) if fail.wait.is_some() => waiting = Some(fail),
+                Err(fail) => return Err(fail),
             }
         }
-        // A witness has receipted once, whether by its place in the list or by its key.
-        let has = |held: &Message, index: usize, key: &str| {
-            held.witness_signatures
-                .iter()
-                .any(|s| s.index as usize == index)
-                || held.receipts.iter().any(|(k, _)| k == key)
-        };
-        for signature in &message.witness_signatures {
-            let key = &state.witnesses[signature.index as usize];
-            if !has(held, signature.index as usize, key) {
-                held.witness_signatures.push(signature.clone());
-                added += 1;
+        // A seal source on a receipt points to the event that seals the receipted one: in the
+        // delegator's log for a couple, in the log the seal names for a triple.
+        if let Some((at, digest)) = &message.seal_source {
+            if held.seal_source.as_ref() != Some(&(*at, digest.clone())) {
+                let Some(delegator) = &state.delegator else {
+                    return Err(Error(
+                        "the receipt carries a seal source couple, and the event it names is not delegated: nothing says whose log the couple points into".into(),
+                    )
+                    .into());
+                };
+                match self.sealed(delegator, *at, digest, &held.event) {
+                    Ok(()) => verified.seal_source = Some((*at, digest.clone())),
+                    Err(fail) if fail.wait.is_some() => waiting = Some(fail),
+                    Err(fail) => return Err(fail),
+                }
             }
         }
-        for (key, signature) in &message.receipts {
-            let index = state.witnesses.iter().position(|w| w == key);
-            let known = match index {
-                Some(index) => has(held, index, key),
-                None => held.receipts.iter().any(|(k, _)| k == key),
+        for seal in &message.seals {
+            let Seal::Event { i, s, d } = seal else {
+                return Err(Error(
+                    "a seal attached to a receipt is a seal source: a couple, or a triple that names the sealer".into(),
+                )
+                .into());
             };
-            if !known {
-                held.receipts.push((key.clone(), signature.clone()));
-                added += 1;
+            match self.sealed(i, *s, d, &held.event) {
+                Ok(()) => verified.seals.push(seal.clone()),
+                Err(fail) if fail.wait.is_some() => waiting = Some(fail),
+                Err(fail) => return Err(fail),
             }
         }
-        Ok(Outcome::Receipted(added))
+        let witnesses = state.witnesses.clone();
+        let entry = self
+            .kels
+            .get_mut(pre)
+            .and_then(|k| k.entries.get_mut(sn as usize))
+            .expect("found above");
+        let added = merge_witnessed(&mut entry.message, &verified, &witnesses);
+        match waiting {
+            // What verified is kept; the message waits for the rest.
+            Some(fail) => Err(fail),
+            None => Ok(added),
+        }
     }
 
-    /// The state `message` produces from `prior`, or why it does not follow.
-    fn validate(&self, prior: Option<&KeyState>, message: &Message) -> Result<KeyState> {
+    /// What `message` produces from `prior`, or why it does not follow.
+    fn validate(
+        &self,
+        prior: Option<&KeyState>,
+        message: &Message,
+        source: Source,
+    ) -> Taken<Valid> {
         let event = &message.event;
         let ked = &event.ked;
         let ilk = event.ilk();
         let sn = event.sn()?;
-        let state = match (ilk, prior) {
-            ("icp" | "dip", None) => inception_state(event)?,
-            ("icp" | "dip", Some(_)) => return err("an inception is the first event of a log"),
+        let establishment = ilk != "ixn";
+        let prior = match (ilk, prior) {
+            ("icp" | "dip", None) => None,
+            ("icp" | "dip", Some(_)) => {
+                return Err(Error("an inception is the first event of a log".into()).into())
+            }
             (_, None) => {
-                return err(format!(
+                return Err(Error(format!(
                     "the log of {} has no event before sequence number {sn}",
                     event.pre()
                 ))
+                .into())
             }
             (_, Some(prior)) => {
                 if !prior.transferable() {
-                    return err("the identifier is abandoned or non-transferable and takes no further events");
+                    return Err(Error("the identifier is abandoned or non-transferable and takes no further events".into()).into());
                 }
                 if said::text(ked, "p")? != prior.said {
-                    return err(
-                        "the event's prior digest is not the digest of the event before it",
+                    return Err(Error(
+                        "the event's prior digest is not the digest of the event before it".into(),
+                    )
+                    .into());
+                }
+                if ilk == "ixn" && prior.has("EO") {
+                    return Err(
+                        Error("the identifier accepts establishment events only".into()).into(),
                     );
                 }
-                match ilk {
-                    "ixn" if prior.config.iter().any(|c| c == "EO") => {
-                        return err("the identifier accepts establishment events only")
-                    }
-                    "ixn" => KeyState {
-                        sn,
-                        said: event.said().to_string(),
-                        ..prior.clone()
-                    },
-                    _ => rotation_state(prior, message)?,
-                }
+                Some(prior)
             }
         };
+        // A seal's fields come in the order of its kind.
+        for anchor in event.anchors() {
+            if Seal::misordered(anchor) {
+                Seal::read(anchor)?;
+            }
+        }
 
         // The controller's signatures, against the keys in force for this event.
+        let keys = match prior {
+            Some(prior) if !establishment => prior.keys.clone(),
+            _ => said::texts(ked, "k")?,
+        };
         let mut signed = Vec::new();
         for signature in &message.signatures {
-            let Some(key) = state.keys.get(signature.index as usize) else {
-                return err(format!(
+            let Some(key) = keys.get(signature.index as usize) else {
+                return Err(Error(format!(
                     "a signature names key {} and the event has {} keys",
                     signature.index,
-                    state.keys.len()
-                ));
+                    keys.len()
+                ))
+                .into());
             };
             if !verify(key, &event.raw, &signature.raw)? {
-                return err(format!(
+                return Err(Error(format!(
                     "the signature of key {} does not verify",
                     signature.index
-                ));
+                ))
+                .into());
             }
             signed.push(signature.index);
         }
+        // With no signature that verifies there is nothing to hold: anyone can write an unsigned event.
+        let short = |what: &str| -> Taken<()> {
+            match signed.is_empty() {
+                true => Err(Error(what.into()).into()),
+                false => wait(Escrow::PartlySigned, what),
+            }
+        };
+        let state = match prior {
+            None => inception_state(event)?,
+            Some(prior) if !establishment => KeyState {
+                sn,
+                said: event.said().to_string(),
+                ..prior.clone()
+            },
+            Some(prior) => {
+                let (state, revealed) = rotation_state(prior, message)?;
+                if !prior.next_threshold.satisfied_by(&revealed) {
+                    short("the keys revealed do not meet the next threshold of the prior establishment event")?;
+                }
+                state
+            }
+        };
         if !state.threshold.satisfied_by(&signed) {
-            return err("the signatures do not meet the signing threshold");
+            short("the signatures do not meet the signing threshold")?;
         }
 
         // Witness receipts, against the witnesses in force after this event.
         let mut receipted = Vec::new();
         for signature in &message.witness_signatures {
             let Some(witness) = state.witnesses.get(signature.index as usize) else {
-                return err(format!(
+                return Err(Error(format!(
                     "a receipt names witness {} and the event has {} witnesses",
                     signature.index,
                     state.witnesses.len()
-                ));
+                ))
+                .into());
             };
             if !verify(witness, &event.raw, &signature.raw)? {
-                return err(format!(
+                return Err(Error(format!(
                     "the receipt of witness {} does not verify",
                     signature.index
-                ));
+                ))
+                .into());
             }
             receipted.push(signature.index);
         }
         for (key, signature) in &message.receipts {
-            if let Some(index) = state.witnesses.iter().position(|w| w == key) {
-                if !verify(key, &event.raw, signature)? {
-                    return err(format!("the receipt of witness {index} does not verify"));
-                }
+            let index = state.witnesses.iter().position(|w| w == key);
+            if !verify(key, &event.raw, signature)? {
+                return Err(Error(match index {
+                    Some(index) => format!("the receipt of witness {index} does not verify"),
+                    None => format!("the receipt by {key} does not verify"),
+                })
+                .into());
+            }
+            if let Some(index) = index {
                 receipted.push(index as u32);
             }
         }
         receipted.sort_unstable();
         receipted.dedup();
-        if (receipted.len() as u64) < state.witness_threshold {
-            return err(format!(
-                "the event needs {} witness receipts and has {}",
-                state.witness_threshold,
-                receipted.len()
-            ));
+        let witness_here = state.witnesses.iter().any(|w| self.own.contains(w));
+        if witness_here && source == Source::Remote {
+            return wait(
+                Escrow::Misfit,
+                "the event is remote, and this validator is one of its witnesses: a witness takes the events it witnesses from a local source",
+            );
+        }
+        // A witness takes a local event on the controller's signatures: its own receipt is one of those still to come.
+        if (receipted.len() as u64) < state.witness_threshold && !witness_here {
+            return wait(
+                Escrow::PartlyWitnessed,
+                format!(
+                    "the event needs {} witness receipts and has {}",
+                    state.witness_threshold,
+                    receipted.len()
+                ),
+            );
         }
 
         // A delegated event holds only when its delegator anchored it.
+        let mut delegation = None;
         if matches!(ilk, "dip" | "drt") {
             let delegator = state
                 .delegator
                 .as_deref()
-                .ok_or_else(|| crate::Error("a delegated event names no delegator".into()))?;
-            let Some(kel) = self.kels.get(delegator) else {
-                return err(format!("the log of the delegator {delegator} is not held"));
-            };
-            if kel
-                .state()
-                .is_some_and(|s| s.config.iter().any(|c| c == "DND"))
-            {
-                return err("the delegator does not delegate");
+                .ok_or_else(|| Error("a delegated event names no delegator".into()))?;
+            if self.own.contains(delegator) && source == Source::Remote {
+                return wait(
+                    Escrow::Misfit,
+                    "the event is remote, and this validator is its delegator: a delegator approves delegated events from a local source",
+                );
             }
-            let anchored = match &message.seal_source {
-                Some((at, digest)) => {
-                    kel.event_at(*at).is_some_and(|e| e.said() == digest)
-                        && kel.anchor_of(event.pre(), sn, event.said()) == Some(*at)
-                }
-                None => kel.anchor_of(event.pre(), sn, event.said()).is_some(),
+            let Some(kel) = self.kels.get(delegator) else {
+                return wait(
+                    Escrow::Delegation,
+                    format!("the log of the delegator {delegator} is not held"),
+                );
             };
-            if !anchored {
-                return err("the delegator's log does not anchor this event");
+            if kel.state().is_some_and(|s| s.has("DND")) {
+                return Err(Error("the delegator does not delegate".into()).into());
+            }
+            let found = kel.anchor_place(event.pre(), sn, event.said());
+            delegation = match (&message.seal_source, found) {
+                (_, None) => None,
+                (None, found) => found,
+                (Some((at, digest)), Some(found)) if found.sn == *at && found.said == *digest => {
+                    Some(found)
+                }
+                (Some(_), Some(_)) => {
+                    return Err(Error(
+                        "the seal source attached to the event is not the event of the delegator's log that anchors it".into(),
+                    )
+                    .into())
+                }
+            };
+            if delegation.is_none() {
+                return wait(
+                    Escrow::Delegation,
+                    "the delegator's log does not anchor this event",
+                );
             }
         }
-        Ok(state)
+
+        // Endorsements: each verifies against its signer's log, or waits for that log.
+        let (mut endorsements, mut pending) = (Vec::new(), Vec::new());
+        for endorsement in &message.endorsements {
+            match self.endorsed(endorsement, &event.raw) {
+                Ok(pinned) => endorsements.push(pinned),
+                Err(fail) if fail.wait.is_some() => pending.push(endorsement.clone()),
+                Err(fail) => return Err(fail),
+            }
+        }
+        Ok(Valid {
+            state,
+            delegation,
+            endorsements,
+            pending,
+        })
     }
+}
+
+/// Whether the delegation at `new` supersedes the one at `old`, as the delegator's log orders
+/// them. Rule B1: `new` is in a later event. Rule B2: both are in one event and the seal of `new`
+/// comes later in its list. Rules B3 and C: the event of `old` is no longer in the delegator's
+/// log, because a rotation there superseded it (by rule A, or by these rules applied to the
+/// delegator's own delegator, and so on up), and the event of `new` is.
+fn later(delegator: &Kel, new: &Anchor, old: &Anchor) -> bool {
+    let disputed = delegator
+        .superseded
+        .iter()
+        .any(|m| m.event.said() == old.said);
+    if new.said == old.said {
+        return new.place > old.place;
+    }
+    new.sn > old.sn || disputed
+}
+
+/// Adds to `held` what `from` has that it lacks. Gives how many were added. Nothing is verified here.
+fn merge(held: &mut Message, from: &Message) -> usize {
+    merge_witnessed(held, from, &[])
+}
+
+/// The same, where a witness has receipted once whether by its place in the list or by its key.
+fn merge_witnessed(held: &mut Message, from: &Message, witnesses: &[String]) -> usize {
+    let mut added = 0;
+    let mut join = |held: &mut Vec<IndexedSignature>, from: &[IndexedSignature]| {
+        for signature in from {
+            if !held.iter().any(|s| s.index == signature.index) {
+                held.push(signature.clone());
+                added += 1;
+            }
+        }
+    };
+    join(&mut held.signatures, &from.signatures);
+    let by_key = |held: &Message, index: u32| {
+        witnesses
+            .get(index as usize)
+            .is_some_and(|w| held.receipts.iter().any(|(k, _)| k == w))
+    };
+    let fresh: Vec<IndexedSignature> = from
+        .witness_signatures
+        .iter()
+        .filter(|s| !by_key(held, s.index))
+        .cloned()
+        .collect();
+    join(&mut held.witness_signatures, &fresh);
+    for (key, signature) in &from.receipts {
+        let by_place = witnesses.iter().position(|w| w == key).is_some_and(|i| {
+            held.witness_signatures
+                .iter()
+                .any(|s| s.index as usize == i)
+        });
+        if !by_place && !held.receipts.iter().any(|(k, _)| k == key) {
+            held.receipts.push((key.clone(), signature.clone()));
+            added += 1;
+        }
+    }
+    for endorsement in &from.endorsements {
+        let before: usize = held.endorsements.iter().map(|e| e.signatures.len()).sum();
+        held.endorse(
+            endorsement.pre.clone(),
+            endorsement.at.clone(),
+            endorsement.signatures.clone(),
+        );
+        let after: usize = held.endorsements.iter().map(|e| e.signatures.len()).sum();
+        added += after - before;
+    }
+    if held.seal_source.is_none() && from.seal_source.is_some() {
+        held.seal_source = from.seal_source.clone();
+        added += 1;
+    }
+    for seal in &from.seals {
+        if !held.seals.contains(seal) {
+            held.seals.push(seal.clone());
+            added += 1;
+        }
+    }
+    added
 }
 
 fn witness_terms(witnesses: &[String], threshold: u64) -> Result<()> {
@@ -469,8 +1290,13 @@ fn inception_state(event: &Event) -> Result<KeyState> {
     let pre = event.pre();
     let (keys, threshold, next, next_threshold) = key_terms(ked)?;
     let witnesses = said::texts(ked, "b")?;
-    let witness_threshold = said::hex(ked, "bt")?;
+    let witness_threshold = backer_threshold(ked)?;
     witness_terms(&witnesses, witness_threshold)?;
+    let config = said::texts(ked, "c")?;
+    let registrar_backers = registrar(&config, false);
+    if registrar_backers {
+        registrar_seals(event, &witnesses)?;
+    }
     let delegator = match event.ilk() {
         "dip" => Some(said::text(ked, "di")?.to_string()),
         _ => None,
@@ -511,11 +1337,13 @@ fn inception_state(event: &Event) -> Result<KeyState> {
         witness_threshold,
         last_establishment: 0,
         delegator,
-        config: said::texts(ked, "c")?,
+        config,
+        registrar_backers,
     })
 }
 
-fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
+/// The state a rotation produces, and the places in the prior next-key list its signatures reveal.
+fn rotation_state(prior: &KeyState, message: &Message) -> Result<(KeyState, Vec<u32>)> {
     let event = &message.event;
     let ked = &event.ked;
     if (event.ilk() == "drt") != prior.delegator.is_some() {
@@ -544,14 +1372,15 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
             }
         }
     }
-    if !prior.next_threshold.satisfied_by(&revealed) {
-        return err(
-            "the keys revealed do not meet the next threshold of the prior establishment event",
-        );
-    }
-
     let cuts = said::texts(ked, "br")?;
     let adds = said::texts(ked, "ba")?;
+    for (list, label) in [(&cuts, "br"), (&adds, "ba")] {
+        for (i, entry) in list.iter().enumerate() {
+            if list[..i].contains(entry) {
+                return err(format!("the rotation lists {entry} twice in '{label}'"));
+            }
+        }
+    }
     for cut in &cuts {
         if !prior.witnesses.contains(cut) {
             return err(format!(
@@ -559,49 +1388,93 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
             ));
         }
     }
-    for add in &adds {
-        if prior.witnesses.contains(add) {
-            return err(format!(
-                "the rotation adds {add}, which is already a witness"
-            ));
-        }
-    }
+    // Removals first; then each addition in order, but for one the list already holds.
     let mut witnesses: Vec<String> = prior
         .witnesses
         .iter()
         .filter(|w| !cuts.contains(w))
         .cloned()
         .collect();
-    witnesses.extend(adds);
-    let witness_threshold = said::hex(ked, "bt")?;
+    for add in &adds {
+        if !witnesses.contains(add) {
+            witnesses.push(add.clone());
+        }
+    }
+    let witness_threshold = backer_threshold(ked)?;
     witness_terms(&witnesses, witness_threshold)?;
 
     // A version 2 rotation holds configuration traits. The ones that say what kind of log this is
     // belong to the inception alone.
     let mut config = prior.config.clone();
+    let mut stated = Vec::new();
     if ked.contains_key("c") {
-        for trait_ in said::texts(ked, "c")? {
+        stated = said::texts(ked, "c")?;
+        for trait_ in &stated {
             if matches!(trait_.as_str(), "EO" | "DND" | "DID") {
                 return err(format!(
                     "the configuration trait {trait_} is set at inception only, and a rotation states it"
                 ));
             }
-            config.push(trait_);
+            config.push(trait_.clone());
         }
+    }
+    let registrar_backers = registrar(&stated, prior.registrar_backers);
+    if registrar(&stated, false) {
+        registrar_seals(event, &witnesses)?;
+    } else if registrar_backers {
+        registrar_seals(event, &adds)?;
     }
 
     let sn = event.sn()?;
-    Ok(KeyState {
-        sn,
-        said: event.said().to_string(),
-        keys,
-        threshold,
-        next,
-        next_threshold,
-        witnesses,
-        witness_threshold,
-        last_establishment: sn,
-        config,
-        ..prior.clone()
-    })
+    Ok((
+        KeyState {
+            sn,
+            said: event.said().to_string(),
+            keys,
+            threshold,
+            next,
+            next_threshold,
+            witnesses,
+            witness_threshold,
+            last_establishment: sn,
+            config,
+            registrar_backers,
+            ..prior.clone()
+        },
+        revealed,
+    ))
+}
+
+/// The backer threshold of an establishment event: a count that fits 64 bits.
+fn backer_threshold(ked: &said::Sad) -> Result<u64> {
+    u64::try_from(said::hex(ked, "bt")?).or_else(|_| err("the backer threshold is too large"))
+}
+
+/// Whether the backers are registrars after these traits: the later of `RB` and `NRB` holds, and
+/// with neither the mode stays as it was.
+fn registrar(traits: &[String], before: bool) -> bool {
+    match traits
+        .iter()
+        .rev()
+        .find(|t| matches!(t.as_str(), "RB" | "NRB"))
+    {
+        Some(last) => last == "RB",
+        None => before,
+    }
+}
+
+/// An event that names registrar backers anchors a registrar backer seal for each.
+fn registrar_seals(event: &Event, backers: &[String]) -> Result<()> {
+    for backer in backers {
+        let sealed = event
+            .anchors()
+            .iter()
+            .any(|a| matches!(Seal::of(a), Some(Seal::Backer { bi, .. }) if bi == *backer));
+        if !sealed {
+            return err(format!(
+                "the event names {backer} as a registrar backer and anchors no registrar backer seal for it"
+            ));
+        }
+    }
+    Ok(())
 }

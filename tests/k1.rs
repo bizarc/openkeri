@@ -173,7 +173,7 @@ struct Issuer {
     by: Signer,
     pre: String,
     registry: String,
-    sn: u64,
+    sn: u128,
     prior: String,
 }
 

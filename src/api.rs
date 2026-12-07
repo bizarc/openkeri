@@ -110,7 +110,7 @@ fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
 }
 
 fn made(event: Event) -> Value {
-    json!({ "event": event.raw, "pre": event.pre(), "said": event.said() })
+    json!({ "event": event.text(), "pre": event.pre(), "said": event.said() })
 }
 
 fn status(status: &Status) -> Value {

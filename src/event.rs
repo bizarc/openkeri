@@ -14,16 +14,18 @@
 
 use serde_json::{json, Value};
 
-use crate::cesr::{self, IndexedSignature};
+use crate::cesr::{self, IndexedSignature, Table};
 use crate::error::{err, Result};
-use crate::said::{self, Sad};
+use crate::said::{self, Kind, Sad, Version};
+use crate::stream::{Element, Frame, Group, Reader};
 use crate::threshold::Threshold;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub ked: Sad,
-    /// The serialized event: what digests and signatures cover.
-    pub raw: String,
+    /// The serialized event: what digests and signatures cover. JSON, or CBOR or MessagePack
+    /// where the version string says so.
+    pub raw: Vec<u8>,
 }
 
 /// The fields that hold an event's own digest: `d`, and `i` too where the identifier is that digest.
@@ -74,11 +76,24 @@ impl Event {
                 ));
             }
         }
-        let (_, size) = said::parse_version(said::text(&ked, "v")?)?;
-        let raw = said::serialize(&ked);
-        if raw.len() != size {
+        let version = Version::parse(said::text(&ked, "v")?)?;
+        if version.genus.is_some() || version.major != 1 {
             return err(format!(
-                "the version string says {size} bytes and the event is {}",
+                "the event states version {}.{} of its protocol in a version 2 string, and this crate reads version 1 events",
+                version.major, version.minor
+            ));
+        }
+        if !matches!(version.protocol.as_str(), "KERI" | "ACDC") {
+            return err(format!(
+                "'{}' is not the KERI or ACDC protocol",
+                version.protocol
+            ));
+        }
+        let raw = said::serialize_as(version.kind, &ked)?;
+        if raw.len() != version.size {
+            return err(format!(
+                "the version string says {} bytes and the event is {}",
+                version.size,
                 raw.len()
             ));
         }
@@ -89,15 +104,43 @@ impl Event {
         Ok(Self { ked, raw })
     }
 
-    /// An event from its serialized bytes. The bytes must be the compact form in which the digest was made.
+    /// An event from its serialized JSON. The text must be the compact form in which the digest was made.
     pub fn parse(raw: &str) -> Result<Self> {
-        let ked: Sad = serde_json::from_str(raw)
-            .or_else(|e| err(format!("the event is not a JSON map: {e}")))?;
-        let event = Self::from_sad(ked)?;
+        Self::from_bytes(Kind::Json, raw.as_bytes())
+    }
+
+    /// An event from its serialized bytes in the given kind. The bytes must be the ones the digest was made over.
+    pub fn from_bytes(kind: Kind, raw: &[u8]) -> Result<Self> {
+        let event = Self::from_sad(said::deserialize(kind, raw)?)?;
         if event.raw != raw {
             return err("the event's bytes are not its compact serialization");
         }
+        if said::kind_of(&event.ked)? != kind {
+            return err("the event's version string names another serialization kind");
+        }
         Ok(event)
+    }
+
+    /// The same event serialized in another kind. Its digest changes with its bytes, and so does
+    /// the identifier of an inception whose identifier is that digest.
+    pub fn recast(&self, kind: Kind) -> Result<Self> {
+        let mut ked = self.ked.clone();
+        let mut version = Version::parse(said::text(&ked, "v")?)?;
+        version.kind = kind;
+        version.size = 0;
+        ked.insert("v".into(), Value::String(version.text()?));
+        if self.ilk() == "rct" {
+            version.size = said::bytes_of(&ked)?.len();
+            ked.insert("v".into(), Value::String(version.text()?));
+            return Self::from_sad(ked);
+        }
+        let labels = said_labels(&self.ked);
+        Self::from_sad(said::saidify(&ked, labels)?)
+    }
+
+    /// The event's bytes as text, which is the event itself when it is JSON.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.raw).into_owned()
     }
 
     pub fn ilk(&self) -> &str {
@@ -339,9 +382,16 @@ impl Message {
         }
     }
 
-    /// The message as text: the event, then each group of attachments under its counter.
+    /// The message as text: the event, then each group of attachments under its count code, from
+    /// the version 1.00 table. The event must be JSON; [`Message::encode_bytes`] writes any kind.
     pub fn encode(&self) -> Result<String> {
-        let mut out = self.event.raw.clone();
+        String::from_utf8(self.encode_bytes()?)
+            .or_else(|_| err("the event is not JSON, so the message is bytes and not text"))
+    }
+
+    /// The message as bytes: the event, then its attachments in the text domain.
+    pub fn encode_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = String::new();
         if !self.signatures.is_empty() {
             out += &cesr::counter('A', self.signatures.len())?;
             for s in &self.signatures {
@@ -366,80 +416,119 @@ impl Message {
                 out += &cesr::encode(cesr::SIGNATURE, signature)?;
             }
         }
-        Ok(out)
+        let mut bytes = self.event.raw.clone();
+        bytes.extend_from_slice(out.as_bytes());
+        Ok(bytes)
     }
 
-    /// Every message in a stream of events and attachments.
+    /// Every message in a stream of JSON events and attachments.
     pub fn parse_stream(text: &str) -> Result<Vec<Message>> {
-        let mut out = Vec::new();
-        let mut rest = text.trim_end();
-        while !rest.is_empty() {
-            let (message, used) = Self::parse_one(rest)?;
-            out.push(message);
-            rest = &rest[used..];
+        Self::parse_bytes(text.as_bytes())
+    }
+
+    /// Every message in a stream: events in JSON, CBOR or MessagePack, each followed by its
+    /// attachments in text or in binary, under either count code table.
+    pub fn parse_bytes(bytes: &[u8]) -> Result<Vec<Message>> {
+        let mut out: Vec<Message> = Vec::new();
+        let mut reader = Reader::new(bytes);
+        while let Some(frame) = reader.next_frame()? {
+            match frame {
+                Frame::Message(body) => out.push(Message::new(
+                    Event::from_bytes(body.version.kind, &body.bytes)?,
+                    vec![],
+                )),
+                Frame::GenusVersion(_) => {}
+                Frame::Group(group) => match out.last_mut() {
+                    Some(message) => message.attach(&group)?,
+                    None => {
+                        return err("the stream starts with attachments and no event before them")
+                    }
+                },
+            }
         }
         Ok(out)
     }
 
-    fn parse_one(text: &str) -> Result<(Message, usize)> {
-        // The version string sits at a fixed place and states the event's size.
-        let version = text
-            .get(6..23)
-            .filter(|_| text.starts_with("{\"v\":\""))
-            .ok_or_else(|| crate::Error("the stream does not start with an event".into()))?;
-        let (_, size) = said::parse_version(version)?;
-        let raw = text
-            .get(..size)
-            .ok_or_else(|| crate::Error("the stream ends inside an event".into()))?;
-        let mut message = Message::new(Event::parse(raw)?, vec![]);
-        let mut at = size;
-        let take = |at: &mut usize, n: usize| -> Result<&str> {
-            let piece = text
-                .get(*at..*at + n)
-                .ok_or_else(|| crate::Error("the stream ends inside an attachment".into()))?;
-            *at += n;
-            Ok(piece)
+    /// Takes in one group of attachments. The same four kinds are read under the letters of either
+    /// table, and a group of attachments is read through to the groups inside it.
+    fn attach(&mut self, group: &Group) -> Result<()> {
+        let letter = group.counter.letter();
+        let primitives = |per: usize| -> Result<Vec<Vec<cesr::Primitive>>> {
+            let flat: Vec<cesr::Primitive> = group
+                .elements()?
+                .into_iter()
+                .map(|e| match e {
+                    Element::Primitive(p) => Ok(p),
+                    _ => err(format!(
+                        "the group '{}' holds something that is not a primitive",
+                        group.counter.code
+                    )),
+                })
+                .collect::<Result<_>>()?;
+            if !flat.len().is_multiple_of(per) {
+                return err(format!(
+                    "the group '{}' does not hold whole items",
+                    group.counter.code
+                ));
+            }
+            Ok(flat.chunks(per).map(<[_]>::to_vec).collect())
         };
-        while text[at..].starts_with('-') {
-            let (letter, count) = cesr::parse_counter(&text[at..])?;
-            at += 4;
-            match letter {
-                // A count of the four-character groups that follow: the groups themselves are read below.
-                'V' => {}
-                'A' | 'B' => {
-                    for _ in 0..count {
-                        let (signature, used) = IndexedSignature::parse(&text[at..])?;
-                        at += used;
-                        if letter == 'A' {
-                            message.signatures.push(signature)
-                        } else {
-                            message.witness_signatures.push(signature)
+        match (group.table, letter) {
+            (Table::V1, 'A' | 'B') | (Table::V2, 'K' | 'L') => {
+                for element in group.elements()? {
+                    let Element::Indexed(indexed) = element else {
+                        unreachable!("a group of indexed signatures holds nothing else")
+                    };
+                    let signature = IndexedSignature::from_indexed(indexed)?;
+                    if matches!(letter, 'A' | 'K') {
+                        self.signatures.push(signature)
+                    } else {
+                        self.witness_signatures.push(signature)
+                    }
+                }
+            }
+            (Table::V1, 'C') | (Table::V2, 'M') => {
+                for item in primitives(2)? {
+                    if item[1].code != cesr::SIGNATURE {
+                        return err(format!(
+                            "expected a '{}' primitive, found '{}'",
+                            cesr::SIGNATURE,
+                            item[1].code
+                        ));
+                    }
+                    self.receipts.push((item[0].text()?, item[1].raw.clone()));
+                }
+            }
+            (Table::V1, 'G') | (Table::V2, 'S') => {
+                for item in primitives(2)? {
+                    let sn = cesr::number_of(&item[0].text()?)?;
+                    let said = item[1].text()?;
+                    cesr::decode_as(cesr::DIGEST, &said)?;
+                    self.seal_source = Some((sn, said));
+                }
+            }
+            (Table::V1, 'V') | (Table::V2, 'C') => {
+                for element in group.elements()? {
+                    match element {
+                        Element::Group(inner) => self.attach(&inner)?,
+                        Element::GenusVersion(_) => {}
+                        _ => {
+                            return err(format!(
+                                "the attachments group '{}' holds something that is not a group",
+                                group.counter.code
+                            ))
                         }
                     }
                 }
-                'C' => {
-                    for _ in 0..count {
-                        let key = take(&mut at, 44)?.to_string();
-                        cesr::decode(&key)?;
-                        let signature = cesr::decode_as(cesr::SIGNATURE, take(&mut at, 88)?)?;
-                        message.receipts.push((key, signature));
-                    }
-                }
-                'G' => {
-                    for _ in 0..count {
-                        let sn = cesr::number_of(take(&mut at, 24)?)?;
-                        let said = take(&mut at, 44)?.to_string();
-                        cesr::decode_as(cesr::DIGEST, &said)?;
-                        message.seal_source = Some((sn, said));
-                    }
-                }
-                other => {
-                    return err(format!(
-                        "the attachment group '-{other}' is not one this crate reads"
-                    ))
-                }
+            }
+            _ => {
+                return err(format!(
+                    "the attachment group '{}' ({}) is framed, and this crate does not act on it",
+                    group.counter.code,
+                    group.name().unwrap_or("not in the table")
+                ))
             }
         }
-        Ok((message, at))
+        Ok(())
     }
 }

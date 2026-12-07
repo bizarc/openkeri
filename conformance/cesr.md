@@ -34,8 +34,7 @@ over IP Foundation. Specification Status: **v1.1**. DOI
 **How to read the tables.** The specification's sections are not numbered,
 so `§` holds the section heading, shortened. `level` is the specification's
 own word (MUST, SHOULD, MAY) or `definition` where the text defines a format
-without a requirement word. `status` is about the crate at branch
-`k0-conformance`. `evidence` names a test function (in `tests/`) or a source
+without a requirement word. `status` is about the crate after roadmap row K2 (CESR framing). `evidence` names a test function (in `tests/`) or a source
 file for `done` and `partial`, and says what is lacking. `row` is the roadmap
 row that would build what is lacking; `-` means nothing is owed.
 
@@ -47,146 +46,148 @@ size and the crate has a test for it.
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| Composability | Every encoded primitive is self-framing: its code gives its type and size, so it is lifted off a stream with no delimiter. | MUST | partial | `primitives_round_trip_and_refuse_what_is_malformed` for the six codes read. `cesr::decode` takes a primitive that is the whole of the text; there is no function that takes the primitive at the head of a longer text, and the stream reader in `src/event.rs` uses fixed lengths (44, 88, 24) instead of the code. | K1 |
-| Composability | Every primitive is composable: a set of concatenated primitives converts as a whole between text and binary and back without loss. | MUST | missing | No binary domain, so no conversion as a whole exists to test. | K1 |
-| Composability | Every count code group is composable and self-framing. | MUST | partial | The four-character counter is aligned (`numbers_and_counters_round_trip`). The version 1 counters the crate reads count items, so a group cannot be lifted off without parsing inside it. | K1 |
-| Abstract domains | Three domains: text (T), binary (B), and raw (R) as the pair `(code, raw)`. | definition | partial | T and R only: `cesr::encode`, `cesr::decode`. | K1 |
-| Transformations | An implementation supports all six transformations: T(R), R(T), B(R), R(B), T(B), B(T). | MUST | partial | T(R) and R(T): `primitives_round_trip_and_refuse_what_is_malformed`. The four that touch the binary domain are missing. | K1 |
-| Concatenation composability | `T(cat(b[k])) = cat(T(b[k]))` and `B(cat(t[k])) = cat(B(t[k]))` hold for every primitive and count code group. | MUST | missing | No binary domain. No test converts a whole message with attachments. | K1 |
+| Composability | Every encoded primitive is self-framing: its code gives its type and size, so it is lifted off a stream with no delimiter. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`: `Primitive::parse_text` and `parse_binary` take the primitive at the head of a longer run by its code; the message reader frames by code (`k2.rs version_1_groups_are_framed_by_the_codes_inside_them`) | - |
+| Composability | Every primitive is composable: a set of concatenated primitives converts as a whole between text and binary and back without loss. | MUST | done | `k2.rs text_and_binary_convert_as_a_whole` | - |
+| Composability | Every count code group is composable and self-framing. | MUST | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` for version 2.00, where every count is a size; `k2.rs version_1_groups_are_framed_by_the_codes_inside_them` for version 1.00, where a count of items is framed by the codes of the items | - |
+| Abstract domains | Three domains: text (T), binary (B), and raw (R) as the pair `(code, raw)`. | definition | done | `cesr::Primitive` holds `(code, raw)`, `text()` and `binary()`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Transformations | An implementation supports all six transformations: T(R), R(T), B(R), R(B), T(B), B(T). | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` (T(R), R(T), B(R), R(B)); `k2.rs text_and_binary_convert_as_a_whole` (`cesr::to_binary`, `cesr::to_text`) | - |
+| Concatenation composability | `T(cat(b[k])) = cat(T(b[k]))` and `B(cat(t[k])) = cat(B(t[k]))` hold for every primitive and count code group. | MUST | done | `k2.rs text_and_binary_convert_as_a_whole`, over the attachments of a message | - |
 | Concrete domains | Text uses only the 64 characters of URL-safe Base64 and never `=`. | MUST | done | `primitives_round_trip_and_refuse_what_is_malformed` (a `!` is refused); `cesr::b64_decode`. | - |
 | Conversions | A primitive is a whole number of four-character groups in text, at least one. | MUST | done | `cesr::encode` refuses a size that does not align; `cesr::full_size`; `primitives_round_trip_and_refuse_what_is_malformed` checks 44 and 88. | - |
-| Conversions | A primitive is a whole number of three-byte groups in binary, at least one. | MUST | missing | No binary domain. | K1 |
+| Conversions | A primitive is a whole number of three-byte groups in binary, at least one. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` checks the binary size of every code | - |
 | Stable type encoding | The type part begins the code and takes a fixed whole number of characters in text. | MUST | done | `cesr::code_of` in `src/cesr.rs`; `primitives_round_trip_and_refuse_what_is_malformed`. | - |
 | Stable value encoding | The value is right-aligned; any zero padding sits between the code and the value. | MUST | done | `cesr::encode` pads in front and writes the code over the pad characters; `cesr::decode` refuses non-zero pad bits (the `D_` case in `primitives_round_trip_and_refuse_what_is_malformed`). | - |
-| Code characters and lead bytes | Every primitive uses mid-padding: zero bytes are put in front of the raw value before conversion. Where the code does not fill the pad, the rest stays as lead bytes. | MUST | partial | Done where the code length equals the pad size (one- and two-character codes). Lead bytes (codes of selectors `2`, `3`, `5`, `6`, `8`, `9`) are not built. | K1 |
-| Multiple code tables | The first character of a code in text says which code table it belongs to. | MUST | partial | `cesr::code_of` knows a letter (one-character table) and `0` (two-character table). `1` to `9`, `-` and `_` are refused in a primitive position. | K1 |
+| Code characters and lead bytes | Every primitive uses mid-padding: zero bytes are put in front of the raw value before conversion. Where the code does not fill the pad, the rest stays as lead bytes. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` (`V`, and the variable codes with one and two lead bytes); `k2.rs primitives_match_keripy_in_both_domains` refuses a lead byte that is not zero | - |
+| Multiple code tables | The first character of a code in text says which code table it belongs to. | MUST | done | `cesr::hard_size`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 
 ## Text coding scheme design
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| Text code size | Pad size is `(3 - (N mod 3)) mod 3` for a raw value of N bytes; the code size is 4M plus the pad size. | MUST | partial | `cesr::encode` and `cesr::full_size` compute from `code.len() % 4`. Correct for pad sizes 1 and 2. Pad size 0 (a code of four or eight characters) is not built. | K1 |
-| Pre-padding, three-byte value | For pad size 0 the code is put in front of the conversion and is a whole number of four characters. | MUST | missing | No four-character primitive code is read. | K1 |
+| Text code size | Pad size is `(3 - (N mod 3)) mod 3` for a raw value of N bytes; the code size is 4M plus the pad size. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Pre-padding, three-byte value | For pad size 0 the code is put in front of the conversion and is a whole number of four characters. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` (the four-character codes); `k2.rs primitives_match_keripy_in_both_domains` (`1AAG`) | - |
 | Count or group framing codes | A count code is a primitive with no raw value; its length is a whole number of four characters and its pad size is 0. | MUST | done | `cesr::counter`, `cesr::parse_counter`; `numbers_and_counters_round_trip`. Small counters only; large ones are a row below. | - |
-| Count or group framing codes | Count codes may group any mix of primitives, groups and enclosed non-native serializations, and groups may nest. | MAY | missing | `Message::parse_one` reads four flat groups after an event. No nested group is read. | K1 |
+| Count or group framing codes | Count codes may group any mix of primitives, groups and enclosed non-native serializations, and groups may nest. | MAY | done | `stream::Group::elements`; `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` (a `-K` group inside `-X`, groups inside `-C`); `k2.rs version_1_groups_are_framed_by_the_codes_inside_them` | - |
 | Interleaved non-CESR serializations | A CESR primitive may be the text of a key or a value inside JSON, CBOR or MessagePack. | definition | done | Events and credentials hold primitives as JSON text: `inception_events_match_byte_for_byte`. JSON only. | - |
-| Interleaved non-CESR serializations | At the top level of a stream, JSON, CBOR and MessagePack messages may be interleaved with CESR-native ones. | definition | partial | JSON events with attachments, one after another: `every_message_reads_and_writes_back_to_the_same_bytes`. | K1 |
-| Interleaved non-CESR serializations | Inside a count code group, a non-native serialization is encoded as a CESR primitive and enclosed in the count code for non-native messages (`-H`). | MUST | missing | Not built. | K8 |
-| Cold start: unique start bits | A stream parser supports three interleaved serializations: JSON, CBOR and MessagePack. | MUST | partial | JSON only: `Message::parse_one` in `src/event.rs`. | K1 |
-| Cold start: unique start bits | The first three bits at a boundary tell the eight cases apart: `000` annotated text, `001` text count code (`-`), `010` text op code (`_`), `011` JSON, `100` MessagePack FixMap, `101` CBOR map, `110` MessagePack Map16 or Map32, `111` binary count code or op code. | MUST | partial | `parse_one` tests for the literal `{"v":"` and, after an event, for `-`. It does not look at the three bits, and gives one error for every other case. | K1 |
-| Stream parsing rules | A stream starts or restarts with one of the eight cases. | MUST | partial | Two of eight: a JSON map, and a text count code only after an event. A stream that starts with a count code is refused. | K1 |
-| Stream parsing rules | A JSON, CBOR or MessagePack map in a stream has a version string as its first field, and the parser uses it to find the map's kind and length. | MUST | partial | JSON with a version 1 string at a fixed place: `Message::parse_one` reads characters 6 to 23; `an_event_whose_bytes_changed_is_refused`. The specification describes a regular expression search; the fixed place is right for compact JSON only. | K1 |
-| Stream parsing rules | After a frame, the stream resumes with a frame that starts with one of the eight cases. | MUST | partial | `Message::parse_stream` loops over JSON events; trailing white space is trimmed. | K1 |
-| Cold start: unique start bits | A group that starts with `111` is in the binary domain; the parser switches domain in stride. | definition | missing | No binary domain. | K1 |
-| Cold start: unique start bits | A stream that starts with `000` (line feed, carriage return, tab) is annotated text; the parser removes the annotation and parses again. | MUST | missing | Only trailing white space is trimmed. The specification names the case but does not define the annotation format beyond the example with `#` comments. | K1 |
+| Interleaved non-CESR serializations | At the top level of a stream, JSON, CBOR and MessagePack messages may be interleaved with CESR-native ones. | definition | partial | `k2.rs a_stream_starts_with_any_of_the_eight_cases`: JSON, CBOR and MessagePack maps and count code groups in one stream. A CESR-native message (`-F`, `-G`) is framed as a group and not read as a message | K8 |
+| Interleaved non-CESR serializations | Inside a count code group, a non-native serialization is encoded as a CESR primitive and enclosed in the count code for non-native messages (`-H`). | MUST | partial | `-H` (and version 1.00 `-W`) is framed and the primitive inside it is read (`Table::group`); the message inside is not lifted out | K8 |
+| Cold start: unique start bits | A stream parser supports three interleaved serializations: JSON, CBOR and MessagePack. | MUST | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases`; `k2.rs cbor_and_messagepack_maps_match_keripy` | - |
+| Cold start: unique start bits | The first three bits at a boundary tell the eight cases apart: `000` annotated text, `001` text count code (`-`), `010` text op code (`_`), `011` JSON, `100` MessagePack FixMap, `101` CBOR map, `110` MessagePack Map16 or Map32, `111` binary count code or op code. | MUST | done | `stream::Reader::next_frame` branches on the three bits; `k2.rs a_stream_starts_with_any_of_the_eight_cases` | - |
+| Stream parsing rules | A stream starts or restarts with one of the eight cases. | MUST | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases` (a count code first, an op code and other text refused); `k2.rs text_and_binary_convert_as_a_whole` (binary) | - |
+| Stream parsing rules | A JSON, CBOR or MessagePack map in a stream has a version string as its first field, and the parser uses it to find the map's kind and length. | MUST | done | `stream::Reader` finds the version string within the first twelve bytes of the map and takes the size it states; `k2.rs cbor_and_messagepack_maps_match_keripy`, `k2.rs version_strings_come_in_two_forms`. The search is by position, not by regular expression | - |
+| Stream parsing rules | After a frame, the stream resumes with a frame that starts with one of the eight cases. | MUST | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases`; `k2.rs text_and_binary_convert_as_a_whole` | - |
+| Cold start: unique start bits | A group that starts with `111` is in the binary domain; the parser switches domain in stride. | definition | done | `k2.rs text_and_binary_convert_as_a_whole`: one stream with a message in each domain | - |
+| Cold start: unique start bits | A stream that starts with `000` (line feed, carriage return, tab) is annotated text; the parser removes the annotation and parses again. | MUST | partial | `k2.rs a_stream_starts_with_any_of_the_eight_cases`: `stream::deannotate` removes white space and `#` comments and the stream is read again. The specification does not define the annotation format; this is the form of its example | - |
 | Compact fixed-size codes | A 32-byte value takes a one-character code and 44 characters; a 64-byte or 16-byte value takes a two-character code and 88 or 24 characters. | definition | done | `primitives_round_trip_and_refuse_what_is_malformed`, `numbers_and_counters_round_trip`. | - |
-| Code table selectors | The first character is a one-character code (`A`-`Z`, `a`-`z`) or a selector: `0`-`9` for ten tables, `-` for count codes, `_` for op codes. | MUST | partial | Letters, `0` and, in the attachment loop, `-`. Selectors `1`-`9` and `_` are refused as unknown. | K1 |
+| Code table selectors | The first character is a one-character code (`A`-`Z`, `a`-`z`) or a selector: `0`-`9` for ten tables, `-` for count codes, `_` for op codes. | MUST | done | `cesr::hard_size` (letters and `0` to `9`), `Counter::parse_text` (`-`); an op code is refused by name (`k2.rs a_stream_starts_with_any_of_the_eight_cases`) | - |
 
 ## Table types and encoding schemes
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| One-character fixed table | 52 codes, a letter each, for fixed raw sizes with pad size 1. | definition | partial | Scheme built in `cesr::encode`; `cesr::raw_size` lists four codes, all 32 bytes. Codes of other sizes (4, 8, 12, 16, 20, 24, 76, 124 characters) are not listed. | K1 |
-| Two-character fixed table | Selector `0`, 64 codes, for fixed raw sizes with pad size 2. | definition | partial | Scheme built; `raw_size` lists `0A` and `0B`. | K1 |
-| Large fixed tables | Selectors `1`, `2`, `3`: four-character codes with 0, 1 or 2 lead bytes. | definition | missing | Not built. | K1 |
-| Small variable tables | Selectors `4`, `5`, `6`: selector, one type character, two size characters; the size counts four-character groups of value, 0 to 4,095; 0, 1 or 2 lead bytes. | definition | missing | Not built. | K1 |
-| Large variable tables | Selectors `7`, `8`, `9`: selector, three type characters, four size characters, 0 to 16,777,215 groups. The same type letter means the same type in the small and large tables. | definition | missing | Not built. | K1 |
-| Count code tables | The count is the number of four-character groups (text) or three-byte groups (binary) in the group that follows. It is the same number in both domains. | MUST | missing | The crate's counters count items (signatures, couples), which is the version 1 meaning (`unverified`: the version 1 table is not in this revision). The one version 1 counter that counts groups of four, `-V`, is accepted and its count ignored (`'V' => {}` in `src/event.rs`); no test or vector holds a `-V`. | K8 |
-| Count code tables | A count code has a type and a size and no value; every element inside the group is aligned on 24 bits. | MUST | partial | `cesr::counter`, `cesr::parse_counter`. Alignment inside a group is not checked as such; each item is parsed to its own fixed length. | K1 |
-| Count code tables | After `-`, a letter is a small count code; a digit, `-` or `_` selects another count code table or is an error. | MUST | partial | `cesr::parse_counter` returns the second character as the type whatever it is. `--` and `-_` then fail in `parse_one` as an unknown group, which is an error by accident, not by reading the selector. | K1 |
+| One-character fixed table | 52 codes, a letter each, for fixed raw sizes with pad size 1. | definition | done | All 27 codes the table lists, at sizes 4, 8, 12, 16, 20, 24, 44, 76 and 124: `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Two-character fixed table | Selector `0`, 64 codes, for fixed raw sizes with pad size 2. | definition | done | All 19 codes the table lists: `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Large fixed tables | Selectors `1`, `2`, `3`: four-character codes with 0, 1 or 2 lead bytes. | definition | done | All 16 codes under selector `1`: `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`. The table lists no code under selector `2` or `3`; a fixed code with lead bytes is built (`V`) | - |
+| Small variable tables | Selectors `4`, `5`, `6`: selector, one type character, two size characters; the size counts four-character groups of value, 0 to 4,095; 0, 1 or 2 lead bytes. | definition | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`; `k2.rs primitives_match_keripy_in_both_domains` | - |
+| Large variable tables | Selectors `7`, `8`, `9`: selector, three type characters, four size characters, 0 to 16,777,215 groups. The same type letter means the same type in the small and large tables. | definition | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` (12,286 to 12,288 bytes) | - |
+| Count code tables | The count is the number of four-character groups (text) or three-byte groups (binary) in the group that follows. It is the same number in both domains. | MUST | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` in text and in binary. Version 1.00 counts of items are kept for that table (`k2.rs version_1_groups_are_framed_by_the_codes_inside_them`) | - |
+| Count code tables | A count code has a type and a size and no value; every element inside the group is aligned on 24 bits. | MUST | done | `cesr::Counter`; a group body is a whole number of groups of four and `Group::elements` reads it to its end (`k2.rs version_1_groups_are_framed_by_the_codes_inside_them` refuses a count that cuts a signature) | - |
+| Count code tables | After `-`, a letter is a small count code; a digit, `-` or `_` selects another count code table or is an error. | MUST | done | `k2.rs count_codes_are_small_large_and_genus_version`: `-0` and `---` are refused | - |
 | Small count code table | Four characters: `-`, a letter, a two-character count from 0 to 4,095. | MUST | done | `numbers_and_counters_round_trip` (`-AAB`, `-BAD`, and 5,000 refused). | - |
-| Large count code table | Eight characters: `--`, one type character, a five-character count up to 1,073,741,823. | MUST | missing | `cesr::counter` gives an error above 4,095 where the specification gives the large code. | K1 |
-| Protocol genus/version table | `-_GGGVVV`: three characters of genus, one of major version and two of minor version, in base 64. It carries no count. | MUST | missing | Not built. A stream that holds one is refused as an unknown group. | K1 |
-| Protocol genus/version table | A genus/version code changes the code table for the count codes that follow at the top level until the next such code, or inside the enclosing group where it comes first. | MUST | missing | Not built. | K1 |
-| Protocol genus/version table | A change to a code's meaning raises the major version; an added code raises the minor version. | MUST | missing | The crate keeps one unversioned table. It has no notion of table version, so it cannot tell a 1.00 `-A` from a 2.00 `-A`. | K1 |
-| Op code table | The `_` selector is reserved for op codes, which are not yet defined. | MUST | done | Nothing in `src/cesr.rs` assigns or accepts a code that starts with `_`; `cesr::code_of` refuses it. No test names the case. | - |
-| Encoding scheme table | A genus uses the sixteen schemes of the table: eleven for primitives, small count, large count, genus/version, other count tables (reserved), op codes (reserved). | MUST | partial | Three of sixteen: one-character fixed, two-character fixed, small count. | K1 |
-| Encoding scheme table | A special fixed-size code may carry its value in the size part of the code with an empty raw part (tags, small values). | MAY | missing | Not built. The KERI/ACDC table uses this for all its tag codes, so the genus needs it. | K1 |
-| Indexed codes | Four indexed schemes, read only where the context calls for an indexed signature: two characters (type, one index character); four (selector `0`, type, index, other index); six (selector `2`, type, two characters each); eight (selector `3`, type, three characters each). | definition | partial | The two- and six-character schemes: `indexed_signatures_take_the_short_form_when_they_can`. | K2 |
+| Large count code table | Eight characters: `--`, one type character, a five-character count up to 1,073,741,823. | MUST | done | `k2.rs count_codes_are_small_large_and_genus_version`; `codes.rs numbers_and_counters_round_trip` | - |
+| Protocol genus/version table | `-_GGGVVV`: three characters of genus, one of major version and two of minor version, in base 64. It carries no count. | MUST | done | `k2.rs count_codes_are_small_large_and_genus_version` | - |
+| Protocol genus/version table | A genus/version code changes the code table for the count codes that follow at the top level until the next such code, or inside the enclosing group where it comes first. | MUST | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`: at the top level, and first inside an attachments group | - |
+| Protocol genus/version table | A change to a code's meaning raises the major version; an added code raises the minor version. | MUST | partial | `cesr::Table` holds one table per major version (1 and 2) and reads any minor version of it; a major version it does not hold is refused. Codes added by a minor version are not tracked | - |
+| Op code table | The `_` selector is reserved for op codes, which are not yet defined. | MUST | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases` refuses `_` as an op code, by name | - |
+| Encoding scheme table | A genus uses the sixteen schemes of the table: eleven for primitives, small count, large count, genus/version, other count tables (reserved), op codes (reserved). | MUST | done | Every scheme that has a code in the table: `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`, `k2.rs count_codes_are_small_large_and_genus_version`. Other count tables and op codes are reserved and refused | - |
+| Encoding scheme table | A special fixed-size code may carry its value in the size part of the code with an empty raw part (tags, small values). | MAY | done | `Primitive::tag`, `Primitive.soft`; `k2.rs primitives_match_keripy_in_both_domains` | - |
+| Indexed codes | Four indexed schemes, read only where the context calls for an indexed signature: two characters (type, one index character); four (selector `0`, type, index, other index); six (selector `2`, type, two characters each); eight (selector `3`, type, three characters each). | definition | done | `k2.rs indexed_codes_of_every_algorithm_are_carried` | - |
 | Indexed codes | A dual-indexed signature carries the key's place in the current key list and its place ("ondex") in the prior next-key list; a current-only code carries one. | definition | done | `IndexedSignature` in `src/cesr.rs`; `indexed_signatures_take_the_short_form_when_they_can` covers both-same, current-only, and different indices. | - |
-| Parsing via table design | One parse size table gives, per code, the hard size, soft size, value size, full size and lead size, and serves both domains. | definition | partial | `cesr::raw_size` and `cesr::full_size` hold hard size and raw size for six codes. No soft size, lead size, or binary reading. `IndexedSignature::parse` and `parse_one` carry their own sizes. | K1 |
+| Parsing via table design | One parse size table gives, per code, the hard size, soft size, value size, full size and lead size, and serves both domains. | definition | done | `cesr::sizes` gives hard, soft, extra, full and lead size per code and serves both domains; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 
 ## Annex A: universal code tables
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| Universal genus/version codes | Every genus implements the genus/version code `-_AAA###`. | MUST | missing | Not built. | K1 |
-| Universal count codes with override, small (3 codes) | `-A` generic pipeline group, `-B` message plus attachments group, `-C` attachments only group. | MUST | missing | 0 of 3. The crate reads the same letters with other meanings: `-A` controller signatures, `-B` witness signatures, `-C` receipt couples (version 1, `unverified`). A version 2.00 stream would be misread, not refused. | K8 |
-| Universal count codes with override, large (3 codes) | `--A`, `--B`, `--C`. | MUST | missing | 0 of 3. | K8 |
-| Genus/version override | If the first code inside `-A`, `-B` or `-C` (small or large) is a genus/version code, the parser switches to that table for the group. | MUST | missing | Not built. | K1 |
-| Genus/version override | A genus/version code that comes first inside any other group has no override meaning. | MUST | missing | Not built. | K1 |
-| Universal count codes without override, small (7 codes) | `-D` datagram stream segment, `-E` ESSR wrapper, `-F` CESR-native message with fixed fields, `-G` CESR-native message as a field map, `-H` enclosed non-native message, `-I` generic field map, `-J` generic list. | MUST | missing | 0 of 7. The crate reads `-G` as seal source couples (version 1, `unverified`). | K8 |
-| Universal count codes without override, large (7 codes) | `--D` to `--J`. | MUST | missing | 0 of 7. | K8 |
+| Universal genus/version codes | Every genus implements the genus/version code `-_AAA###`. | MUST | done | `k2.rs count_codes_are_small_large_and_genus_version` | - |
+| Universal count codes with override, small (3 codes) | `-A` generic pipeline group, `-B` message plus attachments group, `-C` attachments only group. | MUST | done | Framed, named and read inside under the 2.00 table: `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`, `k2.rs count_codes_are_small_large_and_genus_version`. `-C` is acted on; `-A` and `-B` are framed | - |
+| Universal count codes with override, large (3 codes) | `--A`, `--B`, `--C`. | MUST | done | A count above 4,095 takes the large form of any letter (`Counter::new`); `k2.rs count_codes_are_small_large_and_genus_version` | - |
+| Genus/version override | If the first code inside `-A`, `-B` or `-C` (small or large) is a genus/version code, the parser switches to that table for the group. | MUST | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`, in both directions (2.00 inside 1.00 and 1.00 inside 2.00) | - |
+| Genus/version override | A genus/version code that comes first inside any other group has no override meaning. | MUST | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`: a code first inside `-J` changes nothing | - |
+| Universal count codes without override, small (7 codes) | `-D` datagram stream segment, `-E` ESSR wrapper, `-F` CESR-native message with fixed fields, `-G` CESR-native message as a field map, `-H` enclosed non-native message, `-I` generic field map, `-J` generic list. | MUST | partial | All seven are framed and named (`k2.rs count_codes_are_small_large_and_genus_version`). `-D` and `-E` are carried whole by decision. The native messages `-F` and `-G` and the message inside `-H` are not read as messages | K8 |
+| Universal count codes without override, large (7 codes) | `--D` to `--J`. | MUST | partial | As the small forms | K8 |
 
 ## Annex A: KERI/ACDC genus, count codes
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| Genus version table (2 codes) | `-_AAABAA` is KERI/ACDC code table 1.00; `-_AAACAA` is 2.00. | MUST | missing | 0 of 2. | K1 |
-| Count codes, version 1.00 | A 2.00 implementation may receive `-_AAABAA` and then parses with the version 1.00 table, which this revision does not list. | definition | partial | `unverified` against the specification. The crate reads four version 1 counters, checked against keripy `v1.0.0` vectors: `-A` controller indexed signatures, `-B` witness indexed signatures, `-C` non-transferable receipt couples, `-G` seal source couples (`every_message_reads_and_writes_back_to_the_same_bytes`, `a_seal_source_couple_matches`). `-V` is accepted and untested. The size of the full version 1 table is not known from this revision. | K1 |
-| Count codes, 2.00: signatures and receipts, small (4 codes) | `-K` controller indexed signatures, `-L` witness indexed signatures, `-M` non-transferable receipt couples (prefix, signature), `-N` transferable receipt quadruples (prefix, sequence number, digest, signature). | MUST | missing | 0 of 4 under these letters and with a count of groups of four. The contents of `-K`, `-L` and `-M` are what the crate reads today under `-A`, `-B`, `-C`. `-N` contents are not read under any letter. | K8 |
-| Count codes, 2.00: replay and paths, small (2 codes) | `-O` first seen replay couples (first seen number, date-time), `-P` pathed material group (path, mixed types). | MUST | missing | 0 of 2. | K8 |
-| Count codes, 2.00: seals, small (7 codes) | `-Q` digest seals, `-R` Merkle tree root seals, `-S` seal source couples (sequence number, digest), `-T` seal source triples (prefix, sequence number, digest), `-U` last event seals, `-V` backer registrar seal couples, `-W` typed digest seal couples. | MUST | missing | 0 of 7. The contents of `-S` are what the crate reads today under `-G`. `-V` here is not the version 1 `-V`. | K8 |
-| Count codes, 2.00: signature groups, small (2 codes) | `-X` transferable indexed signature groups (prefix, sequence number, digest, then a `-K` group), `-Y` the same against the signer's last event (prefix, then a `-K` group). | MUST | missing | 0 of 2. These are the nested groups of the specification's example. | K8 |
-| Count codes, 2.00: ESSR payload, small (1 code) | `-Z` ESSR (TSP) payload. | MUST | missing | 0 of 1. | K8 |
-| Count codes, 2.00: blinded state, small (3 codes) | `-a` blinded state quadruples, `-b` bound blinded state sextuples, `-c` typed and blinded media type quadruples. | MUST | missing | 0 of 3. | K8 |
-| Count codes, 2.00: large forms (19 codes) | `--K` to `--Z` and `--a` to `--c`, the large form of each code above. | MUST | missing | 0 of 19. | K8 |
-| Examples | A `-X` group holds a prefix, a sequence number, a digest and a nested `-K` group of indexed signatures; counts are in groups of four. | definition | missing | No nested group is read. | K8 |
+| Genus version table (2 codes) | `-_AAABAA` is KERI/ACDC code table 1.00; `-_AAACAA` is 2.00. | MUST | done | `k2.rs count_codes_are_small_large_and_genus_version`; `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` | - |
+| Count codes, version 1.00 | A 2.00 implementation may receive `-_AAABAA` and then parses with the version 1.00 table, which this revision does not list. | definition | done | `unverified` against the specification. `Table::V1` holds keripy's table: `-A`, `-B`, `-C`, `-E`, `-F`, `-G`, `-H`, `-I` by items, `-L`, `-T`, `-U`, `-V`, `-W`, `-Z` by size, and `-D` from keripy 1.0.0. `k2.rs version_1_groups_are_framed_by_the_codes_inside_them`; `keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes` | - |
+| Count codes, 2.00: signatures and receipts, small (4 codes) | `-K` controller indexed signatures, `-L` witness indexed signatures, `-M` non-transferable receipt couples (prefix, signature), `-N` transferable receipt quadruples (prefix, sequence number, digest, signature). | MUST | partial | `-K`, `-L` and `-M` are read and acted on (`k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`). `-N` is framed and its primitives read; the log does not act on a receipt by a transferable identifier | K3 |
+| Count codes, 2.00: replay and paths, small (2 codes) | `-O` first seen replay couples (first seen number, date-time), `-P` pathed material group (path, mixed types). | MUST | partial | Framed and read inside (`Table::group`); not acted on | K3 |
+| Count codes, 2.00: seals, small (7 codes) | `-Q` digest seals, `-R` Merkle tree root seals, `-S` seal source couples (sequence number, digest), `-T` seal source triples (prefix, sequence number, digest), `-U` last event seals, `-V` backer registrar seal couples, `-W` typed digest seal couples. | MUST | partial | `-S` is read and acted on (`k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` reads the others' table entries). `-Q`, `-R`, `-T`, `-U`, `-V`, `-W` are framed and read inside; not acted on | K3 |
+| Count codes, 2.00: signature groups, small (2 codes) | `-X` transferable indexed signature groups (prefix, sequence number, digest, then a `-K` group), `-Y` the same against the signer's last event (prefix, then a `-K` group). | MUST | partial | Framed, with the nested `-K` group read (`k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`); not acted on | K3 |
+| Count codes, 2.00: ESSR payload, small (1 code) | `-Z` ESSR (TSP) payload. | MUST | done | Framed and carried whole, by decision (`k2.rs the_version_2_count_table_is_read_when_the_stream_names_it`) | - |
+| Count codes, 2.00: blinded state, small (3 codes) | `-a` blinded state quadruples, `-b` bound blinded state sextuples, `-c` typed and blinded media type quadruples. | MUST | partial | Framed and read inside (`Table::group`); not acted on | K5 |
+| Count codes, 2.00: large forms (19 codes) | `--K` to `--Z` and `--a` to `--c`, the large form of each code above. | MUST | done | A large count takes the same table entry as the small one (`Counter::letter`); `k2.rs count_codes_are_small_large_and_genus_version` | - |
+| Examples | A `-X` group holds a prefix, a sequence number, a digest and a nested `-K` group of indexed signatures; counts are in groups of four. | definition | done | `k2.rs the_version_2_count_table_is_read_when_the_stream_names_it` | - |
 
 ## Annex A: KERI/ACDC genus, primitive codes
 
 The specification lists 104 primitive codes: 27 of one character, 19 of two,
 16 fixed codes of four, and 42 variable-size codes (7 types, 6 codes each).
-The crate reads 6.
+The crate reads and writes all 104 in both domains, and computes with 6:
+the Ed25519 and Blake3-256 codes and the 128-bit number.
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
 | One-character: Ed25519 and Blake3-256 (4 codes) | `A` Ed25519 seed, `B` Ed25519 non-transferable key, `D` Ed25519 key, `E` Blake3-256 digest. | MUST | done | 4 of 4. `primitives_round_trip_and_refuse_what_is_malformed`, `keys_and_next_key_digests_match`. | - |
-| One-character: other 256-bit digests (4 codes) | `F` Blake2b-256, `G` Blake2s-256, `H` SHA3-256, `I` SHA2-256. | MUST | missing | 0 of 4. | K2 |
-| One-character: other seeds (3 codes) | `J` ECDSA secp256k1 seed, `K` Ed448 seed, `Q` ECDSA secp256r1 seed. | MUST | missing | 0 of 3. | K2 |
-| One-character: encryption keys and ciphers (4 codes) | `C` X25519 public key, `L` X448 public key, `O` X25519 private key, `P` X25519 cipher of a seed. | MUST | missing | 0 of 4. | K2 |
-| One-character: numbers (6 codes) | `M` 2 bytes, `N` 8, `R` 5, `S` 11, `T` 14, `U` 17. | MUST | missing | 0 of 6. | K1 |
-| One-character: labels and tags (5 codes) | `V` Label1, `W` Label2, `X` Tag3, `Y` Tag7, `Z` Tag11. | MUST | missing | 0 of 5. | K1 |
-| One-character: blinding factor (1 code) | `a` 256-bit blinding factor. | MUST | missing | 0 of 1. | K1 |
+| One-character: other 256-bit digests (4 codes) | `F` Blake2b-256, `G` Blake2s-256, `H` SHA3-256, `I` SHA2-256. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| One-character: other seeds (3 codes) | `J` ECDSA secp256k1 seed, `K` Ed448 seed, `Q` ECDSA secp256r1 seed. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| One-character: encryption keys and ciphers (4 codes) | `C` X25519 public key, `L` X448 public key, `O` X25519 private key, `P` X25519 cipher of a seed. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| One-character: numbers (6 codes) | `M` 2 bytes, `N` 8, `R` 5, `S` 11, `T` 14, `U` 17. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`; `k2.rs primitives_match_keripy_in_both_domains` (`M`, `R`) | - |
+| One-character: labels and tags (5 codes) | `V` Label1, `W` Label2, `X` Tag3, `Y` Tag7, `Z` Tag11. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`; `k2.rs primitives_match_keripy_in_both_domains` (`X`) | - |
+| One-character: blinding factor (1 code) | `a` 256-bit blinding factor. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Two-character: number and Ed25519 signature (2 codes) | `0A` 128-bit salt, seed, nonce or sequence number; `0B` Ed25519 signature. | MUST | done | 2 of 2. `numbers_and_counters_round_trip`, `a_signature_matches_and_verifies`. | - |
-| Two-character: other signatures (2 codes) | `0C` ECDSA secp256k1, `0I` ECDSA secp256r1. | MUST | missing | 0 of 2. | K2 |
-| Two-character: 512-bit digests (4 codes) | `0D` Blake3-512, `0E` Blake2b-512, `0F` SHA3-512, `0G` SHA2-512. | MUST | missing | 0 of 4. | K2 |
-| Two-character: number (1 code) | `0H` 4 bytes. | MUST | missing | 0 of 1. | K1 |
-| Two-character: tags (6 codes) | `0J` Tag1, `0K` Tag2, `0L` Tag5, `0M` Tag6, `0N` Tag9, `0O` Tag10. | MUST | missing | 0 of 6. | K1 |
-| Two-character: datagram heads (4 codes) | `0P` gram head with neck, `0Q` gram head, `0R` gram head with AID and neck, `0S` gram head with AID. | MUST | missing | 0 of 4. The specification gives the sizes and no description of use. | K1 |
-| Four-character: ECDSA keys (4 codes) | `1AAA`, `1AAB` secp256k1 non-transferable key and key; `1AAI`, `1AAJ` secp256r1 non-transferable key and key. | MUST | missing | 0 of 4. | K2 |
-| Four-character: Ed448 keys and signature (3 codes) | `1AAC` non-transferable key, `1AAD` key, `1AAE` signature. | MUST | missing | 0 of 3. | K2 |
-| Four-character: tags (2 codes) | `1AAF` Tag4, `1AAN` Tag8. | MUST | missing | 0 of 2. | K1 |
-| Four-character: date-time (1 code) | `1AAG` ISO-8601 date-time in 32 characters, custom Base64 encoding. | MUST | missing | 0 of 1. The specification does not state the character substitution. | K1 |
-| Four-character: cipher of a salt (1 code) | `1AAH` X25519 cipher of a salt. | MUST | missing | 0 of 1. | K2 |
-| Four-character: values with no raw part (5 codes) | `1AAK` null, `1AAL` no, `1AAM` yes, `1AAO` escape for map field values, `1AAP` empty. | MUST | missing | 0 of 5. | K1 |
-| Variable: Base64 text (6 codes) | `4A`, `5A`, `6A`, `7AAA`, `8AAA`, `9AAA`. Also the encoding of a SAD path. | MUST | missing | 0 of 6. | K1 |
-| Variable: bytes (6 codes) | `4B`, `5B`, `6B`, `7AAB`, `8AAB`, `9AAB`. | MUST | missing | 0 of 6. | K1 |
-| Variable: X25519 sealed box ciphers (18 codes) | Types `C` (sniffable plaintext), `D` (text-domain plaintext), `E` (binary-domain plaintext), six codes each. | MUST | missing | 0 of 18. | K2 |
-| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | missing | 0 of 6. | K2 |
-| Variable: decimal number text (6 codes) | `4H`, `5H`, `6H`, `7AAH`, `8AAH`, `9AAH`. | MUST | missing | 0 of 6. | K1 |
+| Two-character: other signatures (2 codes) | `0C` ECDSA secp256k1, `0I` ECDSA secp256r1. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Two-character: 512-bit digests (4 codes) | `0D` Blake3-512, `0E` Blake2b-512, `0F` SHA3-512, `0G` SHA2-512. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Two-character: number (1 code) | `0H` 4 bytes. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains` | - |
+| Two-character: tags (6 codes) | `0J` Tag1, `0K` Tag2, `0L` Tag5, `0M` Tag6, `0N` Tag9, `0O` Tag10. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains` (`0J`, `0K`, `0O`); `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Two-character: datagram heads (4 codes) | `0P` gram head with neck, `0Q` gram head, `0R` gram head with AID and neck, `0S` gram head with AID. | MUST | done | Carried at the sizes the table gives (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`). The specification does not describe their use, and the crate does not act on them | - |
+| Four-character: ECDSA keys (4 codes) | `1AAA`, `1AAB` secp256k1 non-transferable key and key; `1AAI`, `1AAJ` secp256r1 non-transferable key and key. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Four-character: Ed448 keys and signature (3 codes) | `1AAC` non-transferable key, `1AAD` key, `1AAE` signature. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Four-character: tags (2 codes) | `1AAF` Tag4, `1AAN` Tag8. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Four-character: date-time (1 code) | `1AAG` ISO-8601 date-time in 32 characters, custom Base64 encoding. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains`, against keripy's value. The crate carries the 24 bytes; it does not convert to and from ISO-8601 text | - |
+| Four-character: cipher of a salt (1 code) | `1AAH` X25519 cipher of a salt. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Four-character: values with no raw part (5 codes) | `1AAK` null, `1AAL` no, `1AAM` yes, `1AAO` escape for map field values, `1AAP` empty. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Variable: Base64 text (6 codes) | `4A`, `5A`, `6A`, `7AAA`, `8AAA`, `9AAA`. Also the encoding of a SAD path. | MUST | done | `Primitive::base64_text`; `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Variable: bytes (6 codes) | `4B`, `5B`, `6B`, `7AAB`, `8AAB`, `9AAB`. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
+| Variable: X25519 sealed box ciphers (18 codes) | Types `C` (sniffable plaintext), `D` (text-domain plaintext), `E` (binary-domain plaintext), six codes each. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Variable: decimal number text (6 codes) | `4H`, `5H`, `6H`, `7AAH`, `8AAH`, `9AAH`. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`. The crate carries the bytes; it does not convert to and from a number | - |
 
 ## Annex A: KERI/ACDC genus, indexed signature codes
 
-The specification lists 12 indexed codes. The crate reads 4.
+The specification lists 12 indexed codes. The crate carries all 12, and
+four more of keripy's for secp256r1, and verifies the 4 Ed25519 ones.
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
 | Indexed: Ed25519 (4 codes) | `A#` both lists same index, `B#` current only, `2A####` big dual, `2B####` big current only. | MUST | done | 4 of 4. `indexed_signatures_take_the_short_form_when_they_can`, `every_message_reads_and_writes_back_to_the_same_bytes`. | - |
-| Indexed: ECDSA secp256k1 (4 codes) | `C#`, `D#`, `2C####`, `2D####`. | MUST | missing | 0 of 4. `IndexedSignature::encode` and `parse` are written for 64-byte Ed25519 only. | K2 |
-| Indexed: Ed448 (4 codes) | `0A##` dual, `0B##` current only, `3A######` big dual, `3B######` big current only. | MUST | missing | 0 of 4. Needs the four- and eight-character indexed schemes. | K2 |
+| Indexed: ECDSA secp256k1 (4 codes) | `C#`, `D#`, `2C####`, `2D####`. | MUST | partial | Carried: `k2.rs indexed_codes_of_every_algorithm_are_carried`. keripy's secp256r1 codes `E`, `F`, `2E`, `2F` are carried too. Not verified | K2 |
+| Indexed: Ed448 (4 codes) | `0A##` dual, `0B##` current only, `3A######` big dual, `3B######` big current only. | MUST | partial | Carried, with the four- and eight-character schemes: `k2.rs indexed_codes_of_every_algorithm_are_carried`. Not verified | K2 |
 
 ## Annex A: version string
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| Version string field | A JSON, CBOR or MessagePack map interleaved in a stream has the version string as its first field, labeled `v`. | MUST | partial | Written first by every event builder in `src/event.rs`; required first by `Message::parse_one`. JSON only. `inception_events_match_byte_for_byte`. | K1 |
-| Version 2 format | `PPPPMmmGggKKKKBBBB.`: 19 characters; protocol, protocol version (major, two minor, base 64), genus table version (the same form), kind, length as four base 64 characters, terminator `.`. | MUST | missing | `said::parse_version` accepts 17 characters ending in `_` and nothing else. `parse_one` reads 17 characters at a fixed place, so a version 2 event is refused, not skipped. | K8 |
-| Version 2 format | The parser uses the version string to lift any field map off the stream without reading inside it; each map may be a different kind. | MUST | partial | Version 1 JSON: `Message::parse_one` takes the stated size, then `Event::from_sad` checks it against the bytes. | K1 |
-| Version 2 format | Kinds are `JSON`, `CBOR`, `MGPK` and `CESR`. | MUST | partial | `JSON` only. `CBOR` and `MGPK` are K1; `CESR` is K8. | K1 |
-| Version 2 format | The length is the whole serialization in characters or bytes, at most 16,777,216. | definition | missing | Version 2 length not read. | K8 |
+| Version string field | A JSON, CBOR or MessagePack map interleaved in a stream has the version string as its first field, labeled `v`. | MUST | done | Written first by every builder; found at the head of a JSON, CBOR or MessagePack map by `stream::Reader` (`k2.rs cbor_and_messagepack_maps_match_keripy`) | - |
+| Version 2 format | `PPPPMmmGggKKKKBBBB.`: 19 characters; protocol, protocol version (major, two minor, base 64), genus table version (the same form), kind, length as four base 64 characters, terminator `.`. | MUST | done | `said::Version`; `k2.rs version_strings_come_in_two_forms` | - |
+| Version 2 format | The parser uses the version string to lift any field map off the stream without reading inside it; each map may be a different kind. | MUST | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases`; `k2.rs cbor_and_messagepack_maps_match_keripy`; `k2.rs version_strings_come_in_two_forms` (a version 2 map is lifted whole) | - |
+| Version 2 format | Kinds are `JSON`, `CBOR`, `MGPK` and `CESR`. | MUST | partial | `JSON`, `CBOR` and `MGPK` are read and written (`said::serialize_as`, `said::deserialize`; `k2.rs cbor_and_messagepack_maps_match_keripy`). `CESR` is named and not serialized | K8 |
+| Version 2 format | The length is the whole serialization in characters or bytes, at most 16,777,216. | definition | done | `Version::text` refuses a size of 16,777,216 or more; `k2.rs version_strings_come_in_two_forms` | - |
 | Version 2 format | A CESR-native field map carries no version string in its bytes; its count code (`-G` or `--G`) gives kind and size and a protocol version field gives protocol and version. The object in memory may hold a `v` with kind `CESR` so it is written back the same way. | definition | missing | Not built. The layout of the native message fields is not in this specification. | K8 |
-| Legacy version 1 format | A version 2 implementation supports the version 1 string `PPPPvvKKKKllllll_`: 17 characters; protocol, major and minor version as one hex digit each, kind, length as six lowercase hex digits, terminator `_`. | MUST | partial | `said::parse_version`, `said::version_string`; `inception_events_match_byte_for_byte`, `an_event_whose_bytes_changed_is_refused`. Lacking: only protocols `KERI` and `ACDC`, only version `10`, only kind `JSON`; uppercase hex in the length is accepted. | K1 |
+| Legacy version 1 format | A version 2 implementation supports the version 1 string `PPPPvvKKKKllllll_`: 17 characters; protocol, major and minor version as one hex digit each, kind, length as six lowercase hex digits, terminator `_`. | MUST | done | `k2.rs version_strings_come_in_two_forms`: any protocol of four capital letters, any version, the four kinds; uppercase hex is refused | - |
 
 ## Annex A: self-addressing identifiers
 
@@ -195,19 +196,19 @@ The specification lists 12 indexed codes. The crate reads 4.
 | SAID | A SAID is a CESR primitive whose code names the digest algorithm. | MUST | done | `cesr::digest`, `said::saidify`; `a_block_digest_matches`, `a_map_gets_its_own_digest_under_the_label_asked_for`. | - |
 | Generation and verification | To verify: copy the SAID, put `#` characters of the same length in its place, digest the serialization with the algorithm the copied SAID's code names, encode, and compare. | MUST | partial | `said::verify`; `an_event_whose_bytes_changed_is_refused`, `a_credential_with_a_changed_attribute_is_refused`. Lacking: the placeholder is always 44 characters and the digest always Blake3-256; the code of the embedded SAID is not read, so a SAID made with another algorithm fails as a mismatch. The crate also recomputes the `v` size, which this section does not ask for. | K2 |
 | Generation and verification | The serialization keeps fields in insertion order, with no added white space in JSON. | definition | done | `said::serialize` over `serde_json` with `preserve_order`; `inception_events_match_byte_for_byte`, `a_credential_with_a_registry_and_a_source_matches_byte_for_byte`. | - |
-| Generation and verification | The same protocol applies to CBOR, MessagePack and fixed-field serializations. | definition | missing | JSON only. | K1 |
-| Generation and verification | The specification's worked examples: the 76-character fixed-field text gives `ENI2bDYg...5IIH`; the `said`/`first`/`last`/`role` map gives `EJymtAC4...XIVJ`; the JSON Schema with `$id` gives `EGU_SHY-...UCDW`. | definition | partial | `said::saidify` takes any label, and `a_map_gets_its_own_digest_under_the_label_asked_for` uses `$id`. None of the three published values is in a test. A SAID inside text that is not a map (the first example) cannot be made. | K1 |
+| Generation and verification | The same protocol applies to CBOR, MessagePack and fixed-field serializations. | definition | done | `k2.rs cbor_and_messagepack_maps_match_keripy`; `said::saidify_text` for a serialization that is not a map (`k2.rs the_specifications_said_examples_hold`) | - |
+| Generation and verification | The specification's worked examples: the 76-character fixed-field text gives `ENI2bDYg...5IIH`; the `said`/`first`/`last`/`role` map gives `EJymtAC4...XIVJ`; the JSON Schema with `$id` gives `EGU_SHY-...UCDW`. | definition | done | `k2.rs the_specifications_said_examples_hold`: all three published values | - |
 | SAID | Each serialization may use a different digest algorithm, shown by its code. | definition | missing | Blake3-256 only. | K2 |
 
 ## Annex A: SAD path signatures
 
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
-| SAD path language | A path is `-` (the whole SAD) followed by components separated by `-`. A component is a field label, or an integer that is the place of a field in a map or of an element in a list. A trailing `-` is ignored. No wildcards. | definition | missing | Not built. | K1 |
-| SAD path language | In a list, every path component is an integer. | MUST | missing | Not built. | K1 |
-| SAD path language | It is an error for any part of a path short of its end to resolve to a value that is not a map or a list. | definition | missing | Not built. | K1 |
-| CESR encoding of a path | A path is a variable-size Base64 text primitive: `4A##`, `5A##` or `6A##` by lead size, with `A` characters in front to fill a group of four. | definition | missing | Not built. The specification's table gives eight encoded examples to test against. | K1 |
-| Nested partial signatures | A count code groups a path with the signatures on the part of the SAD at that path (`-P` pathed material in the 2.00 table). Several signed parts go under one attachment. | definition | missing | Not built. This revision names the code and does not define the order of the group's contents. | K8 |
+| SAD path language | A path is `-` (the whole SAD) followed by components separated by `-`. A component is a field label, or an integer that is the place of a field in a map or of an element in a list. A trailing `-` is ignored. No wildcards. | definition | done | `path::resolve`; `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows` | - |
+| SAD path language | In a list, every path component is an integer. | MUST | done | `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows` | - |
+| SAD path language | It is an error for any part of a path short of its end to resolve to a value that is not a map or a list. | definition | done | `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows` | - |
+| CESR encoding of a path | A path is a variable-size Base64 text primitive: `4A##`, `5A##` or `6A##` by lead size, with `A` characters in front to fill a group of four. | definition | done | `path::encode`, `path::decode`; `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows`: the eight examples of the specification's table | - |
+| Nested partial signatures | A count code groups a path with the signatures on the part of the SAD at that path (`-P` pathed material in the 2.00 table). Several signed parts go under one attachment. | definition | missing | `-P` is framed and its path and contents read as primitives and groups (`Table::group`). Nothing verifies a signature against the part of a SAD a path names | K8 |
 | Transposable attachments | A signature group moves to an enclosing SAD by changing only its root path. | definition | missing | Not built. | K6 |
 | Streamable SADs | A signed SAD in JSON, CBOR or MessagePack streams in line with other CESR content, in text or binary. | definition | missing | A credential carries no attachment of its own in this crate (README, "Limits"). | K1 |
 
@@ -223,16 +224,25 @@ Counted over the 113 rows above.
 
 | status | rows |
 |---|---|
-| done | 16 |
-| partial | 28 |
-| missing | 69 |
+| done | 83 |
+| partial | 25 |
+| missing | 5 |
 
-By code count in the KERI/ACDC 2.00 tables: 6 of 104 primitive codes, 4 of
-12 indexed signature codes, and 0 of 60 count codes (10 universal and 19
-genus codes, each small and large, plus 2 genus/version codes) with the
-meaning this revision gives them.
+By code count in the KERI/ACDC 2.00 tables: all 104 primitive codes, all 12
+indexed signature codes and all 60 count codes (10 universal and 19 genus
+codes, each small and large, plus 2 genus/version codes) are framed in text
+and in binary. The crate computes with 6 primitive codes and 4 indexed
+codes, and acts on 5 count codes of the 2.00 table (`-C`, `-K`, `-L`, `-M`,
+`-S`); the rest are carried.
+
+A row that is `partial` with a `-` in the last column is one where this
+revision of the specification gives nothing more to build from.
 
 ## What the roadmap missed or misordered
+
+Written at row K0, before any of this was built. Row K2 has since built
+what items 1, 2, 3 and 8 ask of the reader and the tables, the path language
+of item 6, and the framing of the groups in item 7.
 
 1. **The count codes the crate reads are not in this specification.** The
    revision lists one count code table, version 2.00. In it `-A`, `-B` and

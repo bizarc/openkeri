@@ -59,7 +59,7 @@ fn inception_events_match_byte_for_byte() {
         ..none.clone()
     };
     assert_eq!(
-        incept(&abandoned).unwrap().raw,
+        incept(&abandoned).unwrap().text(),
         s(&v, "icp_non_transferable")
     );
 
@@ -67,16 +67,16 @@ fn inception_events_match_byte_for_byte() {
         keys: vec![s(&v, "key0")],
         ..none
     };
-    assert_eq!(incept(&abandoned).unwrap().raw, s(&v, "icp_abandoned"));
+    assert_eq!(incept(&abandoned).unwrap().text(), s(&v, "icp_abandoned"));
 
     let own = Inception::single(&s(&v, "key0"), &s(&v, "next1"));
-    assert_eq!(incept(&own).unwrap().raw, s(&v, "icp_self_addressing"));
+    assert_eq!(incept(&own).unwrap().text(), s(&v, "icp_self_addressing"));
 
     let basic = Inception {
         self_addressing: false,
         ..own
     };
-    assert_eq!(incept(&basic).unwrap().raw, s(&v, "icp_basic"));
+    assert_eq!(incept(&basic).unwrap().text(), s(&v, "icp_basic"));
 }
 
 #[test]
@@ -99,19 +99,22 @@ fn rotation_interaction_receipt_and_delegated_events_match() {
         data: vec![],
         delegated: false,
     };
-    assert_eq!(rotate(&terms).unwrap().raw, s(&v, "rot"));
+    assert_eq!(rotate(&terms).unwrap().text(), s(&v, "rot"));
 
     let ixn = Event::parse(&s(&v, "ixn")).unwrap();
     let again = interact(ixn.pre(), 2, ixn.ked["p"].as_str().unwrap(), vec![]).unwrap();
     assert_eq!(again, ixn);
-    assert_eq!(receipt(ixn.pre(), 2, ixn.said()).unwrap().raw, s(&v, "rct"));
+    assert_eq!(
+        receipt(ixn.pre(), 2, ixn.said()).unwrap().text(),
+        s(&v, "rct")
+    );
 
     let dip = Inception {
         delegator: Some("EAdHxtdjCQUM-TVO8CgJAKb8ykXsFe4u9epTUQFCL7Yd".into()),
         ..Inception::single(&key1, &s(&v, "next1"))
     };
     let dip = incept(&dip).unwrap();
-    assert_eq!(dip.raw, s(&v, "dip"));
+    assert_eq!(dip.text(), s(&v, "dip"));
 
     let drt = Event::parse(&s(&v, "drt")).unwrap();
     let terms = Rotation {

@@ -88,14 +88,14 @@ fn registry_events_match_byte_for_byte() {
         "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U",
     )
     .unwrap();
-    assert_eq!(vcp.raw, s(&v, "vcp"));
+    assert_eq!(vcp.text(), s(&v, "vcp"));
     assert_eq!(Event::parse(&s(&v, "vcp")).unwrap(), vcp);
 
     let credential = "DAtNTPnDFBnmlO6J44LXCrzZTAmpe-82b7BmQGtL4QhM";
     let registry = "EE3Xv6CWwEMpW-99rhPD9IHFCR2LN5ienLVI8yG5faBw";
     let dt = "2021-01-01T00:00:00.000000+00:00";
     assert_eq!(
-        tel::issue(credential, registry, dt).unwrap().raw,
+        tel::issue(credential, registry, dt).unwrap().text(),
         s(&v, "iss")
     );
     let rev = tel::revoke(
@@ -105,7 +105,7 @@ fn registry_events_match_byte_for_byte() {
         dt,
     )
     .unwrap();
-    assert_eq!(rev.raw, s(&v, "rev"));
+    assert_eq!(rev.text(), s(&v, "rev"));
 }
 
 #[test]

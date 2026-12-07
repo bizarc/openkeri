@@ -22,7 +22,7 @@ fn witness(n: u8) -> Signer {
 }
 
 fn signed(event: Event, by: &Signer) -> Message {
-    let signature = by.sign_indexed(event.raw.as_bytes(), 0);
+    let signature = by.sign_indexed(&event.raw, 0);
     Message::new(event, vec![signature])
 }
 
@@ -121,7 +121,7 @@ fn an_event_needs_receipts_from_enough_of_its_witnesses() {
         )
     };
     let icp = incept(&terms).unwrap();
-    let receipt = |n: u8| IndexedSignature::both(n as u32 - 1, witness(n).sign(icp.raw.as_bytes()));
+    let receipt = |n: u8| IndexedSignature::both(n as u32 - 1, witness(n).sign(&icp.raw));
 
     let mut one = signed(icp.clone(), &signer(1));
     one.witness_signatures = vec![receipt(1)];
@@ -140,14 +140,14 @@ fn an_event_needs_receipts_from_enough_of_its_witnesses() {
     let mut wrong = signed(icp.clone(), &signer(1));
     wrong.witness_signatures = vec![
         receipt(1),
-        IndexedSignature::both(1, witness(3).sign(icp.raw.as_bytes())),
+        IndexedSignature::both(1, witness(3).sign(&icp.raw)),
     ];
     assert!(Log::new().process(wrong).is_err());
 
     // Two receipts, one indexed and one as a key and signature pair.
     let mut two = signed(icp.clone(), &signer(1));
     two.witness_signatures = vec![receipt(1)];
-    two.receipts = vec![(witnesses[2].clone(), witness(3).sign(icp.raw.as_bytes()))];
+    two.receipts = vec![(witnesses[2].clone(), witness(3).sign(&icp.raw))];
     let text = two.encode().unwrap();
     let mut log = Log::new();
     assert_eq!(log.process_stream(&text).unwrap(), vec![Outcome::Accepted]);
@@ -169,10 +169,7 @@ fn a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it() {
     };
     let icp = incept(&terms).unwrap();
     let mut first = signed(icp.clone(), &signer(1));
-    first.witness_signatures = vec![IndexedSignature::both(
-        0,
-        witness(1).sign(icp.raw.as_bytes()),
-    )];
+    first.witness_signatures = vec![IndexedSignature::both(0, witness(1).sign(&icp.raw))];
     let mut log = Log::new();
     log.process(first).unwrap();
 
@@ -192,16 +189,10 @@ fn a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it() {
     })
     .unwrap();
     let mut by_old_witness = signed(rot.clone(), &signer(2));
-    by_old_witness.witness_signatures = vec![IndexedSignature::both(
-        0,
-        witness(1).sign(rot.raw.as_bytes()),
-    )];
+    by_old_witness.witness_signatures = vec![IndexedSignature::both(0, witness(1).sign(&rot.raw))];
     assert!(log.process(by_old_witness).is_err());
     let mut by_new_witness = signed(rot.clone(), &signer(2));
-    by_new_witness.witness_signatures = vec![IndexedSignature::both(
-        0,
-        witness(2).sign(rot.raw.as_bytes()),
-    )];
+    by_new_witness.witness_signatures = vec![IndexedSignature::both(0, witness(2).sign(&rot.raw))];
     assert_eq!(log.process(by_new_witness).unwrap(), Outcome::Accepted);
 }
 
@@ -558,17 +549,14 @@ fn a_rotation_may_reveal_only_some_committed_keys_and_names_their_places() {
 
     // The second committed key rotates alone: it is key 0 of the rotation and place 1 of the commitment.
     let rot = rotation(icp.pre(), 1, icp.said(), &signer(3), &signer(4), vec![]);
-    let same_place = Message::new(
-        rot.clone(),
-        vec![signer(3).sign_indexed(rot.raw.as_bytes(), 0)],
-    );
+    let same_place = Message::new(rot.clone(), vec![signer(3).sign_indexed(&rot.raw, 0)]);
     assert!(log.process(same_place).unwrap_err().0.contains("committed"));
     let unplaced = Message::new(
         rot.clone(),
         vec![IndexedSignature {
             index: 0,
             ondex: None,
-            raw: signer(3).sign(rot.raw.as_bytes()),
+            raw: signer(3).sign(&rot.raw),
         }],
     );
     assert!(log
@@ -580,7 +568,7 @@ fn a_rotation_may_reveal_only_some_committed_keys_and_names_their_places() {
     let placed = IndexedSignature {
         index: 0,
         ondex: Some(1),
-        raw: signer(3).sign(rot.raw.as_bytes()),
+        raw: signer(3).sign(&rot.raw),
     };
     let text = Message::new(rot, vec![placed.clone()]).encode().unwrap();
     assert!(

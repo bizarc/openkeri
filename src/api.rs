@@ -318,6 +318,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                     })?,
                 edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
                 rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
+                ..Default::default()
             };
             let made = acdc::credential(&terms)?;
             Ok(json!({ "credential": made.raw, "said": made.said() }))

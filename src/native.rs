@@ -18,10 +18,11 @@
 //!
 //! The field encodings follow the KERI specification's annex "Native CESR
 //! Encodings of KERI Messages", and keripy where the annex is silent. The
-//! routed messages (`qry`, `rpy`, `pro`, `bar`, `xip`, `exn`), the ACDC
-//! section and registry messages, and an aggregate section given as a list
-//! are not written or read here. The ACDC with fixed fields (`act`, `acg`)
-//! is written under `-F`, with every field present.
+//! routed messages (`qry`, `rpy`, `pro`, `bar`, `xip`, `exn`) are not
+//! written or read here. The ACDC with fixed fields (`act`, `acg`), the
+//! section messages (`sch`, `att`, `agg`, `edg`, `rul`) and the registry
+//! events (`rip`, `upd`, `bup`) are written under `-F`, with every field
+//! present. An aggregate section is its identifier or a `-J` list.
 
 use serde_json::{Map, Number, Value};
 
@@ -75,6 +76,22 @@ pub fn acdc_fixed_fields(ilk: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The fields of the other ACDC messages, all with fixed fields: the section messages and the
+/// registry events.
+pub fn acdc_message_fields(ilk: &str) -> Option<&'static [&'static str]> {
+    Some(match ilk {
+        "sch" => &["v", "t", "d", "s"],
+        "att" => &["v", "t", "d", "a"],
+        "agg" => &["v", "t", "d", "A"],
+        "edg" => &["v", "t", "d", "e"],
+        "rul" => &["v", "t", "d", "r"],
+        "rip" => &["v", "t", "d", "u", "i", "n", "dt"],
+        "upd" => &["v", "t", "d", "rd", "n", "p", "dt", "td", "ts"],
+        "bup" => &["v", "t", "d", "rd", "n", "p", "dt", "b"],
+        _ => return None,
+    })
+}
+
 /// The top-level fields an ACDC may hold, in the order they appear when present.
 pub const ACDC_FIELDS: [&str; 11] = ["v", "t", "d", "u", "i", "rd", "s", "a", "A", "e", "r"];
 
@@ -101,7 +118,7 @@ fn verbatim(text: &str) -> Result<String> {
     }
 }
 
-fn number(hex: &str) -> Result<String> {
+pub(crate) fn number(hex: &str) -> Result<String> {
     let Ok(n) = u128::from_str_radix(hex, 16) else {
         return err(format!("'{hex}' is not a hex number of at most 128 bits"));
     };
@@ -258,7 +275,7 @@ fn label(text: &str) -> Result<String> {
 }
 
 /// Text that is not a primitive: a tag or Base64 text where its characters allow, bytes otherwise.
-fn text_value(text: &str) -> Result<String> {
+pub(crate) fn text_value(text: &str) -> Result<String> {
     if text.is_empty() {
         return Ok(EMPTY.into());
     }
@@ -295,7 +312,7 @@ fn is_tag(code: &str) -> bool {
 }
 
 /// The text a label or text primitive holds, or nothing where the primitive is something else.
-fn text_of(p: &Primitive) -> Result<Option<String>> {
+pub(crate) fn text_of(p: &Primitive) -> Result<Option<String>> {
     let bytes = |raw: &[u8]| {
         String::from_utf8(raw.to_vec()).or_else(|_| err("the text in the message is not UTF-8"))
     };
@@ -682,7 +699,7 @@ pub fn write(sad: &Sad) -> Result<String> {
         "ACDC" => {
             let fixed = match ilk {
                 None | Some("acm") => None,
-                Some(ilk) => match acdc_fixed_fields(ilk) {
+                Some(ilk) => match acdc_fixed_fields(ilk).or_else(|| acdc_message_fields(ilk)) {
                     Some(fields) => Some(fields),
                     None => return err(format!(
                         "an ACDC message of type '{ilk}' is not written in the native form by this crate"
@@ -703,31 +720,36 @@ pub fn write(sad: &Sad) -> Result<String> {
                 if fixed.is_none() {
                     body += &label(l)?;
                 }
-                body +=
-                    &match l.as_str() {
-                        "v" => version_tag(&version)?,
-                        "t" => Primitive::tag(text(v, l)?)?.text()?,
-                        "d" | "i" => verbatim(text(v, l)?)?,
-                        "u" | "rd" => match text(v, l)? {
-                            "" => EMPTY.to_string(),
-                            held => verbatim(held)?,
-                        },
-                        "s" => match v {
-                            Value::Object(block) => schema_map(block)?,
-                            _ => verbatim(text(v, l)?)?,
-                        },
-                        "a" | "e" | "r" => match v {
-                            Value::Object(block) => map(block)?,
-                            _ => verbatim(text(v, l)?)?,
-                        },
-                        "A" => match v {
-                            Value::String(s) => verbatim(s)?,
-                            _ => return err(
-                                "an aggregate section that is a list is not written by this crate",
-                            ),
-                        },
-                        _ => return err(format!("'{l}' is not a top-level field of an ACDC")),
-                    };
+                body += &match l.as_str() {
+                    "v" => version_tag(&version)?,
+                    "t" => Primitive::tag(text(v, l)?)?.text()?,
+                    "d" | "i" => verbatim(text(v, l)?)?,
+                    "u" | "rd" | "p" | "td" | "b" => match text(v, l)? {
+                        "" => EMPTY.to_string(),
+                        held => verbatim(held)?,
+                    },
+                    "n" => number(text(v, l)?)?,
+                    "dt" => cesr::datetime(text(v, l)?)?,
+                    "ts" => text_value(text(v, l)?)?,
+                    "s" => match v {
+                        Value::Object(block) => schema_map(block)?,
+                        _ => verbatim(text(v, l)?)?,
+                    },
+                    "a" | "e" | "r" => match v {
+                        Value::Object(block) => map(block)?,
+                        Value::String(held) if held.is_empty() => EMPTY.to_string(),
+                        _ => verbatim(text(v, l)?)?,
+                    },
+                    "A" => match v {
+                        Value::String(s) if s.is_empty() => EMPTY.to_string(),
+                        Value::String(s) => verbatim(s)?,
+                        Value::Array(_) => value(v)?,
+                        _ => return err(
+                            "an aggregate section is its identifier, or a list that starts with it",
+                        ),
+                    },
+                    _ => return err(format!("'{l}' is not a top-level field of an ACDC")),
+                };
             }
             enclose(if fixed.is_some() { 'F' } else { 'G' }, &body)
         }
@@ -791,7 +813,8 @@ pub fn read(bytes: &[u8]) -> Result<Sad> {
             let mut fixed = None;
             if letter == 'F' {
                 let ilk = cursor.label()?;
-                let Some(fields) = acdc_fixed_fields(&ilk) else {
+                let Some(fields) = acdc_fixed_fields(&ilk).or_else(|| acdc_message_fields(&ilk))
+                else {
                     return err(format!(
                         "a native ACDC message of type '{ilk}' is not read by this crate"
                     ));
@@ -811,12 +834,23 @@ pub fn read(bytes: &[u8]) -> Result<Sad> {
                 let v = match l.as_str() {
                     "t" => Value::String(cursor.label()?),
                     "d" | "i" => Value::String(cursor.verbatim()?),
-                    "u" | "rd" => {
+                    "u" | "rd" | "p" | "td" | "b" => {
                         let held = cursor.verbatim()?;
                         Value::String(if held == EMPTY { String::new() } else { held })
                     }
-                    "s" | "a" | "e" | "r" if cursor.at_group() => cursor.value()?,
-                    "s" | "a" | "e" | "r" | "A" => Value::String(cursor.verbatim()?),
+                    "n" => Value::String(number_hex(&cursor.primitive()?)?),
+                    "dt" => Value::String(cesr::datetime_of(&cursor.verbatim()?)?),
+                    "ts" => Value::String(cursor.label()?),
+                    "s" | "a" | "e" | "r" | "A" if cursor.at_group() => cursor.value()?,
+                    "A" => {
+                        let held = cursor.verbatim()?;
+                        Value::String(if held == EMPTY { String::new() } else { held })
+                    }
+                    "a" | "e" | "r" => {
+                        let held = cursor.verbatim()?;
+                        Value::String(if held == EMPTY { String::new() } else { held })
+                    }
+                    "s" => Value::String(cursor.verbatim()?),
                     _ => return err(format!("'{l}' is not a top-level field of an ACDC")),
                 };
                 sad.insert(l, v);

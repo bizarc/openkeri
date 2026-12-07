@@ -11,7 +11,7 @@ builds what is lacking.
 |---|---|---|---|---|---|
 | KERI | [`conformance/keri.md`](conformance/keri.md) | 210 | 128 | 22 | 60 |
 | CESR | [`conformance/cesr.md`](conformance/cesr.md) | 113 | 100 | 10 | 3 |
-| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 32 | 48 | 93 |
+| ACDC | [`conformance/acdc.md`](conformance/acdc.md) | 167 | 135 | 11 | 19 |
 
 Two ACDC requirements are out of scope.
 

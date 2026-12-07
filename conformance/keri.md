@@ -71,7 +71,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Legacy version string | An implementation of version 2 also reads the version 1 version string | MUST | validator | done | `keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes` | - |
 | Message type field | `t` is a three-character type: `icp rot ixn dip drt rct qry rpy pro bar xip exn` | MUST | both | partial | Six of the twelve: `icp rot ixn dip drt rct` (`src/event.rs`) | K7 |
 | SAID fields | `d` is the digest of the block that holds it, by the SAID protocol | MUST | both | done | `keripy_events.rs an_event_whose_bytes_changed_is_refused`; `api.rs a_map_gets_its_own_digest_under_the_label_asked_for` | - |
-| SAID fields | A nested block that has a SAID may be replaced by that SAID | MAY | both | missing | No KERI message compacts a nested block | K6 |
+| SAID fields | A nested block that has a SAID may be replaced by that SAID | MAY | both | missing | A credential compacts its nested blocks (`acdc::Credential::disclose`, row K6). No KERI message does: the messages with a nested block are the routed ones | K7 |
 | SAID fields | In a key event `p` is the digest of the event whose sequence number is one less | MUST | both | done | `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |
 | AID fields | `i` and `di` each hold an identifier that is a qualified primitive | MUST | both | done | `src/kel.rs` `inception_state` checks the code of `i`; `di` must name a log the validator holds | - |
 | Sequence number field | `s` is hex with no leading zeros; it is 0 at inception and one more at each event after | MUST | both | done | `src/said.rs` `hex`; `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |

@@ -1,0 +1,585 @@
+{
+  "title": "Verify a chain of credentials through its edges",
+  "steps": [
+    {
+      "id": "collegeKey",
+      "title": "The college's key",
+      "note": "It signs every event of this log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "collegeNext",
+      "title": "The college's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "collegeIcp",
+      "title": "The college's inception",
+      "note": "The identifier that issues.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${collegeKey.key}"
+        ],
+        "next": [
+          "${collegeNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "collegeIcpSignature",
+      "title": "The college signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${collegeIcp.event}"
+      }
+    },
+    {
+      "id": "collegeIcpMessage",
+      "title": "The college's signed inception",
+      "note": "Event 0 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${collegeIcp.event}",
+        "signatures": [
+          "${collegeIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "collegeRegistry",
+      "title": "The college's registry",
+      "note": "A registry event of type `vcp`. It names its issuer, and a nonce makes its identifier unique.",
+      "operation": "registry",
+      "arguments": {
+        "issuer": "${collegeIcp.pre}",
+        "nonce": "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U"
+      }
+    },
+    {
+      "id": "collegeRegSeal",
+      "title": "The seal of the registry's inception",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${collegeRegistry.pre}",
+        "sn": 0,
+        "said": "${collegeRegistry.said}"
+      }
+    },
+    {
+      "id": "collegeRegIxn",
+      "title": "The college anchors the seal",
+      "note": "An interaction event, event 1 of The college's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${collegeIcp.pre}",
+        "sn": 1,
+        "prior": "${collegeIcp.said}",
+        "data": [
+          "${collegeRegSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "collegeRegIxnSignature",
+      "title": "The college signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${collegeRegIxn.event}"
+      }
+    },
+    {
+      "id": "collegeRegIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 1 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${collegeRegIxn.event}",
+        "signatures": [
+          "${collegeRegIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "employerKey",
+      "title": "The employer's key",
+      "note": "It signs every event of this log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV"
+      }
+    },
+    {
+      "id": "employerNext",
+      "title": "The employer's next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYW"
+      }
+    },
+    {
+      "id": "employerIcp",
+      "title": "The employer's inception",
+      "note": "The identifier that issues.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${employerKey.key}"
+        ],
+        "next": [
+          "${employerNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "employerIcpSignature",
+      "title": "The employer signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${employerIcp.event}"
+      }
+    },
+    {
+      "id": "employerIcpMessage",
+      "title": "The employer's signed inception",
+      "note": "Event 0 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${employerIcp.event}",
+        "signatures": [
+          "${employerIcpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "employerRegistry",
+      "title": "The employer's registry",
+      "note": "A registry event of type `vcp`. It names its issuer, and a nonce makes its identifier unique.",
+      "operation": "registry",
+      "arguments": {
+        "issuer": "${employerIcp.pre}",
+        "nonce": "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U"
+      }
+    },
+    {
+      "id": "employerRegSeal",
+      "title": "The seal of the registry's inception",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${employerRegistry.pre}",
+        "sn": 0,
+        "said": "${employerRegistry.said}"
+      }
+    },
+    {
+      "id": "employerRegIxn",
+      "title": "The employer anchors the seal",
+      "note": "An interaction event, event 1 of The employer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${employerIcp.pre}",
+        "sn": 1,
+        "prior": "${employerIcp.said}",
+        "data": [
+          "${employerRegSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "employerRegIxnSignature",
+      "title": "The employer signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${employerRegIxn.event}"
+      }
+    },
+    {
+      "id": "employerRegIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 1 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${employerRegIxn.event}",
+        "signatures": [
+          "${employerRegIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "degree",
+      "title": "The degree",
+      "note": "The college's credential. It has no edges.",
+      "operation": "credential",
+      "arguments": {
+        "issuer": "${collegeIcp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "registry": "${collegeRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "degree": "BSc Mathematics"
+        }
+      }
+    },
+    {
+      "id": "degreeIssue",
+      "title": "The college issues the degree",
+      "note": "An issuance event in the college's registry.",
+      "operation": "issue",
+      "arguments": {
+        "credential": "${degree.said}",
+        "registry": "${collegeRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "degreeIssSeal",
+      "title": "The seal of the degree's issuance",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${degreeIssue.pre}",
+        "sn": 0,
+        "said": "${degreeIssue.said}"
+      }
+    },
+    {
+      "id": "degreeIssIxn",
+      "title": "The college anchors the seal",
+      "note": "An interaction event, event 2 of The college's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${collegeIcp.pre}",
+        "sn": 2,
+        "prior": "${collegeRegIxn.said}",
+        "data": [
+          "${degreeIssSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "degreeIssIxnSignature",
+      "title": "The college signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${degreeIssIxn.event}"
+      }
+    },
+    {
+      "id": "degreeIssIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 2 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${degreeIssIxn.event}",
+        "signatures": [
+          "${degreeIssIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "position",
+      "title": "The position, with an edge to the degree",
+      "note": "The employer's credential. Its edge section names the degree by digest, under the name `degree`.",
+      "operation": "credential",
+      "arguments": {
+        "issuer": "${employerIcp.pre}",
+        "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+        "registry": "${employerRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "data": {
+          "position": "Analyst"
+        },
+        "edges": {
+          "d": "",
+          "degree": {
+            "n": "${degree.said}"
+          }
+        }
+      }
+    },
+    {
+      "id": "positionIssue",
+      "title": "The employer issues the position",
+      "note": "An issuance event in the employer's registry.",
+      "operation": "issue",
+      "arguments": {
+        "credential": "${position.said}",
+        "registry": "${employerRegistry.pre}",
+        "dt": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "positionIssSeal",
+      "title": "The seal of the position's issuance",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${positionIssue.pre}",
+        "sn": 0,
+        "said": "${positionIssue.said}"
+      }
+    },
+    {
+      "id": "positionIssIxn",
+      "title": "The employer anchors the seal",
+      "note": "An interaction event, event 2 of The employer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${employerIcp.pre}",
+        "sn": 2,
+        "prior": "${employerRegIxn.said}",
+        "data": [
+          "${positionIssSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "positionIssIxnSignature",
+      "title": "The employer signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV",
+        "text": "${positionIssIxn.event}"
+      }
+    },
+    {
+      "id": "positionIssIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 2 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${positionIssIxn.event}",
+        "signatures": [
+          "${positionIssIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "chain",
+      "title": "One call verifies the chain",
+      "note": "The verifier is handed two logs, four registry events and two credentials. It asks about the position. The report follows the edge and holds a report on the degree.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}"
+        ],
+        "credentials": [
+          "${degree.credential}",
+          "${position.credential}"
+        ],
+        "check": [
+          "${position.said}"
+        ]
+      },
+      "expect": {
+        "refused.length": 0,
+        "reports.length": 1,
+        "reports.0.ok": true,
+        "reports.0.edges.0.name": "degree",
+        "reports.0.edges.0.report.said": "${degree.said}",
+        "reports.0.edges.0.report.ok": true
+      }
+    },
+    {
+      "id": "missing",
+      "title": "The degree is not handed over",
+      "note": "The verifier cannot follow the edge, and the position fails.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}"
+        ],
+        "credentials": [
+          "${position.credential}"
+        ]
+      },
+      "expect": {
+        "reports.0.ok": false,
+        "reports.0.problems.0": "The credential that the edge 'degree' names is not held."
+      }
+    },
+    {
+      "id": "degreeRevoke",
+      "title": "The college revokes the degree",
+      "note": "A revocation event in the college's registry.",
+      "operation": "revoke",
+      "arguments": {
+        "credential": "${degree.said}",
+        "registry": "${collegeRegistry.pre}",
+        "prior": "${degreeIssue.said}",
+        "dt": "2027-09-01T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "degreeRevSeal",
+      "title": "The seal of the degree's revocation",
+      "note": "The event's identifier, its sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${degreeRevoke.pre}",
+        "sn": 1,
+        "said": "${degreeRevoke.said}"
+      }
+    },
+    {
+      "id": "degreeRevIxn",
+      "title": "The college anchors the seal",
+      "note": "An interaction event, event 3 of The college's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${collegeIcp.pre}",
+        "sn": 3,
+        "prior": "${degreeIssIxn.said}",
+        "data": [
+          "${degreeRevSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "degreeRevIxnSignature",
+      "title": "The college signs the anchoring event",
+      "note": "The signature on this event is the only signature involved.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${degreeRevIxn.event}"
+      }
+    },
+    {
+      "id": "degreeRevIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "Event 3 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${degreeRevIxn.event}",
+        "signatures": [
+          "${degreeRevIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "afterRevocation",
+      "title": "The chain after the revocation",
+      "note": "The position is still issued, and it fails: the degree it hangs from is revoked.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${degreeRevIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}",
+          "${degreeRevoke.event}"
+        ],
+        "credentials": [
+          "${degree.credential}",
+          "${position.credential}"
+        ],
+        "check": [
+          "${position.said}"
+        ]
+      },
+      "expect": {
+        "refused.length": 0,
+        "reports.0.ok": false,
+        "reports.0.status.state": "issued",
+        "reports.0.edges.0.report.status.state": "revoked",
+        "reports.0.problems.0": "The credential that the edge 'degree' names does not verify."
+      }
+    },
+    {
+      "id": "fork",
+      "title": "The college signs a second event 1",
+      "note": "Another interaction event at sequence number 1, where the log already anchors the registry.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${collegeIcp.pre}",
+        "sn": 1,
+        "prior": "${collegeIcp.said}",
+        "data": [
+          {
+            "d": "${collegeIcp.said}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "forkSignature",
+      "title": "The college signs it",
+      "note": "A valid signature by the key in force.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${fork.event}"
+      }
+    },
+    {
+      "id": "forkMessage",
+      "title": "The second event 1, signed",
+      "note": "Two valid events now stand at one sequence number.",
+      "operation": "message",
+      "arguments": {
+        "event": "${fork.event}",
+        "signatures": [
+          "${forkSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "afterFork",
+      "title": "The chain after the fork",
+      "note": "The verifier keeps the first version it saw and records the other as a fork. Every credential of the college fails, and so does the position.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${forkMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}"
+        ],
+        "credentials": [
+          "${degree.credential}",
+          "${position.credential}"
+        ],
+        "check": [
+          "${position.said}"
+        ]
+      },
+      "expect": {
+        "reports.0.ok": false,
+        "reports.0.edges.0.report.issuer_duplicitous": true,
+        "reports.0.issuer_duplicitous": false
+      }
+    }
+  ]
+}

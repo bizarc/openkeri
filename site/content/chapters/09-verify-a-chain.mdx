@@ -1,7 +1,91 @@
 ---
 title: "Verify a chain of credentials through its edges"
 description: "Hang one credential from another, verify both with no keys, and see how a revocation breaks the chain."
-status: planned
 ---
 
-This chapter will issue two credentials from two issuers, where the second names the first in an edge. One call will verify both and give a report that follows the edge. The chapter will then revoke the first credential, fork an issuer's log, and sign with a key that was rotated away, and read the report after each change. The steps use `verify`, and they can run in the browser through the `verify` operation. The edge operators and edge groups of the specification are shown as Rust.
+## A credential that depends on another
+
+A college issues a degree. An employer issues a credential for a position, and the position requires the degree. The employer's credential says so with an edge: a field that names the degree by its digest.
+
+A verifier that checks the position must then check the degree too. This chapter builds that chain, verifies it in one call, and breaks it in three ways.
+
+## In Rust
+
+<Sample name="ch09_verify_a_chain" />
+
+### The chain
+
+Each issuer has an identifier and a registry, made as in chapter 8. The college issues the degree. The employer issues the position with an edge section:
+
+```json
+{ "d": "", "degree": { "n": "<the degree's digest>" } }
+```
+
+The edge has a name, `degree`, and `n` holds the digest of the credential it points to. The section has a digest of its own in `d`, which `credential` fills.
+
+The digest of the degree is inside the position, and the position's own digest covers it. The employer therefore anchors a statement about one exact degree.
+
+### What the verifier does
+
+The function `check` in the sample is a verifier. It is handed each issuer's messages and registry events, and the credentials. It has no key. It builds its own logs and registries from what it was handed, and it asks for a report on one credential.
+
+For the chain as issued, the report is ok, and the edge `degree` leads to a report that is ok too.
+
+The second case leaves the degree out. The verifier cannot follow the edge, and the position fails: `The credential that the edge 'degree' names is not held.` An edge to a credential that the verifier cannot see proves nothing.
+
+### The degree is revoked
+
+The college revokes the degree. The position is still issued, and its own registry has not changed. Its report is not ok all the same, because the credential it depends on is revoked. The far report gives the reason.
+
+### The college's log forks
+
+The college signs a second event at sequence number 1. Both events are valid, and they differ. A log with two versions of one event is duplicitous: the controller has told two stories.
+
+The verifier keeps the first version it saw and records the fork. It then fails every credential of that issuer, since it cannot tell which history the issuer stands behind. The position fails with it.
+
+### The college rotates
+
+A rotation does not break the chain. The degree was issued under the first key, at an event before the rotation, and the report stays ok. It gives the keys at issuance and the keys now, and the sample shows that they differ.
+
+A thief with the old key then issues a degree. The thief can write the credential and the registry event. The anchoring event in the college's log needs a signature by the key in force, and the old key is not that key. The verifier refuses the event: `the signature of key 0 does not verify`. The registry event then has no anchor, and the forged degree is `not issued`.
+
+Chapter 4 showed that a signature has a place in history. This is the same rule, applied to a credential.
+
+### An operator on an edge
+
+An edge can state an operator in `o`. With `NOT`, the edge holds when the far credential does not verify.
+
+The last case issues a notice with a `NOT` edge to the revoked degree. Its report is ok: the degree fails, which is what the edge requires.
+
+The specification has more operators. `I2I`, `NI2I` and `DI2I` say how the issuer of one credential must relate to the recipient of the other. A group of edges combines its members with `AND`, `OR`, `NAND`, `NOR`, `AVG` or `WAVG`. The module `acdc` reads each of them, and `verify` applies them.
+
+## In the browser
+
+The `verify` operation does what `check` does above. The page builds both issuers, step by step, then runs four checks. The last argument, `check`, asks for a report on the position only.
+
+<Run sample="ch09-verify-a-chain" />
+
+Read four answers.
+
+"One call verifies the chain" has one report. Under `edges`, entry 0 has the name `degree` and a report of its own for the degree.
+
+"The degree is not handed over" has the same logs and registry events and one credential fewer. `ok` is false.
+
+"The chain after the revocation" shows the position as `issued` and the degree, under the edge, as `revoked`.
+
+"The chain after the fork" has `issuer_duplicitous` true in the degree's report and false in the position's. The employer's log is sound. The position fails because of the log it depends on.
+
+Try a change. In the step "The position, with an edge to the degree", add `"o": "NOT"` beside `"n"` in the edge. The first check then fails, and the check after the revocation passes.
+
+## What is Rust only
+
+The JSON interface verifies chains, forks and revocations, so most of this chapter runs in the browser. The rotation case is shown as Rust only to keep the page short: every operation it needs is in the JSON interface, and chapter 4 runs a rotation there.
+
+## What you ran
+
+- Two issuers, two registries and two credentials, joined by one edge.
+- One call that verifies the chain with no keys.
+- Four ways the chain fails: a credential not handed over, a revocation, a fork, and a forged issuance with a key that was rotated away.
+- An edge with `NOT`, which holds when the far credential fails.
+
+The next chapters are planned. [Disclose less: compact, partial and selective disclosure, bulk issuance](/chapters/disclose-less/) is the first of them.

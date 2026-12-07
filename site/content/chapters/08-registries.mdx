@@ -1,7 +1,78 @@
 ---
 title: "Registries: issue, revoke, and read a credential's state"
 description: "Create a registry, anchor its events in the issuer's log, and read whether a credential is issued or revoked."
-status: planned
 ---
 
-This chapter will create a registry for an issuer, issue a credential in it, and anchor each registry event in the issuer's log with a seal. It will read the credential's state, revoke the credential, and read the state again. The steps use `tel` and `verify`, and they can run in the browser: the JSON interface has `registry`, `issue`, `revoke` and `verify`. The chapter will then show the registry that the ACDC specification defines, in `registry`, which is Rust only today.
+## Why a registry
+
+Chapter 7 issued a credential with a seal of its digest. That seal stays in the log, so that credential cannot be revoked.
+
+A registry is a second log, owned by one issuer, that records the state of credentials: issued, then revoked. A registry event has no signature of its own. It counts only when the issuer's key event log anchors it with a seal, as a credential did in chapter 7.
+
+The crate holds two registries. The module `tel` holds the registry of version 1, which keripy uses. The module `registry` holds the one that the ACDC specification defines. This chapter runs both.
+
+## In Rust
+
+<Sample name="ch08_registries" />
+
+### Create the registry
+
+`tel::registry_incept` writes the registry's inception, an event of type `vcp`. It names the issuer, and a nonce makes the registry's identifier unique.
+
+The sample gives the event to `Registries` before the issuer's log anchors it. It is refused, with the reason. The issuer then anchors a seal of the event in an interaction event, and the registry is accepted.
+
+Any party can write a registry event that names any issuer. Only the issuer can anchor it.
+
+### Issue
+
+The credential names the registry in the field `ri`. At that point `status` answers `NotIssued`: a credential that only exists is not issued.
+
+`tel::issue` writes the issuance, an event of type `iss`. The issuer anchors it, and `status` answers `Issued { anchored_at: 2 }`. The number is the sequence number, in the issuer's key event log, of the event that anchors the issuance.
+
+That number places the issuance in the history of the issuer's keys. A verifier can read which keys were in force when the credential was issued.
+
+### Revoke
+
+`tel::revoke` writes the revocation. It names the digest of the issuance event before it, so the two events of one credential form a chain. After the anchor, `status` answers `Revoked { issued_at: 2, revoked_at: 3 }`.
+
+The registry keeps both places. A verifier can then judge a statement that was made while the credential was issued.
+
+### The registry of the specification
+
+The second half of the sample uses the module `registry` and a version 2 credential.
+
+The inception has the type `rip`. A credential names this registry by the digest of that inception, in the field `rd`.
+
+There is one kind of update, `upd`. It names a credential's digest and gives its state as a word: `issued`, then `revoked`. The issuer's log anchors each update, with a seal of the update's sequence number and digest. `state` answers with the word, the place of the update in the registry, and the place of its anchor in the issuer's log.
+
+The module also has a blinded update, which gives the state to the parties that hold a shared secret and to no others. The [modules page](/reference/modules/) describes it.
+
+## In the browser
+
+The JSON interface has the registry of version 1: the operations `registry`, `issue` and `revoke`. Each registry event is followed by four steps that anchor it: the seal, the interaction event, the signature and the signed message.
+
+<Run sample="ch08-registries" />
+
+Read four answers.
+
+Before the anchor, `verify` refuses the registry event: `the issuer's key event log does not anchor this registry event`.
+
+Before the issuance, the report gives the state `not issued`, and `ok` is false.
+
+After the issuance, the state is `issued`, `issued_at` is 2, and `ok` is true.
+
+After the revocation, the state is `revoked`, with `issued_at` 2 and `revoked_at` 3. The report lists the problem in words: `The credential is revoked.`
+
+Try a change. In the step "A verifier after the revocation", take `${revoke.event}` out of `registry_events`. The verifier is then not shown the revocation, and it reports the credential as issued. A verifier reports on what it holds. Chapter 12 is planned for watchers, which keep an issuer from showing different histories to different parties.
+
+## What is Rust only
+
+In release 0.3.0 the JSON interface does not expose the registry of the specification, so the second half of the Rust sample has no browser steps. It also leaves out registries with backers, which are in `tel`.
+
+## What you ran
+
+- A registry that is refused before its anchor and accepted after it.
+- A credential that is made, then issued, then revoked, with the state read at each point.
+- The same life of a credential in the registry of the specification.
+
+Next: [Verify a chain of credentials through its edges](/chapters/verify-a-chain/).

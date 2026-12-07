@@ -51,6 +51,11 @@ impl Watcher {
         self.signer.as_ref().map(Signer::public_key)
     }
 
+    /// The watcher's signature over these bytes, as it signs its own replies, where it has a key.
+    pub fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.signer.as_ref().map(|signer| signer.sign(bytes))
+    }
+
     /// Takes a message as any validator does. The first valid version of an event is the one
     /// held; a later one is a fork, kept as evidence. Receipts by other watchers of the version
     /// held are kept with it.

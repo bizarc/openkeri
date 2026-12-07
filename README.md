@@ -32,6 +32,7 @@ off.
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
 | `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again. A database behind the same trait is the sibling crate `openkeri-store` |
+| `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness and a watcher answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
@@ -44,7 +45,7 @@ off.
 | `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
 | `notice` | keripy's key state notice, made from a log and compared with one |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
-| `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, as data; the tallies that make agreement immune, and a validator's own tally |
+| `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, and a witness's gossip of its receipts to the other witnesses, both as data; the tallies that make agreement immune, and a validator's own tally |
 | `delegation` | the delegator's approval: the delegate's and its witnesses' signatures verified, a remote event or a wholesale change of witnesses refused, the seal to anchor and the receipt that tells where it is |
 | `group` | coordination of a multi-signature group, after keripy: the `/multisig` exchange messages, and members' signatures on one event gathered until they meet its threshold |
 | `ipex` | the credential exchange protocol, after keripy: `apply`, `offer`, `agree`, `grant`, `admit` and `spurn`, each held to its place and its sender; commitments through a digest; the rules of chain-link confidentiality and contingent disclosure |
@@ -139,15 +140,18 @@ its row in `ROADMAP.md`; none changes what is here.
   machine still holds its whole state in memory, and the store is its
   record. A log larger than memory is not served.
   Secrets in memory are not wiped when they are dropped.
-- **Fetching.** An introduction (OOBI) is read, written and proven
-  against signed replies. The crate fetches nothing from the URL in it.
-- **Sending.** The protocols are state machines: a witness, a delegator,
-  a group member or a party to an exchange is given a message and says
-  what follows. The crate sends and receives nothing, and runs no service;
-  transport and the runnable witness and watcher are sibling crates still
-  to come.
-- **Gossip.** Receipts are spread round-robin. The gossip alternative the
-  specification allows is not built.
+- **Running a service.** The crate opens no connection. `http` gives each
+  message as a request and says what a witness or a watcher answers, and
+  the sibling crate `openkeri-net` carries that over HTTP, HTTPS and TCP,
+  fetches introductions, and puts a witness or a watcher behind a server.
+  A witness or watcher to deploy, with its store, its configuration and
+  its rule for who may post an event, is still to come.
+- **A mailbox.** A party with no server of its own is sent replies and
+  exchange messages through a mailbox at one of its witnesses. None is
+  built: a query is answered in the response to the request that asked.
+- **A check against a live keripy witness.** The requests are tested
+  against the text of keripy's own tests, and this crate's client against
+  this crate's servers. No test has spoken to a running keripy.
 - **Ledgers.** A registrar backer anchors events on a ledger. The crate
   gives the entry to write and counts an anchoring the validator reports;
   it reads and writes no ledger, and trusts the validator's report.

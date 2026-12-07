@@ -1,0 +1,60 @@
+---
+title: "CESR encoding and self-addressing identifiers"
+description: "Every key, digest and signature carries a code that says what it is, and data can hold its own digest."
+---
+
+## Primitives that say what they are
+
+A raw public key is 32 bytes that say nothing about themselves. CESR (Composable Event Streaming Representation) puts a short code in front of the bytes. The code names the type and the algorithm, and so it also gives the length.
+
+The result is a **primitive**. In text it uses the 64 characters of URL-safe Base64.
+
+| code | what follows | example |
+|---|---|---|
+| `A` | an Ed25519 seed (a private key) | `AAEBAQEB...` |
+| `B` | an Ed25519 public key that cannot rotate | used for witnesses |
+| `D` | an Ed25519 public key | `DH9lJFIXsId6TORemFWKp8dBz-FghhLhycRIeDJXE5Kg` |
+| `E` | a Blake3 digest of 256 bits | `EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1` |
+| `0B` | an Ed25519 signature | 88 characters |
+
+openkeri reads and writes every code of the KERI and ACDC tables. The [CESR table](/reference/conformance/cesr/) says which algorithms it computes and which it only carries.
+
+## Text and binary
+
+Each primitive has a text form and a binary form, and the two convert with no loss. The lengths are chosen so that primitives placed one after another still convert as a whole. That property is the "composable" of the name.
+
+## Streams and groups
+
+A stream is a sequence of messages. A message is a map (in JSON, CBOR or MessagePack) followed by its attachments. A **count code** starts each group of attachments and says how many items follow.
+
+This is the end of a signed event from chapter 2:
+
+```text
+..."c":[],"a":[]}-AABAAB...
+```
+
+`-AAB` is a count code: one indexed signature of the controller follows. `AA` starts the signature and carries the index of the key that made it, key 0.
+
+A reader needs no outer framing. Each code tells it how far to read. Chapter 15 is planned to read a stream by hand.
+
+## Self-addressing identifiers
+
+A **self-addressing identifier** (SAID) is a digest of the data that holds it. The data has a field for its own digest, usually `d`.
+
+To compute it:
+
+1. Fill the field with a placeholder of the digest's length.
+2. Serialize the data, with the fields in order.
+3. Take the digest, and put it in the field as a primitive.
+
+To verify it, do the same and compare. If one character of the data changes, the digest no longer matches.
+
+SAIDs are how the parts of KERI and ACDC name each other. An event names the event before it by SAID. An identifier is the SAID of its inception event. A credential names its schema, and the credentials it builds on, by SAID. A name of this kind cannot point at altered data.
+
+[Chapter 1](/chapters/install-and-first-call/) computes a SAID as the first call.
+
+## In openkeri
+
+- `cesr` holds the codes, in text and in binary.
+- `stream` reads a stream of maps and groups.
+- `said` computes and verifies SAIDs, and `digest` holds the nine digest algorithms.

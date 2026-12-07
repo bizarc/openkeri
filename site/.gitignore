@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+next-env.d.ts
+tsconfig.tsbuildinfo
+# The WebAssembly build, fetched from the pinned release and checked against
+# its SHA256SUMS.txt by scripts/fetch-openkeri.mjs. Never committed.
+public/openkeri/
+samples/rust/target/
+.vercel
+.env*

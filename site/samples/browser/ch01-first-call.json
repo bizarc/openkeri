@@ -1,0 +1,21 @@
+{
+  "title": "The first call",
+  "steps": [
+    {
+      "id": "said",
+      "title": "Compute a self-addressing identifier",
+      "note": "A map with an empty `d` field comes back with its own digest in `d`.",
+      "operation": "said",
+      "arguments": { "data": { "d": "", "note": "the first call" } },
+      "expect": { "said": "EPQko07lLCYaRXIlPZ4xeC8uV2Oua_NjcFdIQhdFWU4X" }
+    },
+    {
+      "id": "unknown",
+      "title": "Ask for an operation that does not exist",
+      "note": "A call never throws. A refusal is an answer with `ok` false and the reason in words.",
+      "operation": "frobnicate",
+      "arguments": {},
+      "expect": { "ok": false, "error": "'frobnicate' is not an operation of this crate" }
+    }
+  ]
+}

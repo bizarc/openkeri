@@ -1,0 +1,7 @@
+---
+title: "Add witnesses and count receipts"
+description: "Name witnesses at inception, gather their receipts, and see a log wait for enough of them."
+status: planned
+---
+
+This chapter will create an identifier with three witnesses and a threshold of two. It will sign receipts as each witness, attach them to an event, and show that a log accepts the event only when enough receipts are there. It will then change the witnesses with a rotation. The steps use `event`, `kel` and `witness`. The JSON interface already takes witnesses, a witness threshold and witness signatures, so the main steps can run in the browser. The witness's own part, in `witness`, is Rust only today.

@@ -1,0 +1,53 @@
+{
+  "title": "Create an identifier",
+  "steps": [
+    {
+      "id": "now",
+      "title": "The key that signs now",
+      "note": "`key` gives the public key of a seed, and the digest of that key. This seed is for this page only.",
+      "operation": "key",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB" }
+    },
+    {
+      "id": "next",
+      "title": "The key the first rotation will reveal",
+      "note": "Only its digest goes into the inception event.",
+      "operation": "key",
+      "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC" }
+    },
+    {
+      "id": "icp",
+      "title": "The inception event",
+      "note": "One signing key and a commitment to the next. `pre` is the identifier: the digest of this event.",
+      "operation": "incept",
+      "arguments": { "keys": ["${now.key}"], "next": ["${next.digest}"] }
+    },
+    {
+      "id": "signature",
+      "title": "Sign the event",
+      "note": "The signature carries the index of the key that made it: key 0.",
+      "operation": "sign",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${icp.event}", "index": 0 }
+    },
+    {
+      "id": "message",
+      "title": "Attach the signature",
+      "note": "A message is the event followed by its signatures as a CESR group.",
+      "operation": "message",
+      "arguments": { "event": "${icp.event}", "signatures": ["${signature.signature}"] }
+    },
+    {
+      "id": "log",
+      "title": "Hand the message to a verifier",
+      "note": "`verify` takes text only: no seed and no key. It answers with the key state it reached.",
+      "operation": "verify",
+      "arguments": { "messages": "${message.message}" },
+      "expect": {
+        "refused.length": 0,
+        "outcomes.0.outcome": "accepted",
+        "identifiers.0.pre": "${icp.pre}",
+        "identifiers.0.sn": 0
+      }
+    }
+  ]
+}

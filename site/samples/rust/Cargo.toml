@@ -1,0 +1,16 @@
+# The Rust samples of openkeri.dev. Each example is the code a chapter shows,
+# compiled and run in CI against the crate at this commit; its output is held
+# to the file of the same name in `expected/`.
+[package]
+name = "openkeri-site-samples"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+# A workspace of its own: the crate's workspace does not list this package.
+[workspace]
+
+[dependencies]
+openkeri = { path = "../../.." }
+serde_json = { version = "1", features = ["preserve_order"] }

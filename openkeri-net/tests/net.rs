@@ -2,18 +2,19 @@
 //! servers, on the loopback address. The HTTP form itself is tested against
 //! keripy's text in the core crate (`tests/k13.rs`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{incept, interact, Event, Format, Inception, Message};
-use openkeri::http::{self, Introduced, Request};
+use openkeri::http::{self, Introduced, Request, Response};
 use openkeri::kel::{Log, Source};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::notice::{self, Standing};
 use openkeri::routed::Heading;
 use openkeri::watch::Watcher;
-use openkeri::witness::{self, Promulgation, Witness};
+use openkeri::witness::{self, Answer, Promulgation, Visit, Witness};
 use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use openkeri_net::rustls::{RootCertStore, ServerConfig};
 use openkeri_net::{serve, tcp, Client, Handler, WatcherHost, WitnessHost};
@@ -49,6 +50,16 @@ fn terms(base: u8, witnesses: &[u8], tally: u64) -> Inception {
             &key_digest(&signer(base + 1).public_key()),
         )
     }
+}
+
+/// Signs a query as an asker whose key does not rotate.
+fn asker(query: Event) -> Message {
+    let key = witness_key(50);
+    let mut message = Message::new(query.clone(), vec![]);
+    message
+        .receipts
+        .push((key.public_key(), key.sign(&query.raw)));
+    message
 }
 
 fn client() -> Client {
@@ -203,13 +214,13 @@ async fn a_controller_finds_its_witnesses_and_gathers_their_receipts() {
     assert_eq!(receipts.witness_signatures.len(), 3);
     assert_eq!(client.receipts(url, &pre, 7).await.unwrap(), None);
     let state = client
-        .key_state(url, &pre, &witnesses[1].pre, &validator)
+        .key_state(url, &pre, &witnesses[1].pre, &validator, asker)
         .await
         .unwrap();
     assert_eq!(state.sn, 0);
     assert_eq!(notice::compare(&state, &validator), Standing::Same);
     assert!(client
-        .key_state(url, &pre, &witnesses[0].pre, &validator)
+        .key_state(url, &pre, &witnesses[0].pre, &validator, asker)
         .await
         .is_err());
     assert!(client
@@ -284,18 +295,25 @@ async fn a_witness_that_is_down_is_silent_and_the_others_still_agree() {
     assert!(client.fetch("ftp://127.0.0.1:1/").await.is_err());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn witnesses_gossip_their_receipts_over_connections_of_their_own() {
-    let client = client();
+/// Four witnesses reached one way, a controller that visits each once, and the gossip that
+/// leaves every witness with every receipt.
+async fn gossiped(over: Over, scheme: &str, client: Client) {
     let mut witnesses = Vec::new();
     for n in 0..4 {
-        witnesses.push(Served::start(n, Over::Http, client.clone(), 2).await);
+        witnesses.push(Served::start(n, over, client.clone(), 2).await);
     }
-    // Each witness learns where the others are, as any message is posted.
+    // Each witness learns where the others are. Over HTTP that is posted as any message is.
     for to in &witnesses {
         for of in &witnesses {
-            let response = client.post(&to.url, &of.location("http"), None).await;
-            assert_eq!(response.unwrap().status, 204);
+            let location = of.location(scheme);
+            if over == Over::Tcp {
+                to.host.with(|witness, endpoints| {
+                    endpoints.process(&location, &witness.log).unwrap();
+                });
+            } else {
+                let response = client.post(&to.url, &location, None).await;
+                assert_eq!(response.unwrap().status, 204);
+            }
         }
     }
     let icp = incept(&terms(1, &[0, 1, 2, 3], 3)).unwrap();
@@ -304,9 +322,12 @@ async fn witnesses_gossip_their_receipts_over_connections_of_their_own() {
 
     // The controller visits each witness once and passes nothing on. The witnesses do the rest.
     for served in &witnesses {
-        let request = http::post(&message, Some(&served.pre), "/receipts").unwrap();
-        let response = client.send(&served.url, &request).await.unwrap();
-        assert_eq!(response.status, 200);
+        let visit = Visit {
+            witness: served.pre.clone(),
+            message: message.clone(),
+        };
+        let answer = client.visit_at(&visit, &served.url).await;
+        assert!(matches!(answer, Answer::Receipt(_)), "{answer:?}");
     }
     until(|| witnesses.iter().all(|w| w.receipts(&pre, 0) == 4)).await;
 
@@ -318,6 +339,176 @@ async fn witnesses_gossip_their_receipts_over_connections_of_their_own() {
     })
     .await;
     assert_eq!(witnesses[0].host.gossip().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn witnesses_gossip_their_receipts_over_connections_of_their_own() {
+    gossiped(Over::Http, "http", client()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn witnesses_gossip_over_https() {
+    gossiped(Over::Https, "https", trusting()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn witnesses_gossip_over_tcp() {
+    gossiped(Over::Tcp, "tcp", client()).await;
+}
+
+/// A handler that answers every request with one body, and counts the requests it was given.
+struct Fixed {
+    content_type: &'static str,
+    body: Vec<u8>,
+    asked: AtomicUsize,
+}
+
+impl Fixed {
+    fn new(content_type: &'static str, body: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self {
+            content_type,
+            body,
+            asked: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl Handler for Fixed {
+    fn request(&self, _: Request) -> Response {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut response = Response::status(200);
+        response
+            .headers
+            .push(("Content-Type".into(), self.content_type.into()));
+        response.body = self.body.clone();
+        response
+    }
+}
+
+/// Serves a handler over HTTP on a port the system picks, and gives its URL.
+async fn served(handler: Arc<dyn Handler>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(serve(listener, handler, None));
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_introduction_that_points_elsewhere_is_followed_and_not_forever() {
+    let client = client();
+    let witness = Served::start(0, Over::Http, client.clone(), 0).await;
+    let heading = Heading {
+        sender: "",
+        dt: &openkeri_net::now(),
+        route: "",
+    };
+
+    // An endpoint that knows only where the witness is said to be: it answers with an unsigned
+    // reply that introduces the witness at its own URL.
+    let there = format!("{}oobi/{}/controller", witness.url, witness.pre);
+    let reply = Oobi::reply(heading, &witness.pre, "controller", &[&there], Format::V1).unwrap();
+    let pointer = Fixed::new("application/json", reply.raw.clone());
+    let url = served(pointer.clone()).await;
+    let oobi = Oobi::parse(&format!("{url}oobi/{}/controller", witness.pre)).unwrap();
+    let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
+    let found = client.introduce(&oobi, &mut log, &mut endpoints).await;
+    let Introduced::Endpoints(found) = found.unwrap() else {
+        panic!("the witness answers with its endpoints")
+    };
+    // What is believed is the witness's signed word, reached through the pointer.
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].url, witness.url);
+    assert_eq!(pointer.asked.load(Ordering::SeqCst), 1);
+
+    // An endpoint that points at itself is followed a few times and then given up.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let own = format!(
+        "http://{}/oobi/{}",
+        listener.local_addr().unwrap(),
+        witness.pre
+    );
+    let reply = Oobi::reply(heading, &witness.pre, "controller", &[&own], Format::V1).unwrap();
+    let circle = Fixed::new("application/json", reply.raw.clone());
+    tokio::spawn(serve(listener, circle.clone(), None));
+    let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
+    let refused = client
+        .introduce(&Oobi::parse(&own).unwrap(), &mut log, &mut endpoints)
+        .await
+        .unwrap_err();
+    assert!(refused.0.contains("more introductions"), "{refused}");
+    assert_eq!(circle.asked.load(Ordering::SeqCst), 4);
+    assert!(endpoints.locations(&witness.pre).is_empty());
+
+    // A witness whose URL is not known is not visited: it is silent.
+    let visit = Visit {
+        witness: witness.pre.clone(),
+        message: signed(incept(&terms(1, &[0], 1)).unwrap(), &signer(1)),
+    };
+    assert_eq!(client.visit(&visit, &endpoints).await, Answer::Silent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_over_the_limit_is_not_taken_in_either_direction() {
+    let client = client();
+
+    // A request with a body over the limit never reaches the handler. The server answers 413;
+    // a client that is still sending when the connection closes may see that as an error.
+    let handler = Fixed::new("application/json", b"{}".to_vec());
+    let url = served(handler.clone()).await;
+    let large = vec![b'x'; openkeri_net::MAX_BODY + 1];
+    match client.send(&url, &http::put(&large, "/")).await {
+        Ok(response) => assert_eq!(response.status, 413),
+        Err(error) => assert!(!error.0.is_empty()),
+    }
+    assert_eq!(handler.asked.load(Ordering::SeqCst), 0);
+    // At the limit it is taken.
+    let most = vec![b'x'; openkeri_net::MAX_BODY];
+    let response = client.send(&url, &http::put(&most, "/")).await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(handler.asked.load(Ordering::SeqCst), 1);
+
+    // An answer with a body over the limit is an error on the asking side.
+    let url = served(Fixed::new("application/json", large)).await;
+    let refused = client.fetch(&url).await.unwrap_err();
+    assert!(refused.0.contains("body"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_answers_on_a_tcp_connection_and_a_quiet_connection_is_closed() {
+    use tokio::io::AsyncReadExt;
+
+    let watcher = Watcher::with_key(witness_key(9)).unwrap();
+    let watcher_pre = watcher.pre().unwrap();
+    let host = WatcherHost::new(watcher, Endpoints::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("tcp://{address}");
+    let idle = Duration::from_millis(400);
+    tokio::spawn(tcp::serve_for(listener, Arc::new(host.clone()), idle));
+
+    // A log and a query for its key state, as one stream: the watcher takes the log and
+    // answers the query on the same connection.
+    let icp = incept(&terms(1, &[], 0)).unwrap();
+    let pre = icp.pre().to_string();
+    let mut stream = signed(icp, &signer(1)).encode_bytes().unwrap();
+    let query = asker(http::state_query(&pre, &watcher_pre, &openkeri_net::now()).unwrap());
+    stream.extend(query.encode_bytes().unwrap());
+    let back = tcp::exchange(&url, &stream, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let replies = Message::parse_bytes(&back).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].event.ilk(), "rpy");
+    assert_eq!(replies[0].receipts[0].0, watcher_pre);
+    assert!(host.with(|watcher, _| watcher.log.kel(&pre).is_some()));
+
+    // A connection with nothing on it is closed once it has been idle for the limit.
+    let mut quiet = tokio::net::TcpStream::connect(address).await.unwrap();
+    let started = std::time::Instant::now();
+    let mut buffer = [0u8; 16];
+    let read = tokio::time::timeout(Duration::from_secs(5), quiet.read(&mut buffer)).await;
+    assert_eq!(read.unwrap().unwrap(), 0);
+    assert!(started.elapsed() >= idle);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,7 +629,7 @@ async fn a_controller_hands_its_log_to_a_watcher_which_answers_for_it() {
         1
     );
     let state = client
-        .key_state(&url, &pre, &watcher_pre, &Log::new())
+        .key_state(&url, &pre, &watcher_pre, &Log::new(), asker)
         .await
         .unwrap();
     assert_eq!((state.pre.as_str(), state.sn), (pre.as_str(), 0));

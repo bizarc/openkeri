@@ -42,3 +42,65 @@ jobs:
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
+
+  # This crate's client against keripy itself: one witness of keripy 1.3.6, from PyPI, and the
+  # tests of openkeri-net that need one.
+  keripy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install keripy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium23
+          pip install keri==1.3.6
+
+      - name: Start a keripy witness
+        run: |
+          config="$RUNNER_TEMP/keripy"
+          mkdir -p "$config/keri/cf/main"
+          cat > "$config/keri/cf/main/wan.json" <<'JSON'
+          {
+            "dt": "2022-01-20T12:57:59.823350+00:00",
+            "wan": {
+              "dt": "2022-01-20T12:57:59.823350+00:00",
+              "curls": ["tcp://127.0.0.1:5632/", "http://127.0.0.1:5642/"]
+            },
+            "iurls": []
+          }
+          JSON
+          cp "$config/keri/cf/main/wan.json" "$config/keri/cf/wan.json"
+          # The salt is the one keripy's own demonstration scripts give this witness.
+          # keripy 1.3.6 does not start a witness on a keystore with no passcode unless a
+          # terminal is attached. This one guards a witness that lives for one job.
+          passcode=ThrowawayCiWitness001
+          kli init --name wan --salt 0AB3YW5uLXRoZS13aXRuZXNz --passcode "$passcode" \
+            --config-dir "$config" --config-file main/wan
+          nohup kli witness start --name wan --alias wan --passcode "$passcode" -T 5632 -H 5642 \
+            --config-dir "$config" --config-file wan --loglevel INFO \
+            > "$RUNNER_TEMP/witness.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf -o /dev/null http://127.0.0.1:5642/oobi; then exit 0; fi
+            sleep 1
+          done
+          echo "the witness did not start"
+          cat "$RUNNER_TEMP/witness.log"
+          exit 1
+
+      - name: Test against the keripy witness
+        env:
+          KERIPY_WITNESS_HTTP: http://127.0.0.1:5642/
+          KERIPY_WITNESS_TCP: tcp://127.0.0.1:5632
+        run: cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture
+
+      - name: The witness's log
+        if: always()
+        run: cat "$RUNNER_TEMP/witness.log" || true

@@ -44,6 +44,17 @@ fn terms(base: u8, witnesses: &[u8], tally: u64) -> Inception {
     }
 }
 
+/// A key state query for `pre`, to `to`, signed by an asker whose key does not rotate.
+fn ask(pre: &str, to: &str) -> Request {
+    let asker = witness_key(50);
+    let query = http::state_query(pre, to, NOW).unwrap();
+    let mut message = Message::new(query.clone(), vec![]);
+    message
+        .receipts
+        .push((asker.public_key(), asker.sign(&query.raw)));
+    http::post(&message, Some(to), "/").unwrap()
+}
+
 /// A witness with its endpoint records, as a service holds the two.
 struct Host {
     witness: Witness,
@@ -292,7 +303,7 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
     let request = http::post(&signed(elsewhere, &signer(5)), None, "/receipts").unwrap();
     assert_eq!(hosts[0].answer(&request).status, 400);
     // Only a key event is receipted.
-    let query = http::state_query(&pre, hosts[0].witness.pre(), NOW).unwrap();
+    let query = ask(&pre, hosts[0].witness.pre());
     let mut misplaced = query.clone();
     misplaced.path = "/receipts".into();
     assert_eq!(hosts[0].answer(&misplaced).status, 400);
@@ -328,8 +339,100 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
         .unwrap_err()
         .0
         .contains("not signed by"));
-    let unknown = http::state_query(&from, &from, NOW).unwrap();
-    assert_eq!(hosts[0].answer(&unknown).status, 404);
+    assert_eq!(hosts[0].answer(&ask(&from, &from)).status, 404);
+
+    // The asker may be an identifier whose keys rotate: it signs as an endorser does, naming
+    // itself and no event. A query that is not signed is refused, as keripy drops one, and so
+    // is one whose signature fails.
+    let event = http::state_query(&pre, &from, NOW).unwrap();
+    let mut by_controller = Message::new(event.clone(), vec![]);
+    by_controller.endorse(
+        pre.clone(),
+        None,
+        vec![signer(1).sign_indexed(&event.raw, 0)],
+    );
+    let request = http::post(&by_controller, Some(&from), "/").unwrap();
+    assert!(request
+        .header("CESR-ATTACHMENT")
+        .unwrap()
+        .contains(pre.as_str()));
+    assert_eq!(hosts[0].answer(&request).status, 200);
+    let unsigned = http::post(&Message::new(event.clone(), vec![]), None, "/").unwrap();
+    assert_eq!(hosts[0].answer(&unsigned).status, 400);
+    let mut forged = Message::new(event.clone(), vec![]);
+    forged.endorse(
+        pre.clone(),
+        None,
+        vec![signer(7).sign_indexed(&event.raw, 0)],
+    );
+    let refusal = hosts[0].answer(&http::post(&forged, None, "/").unwrap());
+    assert_eq!(refusal.status, 400);
+}
+
+#[test]
+fn an_event_that_is_not_json_is_posted_under_a_content_type_of_its_own() {
+    use openkeri::event::incept_as;
+    use openkeri::said::Kind;
+
+    let mut host = Host::new(0);
+    for (format, content_type) in [
+        (
+            Format {
+                version: 1,
+                kind: Kind::Cbor,
+            },
+            "application/cesr+cbor",
+        ),
+        (
+            Format {
+                version: 1,
+                kind: Kind::Mgpk,
+            },
+            "application/cesr+msgpack",
+        ),
+        (Format::v2(Kind::Json), "application/cesr+json"),
+        (Format::v2(Kind::Cesr), "application/cesr"),
+    ] {
+        let icp = incept_as(&terms(1, &[0], 1), format).unwrap();
+        let message = signed(icp.clone(), &signer(1));
+        let request = http::post(&message, None, "/receipts").unwrap();
+        assert_eq!(request.header("Content-Type"), Some(content_type));
+        assert_eq!(request.body, icp.raw, "{content_type}");
+        // The attachments are text whatever the event is, since a header holds text.
+        assert!(request
+            .header("CESR-ATTACHMENT")
+            .unwrap()
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let read = http::posted(&request).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0], message, "{content_type}");
+
+        // A witness receipts it as it does a JSON event, and the receipt is in the event's
+        // own format.
+        let response = host.answer(&request);
+        assert_eq!(
+            response.status,
+            200,
+            "{content_type}: {}",
+            response.reason()
+        );
+        let receipt = http::messages(&response).unwrap().remove(0);
+        assert_eq!(receipt.event.said(), icp.said());
+        assert_eq!(receipt.event.format(), format);
+        assert_eq!(receipt.witness_signatures.len(), 1);
+    }
+
+    // Attachments that arrive in the binary domain are written as text for the header.
+    let icp = incept(&terms(3, &[0], 1)).unwrap();
+    let message = signed(icp.clone(), &signer(3));
+    let mut stream = icp.raw.clone();
+    stream.extend(openkeri::cesr::to_binary(&message.attachments().unwrap()).unwrap());
+    let request = http::posts(&stream, None, "/").unwrap().remove(0);
+    assert_eq!(
+        request.header("CESR-ATTACHMENT"),
+        Some(message.attachments().unwrap().as_str())
+    );
 }
 
 #[test]
@@ -461,7 +564,7 @@ fn a_watcher_takes_what_it_is_sent_and_answers_from_what_it_holds() {
     );
 
     let own = watcher.pre().unwrap();
-    let query = http::state_query(&pre, &own, NOW).unwrap();
+    let query = ask(&pre, &own);
     let response = http::watcher(&mut watcher, &mut endpoints, &query, NOW);
     let state = http::key_state(&response, &own, &Log::new()).unwrap();
     assert_eq!((state.pre.as_str(), state.sn), (pre.as_str(), 0));

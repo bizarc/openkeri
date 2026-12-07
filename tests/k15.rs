@@ -381,6 +381,80 @@ mod credentials {
         assert!(refused.contains("reserved"), "{refused}");
     }
 
+    /// A group that averages reads one property of each far credential, named by a JSON
+    /// Pointer or a SAD path, and an edge carries a reference into the credential it points to.
+    #[test]
+    fn a_group_averages_a_property_of_the_credentials_its_edges_point_to() {
+        let format = Format::v2(Kind::Json);
+        let scored = |name: &str, score: f64| {
+            let mut terms = terms(ISSUER, name);
+            terms.data.insert("score".into(), json!(score));
+            terms
+                .data
+                .insert("address".into(), json!({ "city": "Paris" }));
+            credential_as(&terms, format).unwrap()
+        };
+        let far = [scored("Ada", 4.0), scored("Bo", 8.0), scored("Cy", 9.0)];
+        let find = |said: &str| far.iter().find(|c| c.said() == said);
+
+        // A reference reads the same by JSON Pointer and by SAD path, by label or by place.
+        assert_eq!(far[0].at("/a/score").unwrap(), &json!(4.0));
+        assert_eq!(far[0].at("-a-score").unwrap(), &json!(4.0));
+        assert_eq!(far[0].at("/a/address/city").unwrap(), "Paris");
+        assert_eq!(far[0].at("-a-address-city").unwrap(), "Paris");
+        assert_eq!(far[0].at("/i").unwrap(), ISSUER);
+        assert_eq!(far[0].at("-4").unwrap(), SCHEMA);
+        assert!(far[0].at("/a/absent").is_err());
+        assert!(far[0].at("a/score").is_err());
+        // The compact form holds the attribute section as a digest: nothing is there to read.
+        assert!(far[0].compact().unwrap().at("/a/score").is_err());
+
+        let mut terms = terms(ISSUER, "Dee");
+        terms.edges = Some(json!({
+            "d": "",
+            "o": "WAVG",
+            "first": { "n": far[0].said(), "w": 1, "of": "/a/score" },
+            "rest": {
+                "o": "AVG",
+                "w": 3,
+                "second": { "n": far[1].said() },
+                "third": far[2].said(),
+            },
+        }));
+        let near = credential_as(&terms, format).unwrap();
+        let group = near.edge_group().unwrap().unwrap();
+        assert_eq!(group.operator, "WAVG");
+        // The edge's own property names the part of the far credential it is about.
+        let first = &group.edges()[0];
+        assert_eq!(first.properties["of"], "/a/score");
+        let reference = first.properties["of"].as_str().unwrap();
+        assert_eq!(
+            find(&first.said).unwrap().at(reference).unwrap(),
+            &json!(4.0)
+        );
+
+        // The inner group averages 8 and 9; the outer weighs 4 once and that three times.
+        let average = group.average_of("/a/score", &find).unwrap();
+        assert!((average - (4.0 + 3.0 * 8.5) / 4.0).abs() < 1e-12);
+        assert_eq!(group.average_of("-a-score", &find).unwrap(), average);
+
+        // A far credential that is not held, or holds no number there, gives no average.
+        let fewer = |said: &str| far[..2].iter().find(|c| c.said() == said);
+        assert!(group
+            .average_of("/a/score", &fewer)
+            .unwrap_err()
+            .0
+            .contains("not held"));
+        assert!(group
+            .average_of("/a/name", &find)
+            .unwrap_err()
+            .0
+            .contains("no number"));
+        let compacted: Vec<Credential> = far.iter().map(|c| c.compact().unwrap()).collect();
+        let hidden = |said: &str| compacted.iter().find(|c| c.said() == said);
+        assert!(group.average_of("/a/score", &hidden).is_err());
+    }
+
     /// The registry's digest may sit inside a block of the aggregate section.
     #[test]
     fn the_registry_is_named_inside_a_block_of_the_aggregate_section() {

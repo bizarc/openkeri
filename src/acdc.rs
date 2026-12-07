@@ -96,6 +96,9 @@ pub struct Edge {
     pub weight: Option<f64>,
     /// The digest of the edge block itself, where it has a `d`.
     pub block: Option<String>,
+    /// The fields of the edge block beyond the reserved ones, in order: what the edge's schema
+    /// adds, such as a reference into the credential it points to ([`Credential::at`]).
+    pub properties: Sad,
 }
 
 /// A group of edges: how the validity of its members combines.
@@ -157,6 +160,7 @@ impl EdgeGroup {
                     operators: vec![],
                     weight: None,
                     block: None,
+                    properties: Sad::new(),
                 }),
             }
         }
@@ -196,6 +200,42 @@ impl EdgeGroup {
                 "the group's operator is '{other}', which averages nothing"
             )),
         }
+    }
+
+    /// The average the group's operator asks for, of one property of the credentials its
+    /// members point to. `reference` names the property inside each far credential, as a JSON
+    /// Pointer or a SAD path ([`Credential::at`]); the schema or the governance framework says
+    /// which property that is. `far` gives the credential with a digest. A member that is a
+    /// group gives its own average. A credential that is not held, or does not disclose a
+    /// number there, is an error: an average over some of the members is not the group's.
+    pub fn average_of<'a>(
+        &self,
+        reference: &str,
+        far: &impl Fn(&str) -> Option<&'a Credential>,
+    ) -> Result<f64> {
+        let one = |name: &str, said: &str| -> Result<f64> {
+            let Some(credential) = far(said) else {
+                return err(format!(
+                    "the credential {said} that the edge '{name}' points to is not held"
+                ));
+            };
+            match credential.at(reference)?.as_f64() {
+                Some(number) => Ok(number),
+                None => err(format!(
+                    "the credential {said} holds no number at {reference}"
+                )),
+            }
+        };
+        let values = self
+            .members
+            .iter()
+            .map(|member| match member {
+                EdgeNode::Edge(edge) => one(&edge.name, &edge.said),
+                EdgeNode::Compact { name, said } => one(name, said),
+                EdgeNode::Group(group) => group.average_of(reference, far),
+            })
+            .collect::<Result<Vec<f64>>>()?;
+        self.average(&values)
     }
 }
 
@@ -324,6 +364,11 @@ fn edge_of(name: &str, block: &Sad) -> Result<Edge> {
         operators: stated,
         weight: weight_of(block, &what)?,
         block: own_said(block),
+        properties: block
+            .iter()
+            .filter(|(label, _)| !["d", "u", "n", "s", "o", "w"].contains(&label.as_str()))
+            .map(|(label, value)| (label.clone(), value.clone()))
+            .collect(),
     })
 }
 
@@ -1092,6 +1137,40 @@ pub fn read_stream(bytes: &[u8]) -> Result<Vec<Signed>> {
 }
 
 impl Credential {
+    /// The part of the credential a reference points to. A reference is a JSON Pointer
+    /// (`/a/name`) or a SAD path (`-a-name`), from the top of the credential. An edge of
+    /// another credential refers into this one so. A part inside a block that this form of the
+    /// credential holds only as a digest is not there to point to.
+    pub fn at(&self, reference: &str) -> Result<&Value> {
+        // The top of the credential is borrowed as a value through its sections.
+        let (first, rest) = if let Some(pointer) = reference.strip_prefix('/') {
+            let (label, rest) = pointer.split_once('/').unwrap_or((pointer, ""));
+            let label = label.replace("~1", "/").replace("~0", "~");
+            (label, (!rest.is_empty()).then(|| format!("/{rest}")))
+        } else if let Some(path) = reference.strip_prefix('-') {
+            let (label, rest) = path.split_once('-').unwrap_or((path, ""));
+            (
+                label.to_string(),
+                (!rest.is_empty()).then(|| format!("-{rest}")),
+            )
+        } else {
+            return err(format!(
+                "'{reference}' is not a JSON Pointer, which starts with '/', or a SAD path, which starts with '-'"
+            ));
+        };
+        let absent = || crate::Error(format!("the credential holds nothing at {reference}"));
+        let section = match first.parse::<usize>() {
+            Ok(place) if reference.starts_with('-') => self.sad.values().nth(place),
+            _ => self.sad.get(&first),
+        }
+        .ok_or_else(absent)?;
+        match rest {
+            None => Ok(section),
+            Some(rest) if rest.starts_with('/') => section.pointer(&rest).ok_or_else(absent),
+            Some(rest) => crate::path::resolve(section, &rest).map_err(|_| absent()),
+        }
+    }
+
     /// The message type: `acm`, `act` or `acg`. A version 2 credential that states none is of
     /// type `acm`. A version 1 credential has no message type.
     pub fn message_type(&self) -> Option<&str> {

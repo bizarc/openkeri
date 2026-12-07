@@ -178,7 +178,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | Cooperative Delegation | A delegated identifier is the digest of its inception, which names the delegator | MUST | both | done | `src/kel.rs` `inception_state`; `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match` | - |
 | Cooperative Delegation | One delegating event may hold several delegation seals | MAY | both | done | `src/kel.rs` `Kel::anchor_of` reads every seal in the list | - |
 | Cooperative Delegation | A delegated identifier's establishment events are a delegated inception and delegated rotations, each needing the delegator's event to be verified | MUST | validator | done | `src/kel.rs` `rotation_state` and `validate` (the delegator's log must be held) | - |
-| Dead-Attacks | The controller spreads each event widely enough that a validator cannot be cut off from the original | MUST | controller | partial | `witness::Promulgation` gives, as data, the visits that leave every witness with the event and every receipt (`k8.rs the_controller_spreads_receipts_round_robin_in_two_passes`). The crate sends nothing: transport, and reaching watchers beyond the witnesses, belong to the sibling crates | after K10 |
+| Dead-Attacks | The controller spreads each event widely enough that a validator cannot be cut off from the original | MUST | controller | done | `witness::Promulgation` gives, as data, the visits that leave every witness with the event and every receipt, and `http` gives each visit as a request (`k13.rs a_controller_gathers_receipts_from_its_witnesses_over_requests`). The sibling crate `openkeri-net` makes the visits over HTTP, HTTPS or TCP, and hands the event with its receipts to a watcher beyond the witnesses (`openkeri-net/tests/net.rs a_controller_finds_its_witnesses_and_gathers_their_receipts`, `a_controller_hands_its_log_to_a_watcher_which_answers_for_it`). Which watchers to reach is the controller's to choose | - |
 | Dead-Attacks | A copy of the original history protects a validator from a later compromise of old keys: the forged version shows as duplicity | definition | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
 | Dead-Attacks | A controller may replay a validator's own signed receipt to it to recover it from a deletion attack | MAY | controller | done | `k5.rs a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held`: the log keeps each endorsement beside its event and writes it out again, and a log that takes the event in checks it | - |
 | Live-Attacks | Control lost to a compromised signing key is recovered by a recovery rotation | definition | both | done | `rules.rs a_rotation_supersedes_interactions_and_recovers_the_log` | - |
@@ -225,7 +225,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | KAWA Witnessing Policy | The exception: a witness accepts a rotation that supersedes by the recovery rules | definition | witness | done | `k8.rs a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts`: a rotation over an interaction is receipted, and the superseded interaction does not come back | - |
 | KAWA Witnessing Policy | A witness's log is append-only; it adds verified receipts from other witnesses for the version it holds and discards receipts for another version | definition | witness | done | `Witness::receipt` adds verified receipts for the version held and refuses one for another version (same test) | - |
 | KAWA Witnessing Policy | A juror beside a witness may keep a log of duplicitous events and receipts | MAY | watcher | done | `watch::Juror`: `examine` keeps each duplicitous event with the one first seen, `receipt` keeps verified witness receipts of the other version (`k8.rs watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence`) | - |
-| KAWA Witnessing Policy | The controller may spread receipts round-robin, at most two passes over the witnesses, or by gossip | MAY | controller | done | `witness::Promulgation`: round-robin, two passes at most, 2N visits at most, as data (`k8.rs the_controller_spreads_receipts_round_robin_in_two_passes`). Gossip is not built; the requirement allows either | - |
+| KAWA Witnessing Policy | The controller may spread receipts round-robin, at most two passes over the witnesses, or by gossip | MAY | controller | done | `witness::Promulgation`: round-robin, two passes at most, 2N visits at most, as data (`k8.rs the_controller_spreads_receipts_round_robin_in_two_passes`). Gossip: `Witness::gossip` gives, as data, the receipts a witness passes to each other witness, each receipt once (`k13.rs witnesses_gossip_their_receipts_to_each_other`), and `openkeri-net` sends them (`net.rs witnesses_gossip_their_receipts_over_connections_of_their_own`) | - |
 | KAWA Immunity | A controller may choose a tally M for N witnesses that allows at most one sufficient agreement with F faulty witnesses | MAY | controller | done | `witness::immune(n, f)` gives the tallies from (N + F + 1) / 2, rounded up, to N - F, from the KERI white paper, since this revision states no formula; `witness::ample` is keripy's default (`k8.rs a_tally_can_make_agreement_immune_and_a_validator_may_ask_for_more`) | - |
 | KAWA Security Properties | Validation gives the validator a means to protect itself from a dishonest controller; it may set its own sufficient tally | MUST | validator | done | `witness::agreed(log, pre, sn, own)` holds an event to the validator's own tally where it is more than the event's `bt`; `watch::poll` and `watch::judge` are its other means (same test) | - |
 | KAWA Security Properties | Where controller and witnesses collude, protection comes from duplicity detection across observers the validator controls | MUST | validator | done | `watch::poll` compares what several watchers were shown, a `Juror` gathers the two versions of a fork as evidence, and `watch::judge` checks that evidence against its own logs (`k8.rs watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence`) | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 207 |
-| partial | 2 |
+| done | 208 |
+| partial | 1 |
 | missing | 1 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, the 3 rows that are partial or missing: 2 need signing keys that are safe against a quantum computer, for which CESR has no code yet (K3); and 1 waits for the sibling crates after K10.
+By roadmap row, the 2 rows that are partial or missing: both need signing keys that are safe against a quantum computer, for which CESR has no code yet (K3).
 
 ## What the roadmap missed or misordered
 

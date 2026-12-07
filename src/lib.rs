@@ -16,6 +16,7 @@ pub mod endpoint;
 pub mod error;
 pub mod event;
 pub mod group;
+pub mod http;
 pub mod ipex;
 pub mod keep;
 pub mod kel;

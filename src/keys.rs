@@ -1,70 +1,300 @@
-//! Ed25519 keys. A signer is made from a 32-byte seed the caller supplies, so
-//! the crate needs no source of randomness and the same seed gives the same
-//! key and the same signatures.
+//! Signing keys. A signer is made from a seed the caller supplies, so the
+//! crate needs no source of randomness and the same seed gives the same key.
+//! The code of a public key names its algorithm, and a signature is checked
+//! with the algorithm of the key it is checked against.
+//!
+//! | algorithm | seed | key (transferable, not) | signature | feature |
+//! |---|---|---|---|---|
+//! | Ed25519 | `A` | `D`, `B` | `0B` | always |
+//! | ECDSA secp256k1 | `J` | `1AAB`, `1AAA` | `0C` | `secp256k1` |
+//! | ECDSA secp256r1 | `Q` | `1AAJ`, `1AAI` | `0I` | `secp256r1` |
+//! | Ed448 | `K` | `1AAD`, `1AAC` | `1AAE` | carried, not computed |
+//!
+//! An ECDSA key is the 33 bytes of its compressed point, and an ECDSA
+//! signature is the 64 bytes of `r` and `s` over the SHA-256 digest of the
+//! message.
 
-use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
+use ed25519_dalek::{Signer as _, Verifier as _};
 
 use crate::cesr::{self, IndexedSignature};
+use crate::digest;
 use crate::error::{err, Result};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Algorithm {
+    #[default]
+    Ed25519,
+    Secp256k1,
+    Secp256r1,
+    Ed448,
+}
+
+impl Algorithm {
+    pub const ALL: [Algorithm; 4] = [
+        Algorithm::Ed25519,
+        Algorithm::Secp256k1,
+        Algorithm::Secp256r1,
+        Algorithm::Ed448,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Algorithm::Ed25519 => "Ed25519",
+            Algorithm::Secp256k1 => "ECDSA secp256k1",
+            Algorithm::Secp256r1 => "ECDSA secp256r1",
+            Algorithm::Ed448 => "Ed448",
+        }
+    }
+
+    pub fn seed_code(self) -> &'static str {
+        match self {
+            Algorithm::Ed25519 => "A",
+            Algorithm::Secp256k1 => "J",
+            Algorithm::Secp256r1 => "Q",
+            Algorithm::Ed448 => "K",
+        }
+    }
+
+    /// The code of a public key: of an identifier that can rotate, or of one that cannot.
+    pub fn key_code(self, transferable: bool) -> &'static str {
+        match (self, transferable) {
+            (Algorithm::Ed25519, true) => "D",
+            (Algorithm::Ed25519, false) => "B",
+            (Algorithm::Secp256k1, true) => "1AAB",
+            (Algorithm::Secp256k1, false) => "1AAA",
+            (Algorithm::Secp256r1, true) => "1AAJ",
+            (Algorithm::Secp256r1, false) => "1AAI",
+            (Algorithm::Ed448, true) => "1AAD",
+            (Algorithm::Ed448, false) => "1AAC",
+        }
+    }
+
+    pub fn signature_code(self) -> &'static str {
+        match self {
+            Algorithm::Ed25519 => "0B",
+            Algorithm::Secp256k1 => "0C",
+            Algorithm::Secp256r1 => "0I",
+            Algorithm::Ed448 => "1AAE",
+        }
+    }
+
+    /// The indexed signature codes: both indices the same, current only, and the large form of each.
+    pub fn indexed_codes(self) -> [&'static str; 4] {
+        match self {
+            Algorithm::Ed25519 => ["A", "B", "2A", "2B"],
+            Algorithm::Secp256k1 => ["C", "D", "2C", "2D"],
+            // keripy's codes; the specification's table lists none for this curve.
+            Algorithm::Secp256r1 => ["E", "F", "2E", "2F"],
+            Algorithm::Ed448 => ["0A", "0B", "3A", "3B"],
+        }
+    }
+
+    /// The algorithm of a public key primitive, and whether its identifier can rotate.
+    pub fn of_key(key: &str) -> Result<(Self, bool)> {
+        for algorithm in Self::ALL {
+            for transferable in [true, false] {
+                let code = algorithm.key_code(transferable);
+                // A one-character code must not match the head of a four-character one.
+                let head = if key.starts_with('1') { 4 } else { 1 };
+                if key.get(..head) == Some(code) {
+                    return Ok((algorithm, transferable));
+                }
+            }
+        }
+        err(format!(
+            "'{}' does not start with a public key code",
+            key.get(..key.len().min(8)).unwrap_or("")
+        ))
+    }
+
+    pub fn of_signature_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.signature_code() == code)
+    }
+
+    pub fn of_indexed_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|a| a.indexed_codes().contains(&code))
+    }
+}
+
+/// Whether a public key primitive is of an identifier that can rotate.
+pub fn is_transferable(key: &str) -> Result<bool> {
+    Ok(Algorithm::of_key(key)?.1)
+}
+
+enum Key {
+    Ed25519(ed25519_dalek::SigningKey),
+    #[cfg(feature = "secp256k1")]
+    Secp256k1(k256::ecdsa::SigningKey),
+    #[cfg(feature = "secp256r1")]
+    Secp256r1(p256::ecdsa::SigningKey),
+}
+
 pub struct Signer {
-    key: SigningKey,
+    key: Key,
     transferable: bool,
 }
 
+fn not_built<T>(algorithm: Algorithm) -> Result<T> {
+    err(format!(
+        "{} is carried and not computed in this build",
+        algorithm.name()
+    ))
+}
+
 impl Signer {
+    /// An Ed25519 signer.
     pub fn from_seed(seed: &[u8; 32], transferable: bool) -> Self {
         Self {
-            key: SigningKey::from_bytes(seed),
+            key: Key::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)),
             transferable,
         }
     }
 
-    /// A signer from a seed primitive (`A...`).
-    pub fn from_qb64(seed: &str, transferable: bool) -> Result<Self> {
-        let raw = cesr::decode_as(cesr::SEED, seed)?;
-        Ok(Self::from_seed(
-            &raw.try_into().expect("32 bytes"),
-            transferable,
-        ))
+    /// A signer of the given algorithm from the bytes of its seed.
+    pub fn new(algorithm: Algorithm, seed: &[u8], transferable: bool) -> Result<Self> {
+        let bad = || {
+            crate::Error(format!(
+                "the bytes are not a seed of an {} key",
+                algorithm.name()
+            ))
+        };
+        let key = match algorithm {
+            Algorithm::Ed25519 => Key::Ed25519(ed25519_dalek::SigningKey::from_bytes(
+                seed.try_into().map_err(|_| bad())?,
+            )),
+            #[cfg(feature = "secp256k1")]
+            Algorithm::Secp256k1 => {
+                Key::Secp256k1(k256::ecdsa::SigningKey::from_slice(seed).map_err(|_| bad())?)
+            }
+            #[cfg(feature = "secp256r1")]
+            Algorithm::Secp256r1 => {
+                Key::Secp256r1(p256::ecdsa::SigningKey::from_slice(seed).map_err(|_| bad())?)
+            }
+            #[allow(unreachable_patterns)]
+            other => return not_built(other),
+        };
+        Ok(Self { key, transferable })
     }
 
-    /// The public key as a primitive: `D...`, or `B...` for a non-transferable identifier.
+    /// A signer from a seed primitive (`A...`, `J...` or `Q...`).
+    pub fn from_qb64(seed: &str, transferable: bool) -> Result<Self> {
+        let (code, raw) = cesr::decode(seed)?;
+        match Algorithm::ALL.into_iter().find(|a| a.seed_code() == code) {
+            Some(algorithm) => Self::new(algorithm, &raw, transferable),
+            None => err(format!("'{code}' is not the code of a signing seed")),
+        }
+    }
+
+    pub fn algorithm(&self) -> Algorithm {
+        match self.key {
+            Key::Ed25519(_) => Algorithm::Ed25519,
+            #[cfg(feature = "secp256k1")]
+            Key::Secp256k1(_) => Algorithm::Secp256k1,
+            #[cfg(feature = "secp256r1")]
+            Key::Secp256r1(_) => Algorithm::Secp256r1,
+        }
+    }
+
+    /// The public key as a primitive, under the code for an identifier that can or cannot rotate.
     pub fn public_key(&self) -> String {
-        let code = if self.transferable {
-            cesr::KEY
-        } else {
-            cesr::KEY_NON_TRANSFERABLE
+        let raw = match &self.key {
+            Key::Ed25519(key) => key.verifying_key().as_bytes().to_vec(),
+            #[cfg(feature = "secp256k1")]
+            Key::Secp256k1(key) => key
+                .verifying_key()
+                .to_encoded_point(true)
+                .as_bytes()
+                .to_vec(),
+            #[cfg(feature = "secp256r1")]
+            Key::Secp256r1(key) => key
+                .verifying_key()
+                .to_encoded_point(true)
+                .as_bytes()
+                .to_vec(),
         };
-        cesr::encode(code, self.key.verifying_key().as_bytes()).expect("32 bytes fit a key code")
+        cesr::encode(self.algorithm().key_code(self.transferable), &raw)
+            .expect("a public key fits its code")
     }
 
     pub fn sign(&self, message: &[u8]) -> Vec<u8> {
-        self.key.sign(message).to_bytes().to_vec()
+        match &self.key {
+            Key::Ed25519(key) => key.sign(message).to_bytes().to_vec(),
+            #[cfg(feature = "secp256k1")]
+            Key::Secp256k1(key) => {
+                let signature: k256::ecdsa::Signature = key.sign(message);
+                signature.to_bytes().to_vec()
+            }
+            #[cfg(feature = "secp256r1")]
+            Key::Secp256r1(key) => {
+                let signature: p256::ecdsa::Signature = key.sign(message);
+                signature.to_bytes().to_vec()
+            }
+        }
+    }
+
+    /// The signature as a primitive, under the signature code of the algorithm.
+    pub fn sign_qb64(&self, message: &[u8]) -> String {
+        cesr::encode(self.algorithm().signature_code(), &self.sign(message))
+            .expect("a signature fits its code")
     }
 
     /// A signature with its key's index, the same in this event's keys and in the prior next-key list.
     pub fn sign_indexed(&self, message: &[u8], index: u32) -> IndexedSignature {
-        IndexedSignature::both(index, self.sign(message))
+        IndexedSignature {
+            algorithm: self.algorithm(),
+            ..IndexedSignature::both(index, self.sign(message))
+        }
     }
 }
 
-/// The digest of a public key primitive, as the next-key list of an event commits to it.
+/// The Blake3-256 digest of a public key primitive, as the next-key list of an event commits to it.
 pub fn key_digest(public_key: &str) -> String {
     cesr::digest(public_key.as_bytes())
 }
 
-/// Whether `signature` over `message` is by the key in the primitive `public_key` (`D...` or `B...`).
+/// The digest of a public key primitive by the algorithm a digest code names.
+pub fn key_digest_as(code: &str, public_key: &str) -> Result<String> {
+    digest::digest(code, public_key.as_bytes())
+}
+
+/// Whether `signature` over `message` is by the key in the primitive `public_key`, by the
+/// algorithm the key's code names.
 pub fn verify(public_key: &str, message: &[u8], signature: &[u8]) -> Result<bool> {
-    let (code, raw) = cesr::decode(public_key)?;
-    if code != cesr::KEY && code != cesr::KEY_NON_TRANSFERABLE {
-        return err(format!("'{code}' is not an Ed25519 public key code"));
+    let (algorithm, _) = Algorithm::of_key(public_key)?;
+    let (_, raw) = cesr::decode(public_key)?;
+    let bad_key = || {
+        crate::Error(format!(
+            "the bytes are not an {} public key",
+            algorithm.name()
+        ))
+    };
+    let bad_signature =
+        |size: usize| crate::Error(format!("an {} signature is {size} bytes", algorithm.name()));
+    match algorithm {
+        Algorithm::Ed25519 => {
+            let key = ed25519_dalek::VerifyingKey::from_bytes(&raw.try_into().expect("32 bytes"))
+                .map_err(|_| bad_key())?;
+            let signature =
+                ed25519_dalek::Signature::from_slice(signature).map_err(|_| bad_signature(64))?;
+            Ok(key.verify(message, &signature).is_ok())
+        }
+        #[cfg(feature = "secp256k1")]
+        Algorithm::Secp256k1 => {
+            let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(&raw).map_err(|_| bad_key())?;
+            let signature =
+                k256::ecdsa::Signature::from_slice(signature).map_err(|_| bad_signature(64))?;
+            Ok(key.verify(message, &signature).is_ok())
+        }
+        #[cfg(feature = "secp256r1")]
+        Algorithm::Secp256r1 => {
+            let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&raw).map_err(|_| bad_key())?;
+            let signature =
+                p256::ecdsa::Signature::from_slice(signature).map_err(|_| bad_signature(64))?;
+            Ok(key.verify(message, &signature).is_ok())
+        }
+        #[allow(unreachable_patterns)]
+        other => not_built(other),
     }
-    let Ok(key) = VerifyingKey::from_bytes(&raw.try_into().expect("32 bytes")) else {
-        return err("the bytes are not an Ed25519 public key");
-    };
-    let Ok(signature) = Signature::from_slice(signature) else {
-        return err("an Ed25519 signature is 64 bytes");
-    };
-    Ok(key.verify(message, &signature).is_ok())
 }

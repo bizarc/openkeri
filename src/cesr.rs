@@ -21,6 +21,7 @@
 //! [`to_text`]).
 
 use crate::error::{err, Result};
+use crate::keys::Algorithm;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -629,7 +630,7 @@ impl Indexed {
     }
 }
 
-/// An Ed25519 signature with the index of the key that made it. `ondex` is the index of
+/// A signature with the index of the key that made it. `ondex` is the index of
 /// that key's digest in the prior event's next-key list: the same as `index`
 /// in the plain form, absent when the key was not committed to there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -637,26 +638,32 @@ pub struct IndexedSignature {
     pub index: u32,
     pub ondex: Option<u32>,
     pub raw: Vec<u8>,
+    /// The algorithm of the signature, which picks its code.
+    pub algorithm: Algorithm,
 }
 
 impl IndexedSignature {
+    /// An Ed25519 signature by the key at `index` in both lists.
     pub fn both(index: u32, raw: Vec<u8>) -> Self {
         Self {
             index,
             ondex: Some(index),
             raw,
+            algorithm: Algorithm::Ed25519,
         }
     }
 
+    /// The signature in text, under the shortest code of its algorithm that holds its indices.
     pub fn encode(&self) -> Result<String> {
-        if self.raw.len() != 64 {
-            return err("an Ed25519 signature is 64 bytes");
-        }
+        let [both, current, big_both, big_current] = self.algorithm.indexed_codes();
+        // A short code has one index character, or one for each index where it carries both.
+        let short = self.index < 64;
         let code = match self.ondex {
-            Some(o) if o == self.index && self.index < 64 => "A",
-            None if self.index < 64 => "B",
-            Some(_) => "2A",
-            None => "2B",
+            Some(o) if o == self.index && short && both.len() == 1 => both,
+            Some(o) if both.len() == 2 && short && o < 64 => both,
+            None if short => current,
+            Some(_) => big_both,
+            None => big_current,
         };
         Indexed {
             code: code.into(),
@@ -667,22 +674,23 @@ impl IndexedSignature {
         .text()
     }
 
-    /// The Ed25519 signature an indexed signature of any code holds.
+    /// The signature an indexed signature of any code holds.
     pub fn from_indexed(indexed: Indexed) -> Result<Self> {
-        if !matches!(indexed.code.as_str(), "A" | "B" | "2A" | "2B") {
+        let Some(algorithm) = Algorithm::of_indexed_code(&indexed.code) else {
             return err(format!(
-                "the indexed signature code '{}' is carried, and only Ed25519 signatures are verified",
+                "'{}' is not an indexed signature code",
                 indexed.code
             ));
-        }
+        };
         Ok(Self {
             index: indexed.index,
             ondex: indexed.ondex,
             raw: indexed.raw,
+            algorithm,
         })
     }
 
-    /// The indexed Ed25519 signature at the head of `text`, and the characters it took.
+    /// The indexed signature at the head of `text`, and the characters it took.
     pub fn parse(text: &str) -> Result<(Self, usize)> {
         let (indexed, used) = Indexed::parse_text(text)?;
         Ok((Self::from_indexed(indexed)?, used))

@@ -23,9 +23,10 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::cesr;
+use crate::digest;
 use crate::error::{err, Result};
 use crate::event::{Event, Message};
-use crate::keys::{key_digest, verify};
+use crate::keys::{self, verify};
 use crate::said;
 use crate::threshold::Threshold;
 
@@ -53,7 +54,7 @@ pub struct KeyState {
 impl KeyState {
     /// Whether the identifier can still issue events: its keys can rotate.
     pub fn transferable(&self) -> bool {
-        !self.next.is_empty() && !self.pre.starts_with(cesr::KEY_NON_TRANSFERABLE)
+        !self.next.is_empty() && !matches!(keys::is_transferable(&self.pre), Ok(false))
     }
 }
 
@@ -424,7 +425,7 @@ fn witness_terms(witnesses: &[String], threshold: u64) -> Result<()> {
             return err(format!("the witness {w} is listed twice"));
         }
         // A witness is named by a key that cannot rotate: its receipts are checked against that key alone.
-        if !w.starts_with(cesr::KEY_NON_TRANSFERABLE) {
+        if !matches!(keys::is_transferable(w), Ok(false)) {
             return err(format!(
                 "the witness {w} is not named by a non-transferable key: a witness's key cannot rotate"
             ));
@@ -452,8 +453,13 @@ fn key_terms(ked: &said::Sad) -> Result<(Vec<String>, Threshold, Vec<String>, Th
     {
         return err("the next threshold does not fit the next keys");
     }
-    for digest in &next {
-        cesr::decode_as(cesr::DIGEST, digest)?;
+    for commitment in &next {
+        cesr::decode(commitment)?;
+        if digest::code_of(commitment).is_none() {
+            return err(format!(
+                "the next key commitment {commitment} is not a digest"
+            ));
+        }
     }
     Ok((keys, threshold, next, next_threshold))
 }
@@ -471,27 +477,27 @@ fn inception_state(event: &Event) -> Result<KeyState> {
     };
     // The identifier is bound to the event: its digest, or its one key.
     let (code, _) = cesr::decode(pre)?;
-    match code {
-        cesr::DIGEST if pre == event.said() => {}
-        cesr::DIGEST => {
+    match (digest::code_of(pre), keys::is_transferable(pre)) {
+        (Some(_), _) if pre == event.said() => {}
+        (Some(_), _) => {
             return err("the identifier is a digest and is not the digest of its inception")
         }
-        cesr::KEY | cesr::KEY_NON_TRANSFERABLE if delegator.is_some() => {
+        (None, Ok(_)) if delegator.is_some() => {
             return err("a delegated identifier is the digest of its inception")
         }
-        cesr::KEY | cesr::KEY_NON_TRANSFERABLE if keys != [pre.to_string()] => {
+        (None, Ok(_)) if keys != [pre.to_string()] => {
             return err("the identifier is a key and is not the event's one key")
         }
-        cesr::KEY => {}
-        cesr::KEY_NON_TRANSFERABLE
+        (None, Ok(true)) => {}
+        (None, Ok(false))
             if !next.is_empty() || !witnesses.is_empty() || !event.anchors().is_empty() =>
         {
             return err(
                 "a non-transferable identifier has no next keys, witnesses or anchored data",
             );
         }
-        cesr::KEY_NON_TRANSFERABLE => {}
-        other => return err(format!("'{other}' is not an identifier code")),
+        (None, Ok(false)) => {}
+        (None, Err(_)) => return err(format!("'{code}' is not an identifier code")),
     }
     Ok(KeyState {
         pre: pre.to_string(),
@@ -527,7 +533,9 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<KeyState> {
         let key = keys.get(signature.index as usize);
         let commitment = prior.next.get(place as usize);
         match (key, commitment) {
-            (Some(key), Some(commitment)) if key_digest(key) == *commitment => revealed.push(place),
+            (Some(key), Some(commitment)) if digest::holds(commitment, key.as_bytes())? => {
+                revealed.push(place)
+            }
             _ => {
                 return err(format!(
                     "key {} is not the key the prior event committed to at place {place}",

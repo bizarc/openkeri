@@ -9,6 +9,7 @@
 use serde_json::{Map, Value};
 
 use crate::cesr;
+use crate::digest;
 use crate::error::{err, Result};
 
 pub type Sad = Map<String, Value>;
@@ -248,6 +249,12 @@ pub fn parse_version(v: &str) -> Result<(&str, usize)> {
 /// `sad` with each field in `labels` holding the SAID, and `v`, where present, holding the size.
 /// The bytes digested are in the kind the version string states.
 pub fn saidify(sad: &Sad, labels: &[&str]) -> Result<Sad> {
+    saidify_as(sad, labels, cesr::DIGEST)
+}
+
+/// As [`saidify`], with the digest algorithm that `code` names.
+pub fn saidify_as(sad: &Sad, labels: &[&str], code: &str) -> Result<Sad> {
+    let placeholder = "#".repeat(cesr::full_size(code)?);
     let mut out = sad.clone();
     for label in labels {
         if !out.contains_key(*label) {
@@ -255,7 +262,7 @@ pub fn saidify(sad: &Sad, labels: &[&str]) -> Result<Sad> {
                 "the data has no '{label}' field to hold its identifier"
             ));
         }
-        out.insert((*label).to_string(), Value::String(PLACEHOLDER.into()));
+        out.insert((*label).to_string(), Value::String(placeholder.clone()));
     }
     if let Some(Value::String(v)) = out.get("v") {
         let mut version = Version::parse(v)?;
@@ -266,7 +273,7 @@ pub fn saidify(sad: &Sad, labels: &[&str]) -> Result<Sad> {
         version.size = bytes_of(&out)?.len();
         out.insert("v".into(), Value::String(version.text()?));
     }
-    let said = cesr::digest(&bytes_of(&out)?);
+    let said = digest::digest(code, &bytes_of(&out)?)?;
     for label in labels {
         out.insert((*label).to_string(), Value::String(said.clone()));
     }
@@ -284,9 +291,17 @@ pub fn saidify_text(text: &str, at: usize) -> Result<String> {
     Ok(format!("{}{said}{after}", &text[..at]))
 }
 
-/// Whether each field in `labels` holds the SAID of `sad`, and `v`, where present, its size.
+/// Whether each field in `labels` holds the SAID of `sad`, and `v`, where present, its size. The
+/// digest is made with the algorithm that the code of the SAID in the data names.
 pub fn verify(sad: &Sad, labels: &[&str]) -> bool {
-    matches!(saidify(sad, labels), Ok(again) if again == *sad)
+    let held = labels
+        .first()
+        .and_then(|l| sad.get(*l))
+        .and_then(Value::as_str);
+    let Some(code) = held.and_then(digest::code_of) else {
+        return false;
+    };
+    matches!(saidify_as(sad, labels, code), Ok(again) if again == *sad)
 }
 
 /// A text field of `sad`.

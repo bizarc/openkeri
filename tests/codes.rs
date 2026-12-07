@@ -56,6 +56,7 @@ fn indexed_signatures_take_the_short_form_when_they_can() {
         (IndexedSignature::both(5, raw.clone()), "AF", 88),
         (
             IndexedSignature {
+                algorithm: Default::default(),
                 index: 5,
                 ondex: None,
                 raw: raw.clone(),
@@ -65,6 +66,7 @@ fn indexed_signatures_take_the_short_form_when_they_can() {
         ),
         (
             IndexedSignature {
+                algorithm: Default::default(),
                 index: 5,
                 ondex: Some(2),
                 raw: raw.clone(),
@@ -75,6 +77,7 @@ fn indexed_signatures_take_the_short_form_when_they_can() {
         (IndexedSignature::both(70, raw.clone()), "2ABGBG", 92),
         (
             IndexedSignature {
+                algorithm: Default::default(),
                 index: 70,
                 ondex: None,
                 raw: raw.clone(),

@@ -6,6 +6,9 @@
 pub mod acdc;
 pub mod api;
 pub mod cesr;
+#[cfg(feature = "x25519")]
+pub mod cipher;
+pub mod digest;
 pub mod error;
 pub mod event;
 pub mod kel;

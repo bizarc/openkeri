@@ -78,13 +78,12 @@ watcher, registrar and observer services.
 Everything the crate still owes, and everything it carries without
 computing. Each conformance row that is partial or missing is under one of
 the rows below, and so is each item of the README's "What is left out".
-The order of K12 to K16 is a recommendation. The owner has not chosen
-it: the order among storage, transport, the JSON interface and the rows
-left in the core crate is his to choose.
+K12, storage, is next, by the owner's decision of 7 December 2026. The
+order of K13 to K16 is a recommendation: the owner has not chosen it.
 
 | row | builds | closes | status |
 |---|---|---|---|
-| K12 | Storage. A storage trait in this crate, with the in-memory version behind it, for key event logs, registries, escrows and a keeper's records. A sibling crate with a database behind the same trait | The decision of 6 December 2026 that this crate holds storage behind a trait, which is not built: the log and the registries hold their state in memory with no trait. README: "Storing keys" | open |
+| K12 | Storage. A storage trait in this crate, with the in-memory version behind it, for key event logs, registries, escrows and a keeper's records. A sibling crate with a database behind the same trait | The decision of 6 December 2026 that this crate holds storage behind a trait, which is not built: the log and the registries hold their state in memory with no trait. README: "Storing keys" | open; next, by the owner's decision of 7 December 2026 |
 | K13 | Transport. A sibling crate that sends and receives the messages the state machines give as data: events and receipts to witnesses, queries and replies, introductions by URL, the credential exchange. Gossip between witnesses, which K8 left | KERI: "Dead-Attacks", the controller spreads each event widely enough (partial) | open; follows K12 |
 | K14 | Runnable services, each a sibling crate or a binary of one: witness, watcher, a registrar for a ledger, and the registrar and observer of a credential registry | ACDC: "TEL Registrars and TEL Observers" (missing). README: "Registry services" | open; follows K13 |
 | K15 | The rows K2 to K8 left in the core crate. For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages | ACDC: 8 partial and 3 missing. CESR: 3 partial and 1 missing. README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | open |
@@ -167,3 +166,7 @@ Decided by the owner on 7 December 2026.
 - **Ed448 and X448 stay carried.** Their codes are read and written, and
   nothing is computed with them.
 - **The HPKE ciphers stay carried.** No suite is chosen here.
+- **Storage is first.** After the Merkle tree, the next row is K12: the
+  storage trait in this crate with the in-memory version behind it, then
+  the sibling database crate. The order of the rows after it is not
+  decided.

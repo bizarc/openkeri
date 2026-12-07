@@ -21,36 +21,238 @@
 //!
 //! Seeds are `A...` primitives. `verify` takes no seed: it is what a party
 //! with no keys runs.
+//!
+//! `sign` gives a signature with no index where `indexed` is false. `message`
+//! also takes `signer` (with `signer_sn` and `signer_said`, or neither for the
+//! signer's latest keys) for signatures that name an identifier whose keys
+//! rotate, `receipts` (each a `key` and a `signature`) and `source_sn` with
+//! `source_said`. `registry` takes `backers` and `threshold`; `issue` and
+//! `revoke` take `management` with `management_sn` for a registry with
+//! backers, and `digest` for a credential named by another identifier.
+//! `credential` takes `version` and `kind`.
+//!
+//! # Operations that need no party
+//!
+//! A message is written in the format the arguments name: `version` 1 or 2,
+//! and `kind` `json`, `cbor`, `mgpk` or `cesr`; version 1 in JSON where both
+//! are left out. A cost tier is `low`, `med`, `high` or `test`.
+//!
+//! | operation | arguments | answer |
+//! |---|---|---|
+//! | `namespace.split` | `id` | `pre`, `rest` |
+//! | `salt.new` | | `salt` |
+//! | `salt.nonce` | `salt`, `path`, `tier` | `nonce` |
+//! | `keep.key` | `salt`, and optionally `stem`, `tier`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `path` |
+//! | `keep.passcode` | `passcode`, `tier` | `seed`, `key` |
+//! | `schema.said` | `schema` | `schema`, `said` |
+//! | `schema.check` | `schema`, and optionally `issued` | `said` |
+//! | `schema.follows` | `older`, `newer`, `breaking` | |
+//! | `schema.validate` | `schema`, a `credential` or a `value`, and optionally `schemas`, `full` | `valid`, `errors` |
+//! | `merkle.root` | `leaves`, and optionally `code` | `root` |
+//! | `merkle.proof` | `leaves`, `index`, and optionally `code` | `proof`, `root` |
+//! | `merkle.verify` | `proof`, `root`, `leaf` | `holds` |
+//! | `merkle.seal` | `root`, and optionally `typed` | `seal` |
+//! | `bulk.issue` | the arguments of `credential`, `copies`, `salt`, `tier`, and optionally `recipients` | `copies` (each a `credential`, its `said`, `factor` and `inclusion`), `blinded`, `aggregate`, `seal`, `root`, `root_seal` |
+//! | `registry.incept` | `issuer`, `nonce`, `dt` | `event`, `said`, `registry`, `seal` |
+//! | `registry.update` | `registry`, `sn`, `prior`, `dt`, and `credential` with `state`, or `block` | `event`, `said`, `registry`, `seal` |
+//! | `registry.rotate` | `registry`, `prior`, `sn`, `backers`, `cuts`, `adds`, and optionally `threshold` | `event`, `said` |
+//! | `registry.blind` | `salt`, `sn`, `tier` | `nonce` |
+//! | `registry.block` | `nonce`, and optionally `credential`, `state`, `bound_sn`, `bound_said` | `said`, `block`, `attachment` |
+//! | `registry.unblind` | `block`, `nonce`, `credentials`, `states`, and optionally `bound_sn`, `bound_said` | `found`, `credential`, `state`, `attachment` |
+//! | `registry.media` | `nonce`, `media_type`, `value` | `said`, `block`, `attachment` |
+//! | `routed.query`, `routed.prod` | `sender`, `dt`, `route`, and optionally `return_route`, `q` | `message`, `said` |
+//! | `routed.reply`, `routed.bare` | `sender`, `dt`, `route`, and optionally `a` | `message`, `said` |
+//! | `routed.exchange` | `sender`, `dt`, `route`, and optionally `receiver`, `q`, `a`, `embeds`, `transaction`, `prior`, or `incept` with `nonce` | `message`, `said` |
+//! | `endpoint.role` | `cid`, `role`, `eid`, `dt`, and optionally `allow` | `message`, `said` |
+//! | `endpoint.location` | `eid`, `scheme`, `url`, `dt` | `message`, `said` |
+//! | `oobi.parse` | `url` | `url`, `id`, `role`, `eid`, `name`, `blind`, `well_known` |
+//! | `oobi.reply` | `sender`, `dt`, `cid`, `role`, `urls` | `message`, `said` |
+//! | `group.propose` | `member`, `dt`, `signing`, `rotating`, `event`, and optionally `receiver` | `message`, `said` |
+//! | `ipex.apply` | `from`, `to`, `dt`, `schema`, `attributes` | `message`, `said` |
+//! | `ipex.offer`, `ipex.grant` | `from`, `to`, `dt`, `credential`, and optionally `answers`; a grant also `issuance`, `anchor` | `message`, `said` |
+//! | `ipex.agree`, `ipex.admit`, `ipex.spurn` | `from`, `to`, `dt`, `answers` | `message`, `said` |
+//! | `registrar.announce` | `sender`, `dt`, `route`, `metadata` | `message`, `said`, `metadata` |
+//! | `stream.annotate` | `stream` | `text` |
+//! | `stream.deannotate` | `text` | `stream` |
+//!
+//! # Parties
+//!
+//! A state machine keeps state between calls, so it sits behind a handle.
+//! `party.open` makes a party and answers with a number; every other
+//! operation names it in `party`. A party is a controller (the default: a
+//! party with keys of its own or with none, such as a holder or a verifier)
+//! or a service: `witness`, `watcher`, `registrar` or `observer`.
+//!
+//! What a call changes is written to the party's records before the call
+//! answers. `party.export` gives the records as JSON, each table as a list of
+//! keys and values in Base64, for the host to keep; `party.open` takes them
+//! back in `records`, and verifies what they hold as when it arrived. A
+//! witness's or a watcher's seed is not in its records: the host gives it
+//! again. A keeper under protection needs its `keeper_seed` again. The
+//! spreading of an event to its witnesses is not in the records: a host that
+//! opens the party again starts the visits again.
+//!
+//! Handles belong to the thread that opened them. The WebAssembly build has
+//! one thread.
+//!
+//! | operation | arguments | answer |
+//! |---|---|---|
+//! | `party.open` | optionally `kind`, `records`, `own` (identifiers the party controls), `seed` (a witness or a watcher), `serves` (a witness), `pre` (a registrar), `keeper_seed` | `party`, `pre` |
+//! | `party.close` | `party` | `closed` |
+//! | `party.export` | `party` | `records` |
+//! | `party.take` | `stream`, and optionally `local` | `taken`, `refused`, `released` |
+//! | `party.state` | optionally `pre` | `identifier`, or `identifiers` |
+//! | `party.log` | `pre` | `stream` |
+//! | `party.notice` | `pre`, `dt` | `notice` |
+//! | `party.tally` | `pre`, `sn` | `held`, `receipts`, `threshold`, `witnesses`, `agreed` |
+//! | `party.poll` | `parties` (watchers), `pre`, `quorum` | `agreement`, and what it found |
+//!
+//! `party.take` gives each message of a stream to the part of the party that
+//! its type names: a key event or a receipt to the log, a registry event of
+//! either kind to its registry, a credential to the credentials held, a reply
+//! about an endpoint to the endpoint records, a message of the credential
+//! exchange or of a group to its state machine. A message whose signer's log
+//! is not held waits, and `released` lists what a later call let through.
+//!
+//! A service answers requests:
+//!
+//! | operation | arguments | answer |
+//! |---|---|---|
+//! | `party.request` | `path`, `now`, and optionally `method`, `headers`, `body` | `status`, `headers`, `body` |
+//! | `party.stream` | `stream`, `now` | `stream` |
+//! | `party.due` | optionally `anchored` (how many of the entries due were written) | `due` |
+//!
+//! A controller has these besides:
+//!
+//! | operation | arguments | answer |
+//! |---|---|---|
+//! | `party.own` | `pre` | |
+//! | `party.hold` | `credentials`, `schemas` | how many of each are held |
+//! | `party.verify` | `credential` (a digest held, or the text), and optionally `schema` | `report` |
+//! | `party.registry` | `registry`, `credential` | `status`, `stated` |
+//! | `party.disclose` | `registry`, `attachment` | `disclosed` |
+//! | `party.bulk` | `credential`, `factor`, and `blinded` or `inclusion`, and optionally `registry` | `anchored_at`, and `state` |
+//! | `party.endpoints` | `cid`, `role` | `endpoints`, `authorized` |
+//! | `party.compare` | `notice` | `standing` |
+//! | `party.approve` | `message`, and optionally `local`, `any_witness_change` | `seal` |
+//! | `party.approval` | `delegator`, `event` | `approved`, `message` |
+//! | `party.promulgate` | `message` | `said`, `visit`, `witnessed`, `message` |
+//! | `party.visited` | `said`, and the answer's `status`, `headers`, `body`, or none where the witness was silent | `said`, `visit`, `witnessed`, `message` |
+//! | `party.gather` | `event`, and optionally `seed` or `member`, `signatures`, `proposal` with `member_signature` | `said`, `signature`, `message`, `ready`, `complete` |
+//! | `party.ipex` | `said`, and optionally `owed_to` with `responsible`, `condition_met` | `step`, `answered`, `thread`, `contingent` |
+//! | `party.admit` | `grant` | `report` |
+//! | `party.examine` | optionally `pre` | `found`, `evidence` |
+//! | `party.judge` | `held`, `other` | `duplicitous`, and `sn` or `why` |
+//! | `party.waiting` | | `waiting` |
+//! | `party.keeper` | optionally `salt`, `tier`, `keeper_seed` | `aeid` |
+//! | `party.keeper.incept` | optionally `count`, `next_count`, `random`, `stem`, `key_salt`, `transferable` | `keys`, `next` |
+//! | `party.keeper.rename` | `old`, `new` | |
+//! | `party.keeper.rotate` | `pre`, and optionally `next_count` | `keys`, `next` |
+//! | `party.keeper.sign` | `pre`, `text` | `signatures` |
+//! | `party.keeper.identifiers` | | `identifiers` |
+//!
+//! A visit that `party.promulgate` and `party.visited` give is a request to
+//! send to the witness it names: its `method`, `path`, `headers` and `body`.
+//! Nothing here opens a connection.
 
 use serde_json::{json, Map, Value};
 
 use crate::acdc::{self, Credential};
 use crate::cesr::IndexedSignature;
-use crate::error::{err, Result};
-use crate::event::{self, Event, Inception, Message, Rotation};
+use crate::error::Result;
+use crate::event::{self, Event, Format, Inception, Message, Rotation};
 use crate::kel::{Log, Outcome};
 use crate::keys::{key_digest, Signer};
+use crate::said::{Kind, Sad};
+use crate::salt::Tier;
 use crate::tel::{self, Registries, Status};
 use crate::threshold::Threshold;
 use crate::verify::{self, Report};
 
-type Args = Map<String, Value>;
+pub(crate) type Args = Map<String, Value>;
 
-fn text(args: &Args, name: &str) -> Result<String> {
+mod party;
+mod pure;
+
+pub(crate) use crate::error::err;
+
+/// A map among the arguments.
+pub(crate) fn map(args: &Args, name: &str) -> Result<Sad> {
+    match args.get(name) {
+        Some(Value::Object(map)) => Ok(map.clone()),
+        _ => err(format!("the argument '{name}' is missing or is not a map")),
+    }
+}
+
+/// A map among the arguments, empty where it is left out.
+pub(crate) fn sad(args: &Args, name: &str) -> Result<Sad> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(Sad::new()),
+        Some(_) => map(args, name),
+    }
+}
+
+/// The format a message is written in: `version` 1 or 2 and `kind` (`json`, `cbor`, `mgpk` or
+/// `cesr`). Version 1 in JSON where both are left out.
+pub(crate) fn format(args: &Args) -> Result<Format> {
+    let kind = match optional_text(args, "kind")?.as_deref() {
+        None | Some("json") => Kind::Json,
+        Some("cbor") => Kind::Cbor,
+        Some("mgpk") => Kind::Mgpk,
+        Some("cesr") => Kind::Cesr,
+        Some(other) => return err(format!("'{other}' is not a serialization")),
+    };
+    match number(args, "version", Some(1))? {
+        1 if kind == Kind::Json => Ok(Format::V1),
+        1 => Ok(Format { version: 1, kind }),
+        2 => Ok(Format::v2(kind)),
+        other => err(format!("{other} is not a version of the protocol")),
+    }
+}
+
+/// The cost tier of a derivation from a salt: `low`, `med`, `high` or `test`. `low` where it
+/// is left out.
+pub(crate) fn tier(args: &Args) -> Result<Tier> {
+    Ok(match optional_text(args, "tier")?.as_deref() {
+        None | Some("low") => Tier::Low,
+        Some("med") => Tier::Medium,
+        Some("high") => Tier::High,
+        Some("test") => Tier::Test,
+        Some(other) => return err(format!("'{other}' is not a cost tier")),
+    })
+}
+
+/// The terms of a credential, as the operation `credential` takes them.
+pub(crate) fn terms(args: &Args) -> Result<acdc::Terms> {
+    Ok(acdc::Terms {
+        issuer: text(args, "issuer")?,
+        schema: text(args, "schema")?,
+        registry: optional_text(args, "registry")?,
+        recipient: optional_text(args, "recipient")?,
+        nonce: optional_text(args, "nonce")?,
+        dt: text(args, "dt")?,
+        data: map(args, "data")?,
+        edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
+        rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn text(args: &Args, name: &str) -> Result<String> {
     match args.get(name) {
         Some(Value::String(s)) => Ok(s.clone()),
         _ => err(format!("the argument '{name}' is missing or is not text")),
     }
 }
 
-fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
+pub(crate) fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => text(args, name).map(Some),
     }
 }
 
-fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
+pub(crate) fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(vec![]),
         Some(Value::Array(items)) => items
@@ -66,7 +268,7 @@ fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
     }
 }
 
-fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
+pub(crate) fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
     match (args.get(name).and_then(Value::as_u64), default) {
         (Some(n), _) => Ok(n),
         (None, Some(n)) if !args.contains_key(name) => Ok(n),
@@ -76,11 +278,11 @@ fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
     }
 }
 
-fn flag(args: &Args, name: &str, default: bool) -> bool {
+pub(crate) fn flag(args: &Args, name: &str, default: bool) -> bool {
     args.get(name).and_then(Value::as_bool).unwrap_or(default)
 }
 
-fn list(args: &Args, name: &str) -> Vec<Value> {
+pub(crate) fn list(args: &Args, name: &str) -> Vec<Value> {
     args.get(name)
         .and_then(Value::as_array)
         .cloned()
@@ -88,7 +290,7 @@ fn list(args: &Args, name: &str) -> Vec<Value> {
 }
 
 /// A threshold argument; absent, it is one signature, or none where there are no keys.
-fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
+pub(crate) fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(Threshold::Simple(keys.min(1) as u64)),
         Some(Value::Number(n)) => n
@@ -99,7 +301,7 @@ fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
     }
 }
 
-fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
+pub(crate) fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
     texts(args, name)?
         .iter()
         .map(|s| match IndexedSignature::parse(s)? {
@@ -109,11 +311,11 @@ fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
         .collect()
 }
 
-fn made(event: Event) -> Value {
+pub(crate) fn made(event: Event) -> Value {
     json!({ "event": event.text(), "pre": event.pre(), "said": event.said() })
 }
 
-fn status(status: &Status) -> Value {
+pub(crate) fn status(status: &Status) -> Value {
     match status {
         Status::NotIssued => json!({ "state": "not issued" }),
         Status::Issued { anchored_at } => json!({ "state": "issued", "issued_at": anchored_at }),
@@ -124,7 +326,7 @@ fn status(status: &Status) -> Value {
     }
 }
 
-fn report(r: &Report) -> Value {
+pub(crate) fn report(r: &Report) -> Value {
     let edges: Vec<Value> = r.edges.iter().map(|(e, target)| json!({ "name": e.name, "said": e.said, "report": target.as_ref().map(report) })).collect();
     json!({
         "said": r.said,
@@ -140,14 +342,14 @@ fn report(r: &Report) -> Value {
 }
 
 /// A sequence number as JSON: a number, or decimal text where it is past 64 bits.
-fn count(n: u128) -> Value {
+pub(crate) fn count(n: u128) -> Value {
     match u64::try_from(n) {
         Ok(n) => json!(n),
         Err(_) => json!(n.to_string()),
     }
 }
 
-fn outcome(o: &Outcome) -> &'static str {
+pub(crate) fn outcome(o: &Outcome) -> &'static str {
     match o {
         Outcome::Accepted => "accepted",
         Outcome::Duplicate => "duplicate",
@@ -155,6 +357,48 @@ fn outcome(o: &Outcome) -> &'static str {
         Outcome::Duplicitous => "fork",
         Outcome::Receipted(_) => "receipted",
         Outcome::Escrowed(_) => "escrowed",
+    }
+}
+
+/// What a log holds of one identifier.
+pub(crate) fn identifier(log: &Log, pre: &str) -> Value {
+    let Some((kel, state)) = log.kel(pre).and_then(|kel| Some((kel, kel.state()?))) else {
+        return Value::Null;
+    };
+    let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
+    let keys: Vec<Value> = (0..=state.sn)
+        .filter_map(|sn| kel.state_at(sn))
+        .map(|s| json!(s.keys))
+        .collect();
+    json!({
+        "pre": pre,
+        "sn": count(state.sn),
+        "keys": state.keys,
+        "keys_at": keys,
+        "witnesses": state.witnesses,
+        "witness_threshold": state.witness_threshold,
+        "delegator": state.delegator,
+        "duplicitous": kel.is_duplicitous(),
+        "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
+        "superseded": kel.superseded.len(),
+        "events": history,
+    })
+}
+
+/// The threshold of a registry's backers, where the caller gives one.
+fn backer_threshold(args: &Args) -> Result<Option<u64>> {
+    match args.contains_key("threshold") {
+        true => number(args, "threshold", None).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// A registry event with the credential's digest in `vi`, where the caller names one: for a
+/// credential whose identifier is not its digest.
+fn digest_named(event: Event, args: &Args) -> Result<Event> {
+    match optional_text(args, "digest")? {
+        Some(vi) => tel::with_digest(&event, &vi),
+        None => Ok(event),
     }
 }
 
@@ -193,28 +437,7 @@ fn verify_all(args: &Args) -> Result<Value> {
         .filter(|c| asked.is_empty() || asked.iter().any(|a| a == c.said()))
         .map(|c| report(&verify::credential(c, &log, &registries, &resolve)))
         .collect();
-    let identifiers: Vec<Value> = log
-        .identifiers()
-        .map(|pre| {
-            let kel = log.kel(pre).expect("listed");
-            let state = kel.state().expect("a held log has an event");
-            let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
-            let keys: Vec<Value> = (0..=state.sn).filter_map(|sn| kel.state_at(sn)).map(|s| json!(s.keys)).collect();
-            json!({
-                "pre": pre,
-                "sn": count(state.sn),
-                "keys": state.keys,
-                "keys_at": keys,
-                "witnesses": state.witnesses,
-                "witness_threshold": state.witness_threshold,
-                "delegator": state.delegator,
-                "duplicitous": kel.is_duplicitous(),
-                "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
-                "superseded": kel.superseded.len(),
-                "events": history,
-            })
-        })
-        .collect();
+    let identifiers: Vec<Value> = log.identifiers().map(|pre| identifier(&log, pre)).collect();
     Ok(
         json!({ "identifiers": identifiers, "outcomes": outcomes, "refused": refused, "reports": reports }),
     )
@@ -276,55 +499,113 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
         ),
         "sign" => {
             let signer = Signer::from_qb64(&text(args, "seed")?, true)?;
-            let signature = signer.sign_indexed(
-                text(args, "text")?.as_bytes(),
-                number(args, "index", Some(0))? as u32,
-            );
+            let signed = text(args, "text")?;
+            if !flag(args, "indexed", true) {
+                return Ok(json!({ "signature": signer.sign_qb64(signed.as_bytes()) }));
+            }
+            let signature =
+                signer.sign_indexed(signed.as_bytes(), number(args, "index", Some(0))? as u32);
             Ok(json!({ "signature": signature.encode()? }))
         }
         "message" => {
-            let mut message = Message::new(
-                Event::parse(&text(args, "event")?)?,
-                signatures(args, "signatures")?,
-            );
+            let event = Event::parse(&text(args, "event")?)?;
+            let signed = signatures(args, "signatures")?;
+            let mut message = match optional_text(args, "signer")? {
+                // Signatures that name their signer: an identifier whose keys rotate, at the
+                // establishment event given or at its latest.
+                Some(pre) => {
+                    let at = match optional_text(args, "signer_said")? {
+                        Some(said) => Some((number(args, "signer_sn", None)?.into(), said)),
+                        None => None,
+                    };
+                    let mut message = Message::new(event, vec![]);
+                    message.endorsements.push(event::Endorsement {
+                        pre,
+                        at,
+                        signatures: signed,
+                    });
+                    message
+                }
+                None => Message::new(event, signed),
+            };
             message.witness_signatures = signatures(args, "witness_signatures")?;
+            for receipt in list(args, "receipts") {
+                let part = |name: &str| match receipt.get(name) {
+                    Some(Value::String(text)) => Ok(text.clone()),
+                    _ => err(format!("a receipt gives its '{name}' as text")),
+                };
+                let signature = crate::cesr::decode(&part("signature")?)?.1;
+                message.receipts.push((part("key")?, signature));
+            }
+            if let Some(said) = optional_text(args, "source_said")? {
+                message.seal_source = Some((number(args, "source_sn", None)?.into(), said));
+            }
             Ok(json!({ "message": message.encode()? }))
         }
-        "registry" => tel::registry_incept(&text(args, "issuer")?, &text(args, "nonce")?).map(made),
-        "issue" => tel::issue(
-            &text(args, "credential")?,
-            &text(args, "registry")?,
-            &text(args, "dt")?,
-        )
+        "registry" => match args.contains_key("backers") {
+            true => tel::registry_incept_backed(
+                &text(args, "issuer")?,
+                &text(args, "nonce")?,
+                &texts(args, "backers")?,
+                backer_threshold(args)?,
+            ),
+            false => tel::registry_incept(&text(args, "issuer")?, &text(args, "nonce")?),
+        }
         .map(made),
-        "revoke" => tel::revoke(
-            &text(args, "credential")?,
+        "registry.rotate" => tel::registry_rotate(
             &text(args, "registry")?,
             &text(args, "prior")?,
-            &text(args, "dt")?,
+            number(args, "sn", None)?.into(),
+            &texts(args, "backers")?,
+            &texts(args, "cuts")?,
+            &texts(args, "adds")?,
+            backer_threshold(args)?,
         )
         .map(made),
-        "credential" => {
-            let terms = acdc::Terms {
-                issuer: text(args, "issuer")?,
-                schema: text(args, "schema")?,
-                registry: optional_text(args, "registry")?,
-                recipient: optional_text(args, "recipient")?,
-                nonce: optional_text(args, "nonce")?,
-                dt: text(args, "dt")?,
-                data: args
-                    .get("data")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::Error("the argument 'data' is missing or is not a map".into())
-                    })?,
-                edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
-                rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
-                ..Default::default()
+        "issue" => {
+            let (credential, registry, dt) = (
+                text(args, "credential")?,
+                text(args, "registry")?,
+                text(args, "dt")?,
+            );
+            let event = match optional_text(args, "management")? {
+                Some(said) => tel::backed_issue(
+                    &credential,
+                    &registry,
+                    number(args, "management_sn", None)?.into(),
+                    &said,
+                    &dt,
+                )?,
+                None => tel::issue(&credential, &registry, &dt)?,
             };
-            let made = acdc::credential(&terms)?;
-            Ok(json!({ "credential": made.text()?, "said": made.said() }))
+            digest_named(event, args).map(made)
+        }
+        "revoke" => {
+            let (credential, registry, prior, dt) = (
+                text(args, "credential")?,
+                text(args, "registry")?,
+                text(args, "prior")?,
+                text(args, "dt")?,
+            );
+            let event = match optional_text(args, "management")? {
+                Some(said) => tel::backed_revoke(
+                    &credential,
+                    &registry,
+                    number(args, "management_sn", None)?.into(),
+                    &said,
+                    &prior,
+                    &dt,
+                )?,
+                None => tel::revoke(&credential, &registry, &prior, &dt)?,
+            };
+            digest_named(event, args).map(made)
+        }
+        "credential" => {
+            let made = match args.contains_key("version") || args.contains_key("kind") {
+                true => acdc::credential_as(&terms(args)?, format(args)?)?,
+                false => acdc::credential(&terms(args)?)?,
+            };
+            Ok(json!({ "credential": String::from_utf8_lossy(&made.raw), "said": made.said() }))
         }
         "said" => {
             let label = optional_text(args, "label")?.unwrap_or_else(|| "d".into());
@@ -340,7 +621,10 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             Ok(json!({ "said": done.get(&label), "data": done }))
         }
         "verify" => verify_all(args),
-        other => err(format!("'{other}' is not an operation of this crate")),
+        other => match pure::run(other, args).or_else(|| party::run(other, args)) {
+            Some(answer) => answer,
+            None => err(format!("'{other}' is not an operation of this crate")),
+        },
     }
 }
 

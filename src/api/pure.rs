@@ -1,0 +1,520 @@
+//! The operations that need no party: each is handed all it works on.
+
+use serde_json::{json, Value};
+
+use super::{err, flag, format, map, number, optional_text, sad, terms, text, texts, tier, Args};
+use crate::acdc::Credential;
+use crate::cesr;
+use crate::endpoint::{Endpoints, Oobi};
+use crate::error::Result;
+use crate::event::Event;
+use crate::group::{self, Proposal};
+use crate::ipex::{self, Envelope, Issuance};
+use crate::keys::Algorithm;
+use crate::registry::{self, Blinded, TypedMedia};
+use crate::routed::{self, Heading};
+use crate::{bulk, keep, merkle, namespace, registrar, salt, schema, stream};
+
+fn heading<'a>(sender: &'a str, dt: &'a str, route: &'a str) -> Heading<'a> {
+    Heading { sender, dt, route }
+}
+
+fn written(event: Event) -> Value {
+    json!({ "message": String::from_utf8_lossy(&event.raw), "said": event.said() })
+}
+
+fn transaction(made: registry::Transaction) -> Result<Value> {
+    Ok(json!({
+        "event": String::from_utf8_lossy(&made.raw),
+        "said": made.said(),
+        "registry": made.registry(),
+        "seal": made.anchor()?,
+    }))
+}
+
+fn algorithm(args: &Args) -> Result<Algorithm> {
+    Ok(match optional_text(args, "algorithm")?.as_deref() {
+        None | Some("ed25519") => Algorithm::Ed25519,
+        Some("secp256k1") => Algorithm::Secp256k1,
+        Some("secp256r1") => Algorithm::Secp256r1,
+        Some("ed448") => Algorithm::Ed448,
+        Some(other) => return err(format!("'{other}' is not a signing algorithm")),
+    })
+}
+
+fn leaves(args: &Args) -> Result<(String, Vec<String>)> {
+    let code = optional_text(args, "code")?.unwrap_or_else(|| cesr::DIGEST.to_string());
+    Ok((code, texts(args, "leaves")?))
+}
+
+fn schemas(args: &Args) -> Vec<Value> {
+    args.get("schemas")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn envelope_of<'a>(
+    from: &'a str,
+    to: &'a str,
+    dt: &'a str,
+    note: &'a str,
+    nonce: &'a str,
+    args: &Args,
+) -> Result<Envelope<'a>> {
+    Ok(Envelope {
+        from,
+        to,
+        dt,
+        note,
+        format: format(args)?,
+        nonce,
+    })
+}
+
+fn prior(args: &Args, name: &str) -> Result<Option<Event>> {
+    optional_text(args, name)?
+        .map(|raw| Event::parse(&raw))
+        .transpose()
+}
+
+fn exchange_step(step: &str, args: &Args) -> Result<Value> {
+    let (from, to, dt) = (text(args, "from")?, text(args, "to")?, text(args, "dt")?);
+    let note = optional_text(args, "note")?.unwrap_or_default();
+    let nonce = optional_text(args, "nonce")?.unwrap_or_default();
+    let envelope = envelope_of(&from, &to, &dt, &note, &nonce, args)?;
+    let credential = || Credential::parse(&text(args, "credential")?);
+    let answered = prior(args, "answers")?;
+    let needed = || {
+        answered
+            .as_ref()
+            .ok_or_else(|| crate::Error("the argument 'answers' is missing".into()))
+    };
+    let made = match step {
+        "apply" => ipex::apply(
+            &envelope,
+            args.get("schema").cloned().unwrap_or(Value::Null),
+            args.get("attributes").cloned().unwrap_or_else(|| json!({})),
+        )?,
+        "offer" => ipex::offer(&envelope, &credential()?, answered.as_ref())?,
+        "agree" => ipex::agree(&envelope, needed()?)?,
+        "grant" => {
+            let part = |name: &str| -> Result<Option<crate::said::Sad>> {
+                Ok(prior(args, name)?.map(|event| event.ked))
+            };
+            let issuance = Issuance {
+                iss: part("issuance")?,
+                anc: part("anchor")?,
+            };
+            ipex::grant(&envelope, &credential()?, &issuance, answered.as_ref())?
+        }
+        "admit" => ipex::admit(&envelope, needed()?)?,
+        "spurn" => ipex::spurn(&envelope, needed()?)?,
+        other => {
+            return err(format!(
+                "'{other}' is not a step of the credential exchange"
+            ))
+        }
+    };
+    Ok(written(made))
+}
+
+pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
+    Some(match operation {
+        "namespace.split" => (|| {
+            let id = text(args, "id")?;
+            let split = namespace::split(&id)?;
+            Ok(json!({ "pre": split.prefix, "rest": split.rest }))
+        })(),
+        "salt.new" => keep::new_salt().map(|salt| json!({ "salt": salt })),
+        "salt.nonce" => (|| {
+            let raw = salt::raw(&text(args, "salt")?)?;
+            let nonce = salt::nonce(&raw, &text(args, "path")?, tier(args)?)?;
+            Ok(json!({ "nonce": nonce }))
+        })(),
+        "keep.key" => (|| {
+            let sequence = keep::Sequence::new(
+                &text(args, "salt")?,
+                &optional_text(args, "stem")?.unwrap_or_default(),
+                tier(args)?,
+            )?
+            .of(algorithm(args)?);
+            let (ridx, kidx) = (
+                number(args, "ridx", Some(0))?.into(),
+                number(args, "kidx", Some(0))?.into(),
+            );
+            let made = sequence.key(ridx, kidx, flag(args, "transferable", true))?;
+            Ok(
+                json!({ "seed": made.seed, "key": made.signer.public_key(), "path": sequence.path(ridx, kidx) }),
+            )
+        })(),
+        "keep.passcode" => (|| {
+            let (seed, key) = keep::passcode(&text(args, "passcode")?, tier(args)?)?;
+            Ok(json!({ "seed": seed, "key": key }))
+        })(),
+        "schema.said" => (|| {
+            let done = schema::saidify(&map(args, "schema")?)?;
+            Ok(json!({ "said": schema::said(&done)?, "schema": done }))
+        })(),
+        "schema.check" => (|| {
+            let held = map(args, "schema")?;
+            match flag(args, "issued", false) {
+                true => schema::check_issued(&held)?,
+                false => schema::check(&held)?,
+            }
+            Ok(json!({ "said": schema::said(&held)? }))
+        })(),
+        "schema.follows" => schema::follows(
+            &match map(args, "older") {
+                Ok(older) => older,
+                Err(e) => return Some(Err(e)),
+            },
+            &match map(args, "newer") {
+                Ok(newer) => newer,
+                Err(e) => return Some(Err(e)),
+            },
+            flag(args, "breaking", false),
+        )
+        .map(|()| json!({})),
+        "schema.validate" => (|| {
+            let held = map(args, "schema")?;
+            let others = schemas(args);
+            let resolve = |said: &str| {
+                others
+                    .iter()
+                    .find(|s| s.get("$id").and_then(Value::as_str) == Some(said))
+                    .cloned()
+            };
+            let errors = match optional_text(args, "credential")? {
+                Some(raw) => {
+                    let credential = Credential::parse(&raw)?;
+                    match flag(args, "full", false) {
+                        true => schema::validate_full(&held, &credential, &resolve)?,
+                        false => schema::validate(&held, &credential, &resolve)?,
+                    }
+                }
+                None => {
+                    let value = args.get("value").cloned().unwrap_or(Value::Null);
+                    schema::validate_value(&held, &value, &resolve)?
+                }
+            };
+            Ok(json!({ "valid": errors.is_empty(), "errors": errors }))
+        })(),
+        "merkle.root" => (|| {
+            let (code, leaves) = leaves(args)?;
+            Ok(json!({ "root": merkle::root(&code, &leaves)? }))
+        })(),
+        "merkle.proof" => (|| {
+            let (code, leaves) = leaves(args)?;
+            let index = number(args, "index", None)? as usize;
+            let proof = merkle::proof(&code, &leaves, index)?;
+            Ok(json!({ "proof": proof.to_json(), "root": merkle::root(&code, &leaves)? }))
+        })(),
+        "merkle.verify" => (|| {
+            let proof = merkle::Proof::read(args.get("proof").unwrap_or(&Value::Null))?;
+            let holds = proof.holds(&text(args, "root")?, text(args, "leaf")?.as_bytes());
+            Ok(json!({ "holds": holds }))
+        })(),
+        "merkle.seal" => (|| {
+            let root = text(args, "root")?;
+            let seal = match flag(args, "typed", true) {
+                true => merkle::typed_seal(&root)?,
+                false => merkle::seal(&root)?,
+            };
+            Ok(json!({ "seal": seal.to_json() }))
+        })(),
+        "bulk.issue" => (|| {
+            let raw = salt::raw(&text(args, "salt")?)?;
+            let copies = number(args, "copies", None)? as usize;
+            let recipients = texts(args, "recipients")?;
+            let each = |k: usize, terms: &mut crate::acdc::Terms| {
+                if let Some(recipient) = recipients.get(k) {
+                    terms.recipient = Some(recipient.clone());
+                }
+            };
+            let set = bulk::issue_each(
+                &terms(args)?,
+                copies,
+                &raw,
+                tier(args)?,
+                format(args)?,
+                &each,
+            )?;
+            let copies: Vec<Value> = set
+                .credentials
+                .iter()
+                .enumerate()
+                .map(|(k, credential)| {
+                    let tree = set.tree_proof(k)?;
+                    Ok(json!({
+                        "credential": String::from_utf8_lossy(&credential.raw),
+                        "said": credential.said(),
+                        "factor": set.factors[k],
+                        "inclusion": tree.inclusion.to_json(),
+                    }))
+                })
+                .collect::<Result<_>>()?;
+            Ok(json!({
+                "copies": copies,
+                "blinded": set.blinded,
+                "aggregate": set.aggregate,
+                "seal": set.seal()?.to_json(),
+                "root": set.root()?,
+                "root_seal": set.root_seal()?.to_json(),
+            }))
+        })(),
+        "registry.incept" => registry::incept(
+            &match text(args, "issuer") {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            },
+            &optional_text(args, "nonce")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            &optional_text(args, "dt").ok().flatten().unwrap_or_default(),
+            match format(args) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            },
+        )
+        .and_then(transaction),
+        "registry.update" => (|| {
+            let (rd, sn, prior, dt) = (
+                text(args, "registry")?,
+                number(args, "sn", None)?.into(),
+                text(args, "prior")?,
+                text(args, "dt")?,
+            );
+            let made = match optional_text(args, "block")? {
+                Some(b) => registry::blind_update(&rd, sn, &prior, &dt, &b, format(args)?)?,
+                None => registry::update(
+                    &rd,
+                    sn,
+                    &prior,
+                    &dt,
+                    &text(args, "credential")?,
+                    &text(args, "state")?,
+                    format(args)?,
+                )?,
+            };
+            transaction(made)
+        })(),
+        "registry.blind" => (|| {
+            let raw = salt::raw(&text(args, "salt")?)?;
+            let sn = number(args, "sn", None)?.into();
+            Ok(json!({ "nonce": registry::blind(&raw, sn, tier(args)?)? }))
+        })(),
+        "registry.block" => (|| {
+            let (u, td, ts) = (
+                text(args, "nonce")?,
+                optional_text(args, "credential")?.unwrap_or_default(),
+                optional_text(args, "state")?.unwrap_or_default(),
+            );
+            let block = match optional_text(args, "bound_said")? {
+                Some(bd) => {
+                    Blinded::bound(&u, &td, &ts, number(args, "bound_sn", None)?.into(), &bd)?
+                }
+                None => Blinded::new(&u, &td, &ts)?,
+            };
+            Ok(
+                json!({ "said": block.d, "block": block.text()?, "attachment": block.attachment()? }),
+            )
+        })(),
+        "registry.unblind" => (|| {
+            let (credentials, states) = (texts(args, "credentials")?, texts(args, "states")?);
+            let credentials: Vec<&str> = credentials.iter().map(String::as_str).collect();
+            let states: Vec<&str> = states.iter().map(String::as_str).collect();
+            let bound_said = optional_text(args, "bound_said")?;
+            let bound = match &bound_said {
+                Some(bd) => Some((number(args, "bound_sn", None)?.into(), bd.as_str())),
+                None => None,
+            };
+            let found = registry::unblind(
+                &text(args, "block")?,
+                &text(args, "nonce")?,
+                &credentials,
+                &states,
+                bound,
+            );
+            Ok(match found {
+                Some(block) => {
+                    json!({ "found": true, "credential": block.td, "state": block.ts, "attachment": block.attachment()? })
+                }
+                None => json!({ "found": false }),
+            })
+        })(),
+        "registry.media" => (|| {
+            let block = TypedMedia::new(
+                &text(args, "nonce")?,
+                &text(args, "media_type")?,
+                &text(args, "value")?,
+            )?;
+            Ok(
+                json!({ "said": block.d, "block": block.text()?, "attachment": TypedMedia::attach(std::slice::from_ref(&block))? }),
+            )
+        })(),
+        "routed.query" | "routed.prod" => (|| {
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
+            let back = optional_text(args, "return_route")?.unwrap_or_default();
+            let q = sad(args, "q")?;
+            let heading = heading(&sender, &dt, &route);
+            Ok(written(match operation {
+                "routed.query" => routed::query(heading, &back, q, format(args)?)?,
+                _ => routed::prod(heading, &back, q, format(args)?)?,
+            }))
+        })(),
+        "routed.reply" | "routed.bare" => (|| {
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
+            let a = sad(args, "a")?;
+            let heading = heading(&sender, &dt, &route);
+            Ok(written(match operation {
+                "routed.reply" => routed::reply(heading, a, format(args)?)?,
+                _ => routed::bare(heading, a, format(args)?)?,
+            }))
+        })(),
+        "routed.exchange" => (|| {
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
+            let receiver = optional_text(args, "receiver")?.unwrap_or_default();
+            let heading = heading(&sender, &dt, &route);
+            let (q, a) = (sad(args, "q")?, sad(args, "a")?);
+            if flag(args, "incept", false) {
+                let nonce = text(args, "nonce")?;
+                return Ok(written(routed::exchange_incept(
+                    heading,
+                    &receiver,
+                    &nonce,
+                    q,
+                    a,
+                    format(args)?,
+                )?));
+            }
+            let (x, p) = (
+                optional_text(args, "transaction")?,
+                optional_text(args, "prior")?,
+            );
+            let within = match (&x, &p) {
+                (None, None) => None,
+                _ => Some((x.as_deref().unwrap_or(""), p.as_deref().unwrap_or(""))),
+            };
+            let embeds = sad(args, "embeds")?;
+            let embeds: Vec<(&str, Value)> = embeds
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            let e = match embeds.is_empty() {
+                true => crate::said::Sad::new(),
+                false => routed::embed(embeds)?,
+            };
+            Ok(written(routed::exchange_with(
+                heading,
+                &receiver,
+                within,
+                q,
+                a,
+                e,
+                format(args)?,
+            )?))
+        })(),
+        "endpoint.role" => (|| {
+            let (sender, dt) = (text(args, "cid")?, text(args, "dt")?);
+            Ok(written(Endpoints::role_reply(
+                heading(&sender, &dt, ""),
+                &sender,
+                &text(args, "role")?,
+                &text(args, "eid")?,
+                flag(args, "allow", true),
+                format(args)?,
+            )?))
+        })(),
+        "endpoint.location" => (|| {
+            let (sender, dt) = (text(args, "eid")?, text(args, "dt")?);
+            Ok(written(Endpoints::location_reply(
+                heading(&sender, &dt, ""),
+                &sender,
+                &text(args, "scheme")?,
+                &optional_text(args, "url")?.unwrap_or_default(),
+                format(args)?,
+            )?))
+        })(),
+        "oobi.parse" => (|| {
+            let oobi = Oobi::parse(&text(args, "url")?)?;
+            Ok(
+                json!({ "url": oobi.url, "id": oobi.id, "role": oobi.role, "eid": oobi.eid, "name": oobi.name, "blind": oobi.is_blind(), "well_known": oobi.is_well_known() }),
+            )
+        })(),
+        "oobi.reply" => (|| {
+            let (sender, dt, cid) = (text(args, "sender")?, text(args, "dt")?, text(args, "cid")?);
+            let urls = texts(args, "urls")?;
+            let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+            Ok(written(Oobi::reply(
+                heading(&sender, &dt, ""),
+                &cid,
+                &text(args, "role")?,
+                &urls,
+                format(args)?,
+            )?))
+        })(),
+        "group.propose" => (|| {
+            let (member, dt) = (text(args, "member")?, text(args, "dt")?);
+            let (signing, rotating) = (texts(args, "signing")?, texts(args, "rotating")?);
+            let event = Event::parse(&text(args, "event")?)?;
+            let proposal = Proposal {
+                member: &member,
+                dt: &dt,
+                signing: &signing,
+                rotating: &rotating,
+                event: &event,
+            };
+            let receiver = optional_text(args, "receiver")?.unwrap_or_default();
+            Ok(written(group::propose(
+                &proposal,
+                &receiver,
+                format(args)?,
+            )?))
+        })(),
+        "registrar.announce" => (|| {
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
+            let fields = sad(args, "metadata")?;
+            let fields: Vec<(&str, Value)> = fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            let metadata = registrar::describe(fields)?;
+            let bare =
+                registrar::announce(heading(&sender, &dt, &route), &metadata, format(args)?)?;
+            Ok(
+                json!({ "message": String::from_utf8_lossy(&bare.raw), "said": bare.said(), "metadata": metadata }),
+            )
+        })(),
+        "stream.annotate" => stream::annotate(
+            match text(args, "stream") {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            }
+            .as_bytes(),
+        )
+        .map(|text| json!({ "text": text })),
+        "stream.deannotate" => {
+            text(args, "text").map(|t| json!({ "stream": stream::deannotate(&t) }))
+        }
+        step if step.starts_with("ipex.") => exchange_step(&step[5..], args),
+        _ => return None,
+    })
+}

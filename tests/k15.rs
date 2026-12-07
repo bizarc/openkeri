@@ -551,3 +551,42 @@ mod schemas {
         assert!(schema::issue(&with(Some("1.0"), true)).is_err());
     }
 }
+
+/// An empty nonce, credential digest or state in a blinded block is the empty primitive, and
+/// a state is text under a tag or text code.
+#[test]
+fn an_empty_value_in_a_blinded_block_is_the_empty_primitive() {
+    use openkeri::registry::Blinded;
+    let nonce = "0AAxyHwW6htOZ_rANOaZb2N2";
+    let empty = Blinded::new("", "", "").unwrap();
+    let text = empty.text().unwrap();
+    assert_eq!(&text[empty.d.len()..], "1AAP1AAP1AAP");
+    assert!(empty.holds());
+    assert_eq!(
+        Blinded::read(&empty.attachment().unwrap()).unwrap(),
+        [empty]
+    );
+
+    // A placeholder keeps its nonce, with the digest and the state empty.
+    let placeholder = Blinded::new(nonce, "", "").unwrap();
+    let text = placeholder.text().unwrap();
+    assert_eq!(&text[placeholder.d.len()..], format!("{nonce}1AAP1AAP"));
+    // A bound block with no event of the recipient yet has an empty digest there too.
+    let bound = Blinded::bound(nonce, "", "", 0, "").unwrap();
+    assert!(bound.text().unwrap().ends_with("1AAP"));
+    assert_eq!(
+        Blinded::read(&bound.attachment().unwrap()).unwrap(),
+        [bound]
+    );
+
+    // A state is a tag where it fits one, and text otherwise.
+    let said = "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B";
+    for state in ["issued", "revoked"] {
+        let block = Blinded::new(nonce, said, state).unwrap();
+        let text = block.text().unwrap();
+        let tail = &text[block.d.len() + nonce.len() + said.len()..];
+        assert!(!tail.starts_with("1AAP"), "{state}: {tail}");
+        let read = Blinded::read(&block.attachment().unwrap()).unwrap();
+        assert_eq!(read[0].ts, state);
+    }
+}

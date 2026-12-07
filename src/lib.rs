@@ -6,6 +6,7 @@
 pub mod acdc;
 pub mod api;
 pub mod cesr;
+pub mod digest;
 pub mod error;
 pub mod event;
 pub mod kel;

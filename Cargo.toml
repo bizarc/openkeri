@@ -13,7 +13,11 @@ categories = ["cryptography", "authentication"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["cbor", "msgpack"]
+default = ["cbor", "msgpack", "blake2", "sha2", "sha3"]
+# Digests other than Blake3: Blake2b and Blake2s, SHA-2, SHA-3.
+blake2 = ["dep:blake2", "dep:digest"]
+sha2 = ["dep:sha2", "dep:digest"]
+sha3 = ["dep:sha3", "dep:digest"]
 # Field maps serialized as CBOR.
 cbor = ["dep:ciborium"]
 # Field maps serialized as MessagePack.
@@ -22,9 +26,13 @@ msgpack = ["dep:rmp-serde"]
 wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
+blake2 = { version = "0.10", optional = true }
 blake3 = { version = "1", default-features = false }
+digest = { version = "0.10", optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 ciborium = { version = "0.2", optional = true }
+sha2 = { version = "0.10", optional = true }
+sha3 = { version = "0.10", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 rmp-serde = { version = "1", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }

@@ -96,6 +96,12 @@ export default function Home() {
             The crate validates what a caller hands it. It holds no network code, and it keeps storage behind a trait.
             Each protocol is a state machine: it takes messages in and says what follows.
           </p>
+          <p className="mt-3 max-w-3xl text-secondary">
+            Three sibling crates carry the rest. <code className="font-mono text-sm">openkeri-store</code> keeps a
+            store in one file. <code className="font-mono text-sm">openkeri-net</code> carries the messages over HTTP,
+            HTTPS and TCP. <code className="font-mono text-sm">openkeri-serve</code> is a binary that runs a witness, a
+            watcher, a registrar and an observer of credential registries, and a ledger registrar.
+          </p>
           <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {groups.map((group) => (
               <li key={group.title} className="rounded-lg border border-default bg-surface-raised p-4">

@@ -2,9 +2,10 @@
 
 Key event logs, witness receipts, chained credentials and their registries,
 written from the KERI, CESR and ACDC specifications. The crate validates
-what a caller hands it. It holds no network code, no storage and no source of
-randomness, depends on nothing else in this repository, and is licensed
-Apache-2.0 so it can move to a repository of its own.
+what a caller hands it. It holds no network code and no storage, depends on
+nothing else in this repository, and is licensed Apache-2.0 so it can move
+to a repository of its own. Its one source of randomness is the operating
+system's, behind the feature `entropy`, and only key keeping draws on it.
 
 It uses no KERI, CESR or ACDC package. The primitives come from vetted
 crates: `ed25519-dalek` for signatures, `blake3` for digests,
@@ -12,10 +13,12 @@ crates: `ed25519-dalek` for signatures, `blake3` for digests,
 and `rmp-serde` for MessagePack. The other algorithms come from `k256`
 and `p256` (ECDSA), `blake2`, `sha2` and `sha3` (digests), and
 `crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `argon2`
-(nonces derived from a salt) and `jsonschema` (schema validation, with no
-network code). Everything after `serde_json` sits behind a feature of its
+(nonces and keys derived from a salt), `jsonschema` (schema validation,
+with no network code) and `getrandom` (the operating system's
+randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
-`x25519`, `argon2`, `schema`), each on unless a build turns it off.
+`x25519`, `argon2`, `schema`, `entropy`), each on unless a build turns it
+off.
 
 ## What is built
 
@@ -29,6 +32,7 @@ own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
+| `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
@@ -123,8 +127,12 @@ its row in `ROADMAP.md`; none changes what is here.
   the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
   `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
-  `witness`, `delegation`, `group`, `ipex`, `watch` and `registrar`,
-  nor the registry events with backers.
+  `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar` and
+  `keep`, nor the registry events with backers.
+- **Storing keys.** `keep::Keeper` gives the form to store, with every
+  secret a cipher once it is under protection. Writing it somewhere, and
+  keeping the seed that opens it on another device, are the caller's.
+  Secrets in memory are not wiped when they are dropped.
 - **Fetching.** An introduction (OOBI) is read, written and proven
   against signed replies. The crate fetches nothing from the URL in it.
 - **Sending.** The protocols are state machines: a witness, a delegator,

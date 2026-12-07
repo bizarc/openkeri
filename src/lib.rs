@@ -17,6 +17,7 @@ pub mod error;
 pub mod event;
 pub mod group;
 pub mod ipex;
+pub mod keep;
 pub mod kel;
 pub mod keys;
 pub mod native;

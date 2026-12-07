@@ -31,14 +31,14 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
         run: cargo test --locked
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -104,3 +104,59 @@ jobs:
       - name: The witness's log
         if: always()
         run: cat "$RUNNER_TEMP/witness.log" || true
+
+      # The other direction: keripy's command line as the controller, with this
+      # crate's witness as its only witness. It resolves the witness's
+      # introduction, posts its events to the witness, and reads the receipts
+      # from the mailbox the witness keeps for it.
+      - name: Start this crate's witness
+        run: |
+          cargo build --locked -p openkeri-serve
+          home="$RUNNER_TEMP/openkeri"
+          mkdir -p "$home"
+          ./target/debug/openkeri-serve key "$home/witness.key" > "$home/identifier"
+          cat > "$home/witness.json" <<'JSON'
+          {
+            "store": "witness.redb",
+            "key": "witness.key",
+            "http": "127.0.0.1:5652",
+            "urls": ["http://127.0.0.1:5652/"]
+          }
+          JSON
+          nohup ./target/debug/openkeri-serve witness "$home/witness.json" \
+            > "$RUNNER_TEMP/openkeri-witness.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -sf -o /dev/null "http://127.0.0.1:5652/oobi/$(cat "$home/identifier")/controller"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the witness did not start"
+          cat "$RUNNER_TEMP/openkeri-witness.log"
+          exit 1
+
+      - name: A keripy controller uses this crate's witness
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          kli init --name controller --nopasscode --salt 0ACDEyMzQ1Njc4OWxtbm9aBc
+          timeout 60 kli oobi resolve --name controller --oobi-alias witness \
+            --oobi "$at/oobi/$wit/controller"
+          timeout 120 kli incept --name controller --alias me --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit"
+          timeout 120 kli rotate --name controller --alias me
+          timeout 120 kli interact --name controller --alias me --data '{"d": "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B"}'
+          kli status --name controller --alias me | tee "$home/status"
+          pre="$(awk '/^Identifier:/ {print $2}' "$home/status")"
+          test -n "$pre"
+          # keripy holds this witness's receipt for its latest event.
+          grep -Eq 'Receipts:[[:space:]]+1' "$home/status"
+          # The witness holds all three events, and gives its receipt for the last.
+          events="$(curl -sf "$at/query?typ=kel&pre=$pre" | grep -o '"t":"' | wc -l)"
+          test "$events" -eq 3
+          curl -sf "$at/receipts?pre=$pre&sn=2" | grep -q '"t":"rct"'
+
+      - name: This crate's witness's log
+        if: always()
+        run: cat "$RUNNER_TEMP/openkeri-witness.log" || true

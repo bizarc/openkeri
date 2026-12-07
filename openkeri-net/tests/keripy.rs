@@ -9,15 +9,14 @@
 //!
 //! CI starts keripy 1.3.6 from PyPI as one witness and runs them (the job
 //! `keripy` in `.github/workflows/ci.yml`). What they show is what works
-//! against keripy as it is, the one thing that does not included: a query
-//! for a key state is answered through a mailbox, which this crate does
-//! not read.
+//! against keripy as it is, a key state query included: keripy answers it
+//! through the asker's mailbox, which is read.
 
 use std::time::Duration;
 
 use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{incept, interact, rotate, Event, Inception, Message, Rotation};
-use openkeri::http::{self, Introduced};
+use openkeri::http::Introduced;
 use openkeri::kel::{Log, Source};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::threshold::Threshold;
@@ -144,18 +143,45 @@ async fn a_keripy_witness_receipts_this_crates_events_over_http() {
     assert!(proven.iter().any(|e| e.eid == wit && e.url == http_url));
     assert_eq!(fresh.kel(&pre).unwrap().state().unwrap().sn, 2);
 
-    // What does not work: keripy takes a signed query for a key state and answers 204. The
-    // notice goes to a mailbox, which this crate does not read.
-    let query = http::state_query(&pre, &wit, &openkeri_net::now()).unwrap();
-    let mut asking = Message::new(query.clone(), vec![]);
-    asking.endorse(
-        pre.clone(),
-        None,
-        vec![signer(2).sign_indexed(&query.raw, 0)],
+    // keripy takes a signed query for a key state, answers 204, and leaves the notice in the
+    // asker's mailbox at the witness: the query is sent, and the mailbox read.
+    let sign = |event: Event| {
+        let mut message = Message::new(event.clone(), vec![]);
+        message.endorse(
+            pre.clone(),
+            None,
+            vec![signer(2).sign_indexed(&event.raw, 0)],
+        );
+        message
+    };
+    let mut places = std::collections::BTreeMap::new();
+    let mut notice = None;
+    // The witness answers the query on a later turn of its own loop, so the mailbox is read
+    // until the notice is in it.
+    for _ in 0..10 {
+        notice = client
+            .key_state_by_mailbox(
+                &http_url,
+                &pre,
+                &wit,
+                &pre,
+                &fresh,
+                &mut places,
+                Duration::from_secs(1),
+                sign,
+            )
+            .await
+            .unwrap();
+        if notice.is_some() {
+            break;
+        }
+    }
+    let notice = notice.expect("the witness left a key state notice in the mailbox");
+    assert_eq!((notice.pre.as_str(), notice.sn), (pre.as_str(), 2));
+    eprintln!(
+        "key state of {pre} read from the mailbox at sequence number {}",
+        notice.sn
     );
-    let response = client.post(&http_url, &asking, Some(&wit)).await.unwrap();
-    assert_eq!(response.status, 204);
-    assert!(response.body.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,6 +13,13 @@
 //! | `GET /receipts?pre=&sn=` | | `200` with every receipt held for the event |
 //! | `GET /query?typ=kel&pre=&sn=` | | `200` with the log from that sequence number |
 //! | `GET /oobi/{cid}/{role}/{eid}` and the shorter forms | | `200` with the logs and the signed replies that prove the endpoints |
+//! | `POST /` with a `qry` at the route `mbx` | a signed mailbox query | `200` with the messages held, as server-sent events |
+//! | `POST /` with an `exn` at the route `/fwd` | a message wrapped for a recipient's mailbox | `204` |
+//!
+//! A witness signs a key event posted to `/` where the event names it, as
+//! one posted to `/receipts`, and leaves the receipt in the controller's
+//! mailbox ([`crate::mailbox`]), which is where keripy's controller looks
+//! for it.
 //!
 //! A stream in a response has the content type `application/json+cesr`. A
 //! posted event has `application/cesr+json`.
@@ -24,9 +31,10 @@
 //!   `application/cesr+msgpack` or, for a native message, `application/cesr`.
 //! - A query message (`qry`) at the route `logs` or `ksn` is answered in the
 //!   response to the request that brought it. keripy answers `204` and puts
-//!   the answer in a mailbox, which this crate does not have. A query is
-//!   signed, as keripy asks; one signed by an identifier whose log is not
-//!   held is answered all the same, since what it asks for is public.
+//!   the answer in the asker's mailbox; here it goes to both places, for an
+//!   asker whose log is held. A query is signed, as keripy asks; one signed
+//!   by an identifier whose log is not held is answered all the same, since
+//!   what it asks for is public.
 //! - A witness that holds another version of a posted event answers `409`.
 //!
 //! This module opens no connection. A [`Request`] and a [`Response`] are

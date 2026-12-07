@@ -32,7 +32,9 @@ off.
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
 | `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again. A database behind the same trait is the sibling crate `openkeri-store` |
-| `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness and a watcher answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
+| `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness, a watcher, a registrar or observer of credential registries and a ledger registrar answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
+| `mailbox` | messages kept for a party that has no server of its own: the forwarding message, the signed query that reads a mailbox, and its answer as server-sent events, in keripy's form |
+| `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
@@ -125,8 +127,6 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Sparse Merkle trees.** `merkle` builds one tree, that of RFC 6962.
   The ACDC specification also describes a sparse tree that an issuer keeps
   over every registry event; it names no construction, and none is built.
-- **Registry services.** A credential registry's registrar is a
-  service. `registry::Registries` is what one would hold.
 - **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
   the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
@@ -143,21 +143,37 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Running a service.** The crate opens no connection. `http` gives each
   message as a request and says what a witness or a watcher answers, and
   the sibling crate `openkeri-net` carries that over HTTP, HTTPS and TCP,
-  fetches introductions, and puts a witness or a watcher behind a server.
-  A witness or watcher to deploy, with its store, its configuration and
-  its rule for who may post an event, is still to come.
-- **A mailbox.** A party with no server of its own is sent replies and
-  exchange messages through a mailbox at one of its witnesses. None is
-  built: a query is answered in the response to the request that asked.
+  fetches introductions, and puts each party behind a server with a store
+  behind it. The sibling crate `openkeri-serve` is the binary: a witness,
+  a watcher, a registrar and an observer of credential registries, and a
+  ledger registrar, each run from a configuration file.
+- **The mailbox.** `mailbox` keeps messages for a party with no server of
+  its own and gives them to it when it asks, in keripy's form. A mailbox
+  grows without limit: nothing is removed once read. A message that is
+  not text, such as an event in CBOR, cannot travel in the answer, which
+  is server-sent events. Any host keeps a mailbox; the `mailbox` role in
+  a signed reply is recorded like any role, and a sender picks the host
+  itself.
 - **keripy, checked.** CI runs this crate's client against one witness of
   keripy 1.3.6: its introduction, receipts for an inception, an
   interaction and a rotation over HTTP and for an inception over TCP, the
-  log it replays, and its receipt query. What is not checked is the other
-  direction, a keripy client against this crate's servers, and a key
-  state query, which keripy answers through a mailbox.
-- **Ledgers.** A registrar backer anchors events on a ledger. The crate
-  gives the entry to write and counts an anchoring the validator reports;
-  it reads and writes no ledger, and trusts the validator's report.
+  log it replays, its receipt query, and a key state read from the
+  mailbox. It runs the other direction too: keripy's command line as a
+  controller whose only witness is this crate's, for an introduction, an
+  inception, a rotation and an interaction with receipts read from the
+  mailbox. Not checked against keripy: forwarding (`/fwd`), delegation
+  and group messages through a mailbox, credentials, and the watcher,
+  registrar and observer services.
+- **Ledgers.** A registrar backer anchors events on a ledger. The
+  registrar service writes to a ledger behind a trait and ships with one
+  in a file, which is a chain of lines and not a public ledger. A
+  validator still reads the ledger itself and reports what it found:
+  `kel::Log` trusts that report.
+- **Registries with proofs.** An observer fetches a registry of the ACDC
+  specification as a stream of its events. An event the issuer anchored
+  under a Merkle root travels without its proof, so an observer stops at
+  it. A blinded update's block is not served: whoever was given it holds
+  it.
 
 ## Limits
 

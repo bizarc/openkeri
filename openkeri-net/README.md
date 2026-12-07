@@ -33,9 +33,19 @@ assert!(round.witnessed());
 - **Servers.** `serve` answers HTTP, and HTTPS with a TLS configuration.
   `tcp::serve` takes a plain stream and answers on the same connection.
   Both hand what arrives to a `Handler`.
-- **Hosts.** `WitnessHost` and `WatcherHost` are handlers around the core
-  crate's witness and watcher. A witness host passes its receipts to the
-  other witnesses of an event after each request that brought it one.
+- **Hosts.** `Host` puts a party of the core crate behind a server, with
+  a store behind the party: what a request changed is written, in one
+  batch, before its answer goes out. `WitnessHost`, `WatcherHost`,
+  `ObserverHost` and `RegistrarHost` are the hosts of a witness, a
+  watcher, a registrar or observer of credential registries, and a ledger
+  registrar, which writes to a `Ledger`. A witness host passes its
+  receipts to the other witnesses of an event after each request that
+  brought it one.
+- **The mailbox.** A mailbox query is answered with what the mailbox
+  holds, and its connection is kept open and sent what arrives, for
+  thirty seconds unless the host is told another time. `Client::mailbox`
+  reads one, and `Client::key_state_by_mailbox` reads a key state the way
+  a keripy witness gives it.
 - **keripy's requests.** An event is posted as the body with its
   attachments in the `CESR-ATTACHMENT` header; `/receipts`, `/query` and
   `/oobi` are keripy's routes. `openkeri::http` lists them, with the three
@@ -43,21 +53,16 @@ assert!(round.witnessed());
 
 ## What is left out
 
-- **A witness or watcher to deploy.** A host is a library value. A binary
-  with a store behind it, configuration, and a rule for who may post an
-  event for receipting is the next row of the roadmap. Until then every
-  event that reaches a witness host's `/receipts`, or arrives over TCP, is
-  receipted if it verifies.
-- **A mailbox.** A query is answered in the response to the request that
-  asked. Messages are not held for a party that is offline.
+- **A binary.** A host is a library value. The sibling crate
+  `openkeri-serve` runs each from a configuration file.
 - **keripy, checked.** CI runs this crate's client against one witness of
   keripy 1.3.6: its introduction, receipts for an inception, an
   interaction and a rotation over HTTP and for an inception over TCP, the
-  log it replays, and its receipt query. What is not checked is the other
-  direction, a keripy client against this crate's servers, and a key
-  state query, which keripy answers through a mailbox.
+  log it replays, its receipt query, and a key state read from the
+  mailbox. keripy's command line is run against this crate's witness in
+  the same job.
 - **Connections that stay open.** Each request opens a connection and
-  closes it. HTTP/2 is not spoken.
+  closes it, a mailbox query's aside. HTTP/2 is not spoken.
 - **TLS for TCP.** The `tcp` scheme is a plain stream, as keripy's is.
 
 HTTPS uses `rustls` with its default cryptography, `aws-lc-rs`, which

@@ -1,0 +1,103 @@
+# openkeri-serve
+
+Runnable KERI services on [`openkeri`](https://crates.io/crates/openkeri):
+one binary, with a subcommand for each service.
+
+| service | what it does |
+|---|---|
+| `witness` | signs the events of the identifiers that name it, tells the other witnesses of an event, and keeps a mailbox for its controllers |
+| `watcher` | follows identifiers by their introductions, keeps the first version it sees of each log, and answers for what it holds |
+| `registrar` | takes credential registries from their issuers and serves them |
+| `observer` | keeps a copy of the registries it follows at registrars, so a verifier checks a credential's state without reaching its issuer |
+| `ledger` | a registrar backer: anchors the events that name it on a ledger |
+
+Each service is a party of the core crate behind the servers of
+`openkeri-net`, with its state in one file of `openkeri-store`. What a
+request changed is written to the file before the answer goes out, and a
+service that is started again opens from its file, with every stored event
+verified again.
+
+## Run one
+
+```sh
+openkeri-serve key witness.key          # makes a signing seed, prints the identifier
+openkeri-serve witness witness.json     # runs until it is interrupted
+```
+
+`witness.json`:
+
+```json
+{
+  "store": "witness.redb",
+  "key": "witness.key",
+  "http": "0.0.0.0:5642",
+  "tcp": "0.0.0.0:5632",
+  "urls": ["https://witness.example/", "tcp://witness.example:5632/"]
+}
+```
+
+A controller is given the witness's introduction,
+`https://witness.example/oobi/{identifier}/controller`, names the
+identifier among its witnesses, and posts its events.
+
+## Settings
+
+The configuration is one JSON object. A relative path is under the
+directory of the configuration file. A setting that is not listed here is
+an error.
+
+| setting | for | meaning |
+|---|---|---|
+| `store` | all | the file the state is kept in. Required |
+| `http` | all | the address the HTTP server listens on, such as `0.0.0.0:5642`. Required |
+| `key` | witness, ledger; a watcher may have one | the file with the signing seed, made by `openkeri-serve key`. A watcher with a key signs the key state notices it gives |
+| `tcp` | witness, watcher | the address for direct connections |
+| `tls` | all | `{"certificate": [files], "key": file}`, each in DER (the key in PKCS#8), to serve HTTPS |
+| `urls` | witness, watcher | the URLs the service is reached at from outside. It signs them and gives them in its introduction |
+| `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
+| `fanout` | witness | how many other witnesses of an event are told in one round |
+| `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
+| `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |
+| `follow` | observer | the registrars to fetch from: `{"url", "issuers", "registries", "specification"}`, with the issuers' identifiers, the registries of keripy's kind, and the registries of the ACDC specification |
+| `every` | watcher, observer | seconds between rounds of fetching. 60 unless set |
+| `ledger` | ledger | the ledger file |
+
+## What a service answers
+
+The requests are keripy's, as the core crate's `http` module lists them.
+In short:
+
+- every service: `POST /` and `PUT /` take messages, `GET /query?typ=kel`
+  gives a log, `GET /oobi/...` an introduction, and a signed `mbx` query
+  reads a mailbox;
+- a witness: `POST /receipts` and `GET /receipts` for receipts;
+- a registrar and an observer: `GET /query?typ=tel&reg=&vcid=` for a
+  registry of keripy's kind, `GET /registry/{rd}` and `PUT /registry` for
+  one of the ACDC specification;
+- a ledger registrar: `POST /receipts` registers an event, and
+  `GET /ledger?pre=&sn=&said=` gives its reference on the ledger.
+
+## Limits
+
+- **The key file is plain.** The seed is in a file only its owner can
+  read. It is not under a passcode: `openkeri::keep` encrypts keys at
+  rest, and this binary does not use it yet.
+- **The ledger in a file is not a public ledger.** It is a chain of lines,
+  each with the digest of the line before. Whoever holds the file can
+  rewrite it from any line on; the chain shows that only to someone who
+  kept an earlier reference. A ledger with many writers is another
+  implementation of `openkeri_net::Ledger`.
+- **Who may send events.** A witness signs for the identifiers that name
+  it, or for its list. A registrar takes a registry from anyone, and
+  keeps only what the issuer's own log anchors. Anything more, such as
+  accounts or a charge, is for a proxy in front of the service.
+- **A watcher reports nothing.** It keeps the first version it sees and
+  answers for it. It does not gather or publish evidence of duplicity:
+  `openkeri::watch::Juror` does that, and no service runs it yet.
+- **State is in memory.** The file is the record. A service holds
+  everything it serves in memory, and a mailbox is never trimmed.
+- **Logging.** A service prints where it listens and nothing after.
+- **keripy.** CI runs keripy 1.3.6's command line against the witness:
+  an introduction, an inception, a rotation and an interaction, with the
+  receipts read from the mailbox. The other services are tested against
+  this crate's own client.

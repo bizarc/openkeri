@@ -44,7 +44,7 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn config(dir: &PathBuf, settings: Value) -> Config {
+fn config(dir: &std::path::Path, settings: Value) -> Config {
     let mut settings = settings;
     settings["store"] = json!("state.redb");
     if settings["http"].is_null() {

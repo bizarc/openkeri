@@ -27,6 +27,7 @@ use crate::digest;
 use crate::error::{err, Result};
 use crate::event::Format;
 use crate::kel::Log;
+use crate::merkle;
 use crate::native;
 use crate::said::{self, Kind, Sad, Version};
 use crate::salt::{self, Tier};
@@ -495,17 +496,41 @@ impl Registries {
     /// seal of its sequence number and digest. Events come in order; an event already held is
     /// accepted again, and another event at a number already held is refused.
     pub fn process(&mut self, event: Transaction, log: &Log) -> Result<()> {
+        self.take(event, log, None)
+    }
+
+    /// As [`Registries::process`], for an event the issuer anchors with many others under one
+    /// seal: the root of a Merkle tree ([`crate::merkle`]) whose leaves are the digests of
+    /// registry events. The proof shows this event's digest in the tree, and the issuer's key
+    /// event log must anchor the root the proof gives, in a Merkle tree root seal or a typed seal.
+    pub fn process_in_tree(
+        &mut self,
+        event: Transaction,
+        proof: &merkle::Proof,
+        log: &Log,
+    ) -> Result<()> {
+        self.take(event, log, Some(proof))
+    }
+
+    fn take(&mut self, event: Transaction, log: &Log, proof: Option<&merkle::Proof>) -> Result<()> {
         let anchor = |issuer: &str| -> Result<u128> {
             let Some(kel) = log.kel(issuer) else {
                 return err(format!(
                     "the key event log of the issuer {issuer} is not held"
                 ));
             };
-            kel.find_seal(&event.seal()?).ok_or_else(|| {
-                crate::Error(
-                    "the issuer's key event log does not anchor this registry event".into(),
-                )
-            })
+            match proof {
+                None => kel.find_seal(&event.seal()?).ok_or_else(|| {
+                    crate::Error(
+                        "the issuer's key event log does not anchor this registry event".into(),
+                    )
+                }),
+                Some(proof) => merkle::anchored(kel, &proof.root_of(event.said())?).ok_or_else(|| {
+                    crate::Error(
+                        "the issuer's key event log anchors no Merkle root that holds this registry event".into(),
+                    )
+                }),
+            }
         };
         let rd = event.registry().to_string();
         if event.ilk() == "rip" {

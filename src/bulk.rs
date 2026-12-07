@@ -25,6 +25,7 @@ use crate::cesr;
 use crate::error::{err, Result};
 use crate::event::Format;
 use crate::kel::Log;
+use crate::merkle;
 use crate::registry::{Registries, Standing, State};
 use crate::said::Sad;
 use crate::salt::{self, Tier};
@@ -49,6 +50,17 @@ pub struct Proof {
     pub factor: String,
     /// The blinded digest of every copy, in order.
     pub blinded: Vec<String>,
+}
+
+/// What a holder hands over with one copy of a set whose aggregate is a Merkle root: the copy's
+/// blinding factor and the proof that its blinded digest is in the tree. The other copies'
+/// blinded digests are not handed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeProof {
+    /// The blinding factor `v_k` of the copy.
+    pub factor: String,
+    /// The place of the copy's blinded digest in the tree of the set.
+    pub inclusion: merkle::Proof,
 }
 
 /// How a bulk-issued copy is bound to the issuer's key state.
@@ -186,6 +198,36 @@ impl Set {
     pub fn seal(&self) -> Result<Seal> {
         Seal::digest(&self.aggregate)
     }
+
+    /// The aggregate `B` as the root of a Merkle tree ([`crate::merkle`]) of the blinded digests,
+    /// in the place of the digest of their list.
+    pub fn root(&self) -> Result<String> {
+        merkle::root(cesr::DIGEST, &self.blinded)
+    }
+
+    /// The seal the issuer anchors for the root when it uses no registry: a typed seal that
+    /// names the tree's construction.
+    pub fn root_seal(&self) -> Result<Seal> {
+        merkle::typed_seal(&self.root()?)
+    }
+
+    /// What a holder hands over with copy `k` of a set whose aggregate is the root.
+    pub fn tree_proof(&self, k: usize) -> Result<TreeProof> {
+        match self.factors.get(k) {
+            Some(factor) => Ok(TreeProof {
+                factor: factor.clone(),
+                inclusion: merkle::proof(cesr::DIGEST, &self.blinded, k)?,
+            }),
+            None => err(format!("the set has no copy {k}")),
+        }
+    }
+}
+
+impl TreeProof {
+    /// The root the proof gives for a credential with this digest.
+    pub fn root_for(&self, said: &str) -> Result<String> {
+        self.inclusion.root_of(&blinded(&self.factor, said))
+    }
 }
 
 impl Proof {
@@ -214,6 +256,32 @@ pub fn verify(
     let Some(aggregate) = proof.aggregate_for(credential.said()) else {
         return err("the credential's blinded digest is not in the list of the set");
     };
+    anchor(credential, &aggregate, registry, log, registries, false)
+}
+
+/// As [`verify`], for a set whose aggregate is a Merkle root. The proof gives a root for the
+/// credential's blinded digest, and that root must be anchored: named in `td` by the registry,
+/// or, with no registry, sealed in the issuer's key event log in a typed seal of the tree's
+/// construction, a Merkle tree root seal or a digest seal.
+pub fn verify_in_tree(
+    credential: &Credential,
+    proof: &TreeProof,
+    registry: Option<&str>,
+    log: &Log,
+    registries: &Registries,
+) -> Result<Anchor> {
+    let root = proof.root_for(credential.said())?;
+    anchor(credential, &root, registry, log, registries, true)
+}
+
+fn anchor(
+    credential: &Credential,
+    aggregate: &str,
+    registry: Option<&str>,
+    log: &Log,
+    registries: &Registries,
+    tree: bool,
+) -> Result<Anchor> {
     match registry.or(credential.registry()) {
         Some(rd) => {
             match registries.registry(rd) {
@@ -223,7 +291,7 @@ pub fn verify(
                 }
                 Some(_) => {}
             }
-            match registries.state(rd, &aggregate) {
+            match registries.state(rd, aggregate) {
                 State::Stated(standing) => Ok(Anchor::Registry(standing)),
                 State::Hidden(_) => err(
                     "a blinded event of the registry is not disclosed, so the state of the set is not known",
@@ -238,7 +306,12 @@ pub fn verify(
                     credential.issuer()
                 ));
             };
-            match kel.find_seal(&Seal::digest(&aggregate)?) {
+            let sealed = kel.find_seal(&Seal::digest(aggregate)?);
+            let sealed = match tree {
+                true => merkle::anchored(kel, aggregate).or(sealed),
+                false => sealed,
+            };
+            match sealed {
                 Some(anchored_at) => Ok(Anchor::Direct { anchored_at }),
                 None => err("the issuer's key event log holds no seal of the aggregate of the set"),
             }

@@ -31,6 +31,7 @@ off.
 | `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
+| `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
@@ -50,7 +51,7 @@ off.
 | `acdc` | credentials with issuer, schema, registry, attributes or an aggregate of blinded blocks, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form. A version 2 credential is compacted, partly or selectively disclosed and expanded block by block, read as a tree of edge groups and a tree of rules, sent section by section, and reduced to a metadata credential |
 | `schema` | JSON Schema 2020-12 as the ACDC specification uses it: a schema held to its digest, its dialect and its references, and a credential validated in any of its forms |
 | `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments |
-| `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list |
+| `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list, or with a proof under a Merkle root |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event and give the entry to anchor), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator tells its log which registrars anchored an event, and each counts toward the backer threshold |
@@ -119,9 +120,9 @@ its row in `ROADMAP.md`; none changes what is here.
 - **An escrow for routed messages.** A reply or an exchange whose signer's
   log is not yet held is handed back as waiting; the caller keeps it and
   offers it again. The log's own escrows are for key events.
-- **Merkle-root aggregates.** The aggregate of a selectively disclosable
-  credential, and of a bulk-issued set, is the digest of a list. The
-  specification also allows a Merkle root, which is not built.
+- **Sparse Merkle trees.** `merkle` builds one tree, that of RFC 6962.
+  The ACDC specification also describes a sparse tree that an issuer keeps
+  over every registry event; it names no construction, and none is built.
 - **Registry services.** A credential registry's registrar is a
   service. `registry::Registries` is what one would hold.
 - **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
@@ -191,7 +192,8 @@ text: the version 2 events and credentials; for ACDC the registry
 events, blinded blocks, compact and disclosed forms, aggregates and
 schemas; for KERI the routed messages in JSON and in the native form,
 the introductions and the endpoint authorizations (`tests/k4.rs`,
-`tests/k6.rs`, `tests/k7.rs`).
+`tests/k6.rs`, `tests/k7.rs`). The Merkle tree is held to the roots of the
+Certificate Transparency reference test data (`tests/merkle.rs`).
 
 ## Use
 

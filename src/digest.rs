@@ -24,7 +24,8 @@ pub fn code_of(primitive: &str) -> Option<&'static str> {
     CODES.into_iter().find(|code| *code == head)
 }
 
-fn raw(code: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+/// The raw digest of `bytes` with the algorithm `code` names.
+pub(crate) fn raw(code: &str, bytes: &[u8]) -> Result<Vec<u8>> {
     #[cfg(any(feature = "blake2", feature = "sha2", feature = "sha3"))]
     fn of<D: digest::Digest>(bytes: &[u8]) -> Vec<u8> {
         D::digest(bytes).to_vec()

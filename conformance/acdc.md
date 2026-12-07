@@ -121,7 +121,7 @@
 | Composed Schema for selectively disclosable Aggregate section | The schema uses `oneOf` for compact or expanded and `anyOf` over the blocks | definition | issuer | done | `k6.rs the_aggregate_identifier_matches_the_specification`: a schema with `oneOf` and `anyOf` over the blocks validates the full, compact and selectively disclosed forms | - |
 | CESR Native Serialization | The aggregate is computed over the CESR-native list when the ACDC is CESR-native | definition | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
 | Annex, Selective Disclosure | Every implementation supports an ACDC that uses this minimal selective disclosure | MUST | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
-| Annex, Inclusion proof via Merkle tree root digest | The aggregate may instead be a Merkle root (the body says this is beyond this version) | MAY | all | missing | Not built. The specification leaves it outside this version | new |
+| Annex, Inclusion proof via Merkle tree root digest | The aggregate may instead be a Merkle root (the body says this is beyond this version) | MAY | all | done | `Terms::aggregate_tree` makes the section's identifier the root of the tree in `src/merkle.rs` over its blocks' digests; `Credential::block_proof` and `Credential::holds_block` show one block under it. `merkle.rs an_aggregate_section_under_a_root_discloses_one_block_with_a_proof`. For a bulk-issued set: `bulk::Set::root`, `bulk::verify_in_tree`; `merkle.rs a_bulk_issued_set_under_a_root_is_proved_without_the_other_copies`. The specification names no construction: the tree is this crate's choice | - |
 | Annex, Hierarchical derivation | The `u` values may be derived from a shared salt with paths `0`, `0/0`, `0/1` | MAY | issuer | done | `k6.rs a_salt_stretches_to_the_keys_of_the_specification`; `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `src/salt.rs`. The specification names the paths and not the function; the crate uses keripy's Argon2id | - |
 
 ## Edge section
@@ -249,7 +249,7 @@ The specification defines one registry: `rip`, `upd` and `bup` events with ACDC 
 | Basic Bulk Issuance Procedure | A bulk registry uses `bup`, and the holder does not disclose the registry SAID before the terms are agreed | SHOULD | all | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: the test registry is a `bup` one; `Credential::metadata` leaves `rd` out | - |
 | Basic Bulk Issuance Procedure | The verifier computes the ACDC's SAID and its blinded digest, finds it in the list, computes `B` and finds the seal | definition | verifier | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::verify` | - |
 | Independent Registry Bulk-Issued ACDCs | Each copy with its own recipient identifier gets its own registry, and each registry event is anchored | MUST | issuer | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::issue_each` | - |
-| Independent Registry Transaction Event Seals Using Merkle Tree Roots | One seal may be the root of a Merkle tree over many registry events | MAY | issuer | missing | Not built | new |
+| Independent Registry Transaction Event Seals Using Merkle Tree Roots | One seal may be the root of a Merkle tree over many registry events | MAY | issuer | done | `Registries::process_in_tree` takes a registry event whose digest a proof shows under a root the issuer's log anchors, in a Merkle tree root seal or a typed seal. `merkle.rs one_root_seal_anchors_the_events_of_many_registries`. The tree is the one of `src/merkle.rs`, not a sparse tree | - |
 
 ## Annex: message types and serialization
 
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 151 |
+| done | 153 |
 | partial | 8 |
-| missing | 6 |
+| missing | 4 |
 | out of scope | 2 |
 | all | 167 |
 
@@ -297,7 +297,7 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 
 Row K6 built the specification's credential, registry, schema handling, edge and rule trees, selective disclosure and bulk issuance. What it left, each stated in its row above:
 
-- The Merkle-root forms of the aggregate and of the registry seal. Both are optional, and the specification puts the first outside this version.
+- The Merkle-root forms of the aggregate and of the registry seal, which are optional. Row K11 built both on the tree of `src/merkle.rs`.
 - Registrars and observers, which are services.
 - A schema reference by OOBI URL, which needs the messages of K7.
 - `AVG` and `WAVG` decide validity as `AND` does. The value they average is named by a schema or a governance framework, so the caller reads it.

@@ -13,4 +13,6 @@ license = "Apache-2.0"
 
 [dependencies]
 openkeri = { path = "../../.." }
+# The file store, for chapter 14.
+openkeri-store = { path = "../../../openkeri-store" }
 serde_json = { version = "1", features = ["preserve_order"] }

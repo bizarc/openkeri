@@ -24,7 +24,7 @@ This chapter does four things:
 
 The last line of the output shows that the same salt and the same place give the same key again. A controller that keeps one salt safe can make every key again, and stores no other secret.
 
-The salt in the sample is fixed so that the page shows the same output each time. A real salt comes from `openkeri::keep::new_salt()`, which reads the randomness of the operating system. Chapter 13 is planned for the keeper, which does this work and holds each secret as a cipher.
+The salt in the sample is fixed so that the page shows the same output each time. A real salt comes from `openkeri::keep::new_salt()`, which reads the randomness of the operating system. [Chapter 13](/chapters/keep-keys/) uses the keeper, which does this work and holds each secret as a cipher.
 
 ### The inception event
 

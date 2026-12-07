@@ -1,7 +1,64 @@
 ---
 title: "Keep keys: the keeper, a passcode, encryption at rest"
 description: "Let a keeper make and rotate an identifier's keys from one salt, and hold every secret as a cipher."
-status: planned
 ---
 
-This chapter will create a keeper, make the keys of an inception and of a rotation with it, and sign with them. It will put the keeper under protection with the key pair that a passcode gives, export the stored form, and show that every salt and seed in it is a cipher. It will then open the stored form again with the passcode. The steps use `keep` and `cipher`. The JSON interface does not expose `keep` today, so the steps are shown as Rust.
+## Where the keys live
+
+Every chapter so far made its keys from fixed bytes in the sample. A real controller has to keep its keys somewhere, across many rotations, and for more than one identifier. A key that is lost stops the identifier. A key that is copied gives it away.
+
+The module `keep` has a keeper for this. It does three things:
+
+- It makes the keys of each identifier from one salt, so they can be made again.
+- It moves the keys on at each rotation, and erases old ones.
+- It encrypts every secret it stores to a key pair that a passcode gives.
+
+## In Rust
+
+<Sample name="ch13_keep_keys" />
+
+The sample uses a fixed salt, a fixed passcode and bytes that count up in place of random bytes, so the page prints the same text each run. It also uses the test tier, which stretches a salt fast. A real keeper is made with `Keeper::new`, with a salt from `keep::new_salt()` and the tier `Low` or higher.
+
+### The keeper makes the keys, and signs
+
+`incept` gives two lists: the public keys that sign, and the digests of the next keys. Those are the two things an inception event needs, as in chapter 2. The private keys stay in the keeper.
+
+The inception gives the identifier. `rename` files the keys under it. From then on the caller asks the keeper to sign for the identifier, and the keeper uses the keys in force. The log accepts the event.
+
+The keeper now holds one key in use and one next key.
+
+### Rotations
+
+`rotate` brings the next keys into use and makes new next keys. It gives the same two lists, for the rotation event.
+
+The keeper keeps the keys that a rotation retires for one rotation more, and then erases them. The sample asks for the first key twice. After one rotation it is held. After two it is erased.
+
+An erased key is not lost. Every key comes from the salt and a path: the number of the identifier, the number of the rotation, and the number of the key. `reproduce` makes the first key again from those. The sample prints `true`.
+
+So the salt is the one secret to protect. Anyone with the salt has every key of every identifier the keeper made.
+
+### A passcode protects what is stored
+
+`export` gives the keeper as JSON, to be written to a file or a database. In the clear, the salt is in that text. The sample prints `true`.
+
+A passcode has at least 21 characters. `keep::passcode` stretches it into a key pair. `protect` then encrypts the salt and every seed to the public key of that pair. In the stored form:
+
+- The salt does not appear.
+- The private key of the pair does not appear. It stays in memory only.
+- The stored salt begins `1AAH`, the code for a cipher of a salt.
+
+The stored form opens with the passcode and with nothing else. With no passcode it is refused. With another passcode it is refused. With the right one, the keeper signs as before.
+
+The cost of this is plain: a keeper under protection cannot be opened without the passcode, by anyone, the owner included.
+
+## What is Rust only
+
+All of this chapter. In release 0.4.0 the JSON interface does not expose `keep`. Its `key` operation makes one key from one seed, and holds nothing. The page has no browser steps.
+
+## What you ran
+
+- A keeper that makes the keys of an inception and of two rotations, and signs each event.
+- An old key that is erased and then made again from the salt.
+- A stored keeper with every secret encrypted, opened only with its passcode.
+
+Next: [Store logs: the storage trait and `openkeri-store`](/chapters/store-logs/).

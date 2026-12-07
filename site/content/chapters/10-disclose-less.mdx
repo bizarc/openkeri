@@ -1,7 +1,67 @@
 ---
 title: "Disclose less: compact, partial and selective disclosure, bulk issuance"
 description: "Show a credential in compact form, disclose one part of it, and issue many copies that cannot be linked."
-status: planned
 ---
 
-This chapter will take a version 2 credential and reduce it to its compact form, in which each part is replaced by its SAID. It will disclose one part, then one attribute out of several, and verify each form against the same credential SAID. It will then issue a set of copies under one commitment, so that two presentations cannot be linked. The steps use `acdc`, `bulk` and `salt`. The JSON interface does not expose these today, so every step of this chapter is shown as Rust.
+## Show only what is needed
+
+A college issues a certificate with a name, a course and a grade. An employer asks for the grade. The holder wants to show the grade, and not the rest.
+
+A credential allows this because each of its sections has a digest of its own. A section can be replaced by its digest, and the digest of the whole credential does not change. The verifier checks the same digest whichever form it is shown.
+
+This chapter shows one credential in four forms, and then issues one credential as a set of copies.
+
+## In Rust
+
+<Sample name="ch10_disclose_less" />
+
+### Compact and full
+
+The credential has an attribute section, `a`, and a rule section, `r`. In the full form each is a block of fields. In the compact form each is one digest.
+
+The two forms have one digest. The sample prints `true` for that, and the sizes: 537 characters in full and 343 compact. An issuer anchors the digest once, and the anchor covers every form.
+
+This credential is private. It has a nonce in the field `u` at the top and another in the attribute section. A nonce is a random value. Without it, a party that sees only the digest of a small section could try likely values until one matches. With it, the digest shows nothing.
+
+### Partial disclosure
+
+`disclose(&["r"])` gives the credential with the rules in full and the attributes still a digest. The holder shows this first. The other party reads the rules and agrees to them before it sees any attribute. Chapter 11 runs that exchange.
+
+Later the holder hands over the blocks, and `expand` puts them in. The function checks each block against the digest in its place. The sample then offers a block with the grade changed to 99, and it is refused: the digest of the block is not the digest the credential holds.
+
+### Selective disclosure
+
+Partial disclosure shows a whole section or none of it. Selective disclosure shows some of the items in a section.
+
+The second credential has an aggregate section, `A`, in place of the attribute section. It is a list of three blocks: the name, the course and the grade. Each block has a nonce and a digest of its own, and the section is identified by one value made from the three digests.
+
+`disclose(&["A", "A.3"])` gives the list with the third block in full and the other two as digests. The verifier sees `86` and two digests. It can make the value of the section again from the three, so it knows that the grade belongs to this credential. The digest of the credential is the same.
+
+### Bulk issuance
+
+A holder that shows one credential to two verifiers shows them the same digest. The two can compare notes and learn that they dealt with one holder.
+
+Bulk issuance removes that link. The issuer makes several copies of one credential from a template and a salt. The copies have the same attributes and different nonces, so each has a digest of its own. The sample makes three.
+
+The issuer anchors one value for the whole set, in one seal. The holder uses each copy once. With a copy it hands over a proof: the list of the blinded digests of the set, and what is needed to find this copy in the list.
+
+The sample checks copy 1 in three states:
+
+- Before the seal is in the issuer's log, the copy is refused.
+- After the seal, the check gives `Direct { anchored_at: 1 }`: the seal is in event 1 of the log.
+- The proof of copy 1 with copy 2 is refused. A proof belongs to one copy.
+
+The list in the proof does not hold the digest of any copy. A verifier that is shown copy 1 cannot recognize copy 2 from it.
+
+## What is Rust only
+
+All of this chapter. In release 0.4.0 the JSON interface makes a credential in one form, and it does not expose `compact`, `disclose`, `expand`, the aggregate section, `bulk` or `salt`. The page has no browser steps.
+
+## What you ran
+
+- One credential in full and compact form, with one digest.
+- A partial disclosure of the rules, and a changed block that is refused.
+- A selective disclosure of one block out of three.
+- Three copies of one credential under one seal, and a proof that passes for its own copy only.
+
+Next: [Exchange: introductions by URL, routed messages, the credential exchange protocol](/chapters/exchange/).

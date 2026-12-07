@@ -775,7 +775,16 @@ name = "openkeri-site-samples"
 version = "0.0.0"
 dependencies = [
  "openkeri",
+ "openkeri-store",
  "serde_json",
+]
+
+[[package]]
+name = "openkeri-store"
+version = "0.2.0"
+dependencies = [
+ "openkeri",
+ "redb",
 ]
 
 [[package]]
@@ -901,6 +910,15 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "redox_syscall"

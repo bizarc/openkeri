@@ -859,6 +859,7 @@ fn an_exchange_runs_apply_offer_agree_grant_admit() {
     .unwrap();
     refused(take(&again, v, &mut held), "already answered");
     refused(ipex::spurn(&to_verifier, &admit), "does not answer");
+    ipex_reopens(held, &x.log, admit.said());
 }
 
 #[test]
@@ -1153,6 +1154,33 @@ fn commitments_and_contingent_disclosure_are_checked() {
         held.contingent()[0].fulfilled.as_deref(),
         Some(grant.said())
     );
+    ipex_reopens(held, &x.log, grant.said());
+}
+
+/// Writes the exchanges to a store and opens them again against the log: the same thread up
+/// to `said`, each message at the same step, and the same contingent disclosures. Without the
+/// log the stored messages do not verify, and the store does not open.
+fn ipex_reopens(held: Ipex, log: &Log, said: &str) {
+    use openkeri::store::{Memory, Stored};
+    let thread: Vec<Event> = held.thread(said).into_iter().cloned().collect();
+    let steps: Vec<_> = thread.iter().map(|e| held.step(e.said())).collect();
+    let owed = held.contingent().to_vec();
+    assert!(!thread.is_empty());
+    let (_, store) = Stored::new(held, Memory::new()).unwrap().into_parts();
+    let again = Ipex::open(&store, log).unwrap();
+    assert_eq!(
+        again.thread(said).into_iter().cloned().collect::<Vec<_>>(),
+        thread
+    );
+    assert_eq!(
+        thread
+            .iter()
+            .map(|e| again.step(e.said()))
+            .collect::<Vec<_>>(),
+        steps
+    );
+    assert_eq!(again.contingent(), owed);
+    assert!(Ipex::open(&store, &Log::new()).is_err());
 }
 
 // ---- watchers, jurors and judges ----
@@ -1301,6 +1329,21 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
     );
     assert_eq!(Juror::new().examine(&log), 0);
     assert_eq!(log.kel(plain.pre()).unwrap().superseded().len(), 1);
+
+    // A juror's evidence, stored and opened again, is the same evidence.
+    use openkeri::store::{Memory, Stored};
+    let found: Vec<_> = juror.evidence(&pre).into_iter().cloned().collect();
+    assert!(!found.is_empty());
+    let (_, store) = Stored::new(juror, Memory::new()).unwrap().into_parts();
+    let again = Juror::open(&store).unwrap();
+    assert_eq!(
+        again
+            .evidence(&pre)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        found
+    );
 }
 
 // keep the unused-import lint honest about what the row's surface is

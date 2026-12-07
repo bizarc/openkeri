@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::cesr::{self, IndexedSignature};
 use crate::digest;
@@ -45,6 +45,7 @@ use crate::event::{self, Endorsement, Event, Message};
 use crate::keys::{self, verify};
 use crate::said;
 use crate::seal::Seal;
+use crate::store::{self, Change, Persist, Saved, Store};
 use crate::threshold::Threshold;
 
 /// The state an identifier's log has reached at one event.
@@ -182,6 +183,9 @@ struct Entry {
     first_seen: u128,
     seen_at: Option<String>,
     delegation: Option<Anchor>,
+    /// The place of this acceptance among all the log's acceptances, over every identifier.
+    order: u64,
+    source: Source,
 }
 
 /// One identifier's accepted events, each with the state it produced.
@@ -196,6 +200,10 @@ pub struct Kel {
     superseded_seen: Vec<(u128, Option<String>)>,
     /// The first-seen number the next accepted event gets.
     seen: u128,
+    /// The order and source of each superseded event, in step with `superseded`.
+    superseded_from: Vec<(u64, Source)>,
+    /// The order and source of each fork, in step with `forks`.
+    forks_from: Vec<(u64, Source)>,
 }
 
 impl Kel {
@@ -344,10 +352,21 @@ pub struct Log {
     kels: BTreeMap<String, Kel>,
     escrows: Vec<Escrowed>,
     own: BTreeSet<String>,
+    /// For each identifier of the validator's own: how many acceptances came before it was named.
+    own_from: BTreeMap<String, u64>,
     /// Events a registrar backer anchored on its ledger, as this validator read the ledger:
     /// the event's identifier and digest, and the registrar.
     ledger: BTreeSet<(String, String, String)>,
     now: Option<String>,
+    /// The order the next acceptance gets.
+    order: u64,
+    /// What changed since the store was last told: events by identifier and first-seen number,
+    /// forks by identifier and digest, and whether the identifiers of the validator's own or
+    /// the ledger records did.
+    touched: BTreeSet<(String, u128)>,
+    touched_forks: BTreeSet<(String, String)>,
+    touched_own: bool,
+    touched_ledger: bool,
     /// The most messages the escrows hold. A message past it is refused: an escrow fills on
     /// references anyone can make up.
     pub escrow_limit: usize,
@@ -359,8 +378,14 @@ impl Default for Log {
             kels: BTreeMap::new(),
             escrows: Vec::new(),
             own: BTreeSet::new(),
+            own_from: BTreeMap::new(),
             ledger: BTreeSet::new(),
             now: None,
+            order: 0,
+            touched: BTreeSet::new(),
+            touched_forks: BTreeSet::new(),
+            touched_own: false,
+            touched_ledger: false,
             escrow_limit: 10_000,
         }
     }
@@ -383,7 +408,10 @@ impl Log {
     /// witnesses under, or one that delegates. An event of that identifier, an event it witnesses
     /// or an event it delegates is then taken from a local source only.
     pub fn own(&mut self, pre: &str) {
-        self.own.insert(pre.to_string());
+        if self.own.insert(pre.to_string()) {
+            self.own_from.insert(pre.to_string(), self.order);
+            self.touched_own = true;
+        }
     }
 
     /// Records that the registrar backer `registrar` anchored on its ledger the event of `pre`
@@ -395,6 +423,7 @@ impl Log {
     pub fn anchored_on_ledger(&mut self, pre: &str, said: &str, registrar: &str) {
         let entry = (pre.to_string(), said.to_string(), registrar.to_string());
         if self.ledger.insert(entry) {
+            self.touched_ledger = true;
             self.sweep();
         }
     }
@@ -754,10 +783,12 @@ impl Log {
                 let replaced: Vec<Entry> = kel.entries.drain(from..).collect();
                 let count = replaced.len();
                 for entry in replaced {
+                    self.touched.insert((pre.clone(), entry.first_seen));
                     kel.superseded.push(entry.message);
                     kel.superseded_seen.push((entry.first_seen, entry.seen_at));
+                    kel.superseded_from.push((entry.order, entry.source));
                 }
-                self.accept(message, valid);
+                self.accept(message, valid, source);
                 return Ok(Outcome::Recovered(count));
             }
             if !kel
@@ -765,18 +796,22 @@ impl Log {
                 .iter()
                 .any(|f| f.event.said() == message.event.said())
             {
+                self.touched_forks
+                    .insert((pre.clone(), message.event.said().to_string()));
                 kel.forks.push(message);
+                kel.forks_from.push((self.order, source));
+                self.order += 1;
             }
             return Ok(Outcome::Duplicitous);
         }
         let valid = self.validate(prior.as_ref(), &message, source)?;
-        self.accept(message, valid);
+        self.accept(message, valid, source);
         Ok(Outcome::Accepted)
     }
 
     /// Adds an event to the end of its log, with the next first-seen number. Endorsements whose
     /// signer's log is not yet held wait in escrow as a receipt of the event.
-    fn accept(&mut self, mut message: Message, valid: Valid) {
+    fn accept(&mut self, mut message: Message, valid: Valid, source: Source) {
         let Valid {
             state,
             delegation,
@@ -804,13 +839,17 @@ impl Log {
         let kel = self.kels.entry(state.pre.clone()).or_default();
         let first_seen = kel.seen;
         kel.seen += 1;
+        self.touched.insert((state.pre.clone(), first_seen));
         kel.entries.push(Entry {
             message,
             state,
             first_seen,
             seen_at: self.now.clone(),
             delegation,
+            order: self.order,
+            source,
         });
+        self.order += 1;
     }
 
     /// An endorsement checked against the endorser's log, and named by the establishment event
@@ -1030,6 +1069,9 @@ impl Log {
             .and_then(|k| k.entries.get_mut(sn as usize))
             .expect("found above");
         let added = merge_witnessed(&mut entry.message, &verified, &witnesses);
+        if added > 0 {
+            self.touched.insert((pre.to_string(), entry.first_seen));
+        }
         match waiting {
             // What verified is kept; the message waits for the rest.
             Some(fail) => Err(fail),
@@ -1576,4 +1618,280 @@ fn registrar_seals(event: &Event, backers: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---- the store ----
+
+const EVENTS: &str = "kel.event";
+const FORKS: &str = "kel.fork";
+const ESCROWS: &str = "kel.escrow";
+const OWN: &str = "kel.own";
+const LEDGER: &str = "kel.ledger";
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Local => "local",
+        Source::Remote => "remote",
+    }
+}
+
+fn source_of(fields: &Value) -> Source {
+    match fields["from"].as_str() {
+        Some("local") => Source::Local,
+        _ => Source::Remote,
+    }
+}
+
+/// One message from the bytes a record holds.
+pub(crate) fn stored_message(body: &[u8]) -> Result<Message> {
+    let mut messages = Message::parse_bytes(body)?;
+    match (messages.pop(), messages.is_empty()) {
+        (Some(message), true) => Ok(message),
+        _ => err("a stored record holds one message"),
+    }
+}
+
+impl Persist for Log {
+    /// An accepted event is one record under its identifier and first-seen number, with every
+    /// signature and receipt the log holds for it, its place among all acceptances, its source,
+    /// the time it was first seen, and whether it was since superseded. A fork is a record under
+    /// its identifier and digest. The escrowed messages, the identifiers of the validator's own
+    /// and the ledger records are each a table.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        for (pre, first_seen) in std::mem::take(&mut self.touched) {
+            let Some(kel) = self.kels.get(&pre) else {
+                continue;
+            };
+            let held = kel
+                .entries
+                .binary_search_by_key(&first_seen, |e| e.first_seen)
+                .ok()
+                .map(|at| &kel.entries[at])
+                .map(|e| (&e.message, e.order, e.source, &e.seen_at, false));
+            let superseded = || {
+                let at = kel
+                    .superseded_seen
+                    .iter()
+                    .position(|(number, _)| *number == first_seen)?;
+                let (order, source) = kel.superseded_from[at];
+                Some((
+                    &kel.superseded[at],
+                    order,
+                    source,
+                    &kel.superseded_seen[at].1,
+                    true,
+                ))
+            };
+            let Some((message, order, source, at, superseded)) = held.or_else(superseded) else {
+                continue;
+            };
+            let fields = json!({
+                "order": order,
+                "from": source_name(source),
+                "at": at,
+                "superseded": superseded,
+            });
+            changes.push(Change::put(
+                EVENTS,
+                store::key(&[&pre, &store::number(first_seen)]),
+                store::pack(&fields, &message.encode_bytes()?),
+            ));
+        }
+        for (pre, said) in std::mem::take(&mut self.touched_forks) {
+            let Some(kel) = self.kels.get(&pre) else {
+                continue;
+            };
+            let Some(at) = kel.forks.iter().position(|f| f.event.said() == said) else {
+                continue;
+            };
+            // A caller may have put a fork in the list itself: it has no order of its own.
+            let (order, source) = kel
+                .forks_from
+                .get(at)
+                .copied()
+                .unwrap_or((self.order, Source::Remote));
+            let fields = json!({ "order": order, "from": source_name(source) });
+            changes.push(Change::put(
+                FORKS,
+                store::key(&[&pre, &said]),
+                store::pack(&fields, &kel.forks[at].encode_bytes()?),
+            ));
+        }
+        if std::mem::take(&mut self.touched_own) {
+            let records = self
+                .own
+                .iter()
+                .map(|pre| {
+                    let from = self.own_from.get(pre).copied().unwrap_or(0);
+                    (store::key(&[pre]), from.to_string().into_bytes())
+                })
+                .collect();
+            changes.extend(saved.diff(OWN, records));
+        }
+        if std::mem::take(&mut self.touched_ledger) {
+            let records = self
+                .ledger
+                .iter()
+                .map(|(pre, said, registrar)| (store::key(&[pre, said, registrar]), Vec::new()))
+                .collect();
+            changes.extend(saved.diff(LEDGER, records));
+        }
+        let mut escrows = Vec::new();
+        for held in &self.escrows {
+            let fields = json!({
+                "why": format!("{:?}", held.reason),
+                "from": source_name(held.source),
+            });
+            let value = store::pack(&fields, &held.message.encode_bytes()?);
+            escrows.push((blake3::hash(&value).to_hex().as_bytes().to_vec(), value));
+        }
+        changes.extend(saved.diff(ESCROWS, escrows));
+        Ok(changes)
+    }
+}
+
+impl Log {
+    /// A log from what a store holds. See [`Log::load`].
+    pub fn open(store: &dyn Store) -> Result<Self> {
+        let mut log = Self::new();
+        log.load(store)?;
+        Ok(log)
+    }
+
+    /// Takes in what a store holds, into a log that holds nothing yet. Every stored event goes
+    /// through the checks of an arriving event again, in the order the log first accepted them
+    /// and from the source it came from, with the first-seen number and time the store gives.
+    /// A stored event that does not verify, or that lands at another first-seen number than
+    /// the store says, is an error: the store was altered, or is not this log's. The escrowed
+    /// messages are offered again last.
+    pub fn load(&mut self, store: &dyn Store) -> Result<()> {
+        if !self.kels.is_empty() || !self.escrows.is_empty() {
+            return err("a log that holds events is not loaded from a store");
+        }
+        // An identifier of the validator's own counts from the place it was named at: events
+        // taken before that came as they came.
+        let mut own: Vec<(u64, String)> = Vec::new();
+        for (key, value) in store.range(OWN, &[])? {
+            let from = std::str::from_utf8(&value)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(0);
+            own.push((from, store::parts(&key)?.remove(0)));
+        }
+        own.sort();
+        let mut own = own.into_iter().peekable();
+        for (key, _) in store.range(LEDGER, &[])? {
+            let [pre, said, registrar]: [String; 3] = store::parts(&key)?
+                .try_into()
+                .map_err(|_| Error("a ledger record of the store has three parts".into()))?;
+            self.ledger.insert((pre, said, registrar));
+        }
+        // (order, identifier, first-seen number and whether superseded, source, time, message)
+        struct Stored {
+            order: u64,
+            pre: String,
+            seen: Option<(u128, bool)>,
+            source: Source,
+            at: Option<String>,
+            message: Message,
+        }
+        let mut records = Vec::new();
+        for (table, event) in [(EVENTS, true), (FORKS, false)] {
+            for (key, value) in store.range(table, &[])? {
+                let parts = store::parts(&key)?;
+                let (fields, body) = store::unpack(&value)?;
+                let (Some(order), [pre, second]) = (fields["order"].as_u64(), parts.as_slice())
+                else {
+                    return err(format!("a record of the table {table} is not in its form"));
+                };
+                let seen = match event {
+                    true => Some((
+                        store::number_of(second)?,
+                        fields["superseded"].as_bool().unwrap_or(false),
+                    )),
+                    false => None,
+                };
+                records.push(Stored {
+                    order,
+                    pre: pre.clone(),
+                    seen,
+                    source: source_of(&fields),
+                    at: fields["at"].as_str().map(String::from),
+                    message: stored_message(body)?,
+                });
+            }
+        }
+        records.sort_by_key(|r| r.order);
+        let now = self.now.take();
+        for record in &records {
+            while let Some((_, pre)) = own.next_if(|(from, _)| *from <= record.order) {
+                self.own_from.insert(pre.clone(), record.order);
+                self.own.insert(pre);
+            }
+            self.order = record.order;
+            self.now = record.at.clone();
+            let said = record.message.event.said().to_string();
+            let refused = |why: &str| {
+                Error(format!(
+                    "the store holds the event {said} of {}, which does not hold: {why}",
+                    record.pre
+                ))
+            };
+            let outcome = self
+                .strict(record.message.clone(), record.source)
+                .map_err(|e| refused(&e.0))?;
+            let expected = match record.seen {
+                Some(_) => matches!(outcome, Outcome::Accepted | Outcome::Recovered(_)),
+                None => outcome == Outcome::Duplicitous,
+            };
+            if !expected {
+                return Err(refused(&format!(
+                    "the log made of it {outcome:?}, which is not what the store records"
+                )));
+            }
+        }
+        for record in &records {
+            let Some((first_seen, superseded)) = record.seen else {
+                continue;
+            };
+            let said = record.message.event.said();
+            let kel = self.kels.get(&record.pre);
+            let placed = match superseded {
+                false => kel.is_some_and(|k| {
+                    k.entries
+                        .iter()
+                        .any(|e| e.first_seen == first_seen && e.message.event.said() == said)
+                }),
+                true => kel.is_some_and(|k| {
+                    k.superseded
+                        .iter()
+                        .zip(&k.superseded_seen)
+                        .any(|(m, (number, _))| *number == first_seen && m.event.said() == said)
+                }),
+            };
+            if !placed {
+                return err(format!(
+                    "the store holds the event {said} of {} at the first-seen number {first_seen}, and the events of the store do not put it there",
+                    record.pre
+                ));
+            }
+        }
+        self.order = records.last().map_or(0, |r| r.order + 1);
+        for (from, pre) in own {
+            self.own_from.insert(pre.clone(), from);
+            self.own.insert(pre);
+        }
+        self.now = now;
+        for (_, value) in store.range(ESCROWS, &[])? {
+            let (fields, body) = store::unpack(&value)?;
+            // An escrowed message nothing can cure any longer is dropped, as a sweep drops it.
+            let _ = self.receive(stored_message(body)?, source_of(&fields));
+        }
+        self.touched.clear();
+        self.touched_forks.clear();
+        self.touched_own = false;
+        self.touched_ledger = false;
+        Ok(())
+    }
 }

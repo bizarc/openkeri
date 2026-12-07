@@ -31,6 +31,7 @@ off.
 | `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
+| `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again. A database behind the same trait is the sibling crate `openkeri-store` |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
@@ -131,9 +132,12 @@ its row in `ROADMAP.md`; none changes what is here.
   `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
   `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar` and
   `keep`, nor the registry events with backers.
-- **Storing keys.** `keep::Keeper` gives the form to store, with every
-  secret a cipher once it is under protection. Writing it somewhere, and
-  keeping the seed that opens it on another device, are the caller's.
+- **Storing keys.** `keep::Keeper` is stored as one record, with every
+  secret a cipher once it is under protection. Keeping the seed that opens
+  it on another device is the caller's.
+- **A store that is read through.** With a store behind it, a state
+  machine still holds its whole state in memory, and the store is its
+  record. A log larger than memory is not served.
   Secrets in memory are not wiped when they are dropped.
 - **Fetching.** An introduction (OOBI) is read, written and proven
   against signed replies. The crate fetches nothing from the URL in it.

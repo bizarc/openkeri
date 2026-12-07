@@ -83,6 +83,43 @@ impl Issuer {
 }
 
 /// A registry event with the signatures of these backers, each at its place.
+/// Writes the log to a store and opens it again: the same events, and the same ledger records.
+fn log_reopens(log: &Log) -> Log {
+    use openkeri::store::{Memory, Stored};
+    let (_, store) = Stored::new(log.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = Log::open(&store).unwrap();
+    for pre in log.identifiers() {
+        let (was, is) = (log.kel(pre).unwrap(), again.kel(pre).unwrap());
+        assert_eq!(is.replay(), was.replay(), "{pre}");
+        assert_eq!(is.state(), was.state(), "{pre}");
+    }
+    assert_eq!(again.escrowed().len(), log.escrowed().len());
+    again
+}
+
+/// The same for the registries: each registry as it was, and as many events held waiting.
+fn reopens(log: &Log, registries: &Registries) {
+    use openkeri::store::{Memory, Stored};
+    let log = log_reopens(log);
+    let (_, store) = Stored::new(registries.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = Registries::open(&store, &log).unwrap();
+    assert_eq!(
+        again.identifiers().collect::<Vec<_>>(),
+        registries.identifiers().collect::<Vec<_>>()
+    );
+    for id in registries.identifiers() {
+        assert_eq!(
+            format!("{:?}", again.registry(id)),
+            format!("{:?}", registries.registry(id))
+        );
+    }
+    assert_eq!(again.escrowed().count(), registries.escrowed().count());
+}
+
 fn backed(event: &Event, by: &[(u8, u32)]) -> Message {
     let mut message = Message::new(event.clone(), vec![]);
     message.witness_signatures = by
@@ -359,6 +396,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         registries.status(&registry, other),
         Status::Issued { .. }
     ));
+    reopens(&log, &registries);
 }
 
 #[test]
@@ -523,6 +561,7 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
         registries.process(crossed, &log),
         "one registry in 'ii' and another in 'ra'",
     );
+    reopens(&log, &registries);
 }
 
 #[test]
@@ -605,6 +644,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
         tel::with_digest(&rev, &signer(1).public_key()),
         "is not a digest",
     );
+    reopens(&log, &registries);
 }
 
 #[test]
@@ -621,6 +661,7 @@ fn registry_events_travel_with_their_attachments() {
     assert_eq!(read, [message]);
     registries.process_message(&read[0], &log).unwrap();
     assert!(registries.registry(vcp.pre()).is_some());
+    reopens(&log, &registries);
 }
 
 // ---- ledger registrar backers ----
@@ -770,6 +811,7 @@ fn a_registrar_supports_an_event_by_anchoring_it_on_its_ledger() {
         registrar::metadata(&bare, block),
         "is not the digest of the block",
     );
+    log_reopens(&validator);
 }
 
 #[test]
@@ -830,4 +872,5 @@ fn a_log_moves_between_witnesses_and_registrars() {
     );
     assert!(!log.kel(&pre).unwrap().state().unwrap().registrar_backers);
     assert_eq!(registrar::designation(&log, &pre, &r0), None);
+    log_reopens(&log);
 }

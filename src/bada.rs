@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::cesr;
 use crate::error::{err, Result};
 use crate::routed::Author;
+use crate::store::{self, Change, Persist, Saved, Store};
 
 /// What orders one update against another.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,5 +146,91 @@ impl Records {
         }
         self.held.insert(key, update);
         Ok(Taken::Accepted)
+    }
+}
+
+// ---- the store ----
+
+pub(crate) const RECORDS: &str = "bada.record";
+
+fn basis_fields(basis: &Basis) -> Value {
+    match basis {
+        Basis::Anchored { sn, place } => {
+            serde_json::json!({ "anchored": [format!("{sn:x}"), format!("{place:x}")] })
+        }
+        Basis::Signed { at, dt } => {
+            serde_json::json!({ "signed": [at.map(|n| format!("{n:x}")), dt] })
+        }
+    }
+}
+
+fn basis_of(fields: &Value) -> Result<Basis> {
+    let hex = |v: &Value| v.as_str().and_then(|t| u128::from_str_radix(t, 16).ok());
+    if let Some([sn, place]) = fields["anchored"].as_array().map(Vec::as_slice) {
+        if let (Some(sn), Some(place)) = (hex(sn), hex(place)) {
+            if let Ok(place) = usize::try_from(place) {
+                return Ok(Basis::Anchored { sn, place });
+            }
+        }
+    }
+    if let Some([at, Value::String(dt)]) = fields["signed"].as_array().map(Vec::as_slice) {
+        if at.is_null() || hex(at).is_some() {
+            return Ok(Basis::Signed {
+                at: hex(at),
+                dt: dt.clone(),
+            });
+        }
+    }
+    err("the basis of a stored record is not in its form")
+}
+
+impl Persist for Records {
+    /// Each record is one stored record under its identifier and name: the value, the digest
+    /// and basis of the update, and the update as it arrived.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let records = self
+            .held
+            .iter()
+            .map(|((by, name), record)| {
+                let fields = serde_json::json!({
+                    "value": record.value,
+                    "nullified": record.value.is_none(),
+                    "said": record.said,
+                    "basis": basis_fields(&record.basis),
+                });
+                (store::key(&[by, name]), store::pack(&fields, &record.proof))
+            })
+            .collect();
+        Ok(saved.diff(RECORDS, records))
+    }
+}
+
+impl Records {
+    /// The records a store holds, as they were stored. Nothing is checked again: the caller
+    /// checked each update before offering it, and the proof of each is kept beside it. A
+    /// holder that can check its records again does so, as `Endpoints::open` does.
+    pub fn open(store: &dyn Store) -> Result<Self> {
+        let mut records = Self::new();
+        for (key, value) in store.range(RECORDS, &[])? {
+            let parts = store::parts(&key)?;
+            let [by, name] = parts.as_slice() else {
+                return err("a record of the store has a key of two parts");
+            };
+            let (fields, proof) = store::unpack(&value)?;
+            let Some(said) = fields["said"].as_str() else {
+                return err("a stored record has no digest");
+            };
+            let nullified = fields["nullified"].as_bool().unwrap_or(false);
+            records.held.insert(
+                (by.clone(), name.clone()),
+                Record {
+                    value: (!nullified).then(|| fields["value"].clone()),
+                    said: said.to_string(),
+                    basis: basis_of(&fields["basis"])?,
+                    proof: proof.to_vec(),
+                },
+            );
+        }
+        Ok(records)
     }
 }

@@ -37,6 +37,7 @@ use crate::keys;
 use crate::said::{self, Sad};
 use crate::salt;
 use crate::seal::Seal;
+use crate::store::{self, Change, Persist, Saved, Store};
 
 /// The two classes of routed message, which a parser keeps apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,6 +569,10 @@ pub struct Exchanges {
     /// The transaction each latest message belongs to, for version 1, which names only the
     /// message before.
     last: BTreeMap<String, String>,
+    /// How many messages were kept, and those kept since the store was last told, each with its
+    /// place among them.
+    kept: u64,
+    fresh: Vec<(u64, Vec<u8>)>,
 }
 
 impl Exchanges {
@@ -585,6 +590,16 @@ impl Exchanges {
     /// latest message of it, and pass between the two parties of its inception. A message that
     /// names none stands alone and is not kept.
     pub fn accept(&mut self, message: &Message, log: &Log) -> Result<Checked> {
+        let held: usize = self.held.values().map(Vec::len).sum();
+        let checked = self.accept_in(message, log)?;
+        if self.held.values().map(Vec::len).sum::<usize>() > held {
+            self.fresh.push((self.kept, message.encode_bytes()?));
+            self.kept += 1;
+        }
+        Ok(checked)
+    }
+
+    fn accept_in(&mut self, message: &Message, log: &Log) -> Result<Checked> {
         let event = &message.event;
         let checked = authenticate(message, log)?;
         if matches!(checked, Checked::Waits(_)) {
@@ -686,4 +701,67 @@ pub fn embedded<'a>(event: &'a Event, label: &str) -> Option<(&'a Value, String)
         let value = event.ked.get(*field)?.get(label)?;
         Some((value, format!("-{field}-{label}")))
     })
+}
+
+// ---- the store ----
+
+/// The messages of a table of messages kept in the order they were accepted, each with its
+/// place.
+pub(crate) fn journal(store: &dyn Store, table: &str) -> Result<Vec<(u64, Message)>> {
+    let mut out = Vec::new();
+    for (key, value) in store.range(table, &[])? {
+        let place = u64::try_from(store::number_of(&store::parts(&key)?[0])?)
+            .map_err(|_| crate::Error("the place of a stored message is too large".into()))?;
+        out.push((place, crate::kel::stored_message(&value)?));
+    }
+    Ok(out)
+}
+
+pub(crate) fn journal_changes(table: &str, fresh: Vec<(u64, Vec<u8>)>) -> Vec<Change> {
+    fresh
+        .into_iter()
+        .map(|(place, bytes)| {
+            Change::put(
+                table,
+                store::key(&[&store::number(u128::from(place))]),
+                bytes,
+            )
+        })
+        .collect()
+}
+
+const EXCHANGES: &str = "exchange.message";
+
+impl Persist for Exchanges {
+    /// Each message kept is one record under its place among those kept, as it arrived, with
+    /// its signatures.
+    fn changes(&mut self, _saved: &mut Saved) -> Result<Vec<Change>> {
+        Ok(journal_changes(EXCHANGES, std::mem::take(&mut self.fresh)))
+    }
+}
+
+impl Exchanges {
+    /// The transactions a store holds. Each stored message is taken in again in the order it
+    /// was kept: its signatures must verify against `log`, and it must follow its transaction
+    /// as before. A message that does not is an error.
+    pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
+        let mut held = Self::new();
+        for (place, message) in journal(store, EXCHANGES)? {
+            let said = message.event.said().to_string();
+            held.kept = place;
+            let checked = held.accept(&message, log).map_err(|e| {
+                crate::Error(format!(
+                    "the store holds the exchange message {said}, which does not hold: {}",
+                    e.0
+                ))
+            })?;
+            if held.kept != place + 1 {
+                return err(format!(
+                    "the store holds the exchange message {said}, which is not kept again: {checked:?}"
+                ));
+            }
+        }
+        held.fresh.clear();
+        Ok(held)
+    }
 }

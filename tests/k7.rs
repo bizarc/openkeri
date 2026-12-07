@@ -717,6 +717,16 @@ fn an_exchange_transaction_is_a_chain_between_two_parties() {
     by(held.accept(&b.sign(second.clone()), &log).unwrap());
     assert_eq!(held.transaction(first.said()).len(), 2);
     assert!(held.accept(&b.sign(second), &log).is_err());
+
+    // Stored and opened again, the transactions are the same; without the signers' logs the
+    // stored messages do not verify, and the store does not open.
+    use openkeri::store::{Memory, Stored};
+    let chain = held.transaction(first.said()).to_vec();
+    let (_, store) = Stored::new(held, Memory::new()).unwrap().into_parts();
+    assert!(!store.is_empty());
+    let again = Exchanges::open(&store, &log).unwrap();
+    assert_eq!(again.transaction(first.said()), chain);
+    assert!(Exchanges::open(&store, &Log::new()).is_err());
 }
 
 #[test]
@@ -877,6 +887,21 @@ fn a_record_takes_only_a_later_update() {
     assert!(records
         .update("", "x", update("g", None, sealed(0, 0)))
         .is_err());
+
+    // Stored and opened again, every record is as it was, the nullified ones too.
+    use openkeri::store::{Memory, Stored};
+    let was: Vec<(String, String, openkeri::bada::Record)> = records
+        .all()
+        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .collect();
+    assert!(was.iter().any(|(_, _, r)| r.value.is_none()));
+    let (_, store) = Stored::new(records, Memory::new()).unwrap().into_parts();
+    let again = Records::open(&store).unwrap();
+    let is: Vec<(String, String, openkeri::bada::Record)> = again
+        .all()
+        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .collect();
+    assert_eq!(is, was);
 }
 
 #[test]
@@ -1095,6 +1120,25 @@ fn endpoints_are_authorized_by_signed_replies() {
         held.process(&reply, &log).unwrap(),
         Took::Waits(_)
     ));
+
+    // Stored and opened again, each reply is checked against the log again and gives the same
+    // records. Without the signers' logs the store does not open.
+    use openkeri::store::{Memory, Stored};
+    let was: Vec<(String, String, openkeri::bada::Record)> = held
+        .records()
+        .all()
+        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .collect();
+    assert!(!was.is_empty());
+    let (_, store) = Stored::new(held, Memory::new()).unwrap().into_parts();
+    let again = Endpoints::open(&store, &log).unwrap();
+    let is: Vec<(String, String, openkeri::bada::Record)> = again
+        .records()
+        .all()
+        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .collect();
+    assert_eq!(is, was);
+    assert!(Endpoints::open(&store, &Log::new()).is_err());
 }
 
 #[test]

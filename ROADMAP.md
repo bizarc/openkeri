@@ -39,7 +39,7 @@ order here follow that read.
 
 ## Where the crate stands
 
-Rows K0 to K11 are built. The crate reads and writes both the version 1
+Rows K0 to K12 are built. The crate reads and writes both the version 1
 practice of keripy and the version 2 formats of the specifications.
 `CONFORMANCE.md` holds the count, and this table repeats it as of row K11.
 
@@ -78,12 +78,12 @@ watcher, registrar and observer services.
 Everything the crate still owes, and everything it carries without
 computing. Each conformance row that is partial or missing is under one of
 the rows below, and so is each item of the README's "What is left out".
-K12, storage, is next, by the owner's decision of 7 December 2026. The
+K12, storage, came first, by the owner's decision of 7 December 2026. The
 order of K13 to K16 is a recommendation: the owner has not chosen it.
 
 | row | builds | closes | status |
 |---|---|---|---|
-| K12 | Storage. A storage trait in this crate, with the in-memory version behind it, for key event logs, registries, escrows and a keeper's records. A sibling crate with a database behind the same trait | The decision of 6 December 2026 that this crate holds storage behind a trait, which is not built: the log and the registries hold their state in memory with no trait. README: "Storing keys" | open; next, by the owner's decision of 7 December 2026 |
+| K12 | Storage. **Built.** `store` holds the trait (named tables of ordered keys, with all of a batch written or none), the store in memory, and `Stored`, which puts a state machine and a store together. The key event log, both kinds of registry, reply records, endpoints, exchanges, the credential exchange protocol, a juror's evidence, a group gathering, a keeper, and a witness, watcher and registrar through their logs each write what a change touched and open again from a store. On open every stored event, registry event, reply and exchange message is verified again as when it arrived; a juror's evidence and a keeper are taken as stored. The sibling crate `openkeri-store` is a database behind the trait, in one file, on `redb`. The state stays in memory: the store is its record, and is not read through | The decision of 6 December 2026 that this crate holds storage behind a trait. README: "Storing keys" | built, with tests in `tests/k12.rs`, in the tests of rows K5 to K9, and in `openkeri-store/tests`; in no release yet, and `openkeri-store` is not published |
 | K13 | Transport. A sibling crate that sends and receives the messages the state machines give as data: events and receipts to witnesses, queries and replies, introductions by URL, the credential exchange. Gossip between witnesses, which K8 left | KERI: "Dead-Attacks", the controller spreads each event widely enough (partial) | open; follows K12 |
 | K14 | Runnable services, each a sibling crate or a binary of one: witness, watcher, a registrar for a ledger, and the registrar and observer of a credential registry | ACDC: "TEL Registrars and TEL Observers" (missing). README: "Registry services" | open; follows K13 |
 | K15 | The rows K2 to K8 left in the core crate. For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages | ACDC: 8 partial and 3 missing. CESR: 3 partial and 1 missing. README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | open |
@@ -170,3 +170,8 @@ Decided by the owner on 7 December 2026.
   storage trait in this crate with the in-memory version behind it, then
   the sibling database crate. The order of the rows after it is not
   decided.
+- **Storage is written through, on `redb`.** Each state machine keeps
+  its working state in memory and writes every change it accepts to the
+  store. A store is verified again when it is opened. The database crate
+  uses `redb`. Reading through the store, for state larger than memory,
+  is left for later and would use the same trait.

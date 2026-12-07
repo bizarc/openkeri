@@ -23,6 +23,7 @@ use crate::kel::Log;
 use crate::keys::{self, Signer};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
+use crate::store::{self, Change, Persist, Saved, Store};
 use crate::threshold::Threshold;
 
 /// keripy's routes for group coordination. This module builds and reads the first three; the
@@ -267,5 +268,35 @@ impl Gathering {
     /// The group event with the signatures gathered, to give to a log once [`Gathering::ready`].
     pub fn complete(&self) -> Message {
         Message::new(self.event.clone(), self.signatures.clone())
+    }
+}
+
+// ---- the store ----
+
+const GATHERINGS: &str = "group.gathering";
+
+impl Persist for Gathering {
+    /// A gathering is one record under the digest of its event: the event with the signatures
+    /// gathered so far.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let held = Message::new(self.event.clone(), self.signatures.clone());
+        let record = (store::key(&[self.event.said()]), held.encode_bytes()?);
+        Ok(saved.diff(GATHERINGS, vec![record]))
+    }
+}
+
+impl Gathering {
+    /// The gathering a store holds for the event with this digest, where it holds one. The
+    /// keys that sign are read from `log` again, and each stored signature is verified again.
+    pub fn open(store: &dyn Store, said: &str, log: &Log) -> Result<Option<Self>> {
+        let Some(value) = store.get(GATHERINGS, &store::key(&[said]))? else {
+            return Ok(None);
+        };
+        let message = crate::kel::stored_message(&value)?;
+        let mut gathering = Self::new(message.event, log)?;
+        for signature in message.signatures {
+            gathering.add(signature)?;
+        }
+        Ok(Some(gathering))
     }
 }

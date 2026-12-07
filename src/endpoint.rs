@@ -30,6 +30,7 @@ use crate::kel::Log;
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
 use crate::schema;
+use crate::store::{Change, Persist, Saved, Store};
 
 fn is_id(text: &str) -> bool {
     matches!(cesr::Primitive::parse_text(text), Ok((_, used)) if used == text.len())
@@ -514,5 +515,40 @@ impl Endpoints {
             );
         }
         out
+    }
+}
+
+// ---- the store ----
+
+impl Persist for Endpoints {
+    /// The records behind the authorizations, as `Records` stores them.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        self.records.changes(saved)
+    }
+}
+
+impl Endpoints {
+    /// The authorizations a store holds. Each record's reply, kept as it arrived, is taken in
+    /// again against `log`: its signatures must verify and it must give the record the store
+    /// holds. A reply that does not is an error.
+    pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
+        let stored = Records::open(store)?;
+        let mut held = Self::new();
+        for (by, name, record) in stored.all() {
+            let refused = |why: &str| {
+                crate::Error(format!(
+                    "the store holds the record {name} of {by}, which does not hold: {why}"
+                ))
+            };
+            let message = crate::kel::stored_message(&record.proof)?;
+            match held.process(&message, log).map_err(|e| refused(&e.0))? {
+                Outcome::Accepted => {}
+                Outcome::Stale(why) | Outcome::Waits(why) => return Err(refused(&why)),
+            }
+            if held.records.record(by, name) != Some(record) {
+                return Err(refused("its reply gives another record"));
+            }
+        }
+        Ok(held)
     }
 }

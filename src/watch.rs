@@ -21,6 +21,7 @@ use crate::event::{self, Message};
 use crate::kel::{Log, Outcome, Source};
 use crate::keys::{self, Signer};
 use crate::notice::Notice;
+use crate::store::{self, Change, Persist, Saved, Store};
 
 /// A watcher: the logs it has seen, first seen, and a key where it signs receipts.
 #[derive(Default)]
@@ -327,5 +328,54 @@ pub fn judge(log: &Log, evidence: &Evidence) -> Verdict {
         false => Verdict::Unproven(
             "the logs held take one of the two events and not the other as valid".into(),
         ),
+    }
+}
+
+// ---- the store ----
+
+const EVIDENCE: &str = "juror.evidence";
+
+impl Persist for Watcher {
+    /// A watcher's records are its log's.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        self.log.changes(saved)
+    }
+}
+
+impl Persist for Juror {
+    /// Each piece of evidence is one record under its identifier, sequence number and the
+    /// digest of the other version: the two versions, one after the other.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let mut records = Vec::new();
+        for ((pre, sn, said), evidence) in &self.found {
+            let mut both = evidence.held.encode_bytes()?;
+            both.extend(evidence.other.encode_bytes()?);
+            records.push((store::key(&[pre, &store::number(*sn), said]), both));
+        }
+        Ok(saved.diff(EVIDENCE, records))
+    }
+}
+
+impl Juror {
+    /// The evidence a store holds, kept as stored: a judge checks evidence against logs of its
+    /// own, whoever gives it.
+    pub fn open(store: &dyn Store) -> Result<Self> {
+        let mut juror = Self::new();
+        for (key, value) in store.range(EVIDENCE, &[])? {
+            let parts = store::parts(&key)?;
+            let mut messages = Message::parse_bytes(&value)?;
+            let (Some(other), Some(held), [pre, sn, _]) =
+                (messages.pop(), messages.pop(), parts.as_slice())
+            else {
+                return err("a piece of stored evidence is two versions of one event");
+            };
+            juror.take(Evidence {
+                pre: pre.clone(),
+                sn: store::number_of(sn)?,
+                held,
+                other,
+            });
+        }
+        Ok(juror)
     }
 }

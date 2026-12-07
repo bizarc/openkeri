@@ -139,6 +139,32 @@ impl Party {
     }
 }
 
+/// Writes the log to a store, opens it again, and holds the two to the same events in the same
+/// first-seen order, the same forks and superseded events, and the same escrowed messages.
+fn reopens(log: &Log) {
+    use openkeri::store::{Memory, Stored};
+    let stored = Stored::new(log.clone(), Memory::new()).unwrap();
+    let (_, store) = stored.into_parts();
+    let again = Log::open(&store).unwrap();
+    assert_eq!(
+        again.identifiers().collect::<Vec<_>>(),
+        log.identifiers().collect::<Vec<_>>()
+    );
+    for pre in log.identifiers() {
+        let (was, is) = (log.kel(pre).unwrap(), again.kel(pre).unwrap());
+        assert_eq!(is.replay(), was.replay(), "{pre}");
+        assert_eq!(is.state(), was.state(), "{pre}");
+        assert_eq!(is.forks(), was.forks(), "{pre}");
+        assert_eq!(is.superseded(), was.superseded(), "{pre}");
+        assert_eq!(again.owns(pre), log.owns(pre));
+    }
+    let mut waiting = (again.escrowed().to_vec(), log.escrowed().to_vec());
+    let order = |e: &openkeri::kel::Escrowed| e.message.encode_bytes().unwrap();
+    waiting.0.sort_by_key(order);
+    waiting.1.sort_by_key(order);
+    assert_eq!(waiting.0, waiting.1);
+}
+
 fn a_seal(event: &Event) -> Value {
     seal(event.pre(), event.sn().unwrap(), event.said())
 }
@@ -209,6 +235,7 @@ fn a_log_under_a_nested_threshold_counts_a_group_as_one_weight() {
             log.kel(icp.pre()).unwrap().state().unwrap().threshold,
             terms.threshold
         );
+        reopens(&log);
     }
 }
 
@@ -295,6 +322,7 @@ fn rotations_may_add_keys_hold_keys_back_and_keep_keys_that_only_rotate() {
     let after = interact(icp.pre(), 4, last.said(), vec![]).unwrap();
     let refused = log.process(signed(after, &signer(3))).unwrap_err();
     assert!(refused.0.contains("abandoned"), "{refused}");
+    reopens(&log);
 }
 
 // ---- sequence numbers ----
@@ -408,6 +436,7 @@ fn every_kind_of_seal_is_built_read_anchored_and_found() {
     );
     v1.seals = vec![seals[0].clone()];
     assert!(v1.encode().is_err());
+    reopens(&log);
 }
 
 // ---- configuration traits and backer lists ----
@@ -498,6 +527,7 @@ fn each_configuration_trait_binds_the_log_that_states_it() {
     log.process(receipted(&registered, &plain)).unwrap();
     assert!(state(&log).registrar_backers);
     assert_eq!(state(&log).witnesses, [backer]);
+    reopens(&log);
 }
 
 #[test]
@@ -553,6 +583,7 @@ fn a_backer_is_removed_or_added_once_and_an_addition_already_there_is_skipped() 
         log.kel(icp.pre()).unwrap().state().unwrap().witnesses,
         [w2, w3, w1]
     );
+    reopens(&log);
 }
 
 #[test]
@@ -589,6 +620,7 @@ fn a_delegated_inception_and_an_interaction_are_held_to_their_fields() {
             .0
             .contains("fields"));
     }
+    reopens(&log);
 }
 
 // ---- first seen ----
@@ -644,6 +676,7 @@ fn each_accepted_event_has_a_first_seen_number_and_the_log_replays_in_that_order
         .replay_messages()
         .iter()
         .all(|m| m.first_seen.is_none()));
+    reopens(&log);
 }
 
 // ---- escrows ----
@@ -704,6 +737,7 @@ fn an_event_that_arrives_early_waits_for_the_one_before_it() {
     assert!(refused.0.contains("escrow is full"), "{refused}");
     log.retain_escrowed(|held| held.reason != Escrow::OutOfOrder);
     assert!(log.escrowed().is_empty());
+    reopens(&log);
 }
 
 #[test]
@@ -788,6 +822,7 @@ fn an_event_with_too_few_signatures_waits_for_more() {
         log.receive(by(4), Source::Remote).unwrap(),
         Outcome::Accepted
     );
+    reopens(&log);
 }
 
 #[test]
@@ -844,6 +879,7 @@ fn receipts_wait_for_their_event_and_an_event_waits_for_its_receipts() {
             .unwrap(),
         Outcome::Duplicate
     );
+    reopens(&log);
 }
 
 #[test]
@@ -891,6 +927,7 @@ fn a_delegated_event_waits_for_its_delegators_seal() {
     let mut stray = Message::new(receipt(&delegator.pre, 0, icp.said()).unwrap(), vec![]);
     stray.seal_source = Some((1, anchoring.said().to_string()));
     assert!(log.process(stray).is_err());
+    reopens(&log);
 }
 
 // ---- endorsements ----
@@ -1022,6 +1059,7 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
         log.process(by_key(witness(5).sign(&icp.raw))).unwrap(),
         Outcome::Receipted(1)
     );
+    reopens(&log);
 }
 
 impl Party {
@@ -1117,6 +1155,7 @@ fn a_validator_takes_the_events_it_has_a_part_in_from_a_local_source_only() {
         .unwrap();
     assert!(at_delegator.escrowed().is_empty());
     assert!(at_delegator.kel(&child.pre).is_some());
+    reopens(&log);
 }
 
 // ---- recovery of a delegated identifier ----
@@ -1188,6 +1227,7 @@ fn a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation() {
         log.kel(&child.pre).unwrap().event_at(1).unwrap().said(),
         own.said()
     );
+    reopens(&log);
 }
 
 #[test]
@@ -1220,6 +1260,7 @@ fn of_two_rotations_one_event_delegates_the_later_seal_holds() {
     delegator.anchor(&[&b], &mut log);
     assert_eq!(log.process(child.sign(&b)).unwrap(), Outcome::Accepted);
     assert_eq!(log.process(child.sign(&a)).unwrap(), Outcome::Duplicitous);
+    reopens(&log);
 }
 
 #[test]
@@ -1285,4 +1326,5 @@ fn recovery_reaches_down_from_the_log_where_a_rule_is_met() {
     let (a, b) = (party.rot_to(98, vec![]), party.rot(vec![]));
     log.process(party.sign(&a)).unwrap();
     assert_eq!(log.process(party.sign(&b)).unwrap(), Outcome::Duplicitous);
+    reopens(&log);
 }

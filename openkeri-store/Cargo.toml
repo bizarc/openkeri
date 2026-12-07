@@ -1,0 +1,21 @@
+[package]
+name = "openkeri-store"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "A database behind openkeri's storage trait: key event logs, registries and the other state of a KERI party, kept in one file."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "cesr", "acdc", "storage", "database"]
+categories = ["cryptography", "database"]
+# Not published until the owner says so, and not before a release of openkeri holds the
+# storage trait this crate implements.
+publish = false
+
+[dependencies]
+openkeri = { path = "..", version = "0.2", default-features = false }
+redb = "5"
+
+[dev-dependencies]
+openkeri = { path = ".." }

@@ -26,6 +26,7 @@ use crate::keys;
 use crate::routed::{self, Heading};
 use crate::said::{self, Sad};
 use crate::seal::Seal;
+use crate::store::{Change, Persist, Saved};
 
 /// The digest of a registrar's metadata, as this event seals it. Where the event has more than
 /// one registrar backer seal for the registrar, the first is the one that counts.
@@ -179,5 +180,14 @@ impl Registrar {
     pub fn anchored(&mut self, entry: &Entry) {
         self.log
             .anchored_on_ledger(&entry.pre, &entry.said, &self.pre);
+    }
+}
+
+// ---- the store ----
+
+impl Persist for Registrar {
+    /// A registrar's records are its log's.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        self.log.changes(saved)
     }
 }

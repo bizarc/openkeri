@@ -45,6 +45,7 @@ use crate::event::{Event, Message};
 use crate::kel::Log;
 use crate::keys;
 use crate::said::{self, Sad};
+use crate::store::{self, Persist, Saved, Store};
 
 fn finish(fields: Vec<(&str, Value)>, labels: &[&str]) -> Result<Event> {
     let sad: Sad = fields
@@ -432,6 +433,12 @@ pub struct Registries {
     escrows: Vec<(Wait, Message)>,
     /// The most events held waiting. One past it is refused.
     pub escrow_limit: usize,
+    /// Whether the event being taken in changed what is held.
+    grew: bool,
+    /// The place the next accepted event gets among all those accepted.
+    order: u64,
+    /// The events accepted since the store was last told, each with its place.
+    fresh: Vec<(u64, Message)>,
 }
 
 impl Default for Registries {
@@ -440,6 +447,9 @@ impl Default for Registries {
             registries: BTreeMap::new(),
             escrows: Vec::new(),
             escrow_limit: 10_000,
+            grew: false,
+            order: 0,
+            fresh: Vec::new(),
         }
     }
 }
@@ -560,6 +570,11 @@ impl Registries {
         Self::default()
     }
 
+    /// The identifier of each registry held.
+    pub fn identifiers(&self) -> impl Iterator<Item = &String> {
+        self.registries.keys()
+    }
+
     pub fn registry(&self, id: &str) -> Option<&Registry> {
         self.registries.get(id)
     }
@@ -658,6 +673,16 @@ impl Registries {
     }
 
     fn take(&mut self, message: &Message, log: &Log) -> Taken<()> {
+        self.grew = false;
+        self.take_in(message, log)?;
+        if self.grew {
+            self.fresh.push((self.order, message.clone()));
+            self.order += 1;
+        }
+        Ok(())
+    }
+
+    fn take_in(&mut self, message: &Message, log: &Log) -> Taken<()> {
         match message.event.ilk() {
             "vcp" => self.incept(message, log),
             "vrt" => self.rotate(message, log),
@@ -698,6 +723,7 @@ impl Registries {
         }
         let anchored_at = anchored(log, &issuer, message)?;
         let signatures = backed(message, &backers, threshold)?;
+        self.grew = true;
         self.registries.insert(
             event.pre().to_string(),
             Registry {
@@ -767,6 +793,7 @@ impl Registries {
         let anchored_at = anchored(log, &registry.issuer, message)?;
         let signatures = backed(message, &backers, threshold)?;
         let registry = self.registries.get_mut(event.pre()).expect("held");
+        self.grew = true;
         registry.management.push(Managed {
             event: event.clone(),
             anchored_at,
@@ -872,6 +899,7 @@ impl Registries {
         let anchored_at = anchored(log, &registry.issuer, message)?;
         let signatures = backed(message, backers, threshold)?;
         let registry = self.registries.get_mut(&id).expect("held");
+        self.grew = true;
         registry
             .credentials
             .entry(event.pre().to_string())
@@ -918,4 +946,64 @@ impl Registries {
 /// Whether an event of this type names its registry in `ii` as well as in `ra`.
 fn ilk_names_registry(ilk: &str) -> bool {
     matches!(ilk, "bis" | "ibs")
+}
+
+// ---- the store ----
+
+const EVENTS: &str = "tel.event";
+const ESCROWS: &str = "tel.escrow";
+
+impl Persist for Registries {
+    /// An accepted registry event is one record under its place among all those accepted, as
+    /// the message that was accepted: the event, the place of its anchor where it carried one,
+    /// and its backers' signatures. The events held waiting are a table.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<store::Change>> {
+        let mut changes = Vec::new();
+        for (order, message) in std::mem::take(&mut self.fresh) {
+            changes.push(store::Change::put(
+                EVENTS,
+                store::key(&[&store::number(u128::from(order))]),
+                message.encode_bytes()?,
+            ));
+        }
+        let mut waiting = Vec::new();
+        for (_, message) in &self.escrows {
+            let value = message.encode_bytes()?;
+            waiting.push((blake3::hash(&value).to_hex().as_bytes().to_vec(), value));
+        }
+        changes.extend(saved.diff(ESCROWS, waiting));
+        Ok(changes)
+    }
+}
+
+impl Registries {
+    /// The registries a store holds. Every stored event is taken in again in the order it was
+    /// accepted, as when it arrived: the issuer's key event log in `log` must anchor it, and
+    /// its backers' signatures must reach the threshold. A stored event that does not hold is
+    /// an error. The events held waiting are offered again last.
+    pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
+        let mut held = Self::new();
+        for (key, value) in store.range(EVENTS, &[])? {
+            let message = crate::kel::stored_message(&value)?;
+            held.order = u64::try_from(store::number_of(&store::parts(&key)?[0])?)
+                .map_err(|_| Error("the place of a stored registry event is too large".into()))?;
+            let said = message.event.said().to_string();
+            let taken = held.take(&message, log).map_err(|f| f.error);
+            match taken {
+                Ok(()) if held.grew => {}
+                Ok(()) => return err(format!("the store holds the registry event {said} twice")),
+                Err(e) => {
+                    return err(format!(
+                        "the store holds the registry event {said}, which does not hold: {}",
+                        e.0
+                    ))
+                }
+            }
+        }
+        for (_, value) in store.range(ESCROWS, &[])? {
+            let _ = held.receive(crate::kel::stored_message(&value)?, log);
+        }
+        held.fresh.clear();
+        Ok(held)
+    }
 }

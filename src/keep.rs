@@ -36,6 +36,7 @@ use crate::cesr::{self, IndexedSignature};
 use crate::error::{err, Error, Result};
 use crate::keys::{self, Algorithm, Signer};
 use crate::salt::{self, Tier};
+use crate::store::{Change, Persist, Saved, Store};
 
 /// A source of random bytes.
 pub type Source = Box<dyn FnMut(&mut [u8]) -> Result<()>>;
@@ -732,5 +733,31 @@ impl Keeper {
         // The seed opens what is held, or the form is not this keeper's.
         salt::raw(&keeper.salt()?)?;
         Ok(keeper)
+    }
+}
+
+// ---- the store ----
+
+const KEEPER: &str = "keep.keeper";
+
+impl Persist for Keeper {
+    /// The keeper is one record: the form [`Keeper::export`] gives. Under protection every
+    /// salt and seed in it is a cipher.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let record = (b"keeper".to_vec(), self.export().to_string().into_bytes());
+        Ok(saved.diff(KEEPER, vec![record]))
+    }
+}
+
+impl Keeper {
+    /// The keeper a store holds, where it holds one. Where the stored form is under
+    /// protection, `seed` must be the seed of its `aeid`.
+    pub fn open(store: &dyn Store, seed: Option<&str>) -> Result<Option<Self>> {
+        let Some(value) = store.get(KEEPER, b"keeper")? else {
+            return Ok(None);
+        };
+        let stored: Value = serde_json::from_slice(&value)
+            .map_err(|_| Error("the stored form of the keeper is not JSON".into()))?;
+        Self::import(&stored, seed).map(Some)
     }
 }

@@ -38,13 +38,13 @@ const GROUPS: { title: string; summary: string; names: string[] }[] = [
   },
   {
     title: "Messages",
-    summary: "Queries, replies and exchanges, introductions by URL, the credential exchange protocol, and messages as HTTP.",
-    names: ["routed", "bada", "endpoint", "ipex", "http"],
+    summary: "Queries, replies and exchanges, introductions by URL, the credential exchange protocol, messages as HTTP, and the mailbox.",
+    names: ["routed", "bada", "endpoint", "ipex", "http", "mailbox"],
   },
   {
     title: "Credentials",
-    summary: "ACDC credentials, schemas, registries of both kinds, bulk issuance, and a report on a whole chain.",
-    names: ["acdc", "schema", "registry", "tel", "bulk", "merkle", "verify"],
+    summary: "ACDC credentials, schemas, registries of both kinds and what their registrars and observers hold, bulk issuance, and a report on a whole chain.",
+    names: ["acdc", "schema", "registry", "tel", "observer", "bulk", "merkle", "verify"],
   },
   {
     title: "Hosts and storage",

@@ -67,7 +67,9 @@ Try a change. In the step "Witness 3 signs the rotation", set `index` to 3. The 
 
 ## What is Rust only
 
-The witness's own part is in the module `witness`: what it signs, what it discards, and the controller's round. The JSON interface does not expose that module in release 0.3.0. The browser steps above play the witness by signing with its seed.
+The witness's own part is in the module `witness`: what it signs, what it discards, and the controller's round. The JSON interface does not expose that module in release 0.4.0. The browser steps above play the witness by signing with its seed.
+
+A witness in service is a server. The sibling crate `openkeri-serve` runs one from a configuration file, with its store in one file.
 
 ## What you ran
 

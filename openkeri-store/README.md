@@ -31,5 +31,3 @@ let outcome = log.update(|log| log.process(message))??;
 
 The file is a [redb](https://docs.rs/redb) database: pure Rust, with no C
 library to build.
-
-This crate is not yet published.

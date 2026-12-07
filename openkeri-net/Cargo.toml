@@ -9,9 +9,6 @@ repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "witness", "http"]
 categories = ["cryptography", "network-programming"]
-# Not published until the owner says so, and not before a release of openkeri holds the
-# HTTP form of a message that this crate carries.
-publish = false
 
 [dependencies]
 openkeri = { path = "..", version = "0.3", default-features = false }

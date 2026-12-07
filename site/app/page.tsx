@@ -32,7 +32,7 @@ export default function Home() {
         <div className="relative mx-auto max-w-5xl px-4 pt-20 pb-16 sm:px-6">
           <p className="font-mono text-sm text-accent-text">KERI · CESR · ACDC, in Rust</p>
           <h1 className="mt-3 max-w-3xl text-4xl font-semibold tracking-tight text-primary sm:text-5xl">
-            Identifiers that their controllers prove, and credentials that anyone can check.
+            Prove who signed it.
           </h1>
           <p className="mt-5 max-w-3xl text-lg leading-relaxed text-secondary">
             openkeri is a Rust crate that implements KERI, CESR and ACDC from the specifications. A controller proves
@@ -79,7 +79,7 @@ export default function Home() {
               <Shell lines={wasmInstallLines()} />
             </div>
           </div>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             The crate is licensed Apache-2.0.{" "}
             <Link href={chapters[0].href} className="font-medium text-accent-text underline underline-offset-2">
               Chapter 1
@@ -95,6 +95,12 @@ export default function Home() {
           <p className="mt-2 max-w-3xl text-secondary">
             The crate validates what a caller hands it. It holds no network code, and it keeps storage behind a trait.
             Each protocol is a state machine: it takes messages in and says what follows.
+          </p>
+          <p className="mt-3 max-w-3xl text-secondary">
+            Three sibling crates carry the rest. <code className="font-mono text-sm">openkeri-store</code> keeps a
+            store in one file. <code className="font-mono text-sm">openkeri-net</code> carries the messages over HTTP,
+            HTTPS and TCP. <code className="font-mono text-sm">openkeri-serve</code> is a binary that runs a witness, a
+            watcher, a registrar and an observer of credential registries, and a ledger registrar.
           </p>
           <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {groups.map((group) => (
@@ -114,7 +120,7 @@ export default function Home() {
               </li>
             ))}
           </ul>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             <Link href="/reference/modules/" className="font-medium text-accent-text underline underline-offset-2">
               Modules and features
             </Link>{" "}
@@ -167,7 +173,7 @@ export default function Home() {
               </tbody>
             </table>
           </div>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             {conformanceNote()} The goal is a full implementation of the three specifications. The{" "}
             <Link href="/reference/roadmap/" className="font-medium text-accent-text underline underline-offset-2">
               roadmap

@@ -1,0 +1,269 @@
+{
+  "title": "Add witnesses and count receipts",
+  "steps": [
+    {
+      "id": "first",
+      "title": "The first key",
+      "note": "It signs from inception.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "second",
+      "title": "The second key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "third",
+      "title": "The third key",
+      "note": "The rotation will commit to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD"
+      }
+    },
+    {
+      "id": "w0",
+      "title": "Witness 0",
+      "note": "A witness has a key that cannot rotate. Its key is its identifier.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "transferable": false
+      }
+    },
+    {
+      "id": "w1",
+      "title": "Witness 1",
+      "note": "Another witness.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVl",
+        "transferable": false
+      }
+    },
+    {
+      "id": "w2",
+      "title": "Witness 2",
+      "note": "Another witness.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm",
+        "transferable": false
+      }
+    },
+    {
+      "id": "w3",
+      "title": "Witness 3",
+      "note": "The fourth witness comes in with the rotation.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AGdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dn",
+        "transferable": false
+      }
+    },
+    {
+      "id": "icp",
+      "title": "Inception with three witnesses",
+      "note": "It names witnesses 0, 1 and 2, and asks for two receipts.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${first.key}"
+        ],
+        "next": [
+          "${second.digest}"
+        ],
+        "witnesses": [
+          "${w0.key}",
+          "${w1.key}",
+          "${w2.key}"
+        ],
+        "witness_threshold": 2
+      }
+    },
+    {
+      "id": "icpSignature",
+      "title": "The controller signs it",
+      "note": "With the first key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "receipt0",
+      "title": "Witness 0 signs the event",
+      "note": "A receipt is the witness's signature on the event, with the witness's place in the list: 0.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "text": "${icp.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "receipt1",
+      "title": "Witness 1 signs the event",
+      "note": "Its place in the list is 1.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVl",
+        "text": "${icp.event}",
+        "index": 1
+      }
+    },
+    {
+      "id": "oneReceipt",
+      "title": "The event with one receipt",
+      "note": "The controller's signature and one witness signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${receipt0.signature}"
+        ]
+      }
+    },
+    {
+      "id": "tooFew",
+      "title": "A verifier with one receipt",
+      "note": "One receipt is fewer than the two the event asks for. The verifier refuses the event and holds no identifier.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${oneReceipt.message}"
+      },
+      "expect": {
+        "identifiers.length": 0,
+        "refused.0.reason": "the event needs 2 witness receipts and has 1"
+      }
+    },
+    {
+      "id": "twoReceipts",
+      "title": "The event with two receipts",
+      "note": "The same event, with the second witness signature added.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${receipt0.signature}",
+          "${receipt1.signature}"
+        ]
+      }
+    },
+    {
+      "id": "enough",
+      "title": "A verifier with two receipts",
+      "note": "The event meets its tally and the verifier accepts it.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${twoReceipts.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "outcomes.0.outcome": "accepted",
+        "identifiers.0.witness_threshold": 2,
+        "identifiers.0.witnesses.length": 3
+      }
+    },
+    {
+      "id": "rot",
+      "title": "A rotation that changes the witnesses",
+      "note": "It cuts witness 2 and adds witness 3. The list is now witnesses 0, 1 and 3.",
+      "operation": "rotate",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "keys": [
+          "${second.key}"
+        ],
+        "next": [
+          "${third.digest}"
+        ],
+        "witness_threshold": 2,
+        "cuts": [
+          "${w2.key}"
+        ],
+        "adds": [
+          "${w3.key}"
+        ]
+      }
+    },
+    {
+      "id": "rotSignature",
+      "title": "The controller signs it",
+      "note": "With the second key, which the rotation reveals.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC",
+        "text": "${rot.event}"
+      }
+    },
+    {
+      "id": "rotReceipt0",
+      "title": "Witness 0 signs the rotation",
+      "note": "It is still at place 0.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk",
+        "text": "${rot.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "rotReceipt3",
+      "title": "Witness 3 signs the rotation",
+      "note": "The new witness is at place 2 of the new list.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AGdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dn",
+        "text": "${rot.event}",
+        "index": 2
+      }
+    },
+    {
+      "id": "rotMessage",
+      "title": "The rotation with its receipts",
+      "note": "Receipts from the witnesses of the new list.",
+      "operation": "message",
+      "arguments": {
+        "event": "${rot.event}",
+        "signatures": [
+          "${rotSignature.signature}"
+        ],
+        "witness_signatures": [
+          "${rotReceipt0.signature}",
+          "${rotReceipt3.signature}"
+        ]
+      }
+    },
+    {
+      "id": "rotated",
+      "title": "The verifier accepts the rotation",
+      "note": "The key state lists the new witnesses.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${twoReceipts.message}${rotMessage.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 1,
+        "identifiers.0.witnesses.2": "${w3.key}"
+      }
+    }
+  ]
+}

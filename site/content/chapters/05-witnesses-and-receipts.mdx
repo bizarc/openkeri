@@ -1,7 +1,81 @@
 ---
 title: "Add witnesses and count receipts"
 description: "Name witnesses at inception, gather their receipts, and see a log wait for enough of them."
-status: planned
 ---
 
-This chapter will create an identifier with three witnesses and a threshold of two. It will sign receipts as each witness, attach them to an event, and show that a log accepts the event only when enough receipts are there. It will then change the witnesses with a rotation. The steps use `event`, `kel` and `witness`. The JSON interface already takes witnesses, a witness threshold and witness signatures, so the main steps can run in the browser. The witness's own part, in `witness`, is Rust only today.
+## What a witness adds
+
+A controller alone could sign two versions of one event and show each to a different verifier. A witness is a service that the controller names in its own log. The witness signs the first version of an event that it sees, and it signs no other version. That signature is a receipt.
+
+The controller also sets a number: how many receipts an event needs before a verifier accepts it. The crate calls this number the tally. [Witnesses and receipts](/concepts/witnesses-and-receipts/) gives the reasoning. This chapter runs it.
+
+## In Rust
+
+<Sample name="ch05_witnesses" />
+
+### Name the witnesses
+
+A witness has a key that cannot rotate, and that key is its identifier. `Witness::new` refuses a key that can rotate.
+
+The inception lists three witnesses and sets the tally to two. Both are fields of the event, so the controller's signature covers them.
+
+### A receipt
+
+`witness` gives the event to one witness. The witness verifies the controller's signature first. It then signs the event, stores it and answers with a receipt: a message of type `rct` that carries the witness's signature and its place in the list.
+
+`Source::Local` says that the event came over a channel the witness's operator protects. A witness signs no event from a remote source.
+
+### A validator counts
+
+The validator is shown the inception with one receipt. `receive` answers `Escrowed(PartlyWitnessed)`: the event is held, and it is not yet part of the log.
+
+The second receipt arrives as a message of its own. The answer is `Accepted`. The tally then reads two receipts, a threshold of two, and three witnesses.
+
+### The controller's round
+
+A controller does not want two receipts. It wants every witness to hold every receipt, so that any witness can answer a verifier in full.
+
+`Promulgation` plans that. It names the witness to visit next and the message to send. The crate opens no connection, so the sample makes each visit as a function call. Three witnesses take five visits: three to gather the receipts, and two more to give the first two witnesses what came after their turn.
+
+### Change the witnesses
+
+A rotation can cut witnesses and add others. The sample cuts the third witness and adds a fourth.
+
+The new witness first needs the log so far, since it cannot check a rotation without the inception. After that, the round runs as before, over the new list. The validator accepts the rotation, and its key state names the fourth witness and no longer names the third.
+
+### Choose a tally
+
+The last line asks which tallies keep agreement safe for four witnesses when one of them is faulty. The answer is three, and only three.
+
+With that tally, two versions of one event cannot both gather enough receipts, and one version still can when the faulty witness does not answer. The sample above uses three witnesses and a tally of two, which is safe only while every witness is honest. The [modules page](/reference/modules/) describes `witness`, which holds this arithmetic.
+
+## In the browser
+
+The JSON interface takes witnesses, a tally and witness signatures. A receipt here is made with `sign`: the witness's seed, the event, and the witness's place in the list as `index`.
+
+<Run sample="ch05-witnesses" />
+
+Read three answers.
+
+The verifier with one receipt refuses the inception, with the reason `the event needs 2 witness receipts and has 1`. The `verify` operation is strict: it holds nothing in escrow, so an event that would wait in a log is refused here.
+
+The verifier with two receipts accepts the same event. `witness_threshold` is 2 and `witnesses` has three entries.
+
+After the rotation, entry 2 of `witnesses` is the fourth witness. Its receipt carries the index 2, its place in the new list.
+
+Try a change. In the step "Witness 3 signs the rotation", set `index` to 3. The signature is then checked against a place that the list does not have, and the verifier refuses the rotation.
+
+## What is Rust only
+
+The witness's own part is in the module `witness`: what it signs, what it discards, and the controller's round. The JSON interface does not expose that module in release 0.4.0. The browser steps above play the witness by signing with its seed.
+
+A witness in service is a server. The sibling crate `openkeri-serve` runs one from a configuration file, with its store in one file.
+
+## What you ran
+
+- An identifier with three witnesses and a tally of two.
+- An event that waits with one receipt and is accepted with two.
+- The controller's round, in five visits.
+- A rotation that replaces one witness.
+
+Next: [Delegate an identifier, and form a multi-signature group](/chapters/delegation-and-groups/).

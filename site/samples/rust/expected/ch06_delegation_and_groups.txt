@@ -1,0 +1,13 @@
+the delegate's first event      dip
+its identifier is its digest    true
+validator, before approval      Escrowed(Delegation)
+the seal                        {"i":"ENcedTbi9tIfSZXoxmFiQpU7WkGkcekp2m7FGFO5tIkF","s":"0","d":"ENcedTbi9tIfSZXoxmFiQpU7WkGkcekp2m7FGFO5tIkF"}
+validator, the anchoring event  Accepted
+the delegate's delegator        true
+the third member signs at place 2
+one signature is enough         false
+a log, one signature            Escrowed(PartlySigned)
+the first member's is new       true
+two signatures are enough       true
+a log, two signatures           Accepted
+an outsider                     refused: the key is not one of the group's keys for this event

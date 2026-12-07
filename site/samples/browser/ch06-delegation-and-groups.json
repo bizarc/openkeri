@@ -1,0 +1,345 @@
+{
+  "title": "Delegate an identifier, and form a multi-signature group",
+  "steps": [
+    {
+      "id": "delegatorKey",
+      "title": "The delegator's key",
+      "note": "It signs the delegator's events.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "delegatorNext",
+      "title": "The delegator's next key",
+      "note": "The delegator's inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "icp",
+      "title": "The delegator's inception",
+      "note": "An identifier of the kind chapter 2 made.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${delegatorKey.key}"
+        ],
+        "next": [
+          "${delegatorNext.digest}"
+        ]
+      }
+    },
+    {
+      "id": "icpSignature",
+      "title": "The delegator signs it",
+      "note": "With its first key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The delegator's signed inception",
+      "note": "The first message of the delegator's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "delegateKey",
+      "title": "The delegate's key",
+      "note": "It signs the delegate's events.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ACkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkp"
+      }
+    },
+    {
+      "id": "delegateNext",
+      "title": "The delegate's next key",
+      "note": "The delegated inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ACoqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioq"
+      }
+    },
+    {
+      "id": "dip",
+      "title": "The delegated inception",
+      "note": "It names the delegator. Its type is `dip`, and its identifier is its own digest.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${delegateKey.key}"
+        ],
+        "next": [
+          "${delegateNext.digest}"
+        ],
+        "delegator": "${icp.pre}"
+      }
+    },
+    {
+      "id": "dipSignature",
+      "title": "The delegate signs it",
+      "note": "With the delegate's own key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "ACkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkp",
+        "text": "${dip.event}"
+      }
+    },
+    {
+      "id": "dipMessage",
+      "title": "The signed delegated inception",
+      "note": "It is well formed and signed. The delegator has not approved it.",
+      "operation": "message",
+      "arguments": {
+        "event": "${dip.event}",
+        "signatures": [
+          "${dipSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "unapproved",
+      "title": "A verifier before the approval",
+      "note": "The delegator's log holds no seal of the event. The verifier refuses it and gives the reason.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${dipMessage.message}"
+      },
+      "expect": {
+        "identifiers.length": 1,
+        "refused.0.event.type": "dip",
+        "refused.0.reason": "the delegator's log does not anchor this event"
+      }
+    },
+    {
+      "id": "seal",
+      "title": "The seal of the delegated event",
+      "note": "The delegate's identifier, the event's sequence number and its digest.",
+      "operation": "seal",
+      "arguments": {
+        "pre": "${dip.pre}",
+        "sn": 0,
+        "said": "${dip.said}"
+      }
+    },
+    {
+      "id": "ixn",
+      "title": "The delegator anchors the seal",
+      "note": "An interaction event in the delegator's log. This is the approval.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "data": [
+          "${seal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "ixnSignature",
+      "title": "The delegator signs the anchoring event",
+      "note": "With its own key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${ixn.event}"
+      }
+    },
+    {
+      "id": "ixnMessage",
+      "title": "The signed anchoring event",
+      "note": "The second message of the delegator's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${ixn.event}",
+        "signatures": [
+          "${ixnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "approved",
+      "title": "A verifier after the approval",
+      "note": "The verifier now holds two identifiers. The delegate's key state names its delegator.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${ixnMessage.message}${dipMessage.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.length": 2,
+        "identifiers.1.pre": "${dip.pre}",
+        "identifiers.1.delegator": "${icp.pre}"
+      }
+    },
+    {
+      "id": "memberA",
+      "title": "Member A's key",
+      "note": "One of the group's three signing keys.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL"
+      }
+    },
+    {
+      "id": "nextA",
+      "title": "Member A's next key",
+      "note": "The group's inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+      }
+    },
+    {
+      "id": "memberB",
+      "title": "Member B's key",
+      "note": "One of the group's three signing keys.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUV"
+      }
+    },
+    {
+      "id": "nextB",
+      "title": "Member B's next key",
+      "note": "The group's inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ABYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYW"
+      }
+    },
+    {
+      "id": "memberC",
+      "title": "Member C's key",
+      "note": "One of the group's three signing keys.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f"
+      }
+    },
+    {
+      "id": "nextC",
+      "title": "Member C's next key",
+      "note": "The group's inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "ACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg"
+      }
+    },
+    {
+      "id": "group",
+      "title": "The group's inception",
+      "note": "Three keys, each with the weight 1/2. Signatures whose weights add to 1 meet the threshold, so any two members do.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${memberA.key}",
+          "${memberB.key}",
+          "${memberC.key}"
+        ],
+        "threshold": [
+          "1/2",
+          "1/2",
+          "1/2"
+        ],
+        "next": [
+          "${nextA.digest}",
+          "${nextB.digest}",
+          "${nextC.digest}"
+        ],
+        "next_threshold": [
+          "1/2",
+          "1/2",
+          "1/2"
+        ]
+      }
+    },
+    {
+      "id": "fromC",
+      "title": "Member C signs",
+      "note": "Its key is at place 2 of the group's keys, so the signature carries the index 2.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f",
+        "text": "${group.event}",
+        "index": 2
+      }
+    },
+    {
+      "id": "oneSigned",
+      "title": "The event with one signature",
+      "note": "One weight of 1/2.",
+      "operation": "message",
+      "arguments": {
+        "event": "${group.event}",
+        "signatures": [
+          "${fromC.signature}"
+        ]
+      }
+    },
+    {
+      "id": "notEnough",
+      "title": "A verifier with one signature",
+      "note": "The signature verifies, and its weight does not meet the threshold. The verifier refuses the event.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${oneSigned.message}"
+      },
+      "expect": {
+        "identifiers.length": 0,
+        "refused.0.reason": "the signatures do not meet the signing threshold"
+      }
+    },
+    {
+      "id": "fromA",
+      "title": "Member A signs",
+      "note": "Its key is at place 0.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL",
+        "text": "${group.event}",
+        "index": 0
+      }
+    },
+    {
+      "id": "twoSigned",
+      "title": "The event with two signatures",
+      "note": "Two weights of 1/2.",
+      "operation": "message",
+      "arguments": {
+        "event": "${group.event}",
+        "signatures": [
+          "${fromA.signature}",
+          "${fromC.signature}"
+        ]
+      }
+    },
+    {
+      "id": "groupAccepted",
+      "title": "A verifier with two signatures",
+      "note": "The weights add to 1. The verifier accepts the group's inception.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${twoSigned.message}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.keys.length": 3
+      }
+    }
+  ]
+}

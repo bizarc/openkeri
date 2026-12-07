@@ -1,7 +1,77 @@
 ---
 title: "Delegate an identifier, and form a multi-signature group"
 description: "Create an identifier that another identifier approves, and an identifier that needs several signers."
-status: planned
 ---
 
-This chapter will create a delegated identifier and show that its events count only when the delegator's log anchors them with a seal. It will then create an identifier with three keys and a weighted threshold, and gather the members' signatures on one event until they meet it. The steps use `delegation`, `threshold` and `group`. The JSON interface writes delegated events and takes thresholds. It does not expose `delegation` or `group`, so the approval and the gathering are shown as Rust.
+## Two ways to share control
+
+The identifiers so far had one controller with one key. This chapter makes two other kinds.
+
+A delegated identifier has keys of its own, and each of its establishment events also needs the approval of another identifier: its delegator. An organization can delegate to a department this way. The department signs with its own keys, and the organization can refuse a rotation it did not approve.
+
+A group identifier has several keys, held by several members. An event counts when the signatures on it meet a threshold.
+
+## In Rust
+
+<Sample name="ch06_delegation_and_groups" />
+
+### A delegated inception
+
+The delegate's inception names its delegator. Its type is `dip`, and its identifier is the digest of the event, so the delegator is bound into the identifier.
+
+A validator that holds the delegator's log is shown the event. It answers `Escrowed(Delegation)`. The delegate's signature is valid, and the event still waits, because the delegator's log does not anchor it.
+
+### The approval
+
+`delegation::approve` is the delegator's check. It verifies the delegate's signatures, and the witnesses' receipts where the event names witnesses. It approves only an event from a local source, for a delegator that this log's holder controls. It answers with the seal to anchor.
+
+The seal holds the delegate's identifier, the event's sequence number and its digest. The delegator puts it in an interaction event and signs that event. That signed event is the approval.
+
+The validator then receives the anchoring event. The answer is `Accepted`, and the delegated event leaves escrow in the same step. The delegate's key state names its delegator.
+
+### A group and its threshold
+
+The group's inception lists three keys. The threshold is a list of weights, one for each key: `1/2`, `1/2`, `1/2`. Signatures meet it when their weights add to 1 or more, so any two members can sign for the group.
+
+A threshold can also be a plain number, as in `Threshold::Simple(2)`. Weights can express more: a key with the weight 1 signs alone, beside two keys with the weight 1/2 that must sign together.
+
+### Gather the signatures
+
+The members are on different devices. `Gathering` holds one event and the signatures that arrive for it.
+
+The third member signs first. Its signature carries the index 2, the place of its key among the group's keys. One signature is not enough, and a log that is shown the event answers `Escrowed(PartlySigned)`.
+
+The first member signs on its own device and sends the signature. `add` verifies it against the key at its place before it counts. Two signatures meet the threshold, and the log accepts the event.
+
+The last line is a key that is not one of the group's. `sign` refuses it.
+
+## In the browser
+
+Steps 1 to 16 are the delegation. The rest are the group.
+
+<Run sample="ch06-delegation-and-groups" />
+
+Read three answers.
+
+Before the approval, `verify` refuses the delegated inception: `the delegator's log does not anchor this event`. It holds one identifier, the delegator.
+
+After the approval, it holds two. The second has the delegator's identifier in `delegator`. The messages are the same as before, with one more: the delegator's anchoring event.
+
+For the group, one signature gives `the signatures do not meet the signing threshold`. Two signatures give an identifier with three keys.
+
+Try a change. In the group's inception, set `threshold` to `["1", "1/2", "1/2"]`. Member A can then sign alone. Member C cannot, and members B and C together can.
+
+## What is Rust only
+
+The JSON interface writes delegated events and takes thresholds, so every event in this chapter can be made in the browser. In release 0.4.0 it does not expose `delegation` or `group`. The delegator's check and the gathering of signatures are shown as Rust.
+
+The members of a group also send each other proposals: signed messages that carry the event to sign. The module `group` builds and reads them, and the [modules page](/reference/modules/) describes it.
+
+## What you ran
+
+- A delegated inception that waits, then counts when the delegator's log anchors it.
+- The delegator's check, and the seal it gives.
+- A group of three keys in which any two sign.
+- An event that waits with one signature and is accepted with two.
+
+Next: [Issue a credential against a schema](/chapters/issue-a-credential/).

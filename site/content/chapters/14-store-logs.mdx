@@ -4,4 +4,4 @@ description: "Put a store behind a log, close it, open it again, and see every s
 status: planned
 ---
 
-This chapter will put a store behind a key event log, process events, and open the log again from the store. It will show that each stored event is verified again on open, as when it arrived. It will run first with the store in memory, then with the database crate `openkeri-store`, which keeps one file. The steps use `store`. The trait and the store in memory are in the published crate. `openkeri-store` is in the repository and is not published, so the chapter will take it from there. The steps are Rust only.
+This chapter will put a store behind a key event log, process events, and open the log again from the store. It will show that each stored event is verified again on open, as when it arrived. It will run first with the store in memory, then with the database crate `openkeri-store`, which keeps one file. The steps use `store`. The trait and the store in memory are in the crate `openkeri`. `openkeri-store` is a sibling crate on crates.io. The steps are Rust only.

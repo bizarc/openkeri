@@ -401,3 +401,293 @@ fn an_answer_that_is_still_arriving_gives_only_its_whole_events() {
     assert!(mailbox::deliveries(b"retry: 5000\n\n").is_empty());
     assert!(mailbox::deliveries(b"").is_empty());
 }
+
+// ---- registrars and observers ----
+
+mod registries {
+    use super::*;
+    use openkeri::event::{interact, Format};
+    use openkeri::observer::Observer;
+    use openkeri::registrar::{self, Registrar};
+    use openkeri::registry;
+    use openkeri::said::Kind;
+    use openkeri::seal::Seal;
+    use openkeri::tel::{self, Status};
+    use serde_json::{json, Value};
+
+    const CREDENTIAL: &str = "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B";
+
+    /// An issuer with one key, whose events are sent on as it makes them.
+    struct Issuer {
+        pre: String,
+        sn: u128,
+        prior: String,
+        sent: Vec<Message>,
+    }
+
+    impl Issuer {
+        fn new() -> Self {
+            let icp = inception(1, &[]);
+            Self {
+                pre: icp.event.pre().into(),
+                sn: 0,
+                prior: icp.event.said().into(),
+                sent: vec![icp],
+            }
+        }
+
+        /// Anchors data in the issuer's log, and gives the place of the anchoring event.
+        fn anchor(&mut self, data: Vec<Value>) -> (u128, String) {
+            let ixn = interact(&self.pre, self.sn + 1, &self.prior, data).unwrap();
+            self.sn += 1;
+            self.prior = ixn.said().into();
+            let signature = signer(1).sign_indexed(&ixn.raw, 0);
+            self.sent.push(Message::new(ixn, vec![signature]));
+            (self.sn, self.prior.clone())
+        }
+
+        /// A registry event of keripy's kind, anchored, as the message that carries it.
+        fn publish(&mut self, event: Event) -> Message {
+            let seal = json!({"i": event.pre(), "s": format!("{:x}", event.sn().unwrap()), "d": event.said()});
+            let at = self.anchor(vec![seal]);
+            let mut message = Message::new(event, vec![]);
+            message.seal_source = Some(at);
+            message
+        }
+    }
+
+    struct Desk {
+        observer: Observer,
+        endpoints: Endpoints,
+        mailbox: Mailbox,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            Self {
+                observer: Observer::new(),
+                endpoints: Endpoints::new(),
+                mailbox: Mailbox::new(),
+            }
+        }
+
+        fn answer(&mut self, request: &Request) -> Response {
+            http::observer(
+                &mut self.observer,
+                &mut self.endpoints,
+                &mut self.mailbox,
+                request,
+                NOW,
+            )
+        }
+
+        fn post(&mut self, message: &Message) -> Response {
+            self.answer(&http::post(message, None, "/").unwrap())
+        }
+    }
+
+    #[test]
+    fn a_registrar_publishes_a_registry_and_an_observer_keeps_a_copy_for_verifiers() {
+        let mut issuer = Issuer::new();
+        let vcp = tel::registry_incept(&issuer.pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U")
+            .unwrap();
+        let registry = vcp.pre().to_string();
+        let vcp = issuer.publish(vcp);
+        let iss = issuer.publish(tel::issue(CREDENTIAL, &registry, NOW).unwrap());
+
+        // The issuer hands its registrar the registry events first: they wait for the log.
+        let mut registrar = Desk::new();
+        assert_eq!(registrar.post(&vcp).status, 204);
+        assert_eq!(registrar.post(&iss).status, 204);
+        assert_eq!(
+            registrar.observer.tel.status(&registry, CREDENTIAL),
+            Status::NotIssued
+        );
+        let asks = Request::get(&format!("/query?typ=tel&reg={registry}&vcid={CREDENTIAL}"));
+        assert_eq!(registrar.answer(&asks).status, 404);
+        // Then its log, which anchors them.
+        for message in &issuer.sent {
+            assert_eq!(registrar.post(message).status, 204);
+        }
+        assert!(matches!(
+            registrar.observer.tel.status(&registry, CREDENTIAL),
+            Status::Issued { .. }
+        ));
+
+        // An observer fetches the issuer's log and the registry from the registrar, as a
+        // verifier would, and holds the same state without reaching the issuer.
+        let mut observer = Desk::new();
+        let log = registrar.answer(&http::log_query(&issuer.pre, None));
+        assert_eq!(log.status, 200);
+        assert_eq!(observer.answer(&http::put(&log.body, "/")).status, 204);
+        let events = registrar.answer(&asks);
+        assert_eq!(events.status, 200);
+        assert_eq!(Message::parse_bytes(&events.body).unwrap().len(), 2);
+        assert_eq!(observer.answer(&http::put(&events.body, "/")).status, 204);
+        assert!(matches!(
+            observer.observer.tel.status(&registry, CREDENTIAL),
+            Status::Issued { .. }
+        ));
+        // It serves what it holds in turn, byte for byte.
+        assert_eq!(observer.answer(&asks).body, events.body);
+        let whole = Request::get(&format!("/query?typ=tel&reg={registry}"));
+        assert_eq!(observer.answer(&whole).body, events.body);
+
+        // A revocation reaches the registrar, and the observer after its next fetch.
+        let prior = iss.event.said().to_string();
+        let rev = issuer.publish(tel::revoke(CREDENTIAL, &registry, &prior, NOW).unwrap());
+        registrar.post(issuer.sent.last().unwrap());
+        assert_eq!(registrar.post(&rev).status, 204);
+        let log = registrar.answer(&http::log_query(&issuer.pre, Some(issuer.sn)));
+        observer.answer(&http::put(&log.body, "/"));
+        let events = registrar.answer(&asks);
+        observer.answer(&http::put(&events.body, "/"));
+        assert!(matches!(
+            observer.observer.tel.status(&registry, CREDENTIAL),
+            Status::Revoked { .. }
+        ));
+
+        // A registry event that names an anchor which does not seal it is refused, and is no
+        // part of what is served.
+        let stray = tel::issue(
+            "EKf2BYqmLm0Z1h3vqQ1r6J2b6v7Q5Z1h3vqQ1r6J2b6v",
+            &registry,
+            NOW,
+        )
+        .unwrap();
+        let mut unanchored = Message::new(stray, vec![]);
+        unanchored.seal_source = Some((issuer.sn, issuer.prior.clone()));
+        assert_eq!(registrar.post(&unanchored).status, 400);
+        assert_eq!(
+            Message::parse_bytes(&registrar.answer(&whole).body)
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // What it holds opens again from a store.
+        let stored = Stored::new(observer.observer, Memory::new()).unwrap();
+        let (_, store) = stored.into_parts();
+        let opened = Observer::open(&store).unwrap();
+        assert!(matches!(
+            opened.tel.status(&registry, CREDENTIAL),
+            Status::Revoked { .. }
+        ));
+    }
+
+    #[test]
+    fn the_specifications_registry_travels_as_a_stream_of_its_events() {
+        let mut issuer = Issuer::new();
+        let format = Format::v2(Kind::Json);
+        let rip = registry::incept(&issuer.pre, "0ABhY2Rjc3BlY3dvcmtyYXcz", NOW, format).unwrap();
+        let rd = rip.registry().to_string();
+        issuer.anchor(vec![rip.anchor().unwrap()]);
+        let upd = registry::update(&rd, 1, rip.said(), NOW, CREDENTIAL, "issued", format).unwrap();
+        issuer.anchor(vec![upd.anchor().unwrap()]);
+        let stream: Vec<u8> = [rip.raw.clone(), upd.raw.clone()].concat();
+
+        let mut registrar = Desk::new();
+        let hand = |stream: &[u8]| Request {
+            method: "PUT".into(),
+            path: "/registry".into(),
+            headers: vec![],
+            body: stream.to_vec(),
+        };
+        // Before the issuer's log is held nothing anchors the events.
+        assert_eq!(registrar.answer(&hand(&stream)).status, 400);
+        for message in &issuer.sent {
+            registrar.post(message);
+        }
+        assert_eq!(registrar.answer(&hand(&stream)).status, 204);
+        assert!(matches!(
+            registrar.observer.registries.state(&rd, CREDENTIAL),
+            registry::State::Stated(standing) if standing.state == "issued"
+        ));
+
+        // An observer fetches the stream and holds the same.
+        let served = registrar.answer(&Request::get(&format!("/registry/{rd}")));
+        assert_eq!((served.status, &served.body), (200, &stream));
+        let mut observer = Desk::new();
+        let log = registrar.answer(&http::log_query(&issuer.pre, None));
+        observer.answer(&http::put(&log.body, "/"));
+        assert_eq!(observer.answer(&hand(&served.body)).status, 204);
+        assert_eq!(
+            observer.observer.registries.state(&rd, CREDENTIAL),
+            registrar.observer.registries.state(&rd, CREDENTIAL)
+        );
+        assert_eq!(
+            observer.answer(&Request::get("/registry/ENone")).status,
+            404
+        );
+        assert_eq!(observer.answer(&hand(b"-AAB")).status, 400);
+    }
+
+    #[test]
+    fn a_ledger_registrar_owes_its_ledger_an_entry_for_each_event_it_registers() {
+        let own = witness_key(0).public_key();
+        let block = registrar::describe(vec![("ledger", json!("example-ledger"))]).unwrap();
+        let terms = Inception {
+            data: vec![Seal::backer(&own, block["d"].as_str().unwrap())
+                .unwrap()
+                .to_json()],
+            witnesses: vec![own.clone()],
+            witness_threshold: 1,
+            config: vec!["RB".into()],
+            ..Inception::single(
+                &signer(1).public_key(),
+                &key_digest(&signer(2).public_key()),
+            )
+        };
+        let event = incept(&terms).unwrap();
+        let pre = event.pre().to_string();
+        let icp = Message::new(event.clone(), vec![signer(1).sign_indexed(&event.raw, 0)]);
+
+        let mut registrar = Registrar::new(&own).unwrap();
+        let (mut endpoints, mut mailbox) = (Endpoints::new(), Mailbox::new());
+        let mut answer = |registrar: &mut Registrar, request: &Request| {
+            http::registrar(registrar, &mut endpoints, &mut mailbox, request, NOW)
+        };
+
+        // Posted for registration: taken, with the entry to anchor in the answer.
+        let response = answer(
+            &mut registrar,
+            &http::post(&icp, None, "/receipts").unwrap(),
+        );
+        assert_eq!(response.status, 202);
+        let entry: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(entry, json!({"i": pre, "s": "0", "d": event.said()}));
+        assert_eq!(registrar.due().len(), 1);
+        // Posted again before the ledger is written: still one entry owed.
+        answer(&mut registrar, &http::post(&icp, None, "/").unwrap());
+        assert_eq!(registrar.due().len(), 1);
+
+        // The service writes the entry and reports it: nothing is owed, and the event counts.
+        let due = registrar.due()[0].clone();
+        registrar.anchored(&due);
+        assert!(registrar.due().is_empty());
+        assert!(registrar.log.on_ledger(&pre, event.said(), &own));
+        answer(
+            &mut registrar,
+            &http::post(&icp, None, "/receipts").unwrap(),
+        );
+        assert!(registrar.due().is_empty());
+
+        // An event that does not name it is held as a validator holds it, and refused at
+        // `/receipts`.
+        let other = inception(5, &[]);
+        let refused = answer(
+            &mut registrar,
+            &http::post(&other, None, "/receipts").unwrap(),
+        );
+        assert_eq!(refused.status, 400);
+        assert_eq!(
+            answer(&mut registrar, &http::post(&other, None, "/").unwrap()).status,
+            204
+        );
+        // It serves the logs it holds as any party does.
+        assert_eq!(
+            answer(&mut registrar, &http::log_query(&pre, None)).status,
+            200
+        );
+    }
+}

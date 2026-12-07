@@ -26,6 +26,7 @@ pub mod merkle;
 pub mod namespace;
 pub mod native;
 pub mod notice;
+pub mod observer;
 pub mod path;
 pub mod registrar;
 pub mod registry;

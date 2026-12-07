@@ -44,6 +44,8 @@ use crate::event::{Event, Format, Message};
 use crate::kel::{Log, Source};
 use crate::mailbox::{self, Mailbox};
 use crate::notice::Notice;
+use crate::observer::{self, Observer};
+use crate::registrar::{Registered, Registrar};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Kind, Sad};
 use crate::stream::{Frame, Reader};
@@ -565,6 +567,65 @@ trait Party {
         self.log().receive(message, Source::Remote).map(|_| None)
     }
     fn receipt(&mut self, receipt: Message) -> Result<()>;
+    /// Takes a message of a kind only this party takes. Nothing where it takes none such.
+    fn other(&mut self, _message: &Message) -> Option<Result<()>> {
+        None
+    }
+}
+
+impl Party for Observer {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        None
+    }
+    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        self.posted(message)
+    }
+    /// A key event may anchor registry events that wait for it.
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        self.log.receive(message, Source::Remote)?;
+        self.retry();
+        Ok(None)
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        self.log.receive(receipt, Source::Remote).map(|_| ())
+    }
+    fn other(&mut self, message: &Message) -> Option<Result<()>> {
+        observer::is_registry_event(message.event.ilk())
+            .then(|| self.take(message.clone()).map(|_| ()))
+    }
+}
+
+impl Party for Registrar {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        Some(Registrar::pre(self).to_string())
+    }
+    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// A registrar gives no receipt: its answer is the entry on its ledger.
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        self.register(message, Source::Local).map(|_| None)
+    }
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        let named = self.log.state_after(&message);
+        let own = Registrar::pre(self).to_string();
+        match named.is_ok_and(|s| s.registrar_backers && s.witnesses.contains(&own)) {
+            true => self.direct(message),
+            false => self.log.receive(message, Source::Remote).map(|_| None),
+        }
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        self.log.receive(receipt, Source::Remote).map(|_| ())
+    }
 }
 
 impl Party for Witness {
@@ -776,12 +837,15 @@ fn take<P: Party>(
                 }
             }
         }
-        other => {
-            return Err(Response::refused(
-                400,
-                format!("'{other}' messages are not taken here"),
-            ))
-        }
+        other => match party.other(&message) {
+            Some(taken) => taken.map_err(bad)?,
+            None => {
+                return Err(Response::refused(
+                    400,
+                    format!("'{other}' messages are not taken here"),
+                ))
+            }
+        },
     }
     Ok(())
 }
@@ -1072,6 +1136,108 @@ pub fn watcher(
     now: &str,
 ) -> Response {
     serve(watcher, endpoints, mailbox, request, now)
+}
+
+/// The answer of a registrar or an observer of credential registries. It takes key events and
+/// registry events as any validator does and answers for what it holds:
+///
+/// - `GET /query?typ=tel&reg={registry}&vcid={credential}`, keripy's request, with the
+///   registry's events as a stream of messages: those of one credential, or of all where
+///   `vcid` is left out;
+/// - `GET /registry/{rd}`, with the events of a registry of the ACDC specification as a stream
+///   of their bodies, and `PUT /registry` to hand it such a stream.
+///
+/// Who may send it events is the operator's to settle: an observer takes them from the
+/// registrars it follows, and a registrar from its issuers.
+pub fn observer(
+    observer: &mut Observer,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    request: &Request,
+    now: &str,
+) -> Response {
+    let route = request.route();
+    match (request.method.as_str(), route) {
+        ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
+            let Some(registry) = request.param("reg") else {
+                return Response::refused(400, "'reg' query param is required");
+            };
+            match observer.replay(&registry, request.param("vcid").as_deref()) {
+                Ok(stream) if !stream.is_empty() => Response::stream(stream),
+                Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        ("PUT", "/registry") => match observer.take_stream(&request.body) {
+            Ok(_) => Response::status(204),
+            Err(e) => Response::refused(400, e),
+        },
+        ("GET", route) if route.starts_with("/registry/") => {
+            let rd = route.trim_start_matches("/registry/");
+            match observer.stream(rd) {
+                Some(stream) => Response::stream(stream),
+                None => Response::refused(404, format!("no registry {rd} is held")),
+            }
+        }
+        _ => serve(observer, endpoints, mailbox, request, now),
+    }
+}
+
+/// What an observer or a registrar of credential registries sends back on a direct connection.
+pub fn observer_stream(
+    observer: &mut Observer,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    bytes: &[u8],
+    now: &str,
+) -> Vec<u8> {
+    direct(observer, endpoints, mailbox, bytes, now)
+}
+
+/// A ledger registrar's answer to a request. An event posted to `/receipts`, or to `/` where
+/// it names the registrar as a backer, is registered: the registrar holds it and owes its
+/// ledger an entry ([`Registrar::due`]), which the service writes and reports. The answer to
+/// `/receipts` is `202` with the entry as JSON, since the anchoring follows the answer.
+pub fn registrar(
+    registrar: &mut Registrar,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    request: &Request,
+    now: &str,
+) -> Response {
+    match (request.method.as_str(), request.route()) {
+        ("POST", "/receipts") => {
+            let message = match carried(request) {
+                Ok(mut messages) => messages.remove(0),
+                Err(refusal) => return refusal,
+            };
+            match registrar.register(message, Source::Local) {
+                Ok(Registered::Anchor(entry)) => {
+                    let body = serde_json::json!({
+                        "i": entry.pre,
+                        "s": format!("{:x}", entry.sn),
+                        "d": entry.said,
+                    });
+                    Response {
+                        status: 202,
+                        headers: vec![("Content-Type".into(), "application/json".into())],
+                        body: body.to_string().into_bytes(),
+                    }
+                }
+                Ok(Registered::Waits(_)) => Response::status(202),
+                Ok(Registered::NotRegistrar) => Response::refused(
+                    400,
+                    format!("{} is not a registrar of the event", registrar.pre()),
+                ),
+                Ok(Registered::Discarded) => Response::refused(
+                    409,
+                    "another version of the event was seen first at that place",
+                ),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        _ => serve(registrar, endpoints, mailbox, request, now),
+    }
 }
 
 fn direct<P: Party>(

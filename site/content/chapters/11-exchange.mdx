@@ -1,0 +1,7 @@
+---
+title: "Exchange: introductions by URL, routed messages, the credential exchange protocol"
+description: "Introduce an identifier by URL, send signed queries and replies, and grant a credential from one party to another."
+status: planned
+---
+
+This chapter will write an introduction by URL (an OOBI) and prove it against a signed reply. It will make a query and a reply, and check each against the key state of its sender. It will then run the credential exchange protocol between two parties, from `apply` to `admit`. The steps use `endpoint`, `routed` and `ipex`. Each of these is a state machine: it is given a message and says what follows. The core crate opens no connection, so the chapter passes each message by hand. The JSON interface does not expose these modules today, so the steps are shown as Rust.

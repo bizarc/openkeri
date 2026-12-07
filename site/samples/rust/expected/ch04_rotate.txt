@@ -1,0 +1,8 @@
+thief, own key       refused: key 0 is not the key the prior event committed to at place 0
+thief, stolen key    refused: key 0 is not the key the prior event committed to at place 0
+controller           Accepted
+sn                   1
+key is the second    true
+commits to the third true
+old key, at event 0  true
+old key, at event 1  false

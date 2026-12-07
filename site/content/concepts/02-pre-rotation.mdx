@@ -1,0 +1,41 @@
+---
+title: "Pre-rotation"
+description: "Each event commits to the next keys by digest, so a thief who holds the current key cannot take the identifier."
+---
+
+## The weak point of a signing key
+
+A signing key is used often. It sits in memory on a device that is connected to a network. Of all the keys a controller has, it is the one most likely to be copied.
+
+If the current signing key could also authorize the next keys, then a thief with a copy could rotate the identifier to keys of its own. The controller would lose the identifier for good.
+
+## The commitment
+
+KERI separates the two powers. The inception event states the keys that sign now. It also states the **digests** of the keys that the first rotation will use. The next keys themselves stay private and unused.
+
+A rotation event must do two things:
+
+1. It reveals keys whose digests match the commitment in the last establishment event.
+2. Signatures by those revealed keys cover it.
+
+The same rotation makes a new commitment, to the keys after it. The chain goes on at each rotation.
+
+## What a thief can and cannot do
+
+A thief who copies the current signing key can sign interaction events and statements, until the controller rotates. That damage is real, and it has an end.
+
+The thief cannot rotate. A rotation needs the next keys, and the log shows only their digests. A digest does not give the key. The controller rotates, the stolen key goes out of force, and the identifier stays with the controller.
+
+[Chapter 4](/chapters/rotate-keys/) plays the thief and reads the reason that the log gives for its refusal.
+
+## Why a digest
+
+The next keys are not exposed until they are used. An attacker has no public key to work on, only its digest.
+
+## Thresholds
+
+An event can list more than one key, with a threshold: a count of signatures, or weights that sum to at least one. The commitment has its own threshold for the next keys. openkeri holds both in `threshold`.
+
+## Abandonment
+
+A rotation that commits to no next keys ends the log. No event can follow it. An identifier that was made from one key that cannot rotate has a log of one event from the start.

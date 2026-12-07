@@ -1,0 +1,7 @@
+---
+title: "Keep keys: the keeper, a passcode, encryption at rest"
+description: "Let a keeper make and rotate an identifier's keys from one salt, and hold every secret as a cipher."
+status: planned
+---
+
+This chapter will create a keeper, make the keys of an inception and of a rotation with it, and sign with them. It will put the keeper under protection with the key pair that a passcode gives, export the stored form, and show that every salt and seed in it is a cipher. It will then open the stored form again with the passcode. The steps use `keep` and `cipher`. The JSON interface does not expose `keep` today, so the steps are shown as Rust.

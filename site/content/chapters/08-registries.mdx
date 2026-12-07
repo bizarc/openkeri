@@ -1,0 +1,7 @@
+---
+title: "Registries: issue, revoke, and read a credential's state"
+description: "Create a registry, anchor its events in the issuer's log, and read whether a credential is issued or revoked."
+status: planned
+---
+
+This chapter will create a registry for an issuer, issue a credential in it, and anchor each registry event in the issuer's log with a seal. It will read the credential's state, revoke the credential, and read the state again. The steps use `tel` and `verify`, and they can run in the browser: the JSON interface has `registry`, `issue`, `revoke` and `verify`. The chapter will then show the registry that the ACDC specification defines, in `registry`, which is Rust only today.

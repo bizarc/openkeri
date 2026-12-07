@@ -1,0 +1,85 @@
+name: site
+
+# The openkeri.dev site, in site/. Two jobs:
+#   samples  the Rust samples of the chapters, compiled and run against the
+#            crate at this commit, each held to its expected output
+#   build    the browser samples against the released WebAssembly build
+#            (fetched and checked against SHA256SUMS.txt), the install lines
+#            the site shows, the prose gate, the lint and the static build
+# It runs on every change, not only on changes under site/: a change to the
+# crate that breaks a chapter's sample must show here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  samples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: site/samples/rust
+
+      - name: Format
+        working-directory: site/samples/rust
+        run: cargo fmt --check
+
+      - name: Lint
+        working-directory: site/samples/rust
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run the samples and hold each to its expected output
+        run: site/scripts/run-rust-samples.sh
+
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - run: npm ci
+
+      - name: Fetch the released WebAssembly build and check its sum
+        run: node scripts/fetch-openkeri.mjs
+
+      - name: Run the browser samples
+        run: node scripts/run-browser-samples.mjs
+
+      - name: Run the install lines the site shows
+        run: node scripts/check-install.mjs
+
+      - name: Prose
+        run: node scripts/check-prose.mjs
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build

@@ -1,0 +1,7 @@
+---
+title: "Disclose less: compact, partial and selective disclosure, bulk issuance"
+description: "Show a credential in compact form, disclose one part of it, and issue many copies that cannot be linked."
+status: planned
+---
+
+This chapter will take a version 2 credential and reduce it to its compact form, in which each part is replaced by its SAID. It will disclose one part, then one attribute out of several, and verify each form against the same credential SAID. It will then issue a set of copies under one commitment, so that two presentations cannot be linked. The steps use `acdc`, `bulk` and `salt`. The JSON interface does not expose these today, so every step of this chapter is shown as Rust.

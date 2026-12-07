@@ -8,3 +8,4 @@ tsconfig.tsbuildinfo
 public/openkeri/
 samples/rust/target/
 .vercel
+.env*

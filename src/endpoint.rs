@@ -7,7 +7,8 @@
 //! endpoint only once signed replies authorize it ([`Endpoints`]), and data
 //! named by a digest only once the digest is computed again ([`fetched`]).
 //! This module reads and writes introductions and holds the authorizations.
-//! It fetches nothing: the crate has no network code.
+//! It fetches nothing: the crate has no network code. [`crate::http`] takes
+//! in what a fetch brought back.
 //!
 //! Two replies authorize an endpoint, each a record under the BADA rules of
 //! [`crate::bada`]:
@@ -133,9 +134,10 @@ impl Oobi {
         self.id.is_none()
     }
 
-    /// Whether the URL is the well-known form, `/.well-known/oobi/{id}`.
+    /// Whether the URL is a well-known form: `/.well-known/oobi/{id}` of the specification,
+    /// or `/.well-known/keri/oobi/{id}` of keripy.
     pub fn is_well_known(&self) -> bool {
-        self.url.contains("/.well-known/oobi/")
+        self.url.contains("/.well-known/") && self.url.contains("/oobi/")
     }
 
     /// The introductions an unsigned reply makes. Its route starts with `/oobi`. Its attributes

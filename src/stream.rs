@@ -250,6 +250,16 @@ impl Reader {
         self.table
     }
 
+    /// How many bytes the frames read so far took.
+    pub fn position(&self) -> usize {
+        self.at
+    }
+
+    /// The bytes the reader reads: the stream, less the annotations of an annotated one.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The next frame, or nothing at the end of the stream.
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
         while self.bytes.get(self.at).is_some_and(|b| b >> 5 == 0) {
@@ -369,6 +379,39 @@ fn native_genus(body: &[u8], binary: bool) -> Option<u8> {
         return None;
     }
     cesr::b64_to_int(&tag[7..8]).ok().map(|major| major as u8)
+}
+
+/// Where a stream that is still arriving can be cut: the start of its last message, and the end
+/// of its last whole frame. Every message before the first place is whole, with all of its
+/// attachments, since another message follows it. The last message may still have attachments
+/// on the way, and the bytes after the second place are a frame cut short, or not a frame.
+pub fn cut(bytes: &[u8]) -> (usize, usize) {
+    let mut reader = Reader::new(bytes);
+    if reader.bytes().len() != bytes.len() {
+        // An annotated stream is read whole or not at all.
+        return (0, 0);
+    }
+    let (mut last, mut end) = (0, 0);
+    loop {
+        let start = reader.position();
+        match reader.next_frame() {
+            Ok(Some(frame)) => {
+                let message = match &frame {
+                    Frame::Message(_) => true,
+                    Frame::Group(group) => matches!(
+                        (group.table, group.counter.letter()),
+                        (Table::V2, 'F' | 'G' | 'H') | (Table::V1, 'W')
+                    ),
+                    Frame::GenusVersion(_) => false,
+                };
+                if message {
+                    last = start;
+                }
+                end = reader.position();
+            }
+            _ => return (last, end),
+        }
+    }
 }
 
 /// Every frame of a stream.

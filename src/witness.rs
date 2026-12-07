@@ -14,12 +14,15 @@
 //! what to send it, round-robin, in at most two passes. It is a plan as data.
 //! This crate sends nothing; the caller's transport makes each visit.
 //!
+//! A witness may also pass its receipts to the other witnesses itself:
+//! [`Witness::gossip`] plans those visits, as data in the same way.
+//!
 //! The numbers are here too: the tallies that make agreement immune for N
 //! witnesses of which F are faulty ([`immune`]), keripy's default tally
 //! ([`ample`]), and a validator's own count of an event's receipts
 //! ([`tally`], [`agreed`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use crate::cesr::IndexedSignature;
@@ -48,6 +51,13 @@ pub struct Witness {
     signer: Signer,
     pre: String,
     pub log: Log,
+    /// The events that gained a receipt since the last gossip, by identifier and sequence number.
+    news: BTreeSet<(String, u128)>,
+    /// What each other witness was told or is known to hold: by the event's digest, then by the
+    /// witness, the places in the witness list of the receipts.
+    told: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
+    /// The rounds of gossip made, which turn the order the other witnesses are taken in.
+    rounds: usize,
 }
 
 impl Witness {
@@ -59,7 +69,19 @@ impl Witness {
         }
         let mut log = Log::new();
         log.own(&pre);
-        Ok(Self { signer, pre, log })
+        Ok(Self {
+            signer,
+            pre,
+            log,
+            news: BTreeSet::new(),
+            told: BTreeMap::new(),
+            rounds: 0,
+        })
+    }
+
+    /// The witness's signature over these bytes, as it signs its own replies.
+    pub fn sign(&self, bytes: &[u8]) -> Vec<u8> {
+        self.signer.sign(bytes)
     }
 
     /// The witness's identifier: its public key.
@@ -84,7 +106,7 @@ impl Witness {
         match self.log.receive(message.clone(), source)? {
             Outcome::Escrowed(Escrow::Delegation) => {
                 let witnesses = self.log.state_after(&message)?.witnesses;
-                self.sign(&event, &witnesses)
+                self.sign_event(&event, &witnesses)
             }
             Outcome::Escrowed(reason) => Ok(Witnessed::Waits(reason)),
             Outcome::Duplicitous => Ok(Witnessed::Discarded),
@@ -94,12 +116,12 @@ impl Witness {
                     return err("the log does not hold the event");
                 };
                 let (held, witnesses) = (held.clone(), state.witnesses.clone());
-                self.sign(&held, &witnesses)
+                self.sign_event(&held, &witnesses)
             }
         }
     }
 
-    fn sign(&mut self, event: &Event, witnesses: &[String]) -> Result<Witnessed> {
+    fn sign_event(&mut self, event: &Event, witnesses: &[String]) -> Result<Witnessed> {
         let Some(index) = witnesses.iter().position(|w| *w == self.pre) else {
             return Ok(Witnessed::NotWitness);
         };
@@ -110,6 +132,7 @@ impl Witness {
         );
         receipt.witness_signatures.push(signature);
         self.log.receive(receipt.clone(), Source::Remote)?;
+        self.news.insert((event.pre().to_string(), event.sn()?));
         Ok(Witnessed::Receipt(Box::new(receipt)))
     }
 
@@ -130,9 +153,101 @@ impl Witness {
                 "the receipt is for another version of the event than the one first seen, and is discarded",
             );
         }
+        let place = (event.pre().to_string(), event.sn()?);
         match self.log.receive(receipt, Source::Remote)? {
-            Outcome::Receipted(added) => Ok(added),
+            Outcome::Receipted(added) => {
+                if added > 0 {
+                    self.news.insert(place);
+                }
+                Ok(added)
+            }
             _ => Ok(0),
+        }
+    }
+
+    /// The witness's gossip: the receipts to pass to the other witnesses of each event that
+    /// gained one since the last call. Each visit is a `rct` message with the receipts the
+    /// witness has not passed to that witness before, less that witness's own. At most `fanout`
+    /// witnesses are visited for an event in one call; an event with more to tell stays due, so
+    /// calling until nothing comes back tells every witness everything this one holds.
+    ///
+    /// This is a plan as data, like [`Promulgation`]: the caller's transport makes each visit,
+    /// and a visit that fails is given back with [`Witness::untold`]. What was told is kept in
+    /// memory only. A witness that restarts tells again, and a receipt told twice is harmless.
+    pub fn gossip(&mut self, fanout: usize) -> Vec<Visit> {
+        let mut out = Vec::new();
+        for (pre, sn) in std::mem::take(&mut self.news) {
+            out.extend(self.gossip_of(&pre, sn, fanout));
+        }
+        out
+    }
+
+    /// Whether any event gained a receipt that [`Witness::gossip`] has not yet planned for.
+    pub fn gossip_due(&self) -> bool {
+        !self.news.is_empty()
+    }
+
+    fn gossip_of(&mut self, pre: &str, sn: u128, fanout: usize) -> Vec<Visit> {
+        let Some(kel) = self.log.kel(pre) else {
+            return vec![];
+        };
+        let (Some(held), Some(state)) = (kel.message_at(sn), kel.state_at(sn)) else {
+            return vec![];
+        };
+        let Some(own) = state.witnesses.iter().position(|w| *w == self.pre) else {
+            return vec![];
+        };
+        let Ok(receipt) = event::receipt_as(pre, sn, held.event.said(), held.event.format()) else {
+            return vec![];
+        };
+        let n = state.witnesses.len();
+        let told = self.told.entry(held.event.said().to_string()).or_default();
+        let (mut out, mut more) = (Vec::new(), false);
+        for step in 0..n.saturating_sub(1) {
+            // The others in turn, starting one further along each round.
+            let at = (own + 1 + (self.rounds + step) % (n - 1)) % n;
+            let peer = &state.witnesses[at];
+            let has = told.entry(peer.clone()).or_default();
+            let lacking: Vec<IndexedSignature> = held
+                .witness_signatures
+                .iter()
+                .filter(|s| s.index as usize != at && !has.contains(&s.index))
+                .cloned()
+                .collect();
+            if lacking.is_empty() {
+                continue;
+            }
+            if out.len() >= fanout {
+                more = true;
+                break;
+            }
+            has.extend(lacking.iter().map(|s| s.index));
+            let mut message = Message::new(receipt.clone(), vec![]);
+            message.witness_signatures = lacking;
+            out.push(Visit {
+                witness: peer.clone(),
+                message,
+            });
+        }
+        self.rounds += 1;
+        if more {
+            self.news.insert((pre.to_string(), sn));
+        }
+        out
+    }
+
+    /// Gives back a gossip visit that was not made: its receipts are due to that witness again.
+    pub fn untold(&mut self, visit: &Visit) {
+        let event = &visit.message.event;
+        let has = self
+            .told
+            .get_mut(event.said())
+            .and_then(|told| told.get_mut(&visit.witness));
+        if let (Some(has), Ok(sn)) = (has, event.sn()) {
+            for signature in &visit.message.witness_signatures {
+                has.remove(&signature.index);
+            }
+            self.news.insert((event.pre().to_string(), sn));
         }
     }
 

@@ -1,0 +1,969 @@
+//! Messages as HTTP requests and responses, as data, and what a witness or a
+//! watcher answers to each.
+//!
+//! The specifications define one thing about HTTP: an introduction is fetched
+//! with a `GET` of its URL. Everything else here is keripy's practice, since
+//! that is what a deployed witness speaks:
+//!
+//! | request | what it carries | answer |
+//! |---|---|---|
+//! | `POST /` | one message: the event is the body, its attachments the `CESR-ATTACHMENT` header | `204` |
+//! | `PUT /` | a whole stream as the body | `204` |
+//! | `POST /receipts` | a key event, as `POST /` carries one | `200` with the witness's receipt, `202` where the event waits |
+//! | `GET /receipts?pre=&sn=` | | `200` with every receipt held for the event |
+//! | `GET /query?typ=kel&pre=&sn=` | | `200` with the log from that sequence number |
+//! | `GET /oobi/{cid}/{role}/{eid}` and the shorter forms | | `200` with the logs and the signed replies that prove the endpoints |
+//!
+//! A stream in a response has the content type `application/json+cesr`. A
+//! posted event has `application/cesr+json`.
+//!
+//! Three things here are this crate's own choice, where keripy has no
+//! practice:
+//!
+//! - An event that is not JSON is posted as `application/cesr+cbor`,
+//!   `application/cesr+msgpack` or, for a native message, `application/cesr`.
+//! - A query message (`qry`) at the route `logs` or `ksn` is answered in the
+//!   response to the request that brought it. keripy answers `204` and puts
+//!   the answer in a mailbox, which this crate does not have.
+//! - A witness that holds another version of a posted event answers `409`.
+//!
+//! This module opens no connection. A [`Request`] and a [`Response`] are
+//! values, and a transport carries them: the sibling crate `openkeri-net`
+//! does. The service functions ([`witness`], [`watcher`]) take a request and
+//! give the response, so a server is a loop around them.
+
+use serde_json::Value;
+
+use crate::endpoint::{self, Endpoint, Endpoints, Oobi};
+use crate::error::{err, Result};
+use crate::event::{Format, Message};
+use crate::kel::{Log, Source};
+use crate::notice::Notice;
+use crate::routed::{self, Checked, Heading};
+use crate::said::{self, Kind, Sad};
+use crate::stream::{Frame, Reader};
+use crate::watch::Watcher;
+use crate::witness::{Answer, Visit, Witness, Witnessed};
+
+/// The content type of a posted event in JSON.
+pub const CESR_JSON: &str = "application/cesr+json";
+/// The content type of a stream of messages in a response.
+pub const CESR_STREAM: &str = "application/json+cesr";
+/// The header that carries a posted event's attachments, in the text domain.
+pub const ATTACHMENT: &str = "CESR-ATTACHMENT";
+/// The header that names the identifier a posted message is for.
+pub const DESTINATION: &str = "CESR-DESTINATION";
+
+/// An HTTP request, less the host it goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub method: String,
+    /// The path, with the query where there is one.
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                at += 1;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl Request {
+    /// A `GET` of a path.
+    pub fn get(path: &str) -> Self {
+        Self {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![],
+            body: vec![],
+        }
+    }
+
+    /// A header's value. Names match whatever their case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.headers, name)
+    }
+
+    /// The path, less the query.
+    pub fn route(&self) -> &str {
+        self.path.split(['?', '#']).next().unwrap_or("")
+    }
+
+    /// A value from the query.
+    pub fn param(&self, name: &str) -> Option<String> {
+        let (_, query) = self.path.split_once('?')?;
+        query
+            .split('#')
+            .next()?
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| unescape(v))
+    }
+}
+
+/// An HTTP response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// A response with a status and nothing else.
+    pub fn status(status: u16) -> Self {
+        Self {
+            status,
+            headers: vec![],
+            body: vec![],
+        }
+    }
+
+    /// A stream of messages, with status `200`.
+    pub fn stream(bytes: Vec<u8>) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("Content-Type".into(), CESR_STREAM.into())],
+            body: bytes,
+        }
+    }
+
+    /// A refusal: a status, and the reason as a JSON body with the one field `description`.
+    pub fn refused(status: u16, why: impl std::fmt::Display) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: serde_json::json!({ "description": why.to_string() })
+                .to_string()
+                .into_bytes(),
+        }
+    }
+
+    /// A header's value. Names match whatever their case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.headers, name)
+    }
+
+    /// The reason a refusal gives, where it gives one.
+    pub fn reason(&self) -> String {
+        serde_json::from_slice::<Value>(&self.body)
+            .ok()
+            .and_then(|v| v.get("description")?.as_str().map(String::from))
+            .unwrap_or_default()
+    }
+}
+
+/// A URL, in the parts a transport needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Url {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    /// The path, with the query where there is one. `/` where the URL has none.
+    pub path: String,
+}
+
+impl Url {
+    /// Reads a URL with a scheme and a host. The port is the scheme's own where the URL gives
+    /// none: 80 for `http`, 443 for `https`. A `tcp` URL states its port.
+    pub fn parse(url: &str) -> Result<Self> {
+        Oobi::parse(url)?;
+        let (scheme, rest) = url.split_once("://").expect("the URL has a scheme");
+        let rest = rest.split('#').next().unwrap_or(rest);
+        let at = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(at);
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let (host, port) = match authority.rfind(':') {
+            Some(colon) if !authority[colon..].contains(']') => {
+                let Ok(port) = authority[colon + 1..].parse::<u16>() else {
+                    return err(format!("'{url}' has a port that is not a number"));
+                };
+                (&authority[..colon], Some(port))
+            }
+            _ => (authority, None),
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        let port = match (port, scheme.as_str()) {
+            (Some(port), _) => port,
+            (None, "http") => 80,
+            (None, "https") => 443,
+            (None, _) => return err(format!("'{url}' states no port")),
+        };
+        if host.is_empty() {
+            return err(format!("'{url}' names no host"));
+        }
+        Ok(Self {
+            scheme,
+            host: host.trim_matches(['[', ']']).into(),
+            port,
+            path: match path {
+                "" => "/".into(),
+                p if p.starts_with('?') => format!("/{p}"),
+                p => p.into(),
+            },
+        })
+    }
+
+    /// The path of a request to this URL at a route: the URL's own path, less its query, then
+    /// the route. So an endpoint may sit under a path of its host.
+    pub fn at(&self, route: &str) -> String {
+        let base = self.path.split('?').next().unwrap_or("/");
+        format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            route.trim_start_matches('/')
+        )
+    }
+}
+
+// ---- messages as requests ----
+
+fn content_type(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Json => CESR_JSON,
+        Kind::Cbor => "application/cesr+cbor",
+        Kind::Mgpk => "application/cesr+msgpack",
+        Kind::Cesr => "application/cesr",
+    }
+}
+
+/// One message as a request: `POST` to `path`, the event as the body and its attachments in
+/// the `CESR-ATTACHMENT` header. `destination` names the identifier the message is for, where
+/// the endpoint serves more than one.
+pub fn post(message: &Message, destination: Option<&str>, path: &str) -> Result<Request> {
+    let mut requests = posts(&message.encode_bytes()?, destination, path)?;
+    match requests.len() {
+        1 => Ok(requests.remove(0)),
+        _ => err("the message does not encode as one message"),
+    }
+}
+
+/// A stream as requests, one for each message in it, as keripy sends a stream. The bytes of
+/// each event and of its attachments are sent as they stand in the stream; attachments in the
+/// binary domain are written as text, since a header holds text.
+pub fn posts(stream: &[u8], destination: Option<&str>, path: &str) -> Result<Vec<Request>> {
+    let mut reader = Reader::new(stream);
+    let mut parts: Vec<(Kind, Vec<u8>, String)> = Vec::new();
+    loop {
+        let start = reader.position();
+        let Some(frame) = reader.next_frame()? else {
+            break;
+        };
+        let raw = &reader.bytes()[start..reader.position()];
+        match frame {
+            Frame::Message(body) => parts.push((body.version.kind, body.bytes, String::new())),
+            Frame::GenusVersion(_) => {}
+            Frame::Group(group) => {
+                let native = group.table == crate::cesr::Table::V2
+                    && matches!(group.counter.letter(), 'F' | 'G');
+                match parts.last_mut() {
+                    _ if native => parts.push((Kind::Cesr, raw.to_vec(), String::new())),
+                    Some((_, _, attachments)) if group.binary => {
+                        *attachments += &group.to_text()?
+                    }
+                    Some((_, _, attachments)) => *attachments += &String::from_utf8_lossy(raw),
+                    None => {
+                        return err("the stream starts with attachments and no event before them")
+                    }
+                }
+            }
+        }
+    }
+    Ok(parts
+        .into_iter()
+        .map(|(kind, body, attachments)| {
+            let mut headers = vec![
+                ("Content-Type".to_string(), content_type(kind).to_string()),
+                ("Content-Length".to_string(), body.len().to_string()),
+                (ATTACHMENT.to_string(), attachments),
+            ];
+            if let Some(destination) = destination {
+                headers.push((DESTINATION.to_string(), destination.to_string()));
+            }
+            Request {
+                method: "POST".into(),
+                path: path.into(),
+                headers,
+                body,
+            }
+        })
+        .collect())
+}
+
+/// A whole stream as one request: `PUT` to `path`, the stream as the body.
+pub fn put(stream: &[u8], path: &str) -> Request {
+    Request {
+        method: "PUT".into(),
+        path: path.into(),
+        headers: vec![
+            ("Content-Type".into(), CESR_STREAM.into()),
+            ("Content-Length".into(), stream.len().to_string()),
+        ],
+        body: stream.to_vec(),
+    }
+}
+
+/// The messages a request carries: the one of a `POST`, joined again from its body and its
+/// attachment header, or every one in the stream of a `PUT`. The error is the response keripy
+/// gives: `406` for another content type, `412` for a missing attachment header, `400` for a
+/// body that is not a message.
+fn carried(request: &Request) -> std::result::Result<Vec<Message>, Response> {
+    let bad = |e: crate::error::Error| Response::refused(400, e);
+    if request.method == "PUT" {
+        return Message::parse_bytes(&request.body).map_err(bad);
+    }
+    let kind = request.header("Content-Type").unwrap_or("");
+    if !kind.starts_with("application/cesr") {
+        return Err(Response::refused(406, "Unacceptable content type."));
+    }
+    let Some(attachments) = request.header(ATTACHMENT) else {
+        return Err(Response::refused(
+            412,
+            "Missing required attachment header.",
+        ));
+    };
+    let mut bytes = request.body.clone();
+    bytes.extend_from_slice(attachments.as_bytes());
+    let messages = Message::parse_bytes(&bytes).map_err(bad)?;
+    match messages.len() {
+        1 => Ok(messages),
+        n => Err(Response::refused(
+            400,
+            format!("a posted request carries one message, and this one carries {n}"),
+        )),
+    }
+}
+
+/// The messages a request carries, as [`post`], [`posts`] and [`put`] wrote them.
+pub fn posted(request: &Request) -> Result<Vec<Message>> {
+    carried(request).map_err(|refusal| crate::error::Error(refusal.reason()))
+}
+
+/// The messages in a response that is a stream. A status other than `200` is an error, with
+/// the reason the response gives.
+pub fn messages(response: &Response) -> Result<Vec<Message>> {
+    if response.status != 200 {
+        return err(format!(
+            "the answer is status {}: {}",
+            response.status,
+            response.reason()
+        ));
+    }
+    Message::parse_bytes(&response.body)
+}
+
+// ---- the asking side ----
+
+/// A visit of a round-robin or of a witness's gossip, as a request. The event itself goes to
+/// `/receipts`, which answers with the witness's receipt. Receipts go to `/`.
+pub fn visit(visit: &Visit) -> Result<Request> {
+    let route = match visit.message.event.ilk() {
+        "rct" => "/",
+        _ => "/receipts",
+    };
+    post(&visit.message, Some(&visit.witness), route)
+}
+
+/// What a witness answered to a visit. An event is answered by a receipt in a `200`; any other
+/// answer to it, a `202` among them, leaves the witness silent for this pass. Receipts are
+/// answered by any `2xx`.
+pub fn answer(visit: &Visit, response: &Response) -> Answer {
+    let ok = (200..300).contains(&response.status);
+    match (visit.message.event.ilk(), ok) {
+        ("rct", true) => Answer::Taken,
+        ("rct", false) => Answer::Silent,
+        _ => match messages(response) {
+            Ok(mut receipts) if receipts.len() == 1 && receipts[0].event.ilk() == "rct" => {
+                Answer::Receipt(Box::new(receipts.remove(0)))
+            }
+            _ => Answer::Silent,
+        },
+    }
+}
+
+/// Asks for a log from a sequence number on, or whole: `GET /query?typ=kel`.
+pub fn log_query(pre: &str, sn: Option<u128>) -> Request {
+    Request::get(&match sn {
+        Some(sn) => format!("/query?typ=kel&pre={pre}&sn={sn}"),
+        None => format!("/query?typ=kel&pre={pre}"),
+    })
+}
+
+/// Asks a witness for every receipt it holds for an event: `GET /receipts`.
+pub fn receipt_query(pre: &str, sn: u128) -> Request {
+    Request::get(&format!("/receipts?pre={pre}&sn={sn}"))
+}
+
+/// Asks for the key state of `pre` as `to` holds it: a query message at the route `ksn`, posted
+/// to `/`. It is not signed: what it asks for is public.
+pub fn state_query(pre: &str, to: &str, dt: &str) -> Result<Request> {
+    let Value::Object(q) = serde_json::json!({ "i": pre, "src": to }) else {
+        unreachable!()
+    };
+    let heading = Heading {
+        sender: "",
+        dt,
+        route: "ksn",
+    };
+    let query = routed::query(heading, "", q, Format::V1)?;
+    post(&Message::new(query, vec![]), Some(to), "/")
+}
+
+/// The key state notice in the answer to [`state_query`], once its signature by `from`
+/// verifies. `from` signs with a key that cannot rotate, or `log` holds its log.
+pub fn key_state(response: &Response, from: &str, log: &Log) -> Result<Notice> {
+    let replies = messages(response)?;
+    let [reply] = &replies[..] else {
+        return err("the answer to a key state query is one reply");
+    };
+    match routed::authenticate(reply, log)? {
+        Checked::By(authors) if authors.iter().any(|a| a.pre == from) => {
+            Notice::in_reply(&reply.event)
+        }
+        Checked::By(_) => err(format!("the key state notice is not signed by {from}")),
+        Checked::Waits(reason) => err(format!("the key state notice cannot be checked: {reason}")),
+    }
+}
+
+/// What an introduction gave, once what came back was verified.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Introduced {
+    /// The endpoints that signed replies now authorize for what the introduction names. For a
+    /// blind introduction, the endpoints of whoever signed for a URL in the answer.
+    Endpoints(Vec<Endpoint>),
+    /// The answer was itself introductions, to follow in turn.
+    More(Vec<Oobi>),
+    /// The data the introduction names by its digest, which was computed again.
+    Data(Sad),
+}
+
+/// Takes in the answer to the `GET` of an introduction's URL. A stream is processed: key events
+/// and receipts by `log`, as from any remote source, and signed replies by `endpoints`, so
+/// nothing is believed that does not verify. Any other body is data named by its digest, or an
+/// unsigned reply that introduces further.
+pub fn introduced(
+    oobi: &Oobi,
+    response: &Response,
+    log: &mut Log,
+    endpoints: &mut Endpoints,
+) -> Result<Introduced> {
+    if response.status != 200 {
+        return err(format!(
+            "the introduction was answered with status {}: {}",
+            response.status,
+            response.reason()
+        ));
+    }
+    let kind = response.header("Content-Type").unwrap_or("");
+    if !kind.starts_with(CESR_STREAM) {
+        let Ok(Value::Object(data)) = serde_json::from_slice::<Value>(&response.body) else {
+            return err("the introduction was answered with a body that is not a field map");
+        };
+        if data.get("t").and_then(Value::as_str) == Some("rpy") {
+            let reply = crate::event::Event::from_sad(data)?;
+            return Ok(Introduced::More(Oobi::from_reply(&reply)?));
+        }
+        endpoint::fetched(oobi.id.as_deref().unwrap_or(&oobi.url), &data)?;
+        return Ok(Introduced::Data(data));
+    }
+    let (mut replies, mut more, mut signers) = (Vec::new(), Vec::new(), Vec::new());
+    for message in Message::parse_bytes(&response.body)? {
+        let route = message.event.ked.get("r").and_then(Value::as_str);
+        match (message.event.ilk(), route) {
+            ("rpy", Some(route)) if route.starts_with("/oobi") => {
+                more.extend(Oobi::from_reply(&message.event)?)
+            }
+            ("rpy", _) => replies.push(message),
+            _ => {
+                log.receive(message, Source::Remote)?;
+            }
+        }
+    }
+    // A reply may be signed by an identifier whose log came later in the stream, so the
+    // replies are taken once the logs are in.
+    for reply in &replies {
+        match endpoints.process(reply, log)? {
+            endpoint::Outcome::Waits(reason) => {
+                return err(format!(
+                    "a reply in the introduction cannot be checked: {reason}"
+                ))
+            }
+            _ => {
+                let eid = reply.event.ked.get("a").and_then(|a| a.get("eid"));
+                if let (Some("/loc/scheme"), Some(Value::String(eid))) =
+                    (reply.event.ked.get("r").and_then(Value::as_str), eid)
+                {
+                    signers.push(eid.clone());
+                }
+            }
+        }
+    }
+    if !more.is_empty() {
+        return Ok(Introduced::More(more));
+    }
+    Ok(Introduced::Endpoints(if oobi.is_blind() {
+        signers.sort();
+        signers.dedup();
+        signers
+            .iter()
+            .flat_map(|eid| endpoints.locations(eid))
+            .collect()
+    } else {
+        oobi.proven(endpoints, log)
+    }))
+}
+
+// ---- the answering side ----
+
+/// What the two services have in common: logs, and a key that may sign.
+trait Party {
+    fn log(&mut self) -> &mut Log;
+    fn pre(&self) -> Option<String>;
+    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>>;
+    /// Takes a key event that came over a connection the operator vouches for, and gives what
+    /// goes back on it.
+    fn direct(&mut self, message: Message) -> Result<Option<Message>>;
+    fn receipt(&mut self, receipt: Message) -> Result<()>;
+}
+
+impl Party for Witness {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        Some(Witness::pre(self).to_string())
+    }
+    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        Some(Witness::sign(self, bytes))
+    }
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        Ok(match self.witness(message, Source::Local)? {
+            Witnessed::Receipt(receipt) => Some(*receipt),
+            _ => None,
+        })
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        Witness::receipt(self, receipt).map(|_| ())
+    }
+}
+
+impl Party for Watcher {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        Watcher::pre(self)
+    }
+    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        Watcher::sign(self, bytes)
+    }
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        self.see(message).map(|_| None)
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        self.see(receipt).map(|_| ())
+    }
+}
+
+fn is_key_event(ilk: &str) -> bool {
+    matches!(ilk, "icp" | "rot" | "ixn" | "dip" | "drt")
+}
+
+/// The sequence number a query names: a number, or hex text.
+fn number(value: Option<&Value>) -> Option<u128> {
+    match value? {
+        Value::Number(n) => n.as_u64().map(u128::from),
+        Value::String(hex) => u128::from_str_radix(hex, 16).ok(),
+        _ => None,
+    }
+}
+
+/// The log of `pre` from `sn` on, as a stream to send.
+fn replayed(log: &Log, pre: &str, sn: u128) -> Result<Option<Vec<u8>>> {
+    let Some(kel) = log.kel(pre) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for message in kel.replay_messages() {
+        if message.event.sn()? >= sn {
+            out.extend(message.encode_bytes()?);
+        }
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// Takes one message that came in a `POST /`, a `PUT /` or on a direct connection, and adds
+/// what answers it to `out`.
+fn take<P: Party>(
+    party: &mut P,
+    endpoints: &mut Endpoints,
+    message: Message,
+    direct: bool,
+    now: &str,
+    out: &mut Vec<u8>,
+) -> std::result::Result<(), Response> {
+    let bad = |e: crate::error::Error| Response::refused(400, e);
+    let ilk = message.event.ilk().to_string();
+    match ilk.as_str() {
+        "rct" => party
+            .receipt(message)
+            .map_err(|e| Response::refused(409, e))?,
+        ilk if is_key_event(ilk) && direct => {
+            if let Some(answer) = party.direct(message).map_err(bad)? {
+                out.extend(answer.encode_bytes().map_err(bad)?);
+            }
+        }
+        ilk if is_key_event(ilk) => {
+            party.log().receive(message, Source::Remote).map_err(bad)?;
+        }
+        "rpy" => {
+            endpoints.process(&message, party.log()).map_err(bad)?;
+        }
+        "qry" => {
+            let event = &message.event;
+            let q = event.ked.get("q");
+            let field = |label: &str| q.and_then(|q| q.get(label));
+            let Some(Value::String(pre)) = field("i") else {
+                return Err(Response::refused(400, "the query names no identifier"));
+            };
+            let route = said::text(&event.ked, "r").map_err(bad)?;
+            match route.trim_start_matches('/') {
+                "logs" => {
+                    let sn = number(field("s")).unwrap_or(0);
+                    match replayed(party.log(), pre, sn).map_err(bad)? {
+                        Some(stream) => out.extend(stream),
+                        None => {
+                            return Err(Response::refused(
+                                404,
+                                format!("no log of {pre} is held from sequence number {sn}"),
+                            ))
+                        }
+                    }
+                }
+                "ksn" => {
+                    let Some(own) = party.pre() else {
+                        return Err(Response::refused(
+                            400,
+                            "this party has no key to sign a key state notice with",
+                        ));
+                    };
+                    let Some(kel) = party.log().kel(pre) else {
+                        return Err(Response::refused(404, format!("no log of {pre} is held")));
+                    };
+                    let heading = Heading {
+                        sender: &own,
+                        dt: now,
+                        route: "",
+                    };
+                    let reply = Notice::of(kel, now)
+                        .and_then(|notice| notice.reply(heading, event.format()))
+                        .map_err(bad)?;
+                    let signature = party.sign(&reply.raw).expect("the party has a key");
+                    let mut reply = Message::new(reply, vec![]);
+                    reply.receipts.push((own, signature));
+                    out.extend(reply.encode_bytes().map_err(bad)?);
+                }
+                other => {
+                    return Err(Response::refused(
+                        400,
+                        format!("'{other}' is not a query route answered here"),
+                    ))
+                }
+            }
+        }
+        other => {
+            return Err(Response::refused(
+                400,
+                format!("'{other}' messages are not taken here"),
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// The stream that answers an introduction request: the log of `cid`, the logs of the
+/// identifiers that act for it in the role, and the signed replies that prove their endpoints.
+/// With no `cid` the request is blind and is answered for `own`. With no role, every role
+/// anyone acts in for `cid` is answered. Nothing where nothing is held.
+pub fn introduction(
+    log: &Log,
+    endpoints: &Endpoints,
+    own: Option<&str>,
+    cid: Option<&str>,
+    role: Option<&str>,
+    eid: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
+    let Some(cid) = cid.or(own) else {
+        return Ok(None);
+    };
+    let roles = match role {
+        Some(role) => vec![role.to_string()],
+        None => endpoints.roles(cid, log),
+    };
+    let (mut logs, mut proofs): (Vec<String>, Vec<Vec<u8>>) = (vec![cid.into()], Vec::new());
+    for role in &roles {
+        let acting = endpoints.authorized(cid, role, log);
+        if eid.is_some_and(|eid| !acting.iter().any(|a| a == eid)) {
+            continue;
+        }
+        logs.extend(acting);
+        proofs.extend(endpoints.proofs(cid, role, log));
+    }
+    // The identifier may itself provide an endpoint.
+    proofs.extend(
+        endpoints
+            .records()
+            .under(cid, "loc/")
+            .filter(|(_, record)| record.value.is_some())
+            .map(|(_, record)| record.proof.clone()),
+    );
+    let mut out = Vec::new();
+    let mut sent: Vec<&String> = Vec::new();
+    for pre in &logs {
+        if !sent.contains(&pre) {
+            sent.push(pre);
+            out.extend(replayed(log, pre, 0)?.unwrap_or_default());
+        }
+    }
+    let mut seen: Vec<&Vec<u8>> = Vec::new();
+    for proof in &proofs {
+        if !seen.contains(&proof) {
+            seen.push(proof);
+            out.extend(proof);
+        }
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// The identifier, the role and the endpoint provider that an introduction request's path
+/// names, where the path is one: `/oobi`, `/oobi/{cid}`, `/oobi/{cid}/{role}`,
+/// `/oobi/{cid}/{role}/{eid}`, and the well-known forms `/.well-known/oobi/{cid}` of the
+/// specification and `/.well-known/keri/oobi/{cid}` of keripy.
+fn introduction_path(route: &str) -> Option<[Option<&str>; 3]> {
+    let rest = ["/.well-known/keri/oobi", "/.well-known/oobi", "/oobi"]
+        .iter()
+        .find_map(|prefix| route.strip_prefix(prefix))?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    let mut parts = rest.split('/').skip(1).filter(|p| !p.is_empty());
+    let named = [parts.next(), parts.next(), parts.next()];
+    parts.next().is_none().then_some(named)
+}
+
+fn serve<P: Party>(
+    party: &mut P,
+    endpoints: &mut Endpoints,
+    request: &Request,
+    now: &str,
+) -> Response {
+    let bad = |e: crate::error::Error| Response::refused(400, e);
+    let route = request.route();
+    match (request.method.as_str(), route) {
+        ("OPTIONS", _) => Response::status(200),
+        ("POST" | "PUT", "/") => {
+            let messages = match carried(request) {
+                Ok(messages) => messages,
+                Err(refusal) => return refusal,
+            };
+            let mut out = Vec::new();
+            for message in messages {
+                if let Err(refusal) = take(party, endpoints, message, false, now, &mut out) {
+                    return refusal;
+                }
+            }
+            match out.is_empty() {
+                true => Response::status(204),
+                false => Response::stream(out),
+            }
+        }
+        ("GET", "/query") => {
+            let Some(pre) = request.param("pre") else {
+                return Response::refused(400, "'pre' query param is required");
+            };
+            match request.param("typ").as_deref() {
+                Some("kel") => {}
+                Some(other) => {
+                    return Response::refused(
+                        400,
+                        format!("'{other}' is not a query type answered here"),
+                    )
+                }
+                None => return Response::refused(400, "'typ' query param is required"),
+            }
+            let sn = match request.param("sn").map(|sn| sn.parse::<u128>()) {
+                Some(Ok(sn)) => sn,
+                Some(Err(_)) => return Response::refused(400, "'sn' is not a number"),
+                None => 0,
+            };
+            match replayed(party.log(), &pre, sn) {
+                Ok(Some(stream)) => Response::stream(stream),
+                Ok(None) => Response::refused(
+                    404,
+                    format!("no log of {pre} is held from sequence number {sn}"),
+                ),
+                Err(e) => bad(e),
+            }
+        }
+        ("GET", route) => {
+            let Some([cid, role, eid]) = introduction_path(route) else {
+                return Response::refused(404, format!("nothing is served at {route}"));
+            };
+            let own = party.pre();
+            match introduction(party.log(), endpoints, own.as_deref(), cid, role, eid) {
+                Ok(Some(stream)) => Response::stream(stream),
+                Ok(None) => Response::refused(404, "nothing is held for that introduction"),
+                Err(e) => bad(e),
+            }
+        }
+        (method, route) => Response::refused(405, format!("{method} is not served at {route}")),
+    }
+}
+
+/// A witness's answer to a request. `now` is the time by the witness's clock, which dates the
+/// replies it signs.
+///
+/// An event posted to `/receipts` is taken as from a local source: the witness signs it. Who may
+/// post there is for the operator to settle before the request reaches this function, since a
+/// witness is only as careful as the channel it takes events from.
+pub fn witness(
+    witness: &mut Witness,
+    endpoints: &mut Endpoints,
+    request: &Request,
+    now: &str,
+) -> Response {
+    match (request.method.as_str(), request.route()) {
+        ("POST", "/receipts") => {
+            let message = match carried(request) {
+                Ok(mut messages) => messages.remove(0),
+                Err(refusal) => return refusal,
+            };
+            let ilk = message.event.ilk().to_string();
+            if !is_key_event(&ilk) {
+                return Response::refused(400, format!("invalid event type ({ilk})for receipting"));
+            }
+            match witness.witness(message, Source::Local) {
+                Ok(Witnessed::Receipt(receipt)) => match receipt.encode_bytes() {
+                    Ok(bytes) => Response::stream(bytes),
+                    Err(e) => Response::refused(400, e),
+                },
+                Ok(Witnessed::Waits(_)) => Response::status(202),
+                Ok(Witnessed::NotWitness) => Response::refused(
+                    400,
+                    format!("{} is not a witness of the event", witness.pre()),
+                ),
+                Ok(Witnessed::Discarded) => Response::refused(
+                    409,
+                    "another version of the event was seen first at that place",
+                ),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        ("GET", "/receipts") => {
+            let Some(pre) = request.param("pre") else {
+                return Response::refused(400, "query param 'pre' is required");
+            };
+            let Some(kel) = witness.log.kel(&pre) else {
+                return Response::refused(404, format!("no log of {pre} is held"));
+            };
+            let sn = match (request.param("sn"), request.param("said")) {
+                (Some(sn), _) => sn.parse::<u128>().ok(),
+                (None, Some(said)) => kel
+                    .messages()
+                    .find(|m| m.event.said() == said)
+                    .and_then(|m| m.event.sn().ok()),
+                (None, None) => {
+                    return Response::refused(400, "either 'sn' or 'said' query param is required")
+                }
+            };
+            let named = sn.and_then(|sn| Some((sn, kel.state_at(sn)?)));
+            let Some((sn, state)) = named else {
+                return Response::refused(404, format!("event for {pre} not found"));
+            };
+            if !state.witnesses.iter().any(|w| w == witness.pre()) {
+                return Response::refused(
+                    400,
+                    format!("{} is not a witness of the event", witness.pre()),
+                );
+            }
+            match witness.receipts(&pre, sn).map(|r| r.encode_bytes()) {
+                Some(Ok(bytes)) => Response::stream(bytes),
+                _ => Response::refused(404, format!("event for {pre} not found")),
+            }
+        }
+        _ => serve(witness, endpoints, request, now),
+    }
+}
+
+/// A watcher's answer to a request. It takes what it is sent as any validator does, keeps the
+/// first version it sees, and answers queries and introduction requests from what it holds.
+pub fn watcher(
+    watcher: &mut Watcher,
+    endpoints: &mut Endpoints,
+    request: &Request,
+    now: &str,
+) -> Response {
+    serve(watcher, endpoints, request, now)
+}
+
+fn direct<P: Party>(party: &mut P, endpoints: &mut Endpoints, bytes: &[u8], now: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for message in Message::parse_bytes(bytes).unwrap_or_default() {
+        // A message that is refused is dropped: a stream has no place for a refusal.
+        let _ = take(party, endpoints, message, true, now, &mut out);
+    }
+    out
+}
+
+/// What a witness sends back on a direct connection, such as TCP, for the stream it was sent:
+/// its receipt for each key event it signs, and the answer to each query. A key event on a
+/// direct connection is taken as from a local source, as one posted to `/receipts` is.
+pub fn witness_stream(
+    witness: &mut Witness,
+    endpoints: &mut Endpoints,
+    bytes: &[u8],
+    now: &str,
+) -> Vec<u8> {
+    direct(witness, endpoints, bytes, now)
+}
+
+/// What a watcher sends back on a direct connection for the stream it was sent: the answer to
+/// each query.
+pub fn watcher_stream(
+    watcher: &mut Watcher,
+    endpoints: &mut Endpoints,
+    bytes: &[u8],
+    now: &str,
+) -> Vec<u8> {
+    direct(watcher, endpoints, bytes, now)
+}

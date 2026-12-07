@@ -29,8 +29,8 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Controller Application | The controller protects key pair generation, key storage, event generation, event signing and event validation | SHOULD | controller | partial | Events are generated, signed and validated (`src/event.rs`, `src/keys.rs`, `src/kel.rs`); no key generation from entropy, no key storage | K10 |
-| Controller Application | An agent may hold encrypted key storage and run validation for the controller | MAY | controller | missing | No key storage | K10 |
+| Controller Application | The controller protects key pair generation, key storage, event generation, event signing and event validation | SHOULD | controller | done | `keep::Keeper` makes an identifier's keys from a salt or at random, holds their seeds, signs with them and erases the seeds a rotation retires; events are generated and validated in `src/event.rs` and `src/kel.rs`. `k10.rs a_keeper_makes_the_keys_of_an_inception_and_each_rotation_as_keripy_does`, `a_log_accepts_the_events_a_keeper_signs`. Where the stored form is written is the caller's | - |
+| Controller Application | An agent may hold encrypted key storage and run validation for the controller | MAY | controller | done | `Keeper::protect` holds every salt and seed as a sealed box cipher to one key pair, and `Keeper::export` and `Keeper::import` are the stored form; `k10.rs every_secret_is_a_cipher_at_rest` | - |
 | Indirect exchange | A controller may designate a witness pool for its identifier and change it at will through key events | MAY | controller | done | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it` | - |
 | Indirect exchange | Each witness signs a receipt of each event it witnesses and exchanges it with the other witnesses | definition | witness | done | `src/witness.rs` `Witness`: it signs a receipt of each event it witnesses, gives it back, and takes and passes on the receipts of the other witnesses (`k8.rs a_witness_receipts_the_first_version_it_sees_and_discards_another`, `a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts`) | - |
 | Indirect exchange | A validator may run a pool of watchers, which no key event designates | MAY | watcher | done | `src/watch.rs` `Watcher` and `poll`, which compares what a pool of watchers holds (`k8.rs watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence`) | - |
@@ -44,7 +44,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Qualified Cryptographic Primitives | Every cryptographic primitive is expressed in CESR with a code that names its algorithm | MUST | both | partial | Six codes (`codes.rs primitives_round_trip_and_refuse_what_is_malformed`); the code tables are in `cesr.md` | K2 |
 | CESR Encoding | Primitives convert without loss between text, binary and raw forms | definition | both | partial | Text and raw only; see `cesr.md` | K2 |
 | KERI's secure bindings | A public key is derived from its private key by a one-way function of about 128 bits of strength | MUST | controller | done | `keripy_events.rs keys_and_next_key_digests_match` (Ed25519) | - |
-| KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | missing | Seeds pass through the caller in the clear; no salt derivation | K10 |
+| KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | done | `keep::Sequence` stretches a 128-bit salt with Argon2id at keripy's paths and tiers, checked against keripy's keys (`k10.rs keys_stretched_from_a_salt_are_keripys`); under protection no salt or seed is stored in the clear (`k10.rs every_secret_is_a_cipher_at_rest`) | - |
 | KERI's secure bindings | The incepting information includes the list of qualified public keys; the identifier is normally the digest of that information | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
 | KERI's secure bindings | With one key, the identifier may be the qualified public key itself, transferable or not | MAY | both | done | `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | KERI's secure bindings | The identifier's code says which kind of identifier it is | definition | both | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: a digest of any algorithm, or a key of any algorithm that can or cannot rotate | - |
@@ -159,7 +159,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | Pre-rotation | Each establishment event lists the current keys, their threshold, the next-key digests, their threshold, and the identifier | MUST | both | done | `src/kel.rs` `key_terms`; `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | Pre-rotation | An integer threshold is M of N over the key list | definition | both | done | `src/kel.rs` `key_terms`; `codes.rs thresholds_read_write_and_count_exactly` | - |
 | Pre-rotation | A non-establishment event is signed, to the threshold, by the current keys of the latest establishment event | MUST | both | done | `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
-| Inception event pre-rotation | The creator makes the current and the next key pairs and keeps the next public and private keys secret | MUST | controller | partial | `api` operation `key` gives a key and its digest from a seed; making and keeping the seed is the caller's | K10 |
+| Inception event pre-rotation | The creator makes the current and the next key pairs and keeps the next public and private keys secret | MUST | controller | done | `Keeper::incept` makes the signing keys and the next keys and gives the event the next keys' digests only; the next seeds stay in the keeper. `k10.rs a_keeper_makes_the_keys_of_an_inception_and_each_rotation_as_keripy_does` | - |
 | Inception event pre-rotation | The inception is signed to its threshold and verified against the keys it lists | MUST | both | done | `keripy_logs.rs a_single_key_log_of_inception_rotation_and_interaction_is_accepted` | - |
 | Inception event pre-rotation | A log has one inception; every later establishment event is a rotation | MUST | both | done | `src/kel.rs` `validate` refuses a second inception | - |
 | Inception event pre-rotation | Where `i` is a digest, `d` and `i` are the same value under the same code, computed with both filled with `#` | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
@@ -188,8 +188,8 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Cryptographic strength | A seed or key has about 128 bits of entropy, and later operations keep that strength | MUST | controller | partial | 32-byte seeds, Ed25519, Blake3-256; the entropy of a seed is the caller's | K10 |
-| Post-Quantum Security | The controller can always reproduce or recover the private keys of its pre-rotated keys | MUST | controller | missing | No key keeping | K10 |
+| Cryptographic strength | A seed or key has about 128 bits of entropy, and later operations keep that strength | MUST | controller | done | A salt is 128 bits and a random seed 256 bits from the operating system (`keep::entropy`, feature `entropy`), and Argon2id, Ed25519 and Blake3-256 keep that strength; `k10.rs salts_and_keys_come_from_the_operating_system`. A caller that gives its own source or salt answers for its entropy | - |
+| Post-Quantum Security | The controller can always reproduce or recover the private keys of its pre-rotated keys | MUST | controller | done | `Keeper::reproduce` makes any key of a salted sequence again, the next keys and erased keys included; keys made at random come back from the stored form. `k10.rs a_keeper_makes_the_keys_of_an_inception_and_each_rotation_as_keripy_does`, `keys_made_at_random_come_back_from_their_seeds_only` | - |
 | KERI Security Properties | The chance of later compromise of old signing keys is mitigated | SHOULD | controller | partial | Rotation and fork detection are built, and a rotation may change algorithm (`k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`); none of the algorithms is post-quantum | K3 |
 | Verifier | A verifier establishes which keys controlled the identifier when the event was issued: the inception, and for a transferable identifier every rotation up to the event | MUST | validator | done | `keripy_logs.rs a_single_key_log_of_inception_rotation_and_interaction_is_accepted`; `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
 | Verifier | Structure is verified: the event's digest, the fields that appear, the prior digest | definition | validator | done | `keripy_events.rs an_event_whose_bytes_changed_is_refused` for the digest and prior digest; `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused` and `k5.rs a_delegated_inception_and_an_interaction_are_held_to_their_fields` for the fields | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 192 |
-| partial | 13 |
-| missing | 5 |
+| done | 198 |
+| partial | 10 |
+| missing | 2 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 18 rows that are partial or missing: `new` 3, K10 6, K2 5, K3 3, and 1 that waits for the sibling crates after K10.
+By roadmap row, for the 12 rows that are partial or missing: `new` 3, K2 5, K3 3, and 1 that waits for the sibling crates after K10.
 
 ## What the roadmap missed or misordered
 

@@ -11,8 +11,8 @@
 //! | `1AAH` | the cipher of a salt primitive (24 characters) |
 //! | `4C`, `4D`, `4E` families | the cipher of a stream, of text-domain material, of binary-domain material |
 //!
-//! Sealing needs 32 bytes that are used once: the caller supplies them, as
-//! it supplies every seed, so the crate holds no source of randomness. The
+//! Sealing needs 32 bytes that are used once: the caller of this module
+//! supplies them. (`keep` draws them from the operating system.) The
 //! X448 key (`L`) and the HPKE cipher codes (`4F` family) are carried and
 //! not computed: no reference names the HPKE suite.
 

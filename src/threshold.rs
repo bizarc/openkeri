@@ -2,17 +2,45 @@
 //! weighted threshold gives each key a fraction, in one or more clauses: a
 //! clause is met when the weights of the keys that signed sum to one or more,
 //! and the threshold is met when every clause is. Keys are numbered across
-//! the clauses in order.
+//! the clauses in order. A weight may itself stand over a list of weights,
+//! one layer deep: the keys of that list earn the one weight together, when
+//! their own weights sum to one or more.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{err, Result};
+
+/// One entry of a clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Weight {
+    /// The weight of one key: a numerator and a denominator.
+    Key(u64, u64),
+    /// A weight over a group of keys, each with its own weight. The group's weight counts toward
+    /// the clause when the weights of its keys that signed sum to one or more.
+    Group((u64, u64), Vec<(u64, u64)>),
+}
+
+impl Weight {
+    /// How many keys the entry stands for.
+    pub fn keys(&self) -> usize {
+        match self {
+            Self::Key(..) => 1,
+            Self::Group(_, inner) => inner.len(),
+        }
+    }
+}
+
+impl From<(u64, u64)> for Weight {
+    fn from((n, d): (u64, u64)) -> Self {
+        Self::Key(n, d)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Threshold {
     Simple(u64),
-    /// Clauses of weights, each a numerator and a denominator.
-    Weighted(Vec<Vec<(u64, u64)>>),
+    /// Clauses of weights.
+    Weighted(Vec<Vec<Weight>>),
 }
 
 fn weight(text: &str) -> Result<(u64, u64)> {
@@ -26,16 +54,46 @@ fn weight(text: &str) -> Result<(u64, u64)> {
     }
 }
 
-fn clause(items: &[Value]) -> Result<Vec<(u64, u64)>> {
+fn plain(items: &[Value]) -> Result<Vec<(u64, u64)>> {
     let weights: Vec<(u64, u64)> = items
         .iter()
         .map(|v| match v {
             Value::String(s) => weight(s),
-            _ => err("a weight is written as text, for example \"1/2\""),
+            _ => err("a weight inside a group of weights is written as text, for example \"1/2\""),
+        })
+        .collect::<Result<_>>()?;
+    if !meets(&weights, &mut (0..weights.len())) {
+        return err("the weights of a group sum to less than one");
+    }
+    Ok(weights)
+}
+
+fn clause(items: &[Value]) -> Result<Vec<Weight>> {
+    let weights: Vec<Weight> = items
+        .iter()
+        .map(|v| match v {
+            Value::String(s) => weight(s).map(|(n, d)| Weight::Key(n, d)),
+            Value::Object(map) if map.len() == 1 => {
+                let (over, inner) = map.iter().next().expect("one entry");
+                match inner {
+                    Value::Array(inner) if !inner.is_empty() => {
+                        Ok(Weight::Group(weight(over)?, plain(inner)?))
+                    }
+                    _ => err("a weight over a group holds a list of weights"),
+                }
+            }
+            _ => err("a weight is text, for example \"1/2\", or one weight over a list of weights"),
         })
         .collect::<Result<_>>()?;
     // A clause no set of signatures can meet is refused.
-    if !meets(&weights, &mut (0..weights.len())) {
+    let tops: Vec<(u64, u64)> = weights
+        .iter()
+        .map(|w| match w {
+            Weight::Key(n, d) => (*n, *d),
+            Weight::Group(over, _) => *over,
+        })
+        .collect();
+    if !meets(&tops, &mut (0..tops.len())) {
         return err("the weights of a clause sum to less than one");
     }
     Ok(weights)
@@ -86,14 +144,25 @@ impl Threshold {
     }
 
     pub fn to_json(&self) -> Value {
-        let text = |c: &Vec<(u64, u64)>| -> Value {
+        let one = |&(n, d): &(u64, u64)| -> String {
+            if d == 1 {
+                n.to_string()
+            } else {
+                format!("{n}/{d}")
+            }
+        };
+        let text = |c: &Vec<Weight>| -> Value {
             c.iter()
-                .map(|&(n, d)| {
-                    Value::String(if d == 1 {
-                        n.to_string()
-                    } else {
-                        format!("{n}/{d}")
-                    })
+                .map(|w| match w {
+                    Weight::Key(n, d) => Value::String(one(&(*n, *d))),
+                    Weight::Group(over, inner) => {
+                        let mut map = Map::new();
+                        map.insert(
+                            one(over),
+                            inner.iter().map(|w| Value::String(one(w))).collect(),
+                        );
+                        Value::Object(map)
+                    }
                 })
                 .collect()
         };
@@ -108,7 +177,9 @@ impl Threshold {
     pub fn fits(&self, keys: usize) -> bool {
         match self {
             Self::Simple(n) => *n as usize <= keys,
-            Self::Weighted(clauses) => clauses.iter().map(Vec::len).sum::<usize>() == keys,
+            Self::Weighted(clauses) => {
+                clauses.iter().flatten().map(Weight::keys).sum::<usize>() == keys
+            }
         }
     }
 
@@ -122,16 +193,27 @@ impl Threshold {
             Self::Weighted(clauses) => {
                 let mut start = 0;
                 clauses.iter().all(|weights| {
-                    let end = start + weights.len();
-                    let ok = meets(
-                        weights,
-                        &mut seen
-                            .iter()
-                            .filter(|&&i| i >= start && i < end)
-                            .map(|&i| i - start),
-                    );
-                    start = end;
-                    ok
+                    // The weights this clause earns: a key's when it signed, a group's when the
+                    // keys of the group that signed carry it.
+                    let mut earned = Vec::new();
+                    for entry in weights {
+                        let end = start + entry.keys();
+                        let signed = seen.iter().filter(|&&i| i >= start && i < end);
+                        match entry {
+                            Weight::Key(n, d) => {
+                                if signed.count() > 0 {
+                                    earned.push((*n, *d));
+                                }
+                            }
+                            Weight::Group(over, inner) => {
+                                if meets(inner, &mut signed.map(|&i| i - start)) {
+                                    earned.push(*over);
+                                }
+                            }
+                        }
+                        start = end;
+                    }
+                    meets(&earned, &mut (0..earned.len()))
                 })
             }
         }

@@ -93,7 +93,7 @@ fn check(
             Some(*issued_at)
         }
     };
-    let keys_of = |sn: Option<u64>| {
+    let keys_of = |sn: Option<u128>| {
         sn.and_then(|sn| kel?.state_at(sn))
             .map(|s| s.keys.clone())
             .unwrap_or_default()
@@ -211,7 +211,7 @@ fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option
 
 /// Whether `signatures` over `message` meet the signing threshold of the identifier's keys as of the
 /// event at `sn`: the keys current at that point, whatever the keys are now.
-pub fn signed_at(kel: &Kel, sn: u64, message: &[u8], signatures: &[IndexedSignature]) -> bool {
+pub fn signed_at(kel: &Kel, sn: u128, message: &[u8], signatures: &[IndexedSignature]) -> bool {
     let Some(state) = kel.state_at(sn) else {
         return false;
     };

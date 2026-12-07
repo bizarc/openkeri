@@ -36,13 +36,14 @@ const ESCAPE: &str = "1AAO";
 const EMPTY: &str = "1AAP";
 
 /// The number codes, each with the bytes it holds, smallest first.
-const NUMBERS: [(&str, usize); 7] = [
+const NUMBERS: [(&str, usize); 8] = [
     ("M", 2),
     ("0H", 4),
     ("R", 5),
     ("N", 8),
     ("S", 11),
     ("T", 14),
+    ("0A", 16),
     ("U", 17),
 ];
 
@@ -108,14 +109,14 @@ fn number(hex: &str) -> Result<String> {
     let used = 16 - (n.leading_zeros() as usize) / 8;
     let (code, size) = NUMBERS
         .iter()
-        .find(|(code, size)| *size >= used && *code != "0H")
+        .find(|(code, size)| *size >= used && !matches!(*code, "0H" | "0A"))
         .expect("17 bytes hold 128 bits");
     let mut raw = vec![0u8; size.saturating_sub(16)];
     raw.extend_from_slice(&bytes[16usize.saturating_sub(*size)..]);
     Primitive::new(code, &raw).text()
 }
 
-fn number_hex(p: &Primitive) -> Result<String> {
+pub(crate) fn number_hex(p: &Primitive) -> Result<String> {
     if !NUMBERS.iter().any(|(code, _)| *code == p.code) {
         return err(format!("expected a number, found a '{}' primitive", p.code));
     }

@@ -86,8 +86,8 @@ pub fn revoke(credential: &str, registry: &str, prior: &str, dt: &str) -> Result
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     NotIssued,
-    Issued { anchored_at: u64 },
-    Revoked { issued_at: u64, revoked_at: u64 },
+    Issued { anchored_at: u128 },
+    Revoked { issued_at: u128, revoked_at: u128 },
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ pub struct Registry {
     pub issuer: String,
     pub inception: Event,
     /// Per credential: its issuance, then its revocation, each with its anchor.
-    credentials: BTreeMap<String, Vec<(Event, u64)>>,
+    credentials: BTreeMap<String, Vec<(Event, u128)>>,
 }
 
 /// The registries a verifier holds, by identifier.
@@ -117,7 +117,7 @@ impl Registries {
     pub fn process(&mut self, event: Event, log: &Log) -> Result<()> {
         let ked = &event.ked;
         let sn = event.sn()?;
-        let anchor = |issuer: &str| -> Result<u64> {
+        let anchor = |issuer: &str| -> Result<u128> {
             let Some(kel) = log.kel(issuer) else {
                 return err(format!(
                     "the key event log of the issuer {issuer} is not held"

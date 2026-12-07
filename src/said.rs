@@ -348,14 +348,15 @@ pub fn texts(sad: &Sad, label: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// A hex-number field of `sad`, as sequence numbers and simple thresholds are written.
-pub fn hex(sad: &Sad, label: &str) -> Result<u64> {
+/// A hex-number field of `sad`, as sequence numbers and simple thresholds are written: at most
+/// 128 bits.
+pub fn hex(sad: &Sad, label: &str) -> Result<u128> {
     let s = text(sad, label)?;
     let plain = !s.is_empty()
         && (s == "0" || !s.starts_with('0'))
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    match u64::from_str_radix(s, 16) {
+    match u128::from_str_radix(s, 16) {
         Ok(n) if plain => Ok(n),
         _ => err(format!(
             "the field '{label}' is not a lowercase hex number without leading zeros"

@@ -29,7 +29,7 @@ fn signed(event: Event, by: &Signer) -> Message {
 /// A rotation of a one-key identifier to `key`, committing to `next`.
 fn rotation(
     pre: &str,
-    sn: u64,
+    sn: u128,
     prior: &str,
     key: &Signer,
     next: &Signer,
@@ -311,7 +311,7 @@ struct Issuer {
     by: Signer,
     pre: String,
     registry: String,
-    sn: u64,
+    sn: u128,
     prior: String,
 }
 

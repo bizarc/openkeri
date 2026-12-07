@@ -22,6 +22,7 @@ use crate::cesr::{self, IndexedSignature, Table};
 use crate::error::{err, Result};
 use crate::keys::Algorithm;
 use crate::said::{self, Kind, Sad, Version};
+use crate::seal::Seal;
 use crate::stream::{Element, Frame, Group, Reader};
 use crate::threshold::Threshold;
 
@@ -264,7 +265,7 @@ impl Event {
         self.ked.get("d").and_then(Value::as_str).unwrap_or("")
     }
 
-    pub fn sn(&self) -> Result<u64> {
+    pub fn sn(&self) -> Result<u128> {
         said::hex(&self.ked, "s")
     }
 
@@ -279,7 +280,7 @@ impl Event {
 }
 
 /// A seal naming an event: its identifier, sequence number and digest.
-pub fn seal(pre: &str, sn: u64, said: &str) -> Value {
+pub fn seal(pre: &str, sn: u128, said: &str) -> Value {
     json!({ "i": pre, "s": format!("{sn:x}"), "d": said })
 }
 
@@ -384,7 +385,7 @@ pub fn incept_as(terms: &Inception, format: Format) -> Result<Event> {
 #[derive(Debug, Clone)]
 pub struct Rotation {
     pub pre: String,
-    pub sn: u64,
+    pub sn: u128,
     /// The digest of the event before this one.
     pub prior: String,
     /// The keys now revealed, which the prior establishment event committed to.
@@ -444,14 +445,14 @@ pub fn rotate_as(terms: &Rotation, format: Format) -> Result<Event> {
     finish(fields, &["d"])
 }
 
-pub fn interact(pre: &str, sn: u64, prior: &str, data: Vec<Value>) -> Result<Event> {
+pub fn interact(pre: &str, sn: u128, prior: &str, data: Vec<Value>) -> Result<Event> {
     interact_as(pre, sn, prior, data, Format::V1)
 }
 
 /// An interaction in the given protocol version and kind.
 pub fn interact_as(
     pre: &str,
-    sn: u64,
+    sn: u128,
     prior: &str,
     data: Vec<Value>,
     format: Format,
@@ -474,12 +475,12 @@ pub fn interact_as(
 }
 
 /// A receipt of the event with this identifier, sequence number and digest.
-pub fn receipt(pre: &str, sn: u64, said: &str) -> Result<Event> {
+pub fn receipt(pre: &str, sn: u128, said: &str) -> Result<Event> {
     receipt_as(pre, sn, said, Format::V1)
 }
 
 /// A receipt in the given protocol version and kind.
-pub fn receipt_as(pre: &str, sn: u64, said: &str, format: Format) -> Result<Event> {
+pub fn receipt_as(pre: &str, sn: u128, said: &str, format: Format) -> Result<Event> {
     let mut sad = Sad::new();
     for (k, v) in [
         ("v", format.version_string("KERI")?),
@@ -507,7 +508,24 @@ pub struct Message {
     /// Receipts by non-transferable identifiers: the key and its signature.
     pub receipts: Vec<(String, Vec<u8>)>,
     /// For a delegated event: the sequence number and digest of the delegator's anchoring event.
-    pub seal_source: Option<(u64, String)>,
+    /// On a receipt: the same, for the event the receipt names.
+    pub seal_source: Option<(u128, String)>,
+    /// Other seals attached, each under its count code.
+    pub seals: Vec<Seal>,
+    /// Signatures by identifiers that are neither the controller nor a witness, whose keys rotate.
+    pub endorsements: Vec<Endorsement>,
+    /// On a replayed event: the first-seen number the sender's log gave it, and when.
+    pub first_seen: Option<(u128, String)>,
+}
+
+/// Signatures on an event by an identifier whose keys rotate: a validator, a watcher, or the
+/// controller of another log. `at` names the establishment event of the signer whose keys signed;
+/// without it they are the keys of the signer's latest establishment event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Endorsement {
+    pub pre: String,
+    pub at: Option<(u128, String)>,
+    pub signatures: Vec<IndexedSignature>,
 }
 
 impl Message {
@@ -518,6 +536,9 @@ impl Message {
             witness_signatures: vec![],
             receipts: vec![],
             seal_source: None,
+            seals: vec![],
+            endorsements: vec![],
+            first_seen: None,
         }
     }
 
@@ -565,6 +586,54 @@ impl Message {
             couples += &cesr::encode(algorithm.signature_code(), signature)?;
         }
         group('C', 'M', self.receipts.len(), couples)?;
+        // Endorsements: a group for each signer, its signatures in a group of their own inside.
+        for last in [false, true] {
+            let mut body = String::new();
+            let mut count = 0;
+            for endorsement in self.endorsements.iter().filter(|e| e.at.is_none() == last) {
+                let signatures = signed(&endorsement.signatures)?;
+                body += &endorsement.pre;
+                if let Some((sn, said)) = &endorsement.at {
+                    body += &cesr::number(*sn);
+                    body += said;
+                }
+                body += &if v2 {
+                    cesr::counter('K', signatures.len() / 4)?
+                } else {
+                    cesr::counter('A', endorsement.signatures.len())?
+                };
+                body += &signatures;
+                count += 1;
+            }
+            if last {
+                group('H', 'Y', count, body)?;
+            } else {
+                group('F', 'X', count, body)?;
+            }
+        }
+        // Seals, a group for each kind. The version 1.00 table has a code for event seals alone.
+        for letter in ['Q', 'R', 'S', 'T', 'U', 'V', 'W'] {
+            let of_kind: Vec<&Seal> = self.seals.iter().filter(|s| s.letter() == letter).collect();
+            if of_kind.is_empty() {
+                continue;
+            }
+            let v1 = match letter {
+                'S' => 'G',
+                'T' => 'I',
+                _ if v2 => letter,
+                _ => {
+                    return err(format!(
+                        "the version 1.00 count code table has no code for the seal '-{letter}'"
+                    ))
+                }
+            };
+            let body: String = of_kind.iter().map(|s| s.primitives()).collect();
+            group(v1, letter, of_kind.len(), body)?;
+        }
+        if let Some((number, when)) = &self.first_seen {
+            let body = format!("{}{}", cesr::number(*number), cesr::datetime(when)?);
+            group('E', 'O', 1, body)?;
+        }
         let mut bytes = self.event.raw.clone();
         bytes.extend_from_slice(out.as_bytes());
         Ok(bytes)
@@ -604,6 +673,33 @@ impl Message {
             }
         }
         Ok(out)
+    }
+
+    /// Adds signatures by an endorser, beside any it already has under the same event of its log.
+    pub fn endorse(
+        &mut self,
+        pre: String,
+        at: Option<(u128, String)>,
+        signatures: Vec<IndexedSignature>,
+    ) {
+        match self
+            .endorsements
+            .iter_mut()
+            .find(|e| e.pre == pre && e.at == at)
+        {
+            Some(held) => {
+                for signature in signatures {
+                    if !held.signatures.iter().any(|s| s.index == signature.index) {
+                        held.signatures.push(signature);
+                    }
+                }
+            }
+            None => self.endorsements.push(Endorsement {
+                pre,
+                at,
+                signatures,
+            }),
+        }
     }
 
     /// Takes in one group of attachments. The same four kinds are read under the letters of either
@@ -658,15 +754,90 @@ impl Message {
                 }
             }
             (Table::V1, 'G') | (Table::V2, 'S') => {
-                for item in primitives(2)? {
-                    let sn = cesr::number_of(&item[0].text()?)?;
-                    let said = item[1].text()?;
-                    if crate::digest::code_of(&said).is_none() {
-                        return err(format!(
-                            "the seal source names {said}, which is not a digest"
-                        ));
+                for seal in Seal::from_primitives('S', &primitives(2)?.concat())? {
+                    let Seal::Source { s, d } = seal else {
+                        unreachable!("a source couple reads as a source seal")
+                    };
+                    // The first couple is the source of the event; any more are seals beside it.
+                    if self.seal_source.is_none() {
+                        self.seal_source = Some((s, d));
+                    } else {
+                        self.seals.push(Seal::Source { s, d });
                     }
-                    self.seal_source = Some((sn, said));
+                }
+            }
+            (Table::V1, 'I') | (Table::V2, 'T') => {
+                self.seals
+                    .extend(Seal::from_primitives('T', &primitives(3)?.concat())?);
+            }
+            (Table::V2, 'Q' | 'R' | 'U' | 'V' | 'W') => {
+                self.seals
+                    .extend(Seal::from_primitives(letter, &primitives(1)?.concat())?);
+            }
+            (Table::V1, 'E') | (Table::V2, 'O') => {
+                for item in primitives(2)? {
+                    let number = cesr::number_of(&item[0].text()?)?;
+                    self.first_seen = Some((number, cesr::datetime_of(&item[1].text()?)?));
+                }
+            }
+            (Table::V1, 'D') | (Table::V2, 'N') => {
+                let elements = group.elements()?;
+                if !elements.len().is_multiple_of(4) {
+                    return err("the receipt quadruples are not whole");
+                }
+                for item in elements.chunks(4) {
+                    let (
+                        Element::Primitive(pre),
+                        Element::Primitive(sn),
+                        Element::Primitive(said),
+                        Element::Indexed(signature),
+                    ) = (&item[0], &item[1], &item[2], &item[3])
+                    else {
+                        return err("a receipt quadruple is an identifier, a sequence number, a digest and an indexed signature");
+                    };
+                    let at = (cesr::number_of(&sn.text()?)?, said.text()?);
+                    self.endorse(
+                        pre.text()?,
+                        Some(at),
+                        vec![IndexedSignature::from_indexed(signature.clone())?],
+                    );
+                }
+            }
+            (Table::V1, 'F' | 'H') | (Table::V2, 'X' | 'Y') => {
+                let last = matches!(letter, 'H' | 'Y');
+                let lead = if last { 1 } else { 3 };
+                let elements = group.elements()?;
+                if !elements.len().is_multiple_of(lead + 1) {
+                    return err("the signature groups are not whole");
+                }
+                for item in elements.chunks(lead + 1) {
+                    let text = |e: &Element| match e {
+                        Element::Primitive(p) => p.text(),
+                        _ => err("a signature group starts with primitives"),
+                    };
+                    let at = match last {
+                        true => None,
+                        false => Some((cesr::number_of(&text(&item[1])?)?, text(&item[2])?)),
+                    };
+                    let Element::Group(inner) = &item[lead] else {
+                        return err("a signature group ends with a group of indexed signatures");
+                    };
+                    if !matches!(
+                        (inner.table, inner.counter.letter()),
+                        (Table::V1, 'A') | (Table::V2, 'K')
+                    ) {
+                        return err(
+                            "a signature group ends with a group of controller indexed signatures",
+                        );
+                    }
+                    let mut signatures = Vec::new();
+                    for element in inner.elements()? {
+                        let Element::Indexed(indexed) = element else {
+                            unreachable!("a group of indexed signatures holds nothing else")
+                        };
+                        signatures.push(IndexedSignature::from_indexed(indexed)?);
+                    }
+                    self.endorse(text(&item[0])?, at, signatures);
                 }
             }
             (Table::V1, 'V') | (Table::V2, 'C') => {

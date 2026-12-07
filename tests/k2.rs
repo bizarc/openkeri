@@ -524,12 +524,15 @@ fn version_1_groups_are_framed_by_the_codes_inside_them() {
     };
     assert_eq!(group.text, format!("{item}{item}"));
     assert_eq!(group.elements().unwrap().len(), 8);
-    // The log does not act on that group, and says so by name.
-    let refused = Message::parse_stream(&format!("{event}-FAB{item}")).unwrap_err();
-    assert!(
-        refused.0.contains("transferable indexed signature groups"),
-        "{refused}"
-    );
+    // The group is read as an endorsement: the signer, the event of its log whose keys signed, and
+    // the signatures.
+    let read = Message::parse_stream(&format!("{event}-FAB{item}")).unwrap();
+    let [endorsement] = &read[0].endorsements[..] else {
+        panic!()
+    };
+    assert_eq!(endorsement.pre, message.event.pre());
+    assert_eq!(endorsement.at, Some((0, message.event.said().to_string())));
+    assert_eq!(endorsement.signatures, message.signatures[..1]);
     // A letter the version 1.00 table lacks cannot be skipped, because its count is not a size.
     assert!(stream::frames(b"-JAB").is_err());
 }

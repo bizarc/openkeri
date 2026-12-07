@@ -106,7 +106,7 @@ fn signed(event: Event, by: &Signer) -> Message {
     Message::new(event, vec![signature])
 }
 
-fn rotation(pre: &str, sn: u64, prior: &str, n: u8) -> Rotation {
+fn rotation(pre: &str, sn: u128, prior: &str, n: u8) -> Rotation {
     Rotation {
         pre: pre.into(),
         sn,
@@ -299,7 +299,7 @@ fn numbers_and_thresholds_take_their_native_forms() {
     let icp = incept_as(
         &Inception {
             keys: (1..=3).map(|n| signer(n).public_key()).collect(),
-            threshold: Threshold::Weighted(vec![vec![(1, 2), (1, 2), (1, 2)]]),
+            threshold: Threshold::Weighted(vec![vec![(1, 2).into(), (1, 2).into(), (1, 2).into()]]),
             next: (4..=6)
                 .map(|n| key_digest(&signer(n).public_key()))
                 .collect(),
@@ -310,7 +310,7 @@ fn numbers_and_thresholds_take_their_native_forms() {
     )
     .unwrap();
     assert!(icp.text().contains("4AADA1s2c1s2c1s2"), "{}", icp.text());
-    for (sn, code) in [(1u64, "MAAB"), (65_535, "MP__"), (65_536, "RAAAAQAA")] {
+    for (sn, code) in [(1u128, "MAAB"), (65_535, "MP__"), (65_536, "RAAAAQAA")] {
         let ixn = interact_as(icp.pre(), sn, icp.said(), vec![], Format::v2(Kind::Cesr)).unwrap();
         assert!(ixn.text().contains(&format!("{}{code}", icp.pre())), "{sn}");
         assert_eq!(
@@ -359,7 +359,7 @@ fn a_version_2_credential_is_written_natively_and_verifies_against_its_registry(
     let vcp =
         tel::registry_incept(icp.pre(), "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U").unwrap();
     let mut prior = icp.said().to_string();
-    let mut anchor = |event: &Event, sn: u64, log: &mut Log| {
+    let mut anchor = |event: &Event, sn: u128, log: &mut Log| {
         let ixn = openkeri::event::interact(
             icp.pre(),
             sn,

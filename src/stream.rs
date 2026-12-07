@@ -96,6 +96,13 @@ fn body_size(table: Table, counter: &Counter, rest: &[u8], binary: bool) -> Resu
                 (_, true) => Primitive::parse_binary(next(at))?.1,
             };
         }
+        if kind.contents == Contents::Quadruples {
+            at += if binary {
+                Indexed::parse_binary(next(at))?.1
+            } else {
+                Indexed::parse_ascii(next(at))?.1
+            };
+        }
         if kind.nested {
             let (inner, used) = if binary {
                 Counter::parse_binary(next(at))?
@@ -165,7 +172,12 @@ impl Group {
                     }));
                     at += size;
                 }
-                Contents::Mixed => {
+                Contents::Quadruples if out.len() % 4 == 3 => {
+                    let (indexed, used) = Indexed::parse_ascii(rest)?;
+                    out.push(Element::Indexed(indexed));
+                    at += used;
+                }
+                Contents::Mixed | Contents::Quadruples => {
                     let (primitive, used) = Primitive::parse_ascii(rest)?;
                     out.push(Element::Primitive(primitive));
                     at += used;

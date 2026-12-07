@@ -18,8 +18,9 @@
 //!
 //! The field encodings follow the KERI specification's annex "Native CESR
 //! Encodings of KERI Messages", and keripy where the annex is silent. The
-//! routed messages (`qry`, `rpy`, `pro`, `bar`, `xip`, `exn`) are not
-//! written or read here. The ACDC with fixed fields (`act`, `acg`), the
+//! routed messages (`qry`, `rpy`, `pro`, `bar`, `xip`, `exn`) are written
+//! under `-F` with a date and time, a route with `-` for each `/`, and
+//! their `q` and `a` blocks as field maps. The ACDC with fixed fields (`act`, `acg`), the
 //! section messages (`sch`, `att`, `agg`, `edg`, `rul`) and the registry
 //! events (`rip`, `upd`, `bup`) are written under `-F`, with every field
 //! present. An aggregate section is its identifier or a `-J` list.
@@ -62,8 +63,48 @@ pub fn keri_fields(ilk: &str) -> Option<&'static [&'static str]> {
         ],
         "ixn" => &["v", "t", "d", "i", "s", "p", "a"],
         "rct" => &["v", "t", "d", "i", "s"],
+        "qry" | "pro" => &["v", "t", "d", "i", "dt", "r", "rr", "q"],
+        "rpy" | "bar" => &["v", "t", "d", "i", "dt", "r", "a"],
+        "xip" => &["v", "t", "d", "u", "i", "ri", "dt", "r", "q", "a"],
+        "exn" => &["v", "t", "d", "i", "ri", "x", "p", "dt", "r", "q", "a"],
         _ => return None,
     })
+}
+
+/// Whether a message type is one of the six routed ones.
+pub fn is_routed(ilk: &str) -> bool {
+    matches!(ilk, "qry" | "rpy" | "pro" | "bar" | "xip" | "exn")
+}
+
+/// A route or return route. Where it holds only Base64 characters and `/`, and no `-`, each `/`
+/// is written `-` and the result is Base64 text; any other route is written as bytes.
+pub fn route(text: &str) -> Result<String> {
+    if text.is_empty() {
+        return Ok(EMPTY.into());
+    }
+    let plain = text
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'/');
+    // Base64 text of a whole number of quadlets that starts with 'A' does not read back the same.
+    let ambiguous = text.starts_with('A') && text.len().is_multiple_of(4);
+    if plain && !ambiguous {
+        Primitive::base64_text(&text.replace('/', "-"))?.text()
+    } else {
+        Primitive::variable('B', text.as_bytes())?.text()
+    }
+}
+
+/// The route a primitive holds.
+pub fn route_of(p: &Primitive) -> Result<String> {
+    if p.code == EMPTY {
+        return Ok(String::new());
+    }
+    match family(&p.code) {
+        Some('A') => Ok(p.as_base64_text()?.replace('-', "/")),
+        Some('B') => String::from_utf8(p.raw.clone())
+            .or_else(|_| err("the route in the message is not UTF-8")),
+        _ => err(format!("expected a route, found a '{}' primitive", p.code)),
+    }
 }
 
 /// The fields of the two ACDC message types with fixed fields: `act`, with an attribute section,
@@ -672,7 +713,18 @@ pub fn write(sad: &Sad) -> Result<String> {
                 body += &match l.as_str() {
                     "v" => version_tag(&version)?,
                     "t" => Primitive::tag(ilk)?.text()?,
-                    "d" | "i" | "p" | "di" => verbatim(text(v, l)?)?,
+                    "x" | "p" if text(v, l)?.is_empty() => EMPTY.to_string(),
+                    "d" | "i" | "p" | "di" | "u" | "ri" | "x" => verbatim(text(v, l)?)?,
+                    "dt" => cesr::datetime(text(v, l)?)?,
+                    "r" | "rr" => route(text(v, l)?)?,
+                    "q" | "a" if is_routed(ilk) => match v {
+                        Value::Object(block) => map(block)?,
+                        _ => {
+                            return err(format!(
+                                "the field '{l}' of a '{ilk}' message is a field map"
+                            ))
+                        }
+                    },
                     "s" | "bt" => number(text(v, l)?)?,
                     "kt" | "nt" => threshold(v)?,
                     "k" | "n" | "b" | "ba" | "br" => list_of(
@@ -788,7 +840,22 @@ pub fn read(bytes: &[u8]) -> Result<Sad> {
             for l in &fields[1..] {
                 let v = match *l {
                     "t" => Value::String(ilk.clone()),
-                    "d" | "i" | "p" | "di" => Value::String(cursor.verbatim()?),
+                    "x" | "p" if is_routed(&ilk) => {
+                        let held = cursor.verbatim()?;
+                        Value::String(if held == EMPTY { String::new() } else { held })
+                    }
+                    "d" | "i" | "p" | "di" | "u" | "ri" => Value::String(cursor.verbatim()?),
+                    "dt" => Value::String(cesr::datetime_of(&cursor.verbatim()?)?),
+                    "r" | "rr" => Value::String(route_of(&cursor.primitive()?)?),
+                    "q" | "a" if is_routed(&ilk) => {
+                        let (_, mut inner) = cursor.group(&['I'])?;
+                        let mut block = Map::new();
+                        while !inner.done() {
+                            let l = inner.label()?;
+                            block.insert(l, inner.value()?);
+                        }
+                        Value::Object(block)
+                    }
                     "s" | "bt" => Value::String(number_hex(&cursor.primitive()?)?),
                     "kt" | "nt" => threshold_value(&cursor.primitive()?)?,
                     "k" | "n" | "b" | "ba" | "br" | "c" => {

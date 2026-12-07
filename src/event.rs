@@ -123,6 +123,9 @@ fn fields_of(version: u8, ilk: &str) -> Option<&'static [&'static str]> {
         ],
         "ixn" => &["v", "t", "d", "i", "s", "p", "a"],
         "rct" => &["v", "t", "d", "i", "s"],
+        "qry" | "pro" => &["v", "t", "d", "dt", "r", "rr", "q"],
+        "rpy" | "bar" => &["v", "t", "d", "dt", "r", "a"],
+        "exn" => &["v", "t", "d", "i", "rp", "p", "dt", "r", "q", "a", "e"],
         "vcp" => &["v", "t", "d", "i", "ii", "s", "c", "bt", "b", "n"],
         "iss" => &["v", "t", "d", "i", "s", "ri", "dt"],
         "rev" => &["v", "t", "d", "i", "s", "ri", "p", "dt"],
@@ -167,6 +170,9 @@ impl Event {
                 version.size,
                 raw.len()
             ));
+        }
+        if crate::native::is_routed(ilk) {
+            crate::routed::well_formed(&ked, format.version)?;
         }
         let is_receipt = ked.get("t").and_then(Value::as_str) == Some("rct");
         if !is_receipt && !said::verify(&ked, said_labels(&ked)) {
@@ -284,7 +290,7 @@ pub fn seal(pre: &str, sn: u128, said: &str) -> Value {
     json!({ "i": pre, "s": format!("{sn:x}"), "d": said })
 }
 
-fn finish(fields: Vec<(&str, Value)>, labels: &[&str]) -> Result<Event> {
+pub(crate) fn finish(fields: Vec<(&str, Value)>, labels: &[&str]) -> Result<Event> {
     let sad: Sad = fields
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -516,6 +522,56 @@ pub struct Message {
     pub endorsements: Vec<Endorsement>,
     /// On a replayed event: the first-seen number the sender's log gave it, and when.
     pub first_seen: Option<(u128, String)>,
+    /// Signatures on a part of the message, each set with the path to its part.
+    pub pathed: Vec<Pathed>,
+}
+
+/// Signatures on the part of a message that a SAD path points to (`-P` pathed material). What is
+/// signed is that part alone, serialized in the kind of the message that holds it, so the set
+/// moves with its part: into an enclosing message by putting the part's new place before the
+/// path ([`Pathed::under`]), and out again by taking it off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pathed {
+    pub path: String,
+    pub signatures: Vec<IndexedSignature>,
+    pub receipts: Vec<(String, Vec<u8>)>,
+    pub endorsements: Vec<Endorsement>,
+}
+
+impl Pathed {
+    pub fn new(path: &str) -> Self {
+        Self {
+            path: path.into(),
+            signatures: vec![],
+            receipts: vec![],
+            endorsements: vec![],
+        }
+    }
+
+    /// The same signatures for a message that holds the signed one at `root`: only the path
+    /// changes. `root` is itself a path, such as `-a-offer`.
+    pub fn under(&self, root: &str) -> Self {
+        let tail = self.path.trim_start_matches('-');
+        let root = root.trim_end_matches('-');
+        Self {
+            path: match tail {
+                "" if root.is_empty() => "-".into(),
+                "" => root.into(),
+                tail => format!("{root}-{tail}"),
+            },
+            ..self.clone()
+        }
+    }
+
+    /// The bytes the signatures cover: the part of `event` at the path, in the event's kind.
+    pub fn part(&self, event: &Event) -> Result<Vec<u8>> {
+        let whole = Value::Object(event.ked.clone());
+        let part = crate::path::resolve(&whole, &self.path)?;
+        if self.path.trim_matches('-').is_empty() {
+            return Ok(event.raw.clone());
+        }
+        said::serialize_value(said::kind_of(&event.ked)?, part)
+    }
 }
 
 /// Signatures on an event by an identifier whose keys rotate: a validator, a watcher, or the
@@ -539,6 +595,7 @@ impl Message {
             seals: vec![],
             endorsements: vec![],
             first_seen: None,
+            pathed: vec![],
         }
     }
 
@@ -553,6 +610,27 @@ impl Message {
     /// of a version 1 event are under the version 1.00 count code table, where a count is of
     /// items; those of a version 2 event are under the version 2.00 table, where it is of quadlets.
     pub fn encode_bytes(&self) -> Result<Vec<u8>> {
+        let mut bytes = self.event.raw.clone();
+        bytes.extend_from_slice(self.attachments()?.as_bytes());
+        Ok(bytes)
+    }
+
+    /// The message as one group of the version 2.00 table: a native message as it stands, any
+    /// other enclosed as a primitive under `-H`, then its attachments. This is how a message
+    /// sits inside a count code group.
+    pub fn enclosed(&self) -> Result<String> {
+        let body = match said::kind_of(&self.event.ked)? {
+            Kind::Cesr => String::from_utf8_lossy(&self.event.raw).into_owned(),
+            _ => {
+                let held = cesr::Primitive::variable('B', &self.event.raw)?.text()?;
+                format!("{}{held}", cesr::counter('H', held.len() / 4)?)
+            }
+        };
+        Ok(format!("{body}{}", self.attachments()?))
+    }
+
+    /// The attachments alone, in the text domain.
+    pub fn attachments(&self) -> Result<String> {
         let v2 = self.event.format().version == 2;
         let mut out = String::new();
         let mut group = |v1: char, v2_letter: char, items: usize, body: String| -> Result<()> {
@@ -634,9 +712,19 @@ impl Message {
             let body = format!("{}{}", cesr::number(*number), cesr::datetime(when)?);
             group('E', 'O', 1, body)?;
         }
-        let mut bytes = self.event.raw.clone();
-        bytes.extend_from_slice(out.as_bytes());
-        Ok(bytes)
+        for pathed in &self.pathed {
+            let mut inner = Message::new(self.event.clone(), pathed.signatures.clone());
+            inner.receipts = pathed.receipts.clone();
+            inner.endorsements = pathed.endorsements.clone();
+            let body = format!(
+                "{}{}",
+                crate::path::encode(&pathed.path)?,
+                inner.attachments()?
+            );
+            // Both tables count this group in quadlets.
+            group('L', 'P', body.len() / 4, body)?;
+        }
+        Ok(out)
     }
 
     /// Every message in a stream of JSON events and attachments.
@@ -663,6 +751,24 @@ impl Message {
                         Event::from_bytes(Kind::Cesr, group.to_text()?.as_bytes())?,
                         vec![],
                     ))
+                }
+                Frame::Group(group)
+                    if matches!(
+                        (group.table, group.counter.letter()),
+                        (Table::V2, 'H') | (Table::V1, 'W')
+                    ) =>
+                {
+                    let [Element::Primitive(held)] = &group.elements()?[..] else {
+                        return err("an enclosed message is one primitive that holds its bytes");
+                    };
+                    match Reader::new(&held.raw).next_frame()? {
+                        Some(Frame::Message(body)) if body.bytes.len() == held.raw.len() => out
+                            .push(Message::new(
+                                Event::from_bytes(body.version.kind, &body.bytes)?,
+                                vec![],
+                            )),
+                        _ => return err("the enclosed primitive does not hold one whole message"),
+                    }
                 }
                 Frame::Group(group) => match out.last_mut() {
                     Some(message) => message.attach(&group)?,
@@ -839,6 +945,37 @@ impl Message {
                     }
                     self.endorse(text(&item[0])?, at, signatures);
                 }
+            }
+            (Table::V1, 'L') | (Table::V2, 'P') => {
+                let mut elements = group.elements()?.into_iter();
+                let Some(Element::Primitive(path)) = elements.next() else {
+                    return err("pathed material starts with its path");
+                };
+                let mut inner = Message::new(self.event.clone(), vec![]);
+                for element in elements {
+                    match element {
+                        Element::Group(held) => inner.attach(&held)?,
+                        _ => {
+                            return err("pathed material holds groups of signatures after its path")
+                        }
+                    }
+                }
+                if inner.seal_source.is_some()
+                    || !inner.seals.is_empty()
+                    || !inner.witness_signatures.is_empty()
+                    || inner.first_seen.is_some()
+                    || !inner.pathed.is_empty()
+                {
+                    return err("pathed material holds signatures and nothing else");
+                }
+                let path = path.as_base64_text()?;
+                crate::path::resolve(&Value::Object(self.event.ked.clone()), &path)?;
+                self.pathed.push(Pathed {
+                    path,
+                    signatures: inner.signatures,
+                    receipts: inner.receipts,
+                    endorsements: inner.endorsements,
+                });
             }
             (Table::V1, 'V') | (Table::V2, 'C') => {
                 for element in group.elements()? {

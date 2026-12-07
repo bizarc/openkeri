@@ -1,6 +1,5 @@
-// Chapter 3: sign and verify against the key state. A verifier does not ask
-// "is this signature by this key?" but "is this signature by the keys that
-// this identifier's log put in force?".
+// Chapter 3: sign and verify against the key state. A verifier asks whether a
+// signature is by the keys that the identifier's log put in force.
 
 use openkeri::event::{incept, interact, Inception, Message};
 use openkeri::kel::Log;

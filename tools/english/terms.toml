@@ -1,0 +1,259 @@
+# openkeri controlled English: the register
+#
+# The word lists and the file list of tools/check-english.py. The rules they
+# serve are in README.md beside this file. The checker loads this file when it
+# runs, so the standard and the gate cannot disagree: a word is retired by a
+# change here and nowhere else.
+#
+# A rule's `mode` is "gate" (a finding fails the check) or "review" (a finding
+# is reported and never fails). A rule starts in review, and moves to gate
+# once its findings are worked through and its list is calibrated.
+
+schema_version = 1
+
+# ---------------------------------------------------------------------------
+# What is read. Every glob must match a file, so a moved path is caught.
+# `exempt` names the rules a scope does not hold, each with its reason here.
+# ---------------------------------------------------------------------------
+
+# The pages of openkeri.dev, and the words of its browser steps.
+[[scope]]
+name = "site"
+globs = [
+  "site/content/concepts/*.mdx",
+  "site/content/chapters/*.mdx",
+  "site/samples/browser/*.json",
+  "site/README.md",
+]
+exempt = []
+
+# The repository's own documents. The site renders each of them, and crates.io
+# shows the READMEs.
+#   N9: a roadmap and a list of what is left out exist to say what is not
+#       built. The rule is for pages that teach, not for the record.
+#   S2: the conformance tables hold one requirement to a cell, and a cell is
+#       as long as its requirement.
+[[scope]]
+name = "repository"
+globs = [
+  "README.md",
+  "ROADMAP.md",
+  "CONFORMANCE.md",
+  "conformance/*.md",
+  "openkeri-*/README.md",
+  "src/api.rs",
+  "tools/english/README.md",
+]
+exempt = ["N9", "S2"]
+
+# ---------------------------------------------------------------------------
+# W1. One word, one form: US spelling.
+# ---------------------------------------------------------------------------
+
+[spelling]
+convention = "US"
+
+[spelling.map]
+behaviour = "behavior"
+behaviours = "behaviors"
+colour = "color"
+colours = "colors"
+favour = "favor"
+honour = "honor"
+licence = "license"
+licences = "licenses"
+centre = "center"
+catalogue = "catalog"
+labelled = "labeled"
+labelling = "labeling"
+cancelled = "canceled"
+signalled = "signaled"
+modelled = "modeled"
+modelling = "modeling"
+serialise = "serialize"
+serialised = "serialized"
+serialises = "serializes"
+serialising = "serializing"
+serialisation = "serialization"
+deserialise = "deserialize"
+deserialised = "deserialized"
+deserialisation = "deserialization"
+initialise = "initialize"
+initialised = "initialized"
+normalise = "normalize"
+normalised = "normalized"
+canonicalise = "canonicalize"
+canonicalised = "canonicalized"
+authorise = "authorize"
+authorised = "authorized"
+authorises = "authorizes"
+authorisation = "authorization"
+unauthorised = "unauthorized"
+recognise = "recognize"
+recognised = "recognized"
+recognises = "recognizes"
+organise = "organize"
+organised = "organized"
+organisation = "organization"
+finalise = "finalize"
+finalised = "finalized"
+summarise = "summarize"
+summarised = "summarized"
+generalise = "generalize"
+generalised = "generalized"
+standardise = "standardize"
+standardised = "standardized"
+optimise = "optimize"
+optimised = "optimized"
+analyse = "analyze"
+analysed = "analyzed"
+defence = "defense"
+offence = "offense"
+artefact = "artifact"
+artefacts = "artifacts"
+fulfil = "fulfill"
+fulfils = "fulfills"
+
+# ---------------------------------------------------------------------------
+# W2. One concept, one term. A retired name for a thing the crate names.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "W2"
+mode = "gate"
+why = "names a thing by a word this project retired"
+terms = [
+  # The owner's rule: never this word for a collection of things.
+  "estate",
+]
+use_instead = "Name a collection for what it holds."
+
+# ---------------------------------------------------------------------------
+# W6. No marketing ornament.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "W6"
+mode = "gate"
+why = "reads as marketing: a claim the reader should be left to make"
+terms = [
+  "blazing", "blazingly", "lightning-fast", "lightning fast", "world-class",
+  "world class", "cutting-edge", "cutting edge", "best in class",
+  "best-in-class", "state-of-the-art", "state of the art", "revolutionary",
+  "seamless", "seamlessly", "effortless", "effortlessly", "game-changer",
+  "game changer", "game-changing", "unparalleled", "robust and",
+  "powerful and", "simply put", "incredibly", "extremely", "remarkably",
+  "dramatically", "vastly", "hugely", "massively", "elegantly", "beautifully",
+  "trivially", "just works", "magical", "magically", "turnkey", "bulletproof",
+  "rock-solid", "battle-tested", "enterprise-grade", "supercharge",
+  "supercharged", "military-grade", "unbreakable", "unhackable",
+  "next-generation", "next generation",
+]
+use_instead = "State what the crate does."
+
+# ---------------------------------------------------------------------------
+# L1. The license is named exactly.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "L1"
+mode = "gate"
+why = "describes the license in words other than its name"
+terms = [
+  "open source", "open-source", "source available", "source-available",
+  "free software", "permissively licensed", "freely available",
+]
+use_instead = "The crate is licensed Apache-2.0. Say exactly that."
+
+# ---------------------------------------------------------------------------
+# C6. No personification: a thing has no mind, motive or morals.
+#
+# The parties of the protocols are absent from `subjects` on purpose. A
+# controller, a verifier, a witness, a watcher, an issuer, a thief: each is a
+# party that acts, and "a verifier trusts neither log" is the exact statement.
+# `refuses`, `rejects` and `accepts` are absent from `verbs`: a log that
+# refuses an event is the precise word for what it does.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "C6"
+mode = "gate"
+why = "personifies a thing: gives it a mind, a motive or a moral"
+subjects = [
+  "crate", "library", "module", "function", "call", "interface", "build",
+  "log", "event", "message", "stream", "group", "code", "primitive",
+  "key", "seed", "salt", "signature", "digest", "identifier", "prefix",
+  "seal", "receipt", "threshold", "credential", "schema", "registry", "edge",
+  "rule", "report", "store", "table", "file", "page", "chapter", "step",
+  "sample", "test", "check", "gate", "tool", "program", "system", "field",
+  "value", "number", "state", "rotation", "inception", "commitment",
+]
+verbs = [
+  "wants", "want", "knows", "know", "thinks", "think", "believes", "believe",
+  "hopes", "hope", "cares", "care", "likes", "prefers", "prefer",
+  "tries", "try", "struggles", "struggle", "remembers", "remember", "forgets",
+  "forget", "understands", "understand", "learns", "learn", "feels", "feel",
+  "decides", "decide", "expects", "expect", "worries", "worry",
+  "lies", "lie", "lied", "obeys", "obey", "obeyed", "disobeys", "hides", "hide",
+  "pretends", "pretend", "insists", "insist", "trusts", "trust", "notices",
+  "notice", "complains", "complain", "cheats", "cheat", "forgives", "forgive",
+  "promises", "promise", "confesses", "confess", "wonders", "wonder",
+  "misbehaves", "misbehave", "tells", "tell",
+  "happily", "patiently", "eagerly", "politely", "cheerfully", "quietly",
+  "secretly", "stubbornly", "innocently", "honestly",
+]
+not_before = [
+  "between", "within", "in", "inside", "outside", "on", "above", "below",
+  "along", "at", "under", "beyond",
+]
+use_instead = "Name what happens: accepts, refuses, checks, reports, gives, holds."
+
+# ---------------------------------------------------------------------------
+# C7. No idiom and no rhetorical flourish.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "C7"
+mode = "gate"
+why = "uses an idiom or a rhetorical flourish; state the fact"
+terms = [
+  "nobody", "anywhere at all", "falls out", "fall out of", "falls out of",
+  "for free", "under the hood", "load-bearing", "out of thin air",
+  "here is the trick", "the trick is", "the whole point", "the point is",
+  "quietly", "in silence", "earns its keep", "buys you", "hit a wall",
+  "the whole story", "in a nutshell", "out of the box", "at the end of the day",
+  "the real question", "the question is", "why this matters",
+  "at its core", "boils down to", "heavy lifting", "silver bullet",
+  "rule of thumb", "low-hanging", "moving parts", "sanity check",
+  "happy path",
+]
+use_instead = "State the fact in plain words."
+
+# ---------------------------------------------------------------------------
+# N8 and N9. Read by a person, never a gate.
+# ---------------------------------------------------------------------------
+
+[[rule]]
+id = "N8"
+mode = "review"
+why = "claims superiority; state what the crate does"
+terms = [
+  "better than", "faster than", "simpler than", "cleaner than", "safer than",
+  "more secure than", "more accurate than", "more powerful than",
+  "superior to", "outperforms", "outperform", "unlike most", "unlike other",
+  "replaces the need for", "industry-leading", "no other crate",
+  "no other library", "no other implementation",
+]
+use_instead = "State the behavior and let it stand."
+
+[[rule]]
+id = "N9"
+mode = "review"
+why = "says on a page that teaches that something is not built"
+terms = [
+  "not yet implemented", "not yet supported", "not yet built",
+  "not yet written", "cannot yet", "does not yet", "currently lacks",
+  "for now", "in a future release", "future work", "a known limitation",
+  "work around this",
+]
+use_instead = "On a page that teaches, say what the step does today and how. The roadmap holds what is owed."

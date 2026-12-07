@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "identity", "credentials"]
 categories = ["cryptography", "authentication"]
 # What is not the crate: the website and the workflows.
-exclude = ["site/", ".github/"]
+exclude = ["site/", ".github/", "tools/"]
 
 [workspace]
 members = ["openkeri-net", "openkeri-store"]

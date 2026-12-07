@@ -39,7 +39,7 @@ order here follow that read.
 
 ## Where the crate stands
 
-Rows K0 to K15 are built. The crate reads and writes both the version 1
+Rows K0 to K16 are built. The crate reads and writes both the version 1
 practice of keripy and the version 2 formats of the specifications.
 `CONFORMANCE.md` holds the count, and this table repeats it as of row K15.
 
@@ -87,12 +87,12 @@ built: a store that is read through, a mailbox that removes nothing, a
 public ledger, registries with proofs, and the checks against keripy that
 are not yet run. Row K14 names two more in its status: a ledger with many
 writers, and duplicity reports from the watcher service. No open row holds
-these limits yet. K15 was built at the owner's word, and K16 is next.
+these limits yet. K15 and K16 were each built at the owner's word.
 
 | row | builds | closes | status |
 |---|---|---|---|
-| K15 | The rows K2 to K8 left in the core crate. **Built.** For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages (`routed::Escrow`). With them, by the owner's decision of 7 December 2026, Ed448 keys and signatures, on the crate `ed448-goldilocks-plus` behind the feature `ed448`; and the X25519 derivation checked against libsodium's conversion test | ACDC: 8 partial and 3 missing, all now done. CESR: 5 partial and 1 missing, now done; 3 stay partial under "Waiting on others". README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | built, with tests in `tests/k15.rs`; not yet released |
-| K16 | The JSON interface. `api` exposes the modules built since K6: `schema`, `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`, `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar`, `keep`, `namespace`, `merkle`, and the registry events with backers. The website's chapters 5 to 15 (under `site/`) state what the JSON interface exposes, so the row includes telling the site what changed, for those chapters to be rewritten with it | README: "The JSON interface" | open; built when a caller needs it |
+| K15 | The rows K2 to K8 left in the core crate. **Built.** For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages (`routed::Escrow`). With them, by the owner's decision of 7 December 2026, Ed448 keys and signatures, on the crate `ed448-goldilocks-plus` behind the feature `ed448`; and the X25519 derivation checked against libsodium's conversion test | ACDC: 8 partial and 3 missing, all now done. CESR: 5 partial and 1 missing, now done; 3 stay partial under "Waiting on others". README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | built, with tests in `tests/k15.rs`; released in 0.5.0, with `openkeri-store` and `openkeri-net` published as 0.3.0 and `openkeri-serve` as 0.2.0 |
+| K16 | The JSON interface. **Built.** `api` exposes the modules built since K6: `schema`, `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`, `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar`, `keep`, `namespace`, `merkle`, and the registry events with backers. The website's chapters 5 to 15 (under `site/`) state what the JSON interface exposes, so the row includes telling the site what changed, for those chapters to be rewritten with it. An operation that needs no state is handed all it works on. A state machine sits behind a handle, by the owner's decision of 7 December 2026: `party.open` makes a controller, a witness, a watcher, a registrar or an observer, each later call names it, and `party.export` gives its records (the store of K12) for the host to keep and to open it from again. A party takes a stream and gives each message to the part its type names; a service answers a request as `http` says it does; a controller has its keeper, its credentials and registries, the spreading of an event to its witnesses, a group gathering, the credential exchange and a juror. A mixed stream now carries the events of a registry of the specification | README: "The JSON interface" | built, with tests in `tests/k16.rs`; not yet released |
 
 ### Waiting on others
 
@@ -176,6 +176,11 @@ Decided by the owner on 7 December 2026.
   crate is a pre-release, and it sits behind the feature `ed448`, on by
   default. The seed code `K` and the X448 key code stay carried.
 - **The HPKE ciphers stay carried.** No suite is chosen here.
+- **The JSON interface holds state behind handles.** A state machine is
+  opened once and named by a number in later calls, and its records are
+  exported and imported as JSON. The other choices were to hand the whole
+  record to every call, which verifies it again each time, and to leave
+  the state machines out of the interface. Row K16.
 - **Storage is first.** After the Merkle tree, the next row is K12: the
   storage trait in this crate with the in-memory version behind it, then
   the sibling database crate. The order of the rows after it was not

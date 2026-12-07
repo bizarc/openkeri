@@ -1070,6 +1070,20 @@ pub fn is_credential_body(sad: &Sad) -> bool {
     })
 }
 
+/// Whether a message body is an event of a registry of the specification (`rip`, `upd` or
+/// `bup`): [`crate::registry`] reads and verifies it.
+pub fn is_registry_body(sad: &Sad) -> bool {
+    let acdc = sad
+        .get("v")
+        .and_then(Value::as_str)
+        .and_then(|v| Version::parse(v).ok())
+        .is_some_and(|version| version.protocol == "ACDC");
+    acdc && matches!(
+        sad.get("t").and_then(Value::as_str),
+        Some("rip" | "upd" | "bup")
+    )
+}
+
 /// A credential as it travels in a stream: its bytes, then attachments of its own. The
 /// attachments are those of any message that is not a key event: signatures by its issuer's
 /// keys under an event of the issuer's log, signatures by keys that cannot rotate, or the place

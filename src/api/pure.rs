@@ -110,7 +110,11 @@ fn exchange_step(step: &str, args: &Args) -> Result<Value> {
         }
         "admit" => ipex::admit(&envelope, needed()?)?,
         "spurn" => ipex::spurn(&envelope, needed()?)?,
-        other => return err(format!("'{other}' is not a step of the credential exchange")),
+        other => {
+            return err(format!(
+                "'{other}' is not a step of the credential exchange"
+            ))
+        }
     };
     Ok(written(made))
 }
@@ -140,7 +144,9 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 number(args, "kidx", Some(0))?.into(),
             );
             let made = sequence.key(ridx, kidx, flag(args, "transferable", true))?;
-            Ok(json!({ "seed": made.seed, "key": made.signer.public_key(), "path": sequence.path(ridx, kidx) }))
+            Ok(
+                json!({ "seed": made.seed, "key": made.signer.public_key(), "path": sequence.path(ridx, kidx) }),
+            )
         })(),
         "keep.passcode" => (|| {
             let (seed, key) = keep::passcode(&text(args, "passcode")?, tier(args)?)?;
@@ -226,7 +232,14 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                     terms.recipient = Some(recipient.clone());
                 }
             };
-            let set = bulk::issue_each(&terms(args)?, copies, &raw, tier(args)?, format(args)?, &each)?;
+            let set = bulk::issue_each(
+                &terms(args)?,
+                copies,
+                &raw,
+                tier(args)?,
+                format(args)?,
+                &each,
+            )?;
             let copies: Vec<Value> = set
                 .credentials
                 .iter()
@@ -255,7 +268,10 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             },
-            &optional_text(args, "nonce").ok().flatten().unwrap_or_default(),
+            &optional_text(args, "nonce")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             &optional_text(args, "dt").ok().flatten().unwrap_or_default(),
             match format(args) {
                 Ok(v) => v,
@@ -296,10 +312,14 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 optional_text(args, "state")?.unwrap_or_default(),
             );
             let block = match optional_text(args, "bound_said")? {
-                Some(bd) => Blinded::bound(&u, &td, &ts, number(args, "bound_sn", None)?.into(), &bd)?,
+                Some(bd) => {
+                    Blinded::bound(&u, &td, &ts, number(args, "bound_sn", None)?.into(), &bd)?
+                }
                 None => Blinded::new(&u, &td, &ts)?,
             };
-            Ok(json!({ "said": block.d, "block": block.text()?, "attachment": block.attachment()? }))
+            Ok(
+                json!({ "said": block.d, "block": block.text()?, "attachment": block.attachment()? }),
+            )
         })(),
         "registry.unblind" => (|| {
             let (credentials, states) = (texts(args, "credentials")?, texts(args, "states")?);
@@ -318,16 +338,28 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 bound,
             );
             Ok(match found {
-                Some(block) => json!({ "found": true, "credential": block.td, "state": block.ts, "attachment": block.attachment()? }),
+                Some(block) => {
+                    json!({ "found": true, "credential": block.td, "state": block.ts, "attachment": block.attachment()? })
+                }
                 None => json!({ "found": false }),
             })
         })(),
         "registry.media" => (|| {
-            let block = TypedMedia::new(&text(args, "nonce")?, &text(args, "media_type")?, &text(args, "value")?)?;
-            Ok(json!({ "said": block.d, "block": block.text()?, "attachment": TypedMedia::attach(std::slice::from_ref(&block))? }))
+            let block = TypedMedia::new(
+                &text(args, "nonce")?,
+                &text(args, "media_type")?,
+                &text(args, "value")?,
+            )?;
+            Ok(
+                json!({ "said": block.d, "block": block.text()?, "attachment": TypedMedia::attach(std::slice::from_ref(&block))? }),
+            )
         })(),
         "routed.query" | "routed.prod" => (|| {
-            let (sender, dt, route) = (text(args, "sender")?, text(args, "dt")?, text(args, "route")?);
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
             let back = optional_text(args, "return_route")?.unwrap_or_default();
             let q = sad(args, "q")?;
             let heading = heading(&sender, &dt, &route);
@@ -337,7 +369,11 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             }))
         })(),
         "routed.reply" | "routed.bare" => (|| {
-            let (sender, dt, route) = (text(args, "sender")?, text(args, "dt")?, text(args, "route")?);
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
             let a = sad(args, "a")?;
             let heading = heading(&sender, &dt, &route);
             Ok(written(match operation {
@@ -346,26 +382,51 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             }))
         })(),
         "routed.exchange" => (|| {
-            let (sender, dt, route) = (text(args, "sender")?, text(args, "dt")?, text(args, "route")?);
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
             let receiver = optional_text(args, "receiver")?.unwrap_or_default();
             let heading = heading(&sender, &dt, &route);
             let (q, a) = (sad(args, "q")?, sad(args, "a")?);
             if flag(args, "incept", false) {
                 let nonce = text(args, "nonce")?;
-                return Ok(written(routed::exchange_incept(heading, &receiver, &nonce, q, a, format(args)?)?));
+                return Ok(written(routed::exchange_incept(
+                    heading,
+                    &receiver,
+                    &nonce,
+                    q,
+                    a,
+                    format(args)?,
+                )?));
             }
-            let (x, p) = (optional_text(args, "transaction")?, optional_text(args, "prior")?);
+            let (x, p) = (
+                optional_text(args, "transaction")?,
+                optional_text(args, "prior")?,
+            );
             let within = match (&x, &p) {
                 (None, None) => None,
                 _ => Some((x.as_deref().unwrap_or(""), p.as_deref().unwrap_or(""))),
             };
             let embeds = sad(args, "embeds")?;
-            let embeds: Vec<(&str, Value)> = embeds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let embeds: Vec<(&str, Value)> = embeds
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
             let e = match embeds.is_empty() {
                 true => crate::said::Sad::new(),
                 false => routed::embed(embeds)?,
             };
-            Ok(written(routed::exchange_with(heading, &receiver, within, q, a, e, format(args)?)?))
+            Ok(written(routed::exchange_with(
+                heading,
+                &receiver,
+                within,
+                q,
+                a,
+                e,
+                format(args)?,
+            )?))
         })(),
         "endpoint.role" => (|| {
             let (sender, dt) = (text(args, "cid")?, text(args, "dt")?);
@@ -390,29 +451,57 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         })(),
         "oobi.parse" => (|| {
             let oobi = Oobi::parse(&text(args, "url")?)?;
-            Ok(json!({ "url": oobi.url, "id": oobi.id, "role": oobi.role, "eid": oobi.eid, "name": oobi.name, "blind": oobi.is_blind(), "well_known": oobi.is_well_known() }))
+            Ok(
+                json!({ "url": oobi.url, "id": oobi.id, "role": oobi.role, "eid": oobi.eid, "name": oobi.name, "blind": oobi.is_blind(), "well_known": oobi.is_well_known() }),
+            )
         })(),
         "oobi.reply" => (|| {
             let (sender, dt, cid) = (text(args, "sender")?, text(args, "dt")?, text(args, "cid")?);
             let urls = texts(args, "urls")?;
             let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
-            Ok(written(Oobi::reply(heading(&sender, &dt, ""), &cid, &text(args, "role")?, &urls, format(args)?)?))
+            Ok(written(Oobi::reply(
+                heading(&sender, &dt, ""),
+                &cid,
+                &text(args, "role")?,
+                &urls,
+                format(args)?,
+            )?))
         })(),
         "group.propose" => (|| {
             let (member, dt) = (text(args, "member")?, text(args, "dt")?);
             let (signing, rotating) = (texts(args, "signing")?, texts(args, "rotating")?);
             let event = Event::parse(&text(args, "event")?)?;
-            let proposal = Proposal { member: &member, dt: &dt, signing: &signing, rotating: &rotating, event: &event };
+            let proposal = Proposal {
+                member: &member,
+                dt: &dt,
+                signing: &signing,
+                rotating: &rotating,
+                event: &event,
+            };
             let receiver = optional_text(args, "receiver")?.unwrap_or_default();
-            Ok(written(group::propose(&proposal, &receiver, format(args)?)?))
+            Ok(written(group::propose(
+                &proposal,
+                &receiver,
+                format(args)?,
+            )?))
         })(),
         "registrar.announce" => (|| {
-            let (sender, dt, route) = (text(args, "sender")?, text(args, "dt")?, text(args, "route")?);
+            let (sender, dt, route) = (
+                text(args, "sender")?,
+                text(args, "dt")?,
+                text(args, "route")?,
+            );
             let fields = sad(args, "metadata")?;
-            let fields: Vec<(&str, Value)> = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let fields: Vec<(&str, Value)> = fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
             let metadata = registrar::describe(fields)?;
-            let bare = registrar::announce(heading(&sender, &dt, &route), &metadata, format(args)?)?;
-            Ok(json!({ "message": String::from_utf8_lossy(&bare.raw), "said": bare.said(), "metadata": metadata }))
+            let bare =
+                registrar::announce(heading(&sender, &dt, &route), &metadata, format(args)?)?;
+            Ok(
+                json!({ "message": String::from_utf8_lossy(&bare.raw), "said": bare.said(), "metadata": metadata }),
+            )
         })(),
         "stream.annotate" => stream::annotate(
             match text(args, "stream") {

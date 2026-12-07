@@ -60,7 +60,7 @@ off.
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event and give the entry to anchor), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator tells its log which registrars anchored an event, and each counts toward the backer threshold |
 | `verify` | a report on a credential and every credential its edges name: its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
-| `api` | all of the above as one function over JSON, which the `wasm` feature exports |
+| `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported and opened again |
 
 The rules a log enforces:
 
@@ -126,12 +126,13 @@ changes what is here.
   The ACDC specification also describes a sparse tree that an issuer keeps
   over every registry event; it names no construction, and none is built.
   Roadmap: "Waiting on others".
-- **The JSON interface.** `api` does not yet expose the modules `schema`,
-  `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
-  `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar` and
-  `keep`, nor the registry events with backers. Row K16.
 
 Limits of what is built:
+
+- **The JSON interface.** A handle lasts as long as the process, and the
+  host keeps the records. The spreading of an event to its witnesses is
+  not in the records. A body or a stream that is not text, such as CBOR,
+  does not pass through the interface, which takes and gives text.
 
 - **The seed of a keeper.** `keep::Keeper` is stored as one record, with
   every secret a cipher once it is under protection. Keeping the seed that
@@ -235,7 +236,10 @@ log.process(Message::new(icp, vec![signature]))?;
 ```
 
 From a host that is not Rust, `api::call(operation, arguments)` takes and
-returns JSON; `src/api.rs` lists the operations. Build it to WebAssembly
+returns JSON; `src/api.rs` lists the operations. A party that keeps state
+is opened with `party.open` and named by the number it answers with; its
+records come out with `party.export` and go back in with `party.open`.
+Handles belong to the thread that opened them. Build it to WebAssembly
 with:
 
 ```sh

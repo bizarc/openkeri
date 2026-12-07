@@ -1,6 +1,6 @@
 [package]
 name = "openkeri"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Key event logs, witness receipts, chained credentials and their registries (KERI, CESR, ACDC), validated from the bytes a caller hands in."

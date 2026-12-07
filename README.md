@@ -11,12 +11,12 @@ It uses no KERI, CESR or ACDC package. The primitives come from vetted
 crates: `ed25519-dalek` for signatures, `blake3` for digests,
 `serde_json` (with field order preserved) for JSON, `ciborium` for CBOR
 and `rmp-serde` for MessagePack. The other algorithms come from `k256`
-and `p256` (ECDSA), `blake2`, `sha2` and `sha3` (digests), and
+and `p256` (ECDSA), `ed448-goldilocks-plus` (Ed448), `blake2`, `sha2` and `sha3` (digests), and
 `crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `argon2`
 (nonces and keys derived from a salt), `jsonschema` (schema validation,
 with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
-own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
+own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
 `x25519`, `argon2`, `schema`, `entropy`), each on unless a build turns it
 off.
 
@@ -25,7 +25,7 @@ off.
 | module | holds |
 |---|---|
 | `cesr` | every code of the KERI/ACDC tables, read and written in text and in binary as a code and raw bytes: the 104 primitive codes, the indexed signature codes, small and large count codes, the genus and version code, and the two count code tables (version 1.00 from keripy, version 2.00 from the specification) |
-| `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on |
+| `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on. A stream is written as annotated text, one frame to a line, and read back |
 | `path` | SAD paths: resolved against a map, and written as a primitive |
 | `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR, MessagePack or the CESR-native form; version strings in the version 1 and version 2 forms |
 | `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
@@ -36,13 +36,13 @@ off.
 | `mailbox` | messages kept for a party that has no server of its own: the forwarding message, the signed query that reads a mailbox, and its answer as server-sent events, in keripy's form |
 | `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
-| `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
+| `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1, ECDSA secp256r1 and Ed448; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
-| `routed` | query, reply, prod, bare, exchange inception and exchange messages, in version 2 and in keripy's version 1; their signatures checked against the key state that made them, by reference to an establishment event, by the latest one, by a key that never rotates, or by a seal in the sender's log; exchange transactions as chains; data sealed in a log |
+| `routed` | query, reply, prod, bare, exchange inception and exchange messages, in version 2 and in keripy's version 1; their signatures checked against the key state that made them, by reference to an establishment event, by the latest one, by a key that never rotates, or by a seal in the sender's log; exchange transactions as chains; data sealed in a log; an escrow that keeps a message whose signer's log is not yet held and gives it back when it can be checked |
 | `bada` | stored records that take only a later update: later in the log for a sealed one, a later key state or a later date for a signed one; nullified, never deleted |
 | `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
 | `notice` | keripy's key state notice, made from a log and compared with one |
@@ -52,9 +52,9 @@ off.
 | `group` | coordination of a multi-signature group, after keripy: the `/multisig` exchange messages, and members' signatures on one event gathered until they meet its threshold |
 | `ipex` | the credential exchange protocol, after keripy: `apply`, `offer`, `agree`, `grant`, `admit` and `spurn`, each held to its place and its sender; commitments through a digest; the rules of chain-link confidentiality and contingent disclosure |
 | `watch` | watchers that hold logs first seen and are compared as a pool; a juror's evidence of duplicity; a judge that checks evidence against logs of its own |
-| `acdc` | credentials with issuer, schema, registry, attributes or an aggregate of blinded blocks, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form. A version 2 credential is compacted, partly or selectively disclosed and expanded block by block, read as a tree of edge groups and a tree of rules, sent section by section, and reduced to a metadata credential |
-| `schema` | JSON Schema 2020-12 as the ACDC specification uses it: a schema held to its digest, its dialect and its references, and a credential validated in any of its forms |
-| `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments |
+| `acdc` | credentials with issuer, schema, registry, attributes or an aggregate of blinded blocks, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form. A version 2 credential is compacted, partly or selectively disclosed and expanded block by block, read as a tree of edge groups and a tree of rules, sent section by section, and reduced to a metadata credential. It is written and read in JSON, CBOR, MessagePack and the CESR-native form, and travels signed in a stream with key events. A group of edges gives the average of a property of the credentials it points to |
+| `schema` | JSON Schema 2020-12 as the ACDC specification uses it: a schema held to its digest, its dialect and its references, and a credential validated in any of its forms; the rules an issuer's schema follows when it is published |
+| `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments; typed and blinded media values |
 | `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list, or with a proof under a Merkle root |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
@@ -114,21 +114,14 @@ waited too long: the crate reads no clock.
 The goal is a full implementation. Each item below is owed work, listed with
 its row in `ROADMAP.md`; none changes what is here.
 
-- **Ed448, X448 and HPKE.** Their codes are carried. The crate does not
-  sign or verify with Ed448, derive X448 keys, or open an HPKE cipher:
-  no stable vetted crate signs with Ed448, and no reference names the
-  HPKE suite. Post-quantum algorithms have no codes in the tables.
-- **CBOR and MessagePack credentials.** A key event is read and written
-  in JSON, CBOR, MessagePack or the CESR-native form; a credential is JSON
-  or CESR-native.
-- **An escrow for routed messages.** A reply or an exchange whose signer's
-  log is not yet held is handed back as waiting; the caller keeps it and
-  offers it again. The log's own escrows are for key events.
+- **The Ed448 seed code, X448 and HPKE.** Their codes are carried. An
+  Ed448 signer is made from the 57 bytes of RFC 8032, not from the seed
+  code `K`, which holds 56. The crate does not derive X448 keys or open an
+  HPKE cipher: no reference names the HPKE suite. Post-quantum algorithms
+  have no codes in the tables.
 - **Sparse Merkle trees.** `merkle` builds one tree, that of RFC 6962.
   The ACDC specification also describes a sparse tree that an issuer keeps
   over every registry event; it names no construction, and none is built.
-- **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
-  the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
   `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
   `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar` and

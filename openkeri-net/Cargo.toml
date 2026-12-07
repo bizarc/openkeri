@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-net"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -11,7 +11,7 @@ keywords = ["keri", "cesr", "acdc", "witness", "http"]
 categories = ["cryptography", "network-programming"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.4", default-features = false }
+openkeri = { path = "..", version = "0.5", default-features = false }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

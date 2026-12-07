@@ -51,6 +51,30 @@ fn ed448_keys_and_signatures_match_rfc_8032() {
             assert!(keys::verify(&key, &message, &signature[..113]).is_err());
         }
     }
+    // An indexed signature travels under each of the four indexed Ed448 codes.
+    let signer = ed448(5, true);
+    let raw = signer.sign(b"abc");
+    for (index, ondex, code) in [
+        (3, Some(3), "0A"),
+        (3, Some(9), "0A"),
+        (3, None, "0B"),
+        (70, Some(70), "3A"),
+        (70, None, "3B"),
+    ] {
+        let indexed = IndexedSignature {
+            index,
+            ondex,
+            raw: raw.clone(),
+            algorithm: Algorithm::Ed448,
+        };
+        let text = indexed.encode().unwrap();
+        assert!(text.starts_with(code), "{code}: {}", &text[..8]);
+        let (read, used) = cesr::Indexed::parse_text(&text).unwrap();
+        assert_eq!(used, text.len());
+        let read = IndexedSignature::from_indexed(read).unwrap();
+        assert_eq!(read, indexed);
+        assert!(keys::verify(&signer.public_key(), b"abc", &read.raw).unwrap());
+    }
     // A private key is 57 bytes. The seed code `K` holds 56, and makes no signer.
     assert!(Signer::new(Algorithm::Ed448, &[1; 56], true).is_err());
     let carried = cesr::encode("K", &[1; 56]).unwrap();
@@ -117,6 +141,25 @@ fn a_log_runs_on_ed448_keys() {
     assert_eq!(Message::parse_stream(&text).unwrap(), vec![message.clone()]);
     assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
     assert_eq!(log.kel(icp.pre()).unwrap().state().unwrap().sn, 1);
+}
+
+/// The X25519 keys that go with an Ed25519 pair are libsodium's: the pair of its own
+/// conversion test (`test/default/ed25519_convert.c`), from the seed to both keys.
+#[test]
+fn the_x25519_keys_of_an_ed25519_pair_are_libsodiums() {
+    use openkeri::cipher;
+    let seed = unhex("421151a459faeade3d247115f94aedae42318124095afabe4d1451a559faedee");
+    let signer = Signer::new(Algorithm::Ed25519, &seed, true).unwrap();
+    let public = cipher::public_from_signing_key(&signer.public_key()).unwrap();
+    assert_eq!(
+        cesr::decode(&public).unwrap().1,
+        unhex("f1814f0e8ff1043d8a44d25babff3cedcae6c22c3edaa48f857ae70de2baae50")
+    );
+    let private = cipher::private_from_seed(&cesr::encode(cesr::SEED, &seed).unwrap()).unwrap();
+    assert_eq!(
+        cesr::decode(&private).unwrap().1,
+        unhex("8052030376d47112be7f73ed7a019293dd12ad910b654455798b4667d73de166")
+    );
 }
 
 mod credentials {
@@ -879,7 +922,7 @@ mod waiting {
 
         // The escrow is written to a store and opened again, and the rotation releases what
         // waited.
-        let mut stored = Stored::new(escrow, Memory::new()).unwrap();
+        let stored = Stored::new(escrow, Memory::new()).unwrap();
         let (_, store) = stored.into_parts();
         let mut again = Stored::open(store, |s| Escrow::open(s)).unwrap();
         assert_eq!(again.len(), 1);

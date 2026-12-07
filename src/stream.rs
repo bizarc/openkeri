@@ -402,7 +402,7 @@ impl Reader {
         };
         if !self.stated {
             (self.table, self.minor) = match version.genus {
-                Some((major, minor)) => (Table::of_version(major)?, minor.into()),
+                Some((major, minor)) => (Table::of_version(major)?, minor),
                 None => (Table::V1, Table::V1.minor()),
             };
         }

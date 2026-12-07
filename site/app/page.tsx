@@ -35,14 +35,6 @@ export default function Home() {
             Identifiers that their controllers prove, and credentials that anyone can check.
           </h1>
           <p className="mt-5 max-w-3xl text-lg leading-relaxed text-secondary">
-            A digital signature shows that a key signed a file. It does not show whose key it is. KERI closes that
-            gap. Each party keeps a public, signed record of its own keys, and anyone can read that record to check
-            that a signature came from that party&apos;s keys.{" "}
-            <Link href={concepts[0].href} className="font-medium text-accent-text underline underline-offset-2">
-              What KERI is for
-            </Link>
-          </p>
-          <p className="mt-4 max-w-3xl text-secondary">
             openkeri is a Rust crate that implements KERI, CESR and ACDC from the specifications. A controller proves
             and rotates an identifier with its own keys, with no registry and no ledger. A credential chains to other
             credentials, and a verifier checks the whole chain with no keys of its own.
@@ -87,7 +79,7 @@ export default function Home() {
               <Shell lines={wasmInstallLines()} />
             </div>
           </div>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             The crate is licensed Apache-2.0.{" "}
             <Link href={chapters[0].href} className="font-medium text-accent-text underline underline-offset-2">
               Chapter 1
@@ -128,7 +120,7 @@ export default function Home() {
               </li>
             ))}
           </ul>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             <Link href="/reference/modules/" className="font-medium text-accent-text underline underline-offset-2">
               Modules and features
             </Link>{" "}
@@ -181,7 +173,7 @@ export default function Home() {
               </tbody>
             </table>
           </div>
-          <p className="mt-4 text-sm text-secondary">
+          <p className="mt-4 max-w-3xl text-secondary">
             {conformanceNote()} The goal is a full implementation of the three specifications. The{" "}
             <Link href="/reference/roadmap/" className="font-medium text-accent-text underline underline-offset-2">
               roadmap

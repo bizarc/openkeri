@@ -5,6 +5,7 @@
 
 pub mod acdc;
 pub mod api;
+pub mod bulk;
 pub mod cesr;
 #[cfg(feature = "x25519")]
 pub mod cipher;
@@ -15,7 +16,10 @@ pub mod kel;
 pub mod keys;
 pub mod native;
 pub mod path;
+pub mod registry;
 pub mod said;
+pub mod salt;
+pub mod schema;
 pub mod seal;
 pub mod stream;
 pub mod tel;

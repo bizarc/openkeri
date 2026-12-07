@@ -198,6 +198,30 @@ pub fn serialize_as(kind: Kind, sad: &Sad) -> Result<Vec<u8>> {
     }
 }
 
+/// Any value in the given kind: a list as well as a field map.
+pub fn serialize_value(kind: Kind, value: &Value) -> Result<Vec<u8>> {
+    match (kind, value) {
+        (_, Value::Object(sad)) => serialize_as(kind, sad),
+        (Kind::Json, _) => Ok(serde_json::to_vec(value).expect("a JSON value serializes")),
+        #[cfg(feature = "cbor")]
+        (Kind::Cbor, _) => {
+            let mut out = Vec::new();
+            ciborium::into_writer(value, &mut out)
+                .or_else(|e| err(format!("the value does not serialize as CBOR: {e}")))?;
+            Ok(out)
+        }
+        #[cfg(feature = "msgpack")]
+        (Kind::Mgpk, _) => rmp_serde::to_vec(value)
+            .or_else(|e| err(format!("the value does not serialize as MessagePack: {e}"))),
+        (Kind::Cesr, _) => Ok(crate::native::value(value)?.into_bytes()),
+        #[allow(unreachable_patterns)]
+        (other, _) => err(format!(
+            "a value is not written as {} in this build",
+            other.name()
+        )),
+    }
+}
+
 /// The field map that `bytes` hold in the given kind.
 pub fn deserialize(kind: Kind, bytes: &[u8]) -> Result<Sad> {
     match kind {

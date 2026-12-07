@@ -13,7 +13,7 @@ categories = ["cryptography", "authentication"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "x25519"]
+default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "x25519", "argon2", "schema"]
 # ECDSA signing keys on the two curves.
 secp256k1 = ["dep:k256"]
 secp256r1 = ["dep:p256"]
@@ -23,6 +23,10 @@ x25519 = ["dep:crypto_box", "dep:curve25519-dalek", "dep:sha2"]
 blake2 = ["dep:blake2", "dep:digest"]
 sha2 = ["dep:sha2", "dep:digest"]
 sha3 = ["dep:sha3", "dep:digest"]
+# Nonces stretched from a shared salt with Argon2id.
+argon2 = ["dep:argon2"]
+# A credential validated against its JSON Schema.
+schema = ["dep:jsonschema"]
 # Field maps serialized as CBOR.
 cbor = ["dep:ciborium"]
 # Field maps serialized as MessagePack.
@@ -31,6 +35,7 @@ msgpack = ["dep:rmp-serde"]
 wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
+argon2 = { version = "0.5", optional = true, default-features = false, features = ["alloc"] }
 blake2 = { version = "0.10", optional = true }
 blake3 = { version = "1", default-features = false }
 digest = { version = "0.10", optional = true }
@@ -41,6 +46,7 @@ ciborium = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }
 sha3 = { version = "0.10", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
+jsonschema = { version = "0.64", optional = true, default-features = false }
 k256 = { version = "0.13", optional = true, default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.13", optional = true, default-features = false, features = ["ecdsa"] }
 rmp-serde = { version = "1", optional = true }

@@ -13,8 +13,24 @@
 //! the same digest, and a block can be disclosed later against it.
 //!
 //! A credential carries no signature. Its issuer vouches for it by anchoring
-//! the registry's issuance event in the issuer's key event log (`tel`), and
-//! that log's events are what is signed.
+//! a seal in the issuer's key event log, and that log's events are what is
+//! signed: a seal of a registry event (`registry`, or `tel` for version 1),
+//! or, with no registry, a seal of the credential's own digest.
+//!
+//! A version 2 credential is disclosed by degrees, all against one digest:
+//!
+//! | form | what it holds | made by |
+//! |---|---|---|
+//! | most compact | each section as its digest | `compact` |
+//! | partly disclosed | the blocks asked for, every other block as its digest | `disclose` |
+//! | selectively disclosed | an aggregate section `A` with some blocks in full and the others as digests | `disclose` with `A.<n>` |
+//! | expanded later | a compact form with blocks handed over beside it | `expand`, or a section message through `Section` |
+//! | metadata | an empty top-level `u` and no attributes; its digest is its own | `metadata` |
+//!
+//! The edge section is a tree: a group holds edges and other groups, and
+//! says how their validity combines (`AND`, `OR`, `NAND`, `NOR`, `AVG`,
+//! `WAVG`). An edge names another credential by digest and may state `I2I`,
+//! `NI2I`, `DI2I` and `NOT`. The rule section is a tree of legal clauses.
 
 use serde_json::Value;
 
@@ -50,30 +66,400 @@ pub struct Terms {
     pub edges: Option<Value>,
     /// The rules block. A `d` field is filled with the block's digest.
     pub rules: Option<Value>,
+    /// The blocks of an aggregate section `A`, for a version 2 credential whose attributes are
+    /// disclosed one block at a time. Each block is a map; its `d` is made here. With this, the
+    /// credential has no attribute section, and `recipient`, `dt` and `data` are not written.
+    pub aggregate: Option<Vec<Value>>,
+    /// The nonce of the attribute section, where it differs from the top-level one. Without it
+    /// the attribute section holds `nonce`.
+    pub attribute_nonce: Option<String>,
 }
 
 /// One edge: the name it has in its credential, and the credential it points to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Edge {
     pub name: String,
+    /// The digest of the credential the edge points to: its `n`.
     pub said: String,
     pub schema: Option<String>,
     /// The operators the edge states in `o`, in order; none when it states none.
     pub operators: Vec<String>,
+    /// The weight the edge states in `w`.
+    pub weight: Option<f64>,
+    /// The digest of the edge block itself, where it has a `d`.
+    pub block: Option<String>,
 }
 
-/// The fields of an edge block that are not edges: its digest, its nonce, its operator and its weight.
-const RESERVED: [&str; 4] = ["d", "u", "o", "w"];
+/// A group of edges: how the validity of its members combines.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeGroup {
+    /// The label the group has in the group that holds it; empty for the edge section itself.
+    pub name: String,
+    pub said: Option<String>,
+    /// `AND`, `OR`, `NAND`, `NOR`, `AVG` or `WAVG`; `AND` when the group states none.
+    pub operator: String,
+    pub weight: Option<f64>,
+    pub members: Vec<EdgeNode>,
+}
 
-/// The operators a field `o` holds: one as text, or several as a list.
-fn operators(block: &Value) -> Vec<String> {
-    match block.get("o") {
+#[derive(Debug, Clone, PartialEq)]
+pub enum EdgeNode {
+    Edge(Edge),
+    Group(EdgeGroup),
+    /// A member written as one digest. It is the digest of a credential (an edge with only `n`,
+    /// written short) or the digest of an edge block that is not disclosed; the schema says
+    /// which, and a verifier that holds a credential with this digest reads it as the first.
+    Compact {
+        name: String,
+        said: String,
+    },
+}
+
+impl EdgeNode {
+    pub fn name(&self) -> &str {
+        match self {
+            EdgeNode::Edge(e) => &e.name,
+            EdgeNode::Group(g) => &g.name,
+            EdgeNode::Compact { name, .. } => name,
+        }
+    }
+
+    pub fn weight(&self) -> Option<f64> {
+        match self {
+            EdgeNode::Edge(e) => e.weight,
+            EdgeNode::Group(g) => g.weight,
+            EdgeNode::Compact { .. } => None,
+        }
+    }
+}
+
+impl EdgeGroup {
+    /// Every edge in the group and the groups inside it, in order. A member written as one
+    /// digest is read as an edge to the credential with that digest.
+    pub fn edges(&self) -> Vec<Edge> {
+        let mut out = Vec::new();
+        for member in &self.members {
+            match member {
+                EdgeNode::Edge(edge) => out.push(edge.clone()),
+                EdgeNode::Group(group) => out.extend(group.edges()),
+                EdgeNode::Compact { name, said } => out.push(Edge {
+                    name: name.clone(),
+                    said: said.clone(),
+                    schema: None,
+                    operators: vec![],
+                    weight: None,
+                    block: None,
+                }),
+            }
+        }
+        out
+    }
+
+    /// The average the group's operator asks for, over one value per member in member order:
+    /// the plain mean for `AVG`, and the mean weighted by each member's `w` for `WAVG`. Which
+    /// property of the far credentials is averaged is for the schema or the governance
+    /// framework to say, so the caller supplies the values.
+    pub fn average(&self, values: &[f64]) -> Result<f64> {
+        if values.len() != self.members.len() || values.is_empty() {
+            return err("an average takes one value for each member of the group");
+        }
+        match self.operator.as_str() {
+            "AVG" => Ok(values.iter().sum::<f64>() / values.len() as f64),
+            "WAVG" => {
+                let weights = self
+                    .members
+                    .iter()
+                    .map(|m| {
+                        m.weight().ok_or_else(|| {
+                            crate::Error(format!(
+                                "the member '{}' of a weighted group has no weight 'w'",
+                                m.name()
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<f64>>>()?;
+                let total: f64 = weights.iter().sum();
+                if total == 0.0 {
+                    return err("the weights of the group add up to zero");
+                }
+                Ok(values.iter().zip(&weights).map(|(v, w)| v * w).sum::<f64>() / total)
+            }
+            other => err(format!(
+                "the group's operator is '{other}', which averages nothing"
+            )),
+        }
+    }
+}
+
+/// One clause of the rule section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// The labels from the rule section down to the clause, joined with `.`; empty for the
+    /// section's own text.
+    pub path: String,
+    /// The digest of the clause's block, where it has one.
+    pub said: Option<String>,
+    /// The legal text; none where the clause is given by its digest alone.
+    pub legal: Option<String>,
+}
+
+/// A section of a credential as a message of its own: `sch`, `att`, `agg`, `edg` or `rul`. It
+/// holds `v`, `t`, `d` and the one section. The digest `d` is the message's own; the section
+/// inside has the digest the credential's most compact form holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub sad: Sad,
+    pub raw: String,
+}
+
+/// The labels with a set meaning at every level of a credential.
+const RESERVED_LABELS: [&str; 9] = ["d", "u", "i", "rd", "dt", "n", "o", "w", "l"];
+const GROUP_OPERATORS: [&str; 6] = ["AND", "OR", "NAND", "NOR", "AVG", "WAVG"];
+const EDGE_OPERATORS: [&str; 4] = ["I2I", "NI2I", "DI2I", "NOT"];
+/// The section messages: the type, and the section each carries.
+const SECTIONS: [(&str, &str); 5] = [
+    ("sch", "s"),
+    ("att", "a"),
+    ("agg", "A"),
+    ("edg", "e"),
+    ("rul", "r"),
+];
+
+/// Whether text is one whole digest primitive.
+pub fn is_said(text: &str) -> bool {
+    digest::code_of(text)
+        .and_then(|code| cesr::full_size(code).ok())
+        .is_some_and(|size| size == text.len())
+        && cesr::decode(text).is_ok()
+}
+
+/// Holds a block to the order of its reserved fields: those present come first, in the order
+/// of `reserved`.
+fn reserved_order(block: &Sad, reserved: &[&str], what: &str) -> Result<()> {
+    let mut at = 0;
+    let mut past = false;
+    for label in block.keys() {
+        match reserved.iter().position(|r| r == label) {
+            Some(found) if !past && found >= at => at = found + 1,
+            Some(_) => {
+                return err(format!(
+                    "the reserved fields of {what} are {}, in that order and before its other fields, and this one has {}",
+                    reserved.join(" "),
+                    block.keys().map(String::as_str).collect::<Vec<_>>().join(" ")
+                ))
+            }
+            None => past = true,
+        }
+    }
+    Ok(())
+}
+
+fn weight_of(block: &Sad, what: &str) -> Result<Option<f64>> {
+    match block.get("w") {
+        None => Ok(None),
+        Some(Value::Number(n)) => Ok(n.as_f64()),
+        Some(Value::String(s)) => s
+            .parse()
+            .map(Some)
+            .or_else(|_| err(format!("the weight of {what} is not a number"))),
+        Some(_) => err(format!("the weight of {what} is not a number")),
+    }
+}
+
+fn own_said(block: &Sad) -> Option<String> {
+    block.get("d").and_then(Value::as_str).map(str::to_string)
+}
+
+fn edge_of(name: &str, block: &Sad) -> Result<Edge> {
+    let what = format!("the edge '{name}'");
+    reserved_order(block, &["d", "u", "n", "s", "o", "w"], &what)?;
+    let Some(Value::String(said)) = block.get("n") else {
+        return err(format!(
+            "{what} does not name a credential by digest in 'n'"
+        ));
+    };
+    let schema = match block.get("s") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return err(format!("the schema of {what} is not a digest")),
+    };
+    let stated = match block.get("o") {
+        None => vec![],
         Some(Value::String(one)) => vec![one.clone()],
         Some(Value::Array(many)) => many
             .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
-        _ => vec![],
+            .map(|v| match v {
+                Value::String(s) => Ok(s.clone()),
+                _ => err(format!("an operator of {what} is not text")),
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => {
+            return err(format!(
+                "the operator of {what} is not text or a list of text"
+            ))
+        }
+    };
+    if let Some(other) = stated
+        .iter()
+        .find(|o| !EDGE_OPERATORS.contains(&o.as_str()))
+    {
+        return err(format!(
+            "{what} states the operator '{other}'; an edge's operators are {}",
+            EDGE_OPERATORS.join(", ")
+        ));
+    }
+    Ok(Edge {
+        name: name.to_string(),
+        said: said.clone(),
+        schema,
+        operators: stated,
+        weight: weight_of(block, &what)?,
+        block: own_said(block),
+    })
+}
+
+fn edge_group_of(name: &str, block: &Sad, top: bool) -> Result<EdgeGroup> {
+    let what = if top {
+        "the edge section".to_string()
+    } else {
+        format!("the edge group '{name}'")
+    };
+    reserved_order(block, &["d", "u", "o", "w"], &what)?;
+    let operator = match block.get("o") {
+        None => "AND".to_string(),
+        Some(Value::String(o)) if GROUP_OPERATORS.contains(&o.as_str()) => o.clone(),
+        Some(other) => {
+            return err(format!(
+                "{what} states the operator {other}; a group's operator is one of {}",
+                GROUP_OPERATORS.join(", ")
+            ))
+        }
+    };
+    let weight = weight_of(block, &what)?;
+    if top && weight.is_some() {
+        return err("the edge section is in no group, so it has no weight 'w'");
+    }
+    let mut members = Vec::new();
+    for (label, value) in block {
+        if ["d", "u", "o", "w"].contains(&label.as_str()) {
+            continue;
+        }
+        if RESERVED_LABELS.contains(&label.as_str()) {
+            return err(format!(
+                "{what} has a member under the reserved label '{label}'"
+            ));
+        }
+        members.push(match value {
+            Value::String(said) if is_said(said) => EdgeNode::Compact {
+                name: label.clone(),
+                said: said.clone(),
+            },
+            Value::Object(inner) if inner.contains_key("n") => {
+                EdgeNode::Edge(edge_of(label, inner)?)
+            }
+            Value::Object(inner) => EdgeNode::Group(edge_group_of(label, inner, false)?),
+            _ => {
+                return err(format!(
+                    "the member '{label}' of {what} is not an edge, a group or a digest"
+                ))
+            }
+        });
+    }
+    Ok(EdgeGroup {
+        name: name.to_string(),
+        said: own_said(block),
+        operator,
+        weight,
+        members,
+    })
+}
+
+fn rules_of(path: &str, block: &Sad, out: &mut Vec<Rule>) -> Result<()> {
+    let what = if path.is_empty() {
+        "the rule section".to_string()
+    } else {
+        format!("the rule '{path}'")
+    };
+    reserved_order(block, &["d", "u", "l"], &what)?;
+    let legal = match block.get("l") {
+        None => None,
+        Some(Value::String(l)) => Some(l.clone()),
+        Some(_) => return err(format!("the legal text of {what} is not text")),
+    };
+    let nested: Vec<_> = block
+        .iter()
+        .filter(|(label, _)| !["d", "u", "l"].contains(&label.as_str()))
+        .collect();
+    if legal.is_some() || nested.is_empty() {
+        if nested.is_empty() && legal.is_none() && !path.is_empty() {
+            return err(format!(
+                "{what} has no legal text 'l' and no rule inside it"
+            ));
+        }
+        if legal.is_some() || !path.is_empty() {
+            out.push(Rule {
+                path: path.to_string(),
+                said: own_said(block),
+                legal,
+            });
+        }
+    }
+    for (label, value) in nested {
+        if RESERVED_LABELS.contains(&label.as_str()) {
+            return err(format!(
+                "{what} has a rule under the reserved label '{label}'"
+            ));
+        }
+        let below = if path.is_empty() {
+            label.clone()
+        } else {
+            format!("{path}.{label}")
+        };
+        match value {
+            Value::String(said) if is_said(said) => out.push(Rule {
+                path: below,
+                said: Some(said.clone()),
+                legal: None,
+            }),
+            Value::String(text) => out.push(Rule {
+                path: below,
+                said: None,
+                legal: Some(text.clone()),
+            }),
+            Value::Object(inner) => rules_of(&below, inner, out)?,
+            _ => {
+                return err(format!(
+                    "the rule '{below}' is not a block, legal text or a digest"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Holds every block of a section to the place of its digest and nonce: `d` first where the
+/// block has one, and `u` next, or first where it has no `d`.
+fn blocks_in_order(value: &Value, what: &str) -> Result<()> {
+    match value {
+        Value::Array(items) => items.iter().try_for_each(|v| blocks_in_order(v, what)),
+        Value::Object(map) => {
+            let mut labels = map.keys().map(String::as_str);
+            let first = labels.next();
+            let second = labels.next();
+            if map.contains_key("d") && first != Some("d") {
+                return err(format!(
+                    "a block of {what} holds its digest 'd' somewhere other than first"
+                ));
+            }
+            let nonce_at = if map.contains_key("d") { second } else { first };
+            if map.contains_key("u") && nonce_at != Some("u") {
+                return err(format!(
+                    "a block of {what} holds its nonce 'u' somewhere other than right after its digest"
+                ));
+            }
+            map.values().try_for_each(|v| blocks_in_order(v, what))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -149,13 +535,78 @@ fn compact(kind: Kind, value: &Value, label: &str, check: bool) -> Result<(Value
     }
 }
 
-/// The digest field of a top-level section: `$id` in a schema, `d` in the others.
-fn section_label(section: &str) -> &'static str {
-    if section == "s" {
-        "$id"
-    } else {
-        "d"
+/// The identifier of an aggregate section: the digest of the list of its blocks' digests, with
+/// the identifier's own place at the head of the list filled with `#`. The list is serialized in
+/// the kind of the credential that holds it.
+pub fn aggregate_id(kind: Kind, saids: &[String], code: &str) -> Result<String> {
+    let mut list = vec![Value::String("#".repeat(cesr::full_size(code)?))];
+    list.extend(saids.iter().cloned().map(Value::String));
+    digest::digest(code, &said::serialize_value(kind, &Value::Array(list))?)
+}
+
+/// An aggregate section in two forms: as given, with its identifier and the digest of each block
+/// in full filled in, and most compact, which is the identifier alone. An entry of the list
+/// after the first is a block or the digest of one. With `check`, the digests held must be the
+/// ones computed.
+fn aggregate_forms(kind: Kind, value: &Value, check: bool) -> Result<(Value, Value)> {
+    let items = match value {
+        Value::String(_) => return Ok((value.clone(), value.clone())),
+        Value::Array(items) if items.is_empty() => return Ok((value.clone(), value.clone())),
+        Value::Array(items) => items,
+        _ => return err("an aggregate section is its identifier, or a list that starts with it"),
+    };
+    let Value::String(held) = &items[0] else {
+        return err("the first entry of an aggregate section is its identifier");
+    };
+    let mut expanded = vec![Value::Null];
+    let mut saids = Vec::new();
+    for item in &items[1..] {
+        match item {
+            Value::String(said) if is_said(said) => {
+                saids.push(said.clone());
+                expanded.push(item.clone());
+            }
+            Value::Object(block) if block.contains_key("d") => {
+                let (e, c) = compact(kind, item, "d", check)?;
+                saids.push(c.as_str().unwrap_or("").to_string());
+                expanded.push(e);
+            }
+            _ => {
+                return err(
+                    "an entry of an aggregate section is a block with its digest 'd', or the digest of one",
+                )
+            }
+        }
     }
+    let code = digest::code_of(held).unwrap_or(cesr::DIGEST);
+    let id = aggregate_id(kind, &saids, code)?;
+    if check && *held != id {
+        return err(format!(
+            "the aggregate section holds the identifier {held}, and its blocks give {id}"
+        ));
+    }
+    expanded[0] = Value::String(id.clone());
+    Ok((Value::Array(expanded), Value::String(id)))
+}
+
+/// A schema section in two forms: the schema with its `$id` filled in, and that digest. A
+/// schema is one block: what is inside it is JSON Schema, where `d` is the name of a property
+/// and not a digest.
+fn schema_forms(kind: Kind, value: &Value, check: bool) -> Result<(Value, Value)> {
+    let Value::Object(map) = value else {
+        return Ok((value.clone(), value.clone()));
+    };
+    let held = map.get("$id").and_then(Value::as_str).unwrap_or("");
+    let code = digest::code_of(held).unwrap_or(cesr::DIGEST);
+    let said = block_said(kind, map, "$id", code)?;
+    if check && held != said {
+        return err(format!(
+            "the schema holds the digest {held}, and its digest is {said}"
+        ));
+    }
+    let mut filled = map.clone();
+    filled.insert("$id".into(), Value::String(said.clone()));
+    Ok((Value::Object(filled), Value::String(said)))
 }
 
 /// A version 2 credential and its most compact form, from fields whose digests are still to be
@@ -165,7 +616,9 @@ fn version_2(fields: &Sad, kind: Kind, check: bool) -> Result<(Sad, Sad)> {
     let mut compacted = Sad::new();
     for (k, v) in fields {
         let (e, c) = match k.as_str() {
-            "s" | "a" | "e" | "r" => compact(kind, v, section_label(k), check)?,
+            "s" => schema_forms(kind, v, check)?,
+            "a" | "e" | "r" => compact(kind, v, "d", check)?,
+            "A" => aggregate_forms(kind, v, check)?,
             _ => (v.clone(), v.clone()),
         };
         expanded.insert(k.clone(), e);
@@ -179,6 +632,165 @@ fn version_2(fields: &Sad, kind: Kind, check: bool) -> Result<(Sad, Sad)> {
     version.size = said::serialize_as(kind, &expanded)?.len();
     expanded.insert("v".into(), Value::String(version.text()?));
     Ok((expanded, compacted))
+}
+
+/// Holds the sections of a version 2 credential to their structure: the place of `d` and `u` in
+/// every block, the reserved fields of edges, edge groups and rules, one of `a` and `A`, and the
+/// form of a date.
+/// Every `u` below a section is a nonce of 128 bits or more. Opaque data under `cargo` is not
+/// looked into.
+fn nonces(value: &Value) -> Result<()> {
+    match value {
+        Value::Object(map) => {
+            for (label, inner) in map {
+                match (label.as_str(), inner) {
+                    ("u", Value::String(u)) if !crate::salt::is_nonce(u) => {
+                        return err(format!(
+                            "a block's 'u' is '{u}', not a nonce of 128 bits or more"
+                        ))
+                    }
+                    ("cargo", _) => {}
+                    _ => nonces(inner)?,
+                }
+            }
+            Ok(())
+        }
+        Value::Array(list) => list.iter().try_for_each(nonces),
+        _ => Ok(()),
+    }
+}
+
+fn structure(sad: &Sad) -> Result<()> {
+    let empty = |v: Option<&Value>| match v {
+        None => true,
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Object(m)) => m.is_empty(),
+        Some(Value::Array(l)) => l.is_empty(),
+        Some(_) => false,
+    };
+    if !empty(sad.get("a")) && !empty(sad.get("A")) {
+        return err("a credential has an attribute section or an aggregate section, not both");
+    }
+    for (label, what) in [
+        ("a", "the attribute section"),
+        ("A", "the aggregate section"),
+        ("e", "the edge section"),
+        ("r", "the rule section"),
+    ] {
+        if let Some(value) = sad.get(label) {
+            blocks_in_order(value, what)?;
+        }
+    }
+    if let Some(Value::String(u)) = sad.get("u") {
+        if !u.is_empty() && !crate::salt::is_nonce(u) {
+            return err("the credential's 'u' is not a nonce of 128 bits or more");
+        }
+    }
+    for label in ["a", "A", "e", "r"] {
+        if let Some(value) = sad.get(label) {
+            nonces(value)?;
+        }
+    }
+    if let Some(Value::String(dt)) = sad.get("a").and_then(|a| a.get("dt")) {
+        cesr::datetime(dt)?;
+    }
+    if let Some(Value::String(recipient)) = sad.get("a").and_then(|a| a.get("i")) {
+        match cesr::Primitive::parse_text(recipient) {
+            Ok((_, used)) if used == recipient.len() => {}
+            _ => {
+                return err(format!(
+                    "the recipient '{recipient}' in the attribute section is not an identifier"
+                ))
+            }
+        }
+    }
+    if let Some(Value::Object(block)) = sad.get("e") {
+        edge_group_of("", block, true)?;
+    }
+    if let Some(Value::Object(block)) = sad.get("r") {
+        rules_of("", block, &mut Vec::new())?;
+    }
+    Ok(())
+}
+
+/// The form of a value in which the blocks at `paths` are in full and every other block that has
+/// a digest is that digest. `path` is where the value sits: labels joined with `.`.
+fn disclosed(kind: Kind, value: &Value, label: &str, path: &str, paths: &[&str]) -> Result<Value> {
+    let below = |name: &str| {
+        if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{path}.{name}")
+        }
+    };
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(n, item)| disclosed(kind, item, "d", &below(&n.to_string()), paths))
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array),
+        Value::Object(map) => {
+            let (expanded, compacted) = compact(kind, value, label, true)?;
+            if map.contains_key(label) && !paths.contains(&path) {
+                return Ok(compacted);
+            }
+            let mut out = Sad::new();
+            for (k, v) in map {
+                out.insert(k.clone(), disclosed(kind, v, "d", &below(k), paths)?);
+            }
+            if let Some(said) = expanded.get(label) {
+                out.insert(label.to_string(), said.clone());
+            }
+            Ok(Value::Object(out))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+/// Puts each block in `blocks` (by its digest) in the place of that digest in `value`. A digest
+/// under a reserved label is not a block's place. It counts the places filled in `filled`.
+fn expanded(value: &Value, blocks: &[(String, Value)], filled: &mut [usize]) -> Value {
+    match value {
+        Value::String(held) => match blocks.iter().position(|(said, _)| said == held) {
+            Some(found) => {
+                filled[found] += 1;
+                expanded_inside(&blocks[found].1, blocks, filled)
+            }
+            None => value.clone(),
+        },
+        other => expanded_inside(other, blocks, filled),
+    }
+}
+
+fn expanded_inside(value: &Value, blocks: &[(String, Value)], filled: &mut [usize]) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .enumerate()
+                // The first entry of an aggregate list is its identifier, not a block.
+                .map(|(n, item)| match item {
+                    Value::String(_) if n == 0 => item.clone(),
+                    _ => expanded(item, blocks, filled),
+                })
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    let reserved = RESERVED_LABELS.contains(&k.as_str()) || k == "s" || k == "$id";
+                    let v = if reserved {
+                        v.clone()
+                    } else {
+                        expanded(v, blocks, filled)
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn as_text(kind: Kind, sad: &Sad) -> Result<String> {
@@ -204,13 +816,14 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
     let text = |s: &str| Value::String(s.to_string());
     let mut subject = Sad::new();
     subject.insert("d".into(), text(""));
-    if let Some(nonce) = &terms.nonce {
+    if let Some(nonce) = terms.attribute_nonce.as_ref().or(terms.nonce.as_ref()) {
         subject.insert("u".into(), text(nonce));
     }
     if let Some(recipient) = &terms.recipient {
         subject.insert("i".into(), text(recipient));
     }
     if !terms.dt.is_empty() {
+        cesr::datetime(&terms.dt)?;
         subject.insert("dt".into(), text(&terms.dt));
     }
     for (k, v) in &terms.data {
@@ -230,7 +843,26 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
         sad.insert("rd".into(), text(registry));
     }
     sad.insert("s".into(), text(&terms.schema));
-    sad.insert("a".into(), Value::Object(subject));
+    match &terms.aggregate {
+        None => sad.insert("a".into(), Value::Object(subject)),
+        Some(blocks) => {
+            let mut list = vec![text("")];
+            for block in blocks {
+                let Value::Object(given) = block else {
+                    return err("each block of an aggregate section is a map");
+                };
+                let mut ordered = Sad::new();
+                ordered.insert("d".into(), text(""));
+                for (k, v) in given {
+                    if k != "d" {
+                        ordered.insert(k.clone(), v.clone());
+                    }
+                }
+                list.push(Value::Object(ordered));
+            }
+            sad.insert("A".into(), Value::Array(list))
+        }
+    };
     if let Some(edges) = &terms.edges {
         sad.insert("e".into(), edges.clone());
     }
@@ -238,6 +870,7 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
         sad.insert("r".into(), rules.clone());
     }
     let (sad, _) = version_2(&sad, format.kind, false)?;
+    structure(&sad)?;
     Ok(Credential {
         raw: as_text(format.kind, &sad)?,
         sad,
@@ -356,9 +989,7 @@ impl Credential {
                 }
             },
         }
-        if sad.contains_key("a") && sad.contains_key("A") {
-            return err("a credential has an attribute section or an aggregate section, not both");
-        }
+        structure(&sad)?;
         said::text(&sad, "i")?;
         if !matches!(sad.get("s"), Some(Value::String(_) | Value::Object(_))) {
             return err("the credential has no schema");
@@ -435,11 +1066,21 @@ impl Credential {
     }
 
     /// The registry that records the credential's state: `ri` in version 1, `rd` in version 2.
+    /// A version 2 credential may hold `rd` inside its attribute section, or inside a block of
+    /// its aggregate section, in place of the top level.
     pub fn registry(&self) -> Option<&str> {
+        fn held(v: Option<&Value>) -> Option<&str> {
+            v.and_then(Value::as_str).filter(|held| !held.is_empty())
+        }
         ["ri", "rd"]
             .iter()
-            .find_map(|label| self.sad.get(*label).and_then(Value::as_str))
-            .filter(|held| !held.is_empty())
+            .find_map(|label| held(self.sad.get(*label)))
+            .or_else(|| held(self.attributes()?.get("rd")))
+            .or_else(|| {
+                self.aggregate()?
+                    .iter()
+                    .find_map(|block| held(block.get("rd")))
+            })
     }
 
     /// The schema's digest, whether the credential holds it or holds the schema itself.
@@ -455,73 +1096,356 @@ impl Credential {
         self.sad.get("a").and_then(Value::as_object)
     }
 
-    /// The identifier the credential is issued to, where it names one.
+    /// The entries of the aggregate section after its identifier: each a block, or the digest of
+    /// a block that is not disclosed. None where the section is absent or is its identifier alone.
+    pub fn aggregate(&self) -> Option<&[Value]> {
+        match self.sad.get("A") {
+            Some(Value::Array(items)) if !items.is_empty() => Some(&items[1..]),
+            _ => None,
+        }
+    }
+
+    /// The identifier of the aggregate section.
+    pub fn aggregate_id(&self) -> Option<&str> {
+        match self.sad.get("A") {
+            Some(Value::String(id)) if !id.is_empty() => Some(id),
+            Some(Value::Array(items)) => items.first().and_then(Value::as_str),
+            _ => None,
+        }
+    }
+
+    /// The identifier the credential is issued to, where it names one: `i` at the top of the
+    /// attribute section, or of a disclosed block of the aggregate section.
     pub fn recipient(&self) -> Option<&str> {
-        self.attributes()?.get("i")?.as_str()
+        match self.attributes() {
+            Some(attributes) => attributes.get("i")?.as_str(),
+            None => self
+                .aggregate()?
+                .iter()
+                .find_map(|block| block.as_object()?.get("i")?.as_str()),
+        }
     }
 
-    /// The credentials this one points to. An edge is an entry of the `e` block that is a block
-    /// carrying a digest in `n`. What else the block holds is in `unread_edges`.
+    fn version(&self) -> Result<Version> {
+        let version = Version::parse(said::text(&self.sad, "v")?)?;
+        if Format::of(&version)?.version != 2 {
+            return err("only a version 2 credential is disclosed by degrees against one digest");
+        }
+        Ok(version)
+    }
+
+    fn rebuilt(&self, sad: Sad, kind: Kind) -> Result<Self> {
+        let (sad, _) = version_2(&sad, kind, true)?;
+        if sad.get("d") != self.sad.get("d") {
+            return err("the form made does not have the digest of the credential");
+        }
+        Ok(Self {
+            raw: as_text(kind, &sad)?,
+            sad,
+        })
+    }
+
+    /// The credential with the blocks at `paths` in full and every other block that has a digest
+    /// given by that digest. A path is the labels down to a block joined with `.`: `a` for the
+    /// attribute section, `e.reports` for a group inside the edge section, `A` for the list of
+    /// the aggregate section and `A.2` for its second block. A block is in full only when every
+    /// block above it is. The form has the digest of the credential.
+    pub fn disclose(&self, paths: &[&str]) -> Result<Self> {
+        let version = self.version()?;
+        let mut sad = Sad::new();
+        for (k, v) in &self.sad {
+            let formed = match k.as_str() {
+                "s" => {
+                    let (full, said) = schema_forms(version.kind, v, true)?;
+                    if paths.contains(&"s") {
+                        full
+                    } else {
+                        said
+                    }
+                }
+                "a" | "e" | "r" => disclosed(version.kind, v, "d", k, paths)?,
+                "A" => {
+                    let (_, id) = aggregate_forms(version.kind, v, true)?;
+                    match v {
+                        Value::Array(items) if paths.contains(&"A") && !items.is_empty() => {
+                            let mut list = vec![id];
+                            for (n, item) in items.iter().enumerate().skip(1) {
+                                list.push(disclosed(
+                                    version.kind,
+                                    item,
+                                    "d",
+                                    &format!("A.{n}"),
+                                    paths,
+                                )?);
+                            }
+                            Value::Array(list)
+                        }
+                        _ => id,
+                    }
+                }
+                _ => v.clone(),
+            };
+            sad.insert(k.clone(), formed);
+        }
+        self.rebuilt(sad, version.kind)
+    }
+
+    /// The credential with each block in `blocks` put in the place of its digest: a section, a
+    /// block nested in one, a block of the aggregate section, or the aggregate list itself in
+    /// the place of its identifier. Each block is held to its digest, and each must have a place.
+    pub fn expand(&self, blocks: &[Value]) -> Result<Self> {
+        let version = self.version()?;
+        let mut keyed = Vec::new();
+        for block in blocks {
+            let (full, said) = match block {
+                Value::Array(_) => aggregate_forms(version.kind, block, true)?,
+                Value::Object(map) => {
+                    if map.contains_key("$id") {
+                        schema_forms(version.kind, block, true)?
+                    } else if map.contains_key("d") {
+                        compact(version.kind, block, "d", true)?
+                    } else {
+                        return err("a block handed over has no digest of its own");
+                    }
+                }
+                _ => {
+                    return err("a block handed over is a map, or the list of an aggregate section")
+                }
+            };
+            keyed.push((said.as_str().unwrap_or("").to_string(), full));
+        }
+        let mut filled = vec![0usize; keyed.len()];
+        let mut sad = Sad::new();
+        for (k, v) in &self.sad {
+            let formed = match k.as_str() {
+                "s" | "a" | "A" | "e" | "r" => expanded(v, &keyed, &mut filled),
+                _ => v.clone(),
+            };
+            sad.insert(k.clone(), formed);
+        }
+        if let Some(unplaced) = filled.iter().position(|n| *n == 0) {
+            return err(format!(
+                "the credential holds the digest {} nowhere, so the block with that digest is not part of it",
+                keyed[unplaced].0
+            ));
+        }
+        structure(&sad)?;
+        self.rebuilt(sad, version.kind)
+    }
+
+    /// One section as a message of its own: `s`, `a`, `A`, `e` or `r`. The section must be held
+    /// in full, since a message that held only its digest would say nothing.
+    pub fn section(&self, label: &str) -> Result<Section> {
+        let version = self.version()?;
+        let Some((ilk, _)) = SECTIONS.iter().find(|(_, l)| *l == label) else {
+            return err(format!("'{label}' is not a section: s, a, A, e or r"));
+        };
+        let value = match self.sad.get(label) {
+            Some(value @ (Value::Object(_) | Value::Array(_))) => value.clone(),
+            _ => {
+                return err(format!(
+                    "the credential does not hold its '{label}' section in full"
+                ))
+            }
+        };
+        let mut sad = Sad::new();
+        sad.insert(
+            "v".into(),
+            Value::String(Format::v2(version.kind).version_string("ACDC")?),
+        );
+        sad.insert("t".into(), Value::String((*ilk).to_string()));
+        sad.insert("d".into(), Value::String(String::new()));
+        sad.insert(label.to_string(), value);
+        let sad = said::saidify_in(version.kind, &sad, &["d"], cesr::DIGEST)?;
+        Ok(Section {
+            raw: as_text(version.kind, &sad)?,
+            sad,
+        })
+    }
+
+    /// Whether this is a metadata credential: one with an empty top-level `u`. It commits to
+    /// the issuer, schema, edges and rules of a credential not yet disclosed, and its digest is
+    /// not that credential's.
+    pub fn is_metadata(&self) -> bool {
+        self.sad.get("u").and_then(Value::as_str) == Some("")
+    }
+
+    /// Whether the credential is private: it holds a top-level nonce `u`.
+    pub fn is_private(&self) -> bool {
+        self.sad
+            .get("u")
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.is_empty())
+    }
+
+    /// Whether the attribute section is private: it is in full and holds a nonce `u`. A section
+    /// with none is public even when it is given by its digest.
+    pub fn has_private_attributes(&self) -> bool {
+        self.attributes()
+            .and_then(|a| a.get("u"))
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.is_empty())
+    }
+
+    /// The metadata credential for this one: the same issuer, schema, edges and rules, an empty
+    /// top-level `u`, and no attributes. In a message with fixed fields the attribute or
+    /// aggregate section is empty; in a field map it is left out. With `registry` false, `rd` is
+    /// emptied or left out too, for a holder who shows the registry only after the terms are
+    /// agreed. Its digest is its own, so it is no point of correlation with this one.
+    pub fn metadata(&self, registry: bool) -> Result<Self> {
+        let version = self.version()?;
+        let fixed = matches!(
+            self.sad.get("t").and_then(Value::as_str),
+            Some("act" | "acg")
+        );
+        let mut sad = Sad::new();
+        for (k, v) in &self.sad {
+            match k.as_str() {
+                "d" => {
+                    sad.insert(k.clone(), Value::String(String::new()));
+                    sad.insert("u".into(), Value::String(String::new()));
+                }
+                "u" => {}
+                "a" | "A" if fixed => {
+                    sad.insert(k.clone(), Value::String(String::new()));
+                }
+                "a" | "A" => {}
+                "rd" if !registry && fixed => {
+                    sad.insert(k.clone(), Value::String(String::new()));
+                }
+                "rd" if !registry => {}
+                _ => {
+                    sad.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let (sad, _) = version_2(&sad, version.kind, false)?;
+        Ok(Self {
+            raw: as_text(version.kind, &sad)?,
+            sad,
+        })
+    }
+
+    /// The edge section as a tree, where the credential holds it in full. None where it has no
+    /// edge section, or holds only the section's digest.
+    pub fn edge_group(&self) -> Result<Option<EdgeGroup>> {
+        match self.sad.get("e") {
+            Some(Value::Object(block)) => edge_group_of("", block, true).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The credentials this one points to: every edge of the edge section and of the groups in
+    /// it. What the section holds that cannot be followed is in `unread_edges`.
     pub fn edges(&self) -> Vec<Edge> {
-        let Some(Value::Object(block)) = self.sad.get("e") else {
-            return vec![];
-        };
-        block
-            .iter()
-            .filter(|(name, _)| !RESERVED.contains(&name.as_str()))
-            .filter_map(|(name, v)| {
-                let said = v.as_object()?.get("n")?.as_str()?.to_string();
-                let schema = v.get("s").and_then(Value::as_str).map(str::to_string);
-                Some(Edge {
-                    name: name.clone(),
-                    said,
-                    schema,
-                    operators: operators(v),
-                })
-            })
-            .collect()
+        match self.edge_group() {
+            Ok(Some(group)) => group.edges(),
+            _ => vec![],
+        }
     }
 
-    /// What the edges block holds that this crate does not read, each in words: the block given
-    /// other than as a map, an edge given as text, a nested group, and a rule for the group other
-    /// than "every edge must hold". A verifier reports these; it does not pass over them.
+    /// What stops the edges from being followed, each in words: the section given by its digest
+    /// alone, or written other than as a map, or not well formed. A verifier reports these; it
+    /// does not pass over them.
     pub fn unread_edges(&self) -> Vec<String> {
-        let block = match self.sad.get("e") {
-            None => return vec![],
-            Some(Value::Object(block)) => block,
-            Some(_) => {
-                return vec![
-                    "The edges block is not written as a map of edges, which this crate does not read, so the credentials it names are not followed."
-                        .to_string(),
-                ]
-            }
-        };
+        match self.sad.get("e") {
+            None => vec![],
+            Some(Value::String(said)) if said.is_empty() => vec![],
+            Some(Value::String(_)) => vec![
+                "The edge section is given by its digest alone, so the credentials it names are not followed."
+                    .to_string(),
+            ],
+            Some(Value::Object(block)) => match edge_group_of("", block, true) {
+                Ok(_) => vec![],
+                Err(e) => vec![format!(
+                    "The edge section is not well formed, so the credentials it names are not followed: {e}."
+                )],
+            },
+            Some(_) => vec![
+                "The edges block is not written as a map of edges, which this crate does not read, so the credentials it names are not followed."
+                    .to_string(),
+            ],
+        }
+    }
+
+    /// The clauses of the rule section, where the credential holds it in full.
+    pub fn rules(&self) -> Result<Vec<Rule>> {
         let mut out = Vec::new();
-        for operator in operators(&Value::Object(block.clone())) {
-            if operator != "AND" {
-                out.push(format!(
-                    "The edges block states the operator '{operator}', which this crate does not apply."
-                ));
-            }
+        if let Some(Value::Object(block)) = self.sad.get("r") {
+            rules_of("", block, &mut out)?;
         }
-        for (name, v) in block {
-            if RESERVED.contains(&name.as_str()) {
-                continue;
-            }
-            let read = v
-                .as_object()
-                .is_some_and(|e| e.get("n").is_some_and(Value::is_string));
-            if !read {
-                let form = if v.is_object() {
-                    "a nested group"
-                } else {
-                    "text in place of a block"
-                };
-                out.push(format!(
-                    "The edge '{name}' is written as {form}, which this crate does not read, so the credential it names is not followed."
-                ));
-            }
+        Ok(out)
+    }
+}
+
+impl Section {
+    /// A section message from its text, in JSON or in the CESR-native form. Its own digest must
+    /// hold, and so must the digest of the section inside it and of each block of that.
+    pub fn parse(raw: &str) -> Result<Self> {
+        let kind = if raw.starts_with('-') {
+            Kind::Cesr
+        } else {
+            Kind::Json
+        };
+        let sad = said::deserialize(kind, raw.as_bytes())?;
+        let version = Version::parse(said::text(&sad, "v")?)?;
+        if version.protocol != "ACDC" || Format::of(&version)?.version != 2 || version.kind != kind
+        {
+            return err("a section message states the ACDC protocol, version 2, in the kind it is written in");
         }
-        out
+        let ilk = said::text(&sad, "t")?;
+        let Some((_, label)) = SECTIONS.iter().find(|(t, _)| *t == ilk) else {
+            return err(format!(
+                "'{ilk}' is not a section message: sch, att, agg, edg or rul"
+            ));
+        };
+        if !sad.keys().map(String::as_str).eq(["v", "t", "d", label]) {
+            return err(format!(
+                "the fields of a '{ilk}' message are v t d {label}, all present and in that order"
+            ));
+        }
+        if version.size != raw.len() || as_text(kind, &sad)? != raw {
+            return err("the section message's bytes are not its serialization at the stated size");
+        }
+        if !said::verify_in(kind, &sad, &["d"]) {
+            return err("the section message's digest is not the digest of the message");
+        }
+        let section = Self {
+            sad,
+            raw: raw.to_string(),
+        };
+        section.section_said()?;
+        Ok(section)
+    }
+
+    /// The label of the section the message carries: `s`, `a`, `A`, `e` or `r`.
+    pub fn label(&self) -> &str {
+        let ilk = self.sad.get("t").and_then(Value::as_str).unwrap_or("");
+        SECTIONS
+            .iter()
+            .find(|(t, _)| *t == ilk)
+            .map_or("", |(_, label)| label)
+    }
+
+    /// The section itself.
+    pub fn value(&self) -> &Value {
+        self.sad.get(self.label()).unwrap_or(&Value::Null)
+    }
+
+    /// The digest of the message.
+    pub fn said(&self) -> &str {
+        self.sad.get("d").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// The digest of the section: what the credential's most compact form holds in its place.
+    /// It is empty for a section the message holds only as text.
+    pub fn section_said(&self) -> Result<String> {
+        let kind = said::kind_of(&self.sad)?;
+        let (_, compacted) = match self.label() {
+            "A" => aggregate_forms(kind, self.value(), true)?,
+            "s" => schema_forms(kind, self.value(), true)?,
+            _ => compact(kind, self.value(), "d", true)?,
+        };
+        Ok(compacted.as_str().unwrap_or("").to_string())
     }
 }

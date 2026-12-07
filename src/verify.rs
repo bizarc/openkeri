@@ -2,10 +2,15 @@
 //! logs, registries and the credentials its edges name. The report says what
 //! holds and lists, in words, each thing that does not.
 
-use crate::acdc::{Credential, Edge};
+use serde_json::Value;
+
+use crate::acdc::{Credential, Edge, EdgeGroup, EdgeNode};
 use crate::cesr::IndexedSignature;
 use crate::kel::{Kel, Log};
 use crate::keys;
+use crate::registry::{self, State};
+use crate::schema;
+use crate::seal::Seal;
 use crate::tel::{Registries, Status};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +18,8 @@ pub struct Report {
     pub said: String,
     pub issuer: String,
     pub status: Status,
+    /// The state as the registry words it, for a registry of the specification.
+    pub state: Option<String>,
     /// The issuer's signing keys at the event that anchored the issuance.
     pub keys_at_issuance: Vec<String>,
     /// The issuer's signing keys now. They differ from the keys at issuance after a rotation.
@@ -22,35 +29,216 @@ pub struct Report {
     /// Each edge, with the report on the credential it names where that credential was found.
     pub edges: Vec<(Edge, Option<Report>)>,
     pub problems: Vec<String>,
-    /// No problem here or in any credential an edge names.
+    /// What does not hold and does not count against the credential: a member of an edge group
+    /// whose operator lets it fail.
+    pub notes: Vec<String>,
+    /// No problem here or in any credential an edge needs.
     pub ok: bool,
 }
 
-/// The edges are followed no deeper than this, which also ends a cycle.
+/// Gives the schema with a digest, where the verifier holds it.
+pub type Schemas<'a> = &'a dyn Fn(&str) -> Option<Value>;
+
+/// What a verifier holds.
+pub struct Held<'a> {
+    pub log: &'a Log,
+    /// Registries of keripy's version 1 (`vcp`, `iss`, `rev`).
+    pub registries: &'a Registries,
+    /// Registries of the specification (`rip`, `upd`, `bup`).
+    pub states: &'a registry::Registries,
+    /// The credential with a digest, where the verifier holds it.
+    pub credentials: &'a dyn Fn(&str) -> Option<Credential>,
+    /// The schema with a digest, where the verifier holds it. Without this, no credential is
+    /// validated against its schema.
+    pub schemas: Option<Schemas<'a>>,
+}
+
+/// The edges are followed no deeper than this.
 const MAX_DEPTH: usize = 16;
 
 /// Checks `credential`: its issuer's log is held and has no fork, its registry belongs to that issuer and
 /// shows it issued and not revoked, and the same holds for every credential its edges name. `resolve`
-/// gives the credential with a digest, where the verifier holds it.
+/// gives the credential with a digest, where the verifier holds it. No schema is run and no
+/// registry of the specification is held: `credential_with` takes both.
 pub fn credential(
     credential: &Credential,
     log: &Log,
     registries: &Registries,
     resolve: &dyn Fn(&str) -> Option<Credential>,
 ) -> Report {
-    check(credential, log, registries, resolve, 0)
+    let states = registry::Registries::new();
+    credential_with(
+        credential,
+        &Held {
+            log,
+            registries,
+            states: &states,
+            credentials: resolve,
+            schemas: None,
+        },
+    )
 }
 
-fn check(
+/// Checks `credential` against everything in `held`:
+///
+/// - the issuer's key event log is held and has no fork;
+/// - the credential is issued and not revoked: by the registry it names, of either kind, which
+///   must belong to the issuer, or, where it names none, by a seal of its digest in the
+///   issuer's log;
+/// - where `held.schemas` is given, the credential validates against its schema;
+/// - the edge section holds: each edge by its operators, each group by its own, down the chain.
+pub fn credential_with(credential: &Credential, held: &Held) -> Report {
+    check(credential, held, &mut Vec::new())
+}
+
+/// What one member of the edge section came to.
+struct Outcome {
+    valid: bool,
+    problems: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl Outcome {
+    fn failed(problem: String) -> Self {
+        Self {
+            valid: false,
+            problems: vec![problem],
+            notes: vec![],
+        }
+    }
+}
+
+fn status_of(
     credential: &Credential,
-    log: &Log,
-    registries: &Registries,
-    resolve: &dyn Fn(&str) -> Option<Credential>,
-    depth: usize,
-) -> Report {
+    issuer: &str,
+    held: &Held,
+    problems: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> (Status, Option<String>) {
+    let unissued = "The registry does not show the credential as issued.";
+    let Some(id) = credential.registry() else {
+        let sealed = Seal::digest(credential.said())
+            .ok()
+            .and_then(|seal| held.log.kel(issuer)?.find_seal(&seal));
+        return match sealed {
+            Some(anchored_at) => (Status::Issued { anchored_at }, None),
+            None => {
+                problems.push(
+                    "The credential names no registry, and the issuer's key event log holds no seal of its digest, so nothing shows that it was issued."
+                        .to_string(),
+                );
+                (Status::NotIssued, None)
+            }
+        };
+    };
+    if let Some(found) = held.registries.registry(id) {
+        if found.issuer != issuer {
+            problems.push("The registry belongs to another issuer.".to_string());
+        }
+        let status = held.registries.status(id, credential.said());
+        match &status {
+            Status::NotIssued => problems.push(unissued.to_string()),
+            Status::Revoked { .. } => problems.push("The credential is revoked.".to_string()),
+            Status::Issued { .. } => {}
+        }
+        return (status, None);
+    }
+    let Some(found) = held.states.registry(id) else {
+        problems.push(format!("The registry {id} is not held."));
+        problems.push(unissued.to_string());
+        return (Status::NotIssued, None);
+    };
+    if found.issuer != issuer {
+        problems.push("The registry belongs to another issuer.".to_string());
+    }
+    let standing = match held.states.state(id, credential.said()) {
+        State::Stated(standing) => standing,
+        State::Unstated => {
+            problems.push(unissued.to_string());
+            return (Status::NotIssued, None);
+        }
+        State::Hidden(_) => {
+            problems.push(
+                "A blinded event of the registry is not disclosed, so the state of the credential is not known."
+                    .to_string(),
+            );
+            return (Status::NotIssued, None);
+        }
+    };
+    if let Some((bn, bd)) = standing.bound.as_ref().filter(|(_, bd)| !bd.is_empty()) {
+        match credential.recipient().and_then(|r| held.log.kel(r)) {
+            None => notes.push(
+                "The registry update is bound to a key event of the recipient, whose log is not held."
+                    .to_string(),
+            ),
+            Some(kel) if kel.event_at(*bn).is_some_and(|e| e.said() == bd) => {}
+            Some(_) => problems.push(
+                "The registry update is bound to a key event that the recipient's log does not hold at that number."
+                    .to_string(),
+            ),
+        }
+    }
+    let status = match standing.state.as_str() {
+        "issued" => Status::Issued {
+            anchored_at: standing.anchored_at,
+        },
+        "revoked" => {
+            problems.push("The credential is revoked.".to_string());
+            Status::Revoked {
+                issued_at: standing.first_anchored_at,
+                revoked_at: standing.anchored_at,
+            }
+        }
+        other => {
+            problems.push(format!(
+                "The registry states '{other}' for the credential, which is not 'issued'."
+            ));
+            Status::NotIssued
+        }
+    };
+    (status, Some(standing.state))
+}
+
+/// The failures of a credential against the schema with this digest, in words.
+fn against_schema(credential: &Credential, said: &str, held: &Held) -> Vec<String> {
+    let Some(schemas) = held.schemas else {
+        return vec![];
+    };
+    let inline = match credential.sad.get("s") {
+        Some(Value::Object(block)) if credential.schema() == said => Some(block.clone()),
+        _ => None,
+    };
+    let found = inline.or_else(|| match schemas(said) {
+        Some(Value::Object(block)) => Some(block),
+        _ => None,
+    });
+    let Some(found) = found else {
+        return vec![format!(
+            "The schema {said} is not held, so the credential is not validated against it."
+        )];
+    };
+    if schema::said(&found).ok() != Some(said) {
+        return vec![format!(
+            "The schema handed over for {said} is another schema."
+        )];
+    }
+    let instance = Value::Object(credential.sad.clone());
+    match schema::validate_value(&found, &instance, schemas) {
+        Ok(failures) => failures
+            .into_iter()
+            .map(|f| format!("The credential does not validate against the schema {said}: {f}."))
+            .collect(),
+        Err(e) => vec![format!(
+            "The credential is not validated against the schema {said}: {e}."
+        )],
+    }
+}
+
+fn check(credential: &Credential, held: &Held, trail: &mut Vec<String>) -> Report {
     let issuer = credential.issuer().to_string();
     let mut problems = Vec::new();
-    let kel = log.kel(&issuer);
+    let mut notes = Vec::new();
+    let kel = held.log.kel(&issuer);
     if kel.is_none() {
         problems.push(format!(
             "The key event log of the issuer {issuer} is not held."
@@ -63,35 +251,11 @@ fn check(
                 .to_string(),
         );
     }
-    let status = match credential.registry() {
-        None => {
-            problems.push(
-                "The credential names no registry, so nothing shows that it was issued."
-                    .to_string(),
-            );
-            Status::NotIssued
-        }
-        Some(id) => {
-            match registries.registry(id) {
-                None => problems.push(format!("The registry {id} is not held.")),
-                Some(r) if r.issuer != issuer => {
-                    problems.push("The registry belongs to another issuer.".to_string())
-                }
-                Some(_) => {}
-            }
-            registries.status(id, credential.said())
-        }
-    };
+    let (status, state) = status_of(credential, &issuer, held, &mut problems, &mut notes);
     let issued_at = match &status {
-        Status::NotIssued => {
-            problems.push("The registry does not show the credential as issued.".to_string());
-            None
-        }
+        Status::NotIssued => None,
         Status::Issued { anchored_at } => Some(*anchored_at),
-        Status::Revoked { issued_at, .. } => {
-            problems.push("The credential is revoked.".to_string());
-            Some(*issued_at)
-        }
+        Status::Revoked { issued_at, .. } => Some(*issued_at),
     };
     let keys_of = |sn: Option<u128>| {
         sn.and_then(|sn| kel?.state_at(sn))
@@ -103,76 +267,200 @@ fn check(
         .and_then(Kel::state)
         .map(|s| s.keys.clone())
         .unwrap_or_default();
+    problems.extend(against_schema(credential, credential.schema(), held));
 
     let mut edges = Vec::new();
     problems.extend(credential.unread_edges());
-    for edge in credential.edges() {
-        let report = match resolve(&edge.said) {
-            _ if depth >= MAX_DEPTH => {
-                problems.push(format!(
-                    "The chain of credentials is deeper than {MAX_DEPTH}."
-                ));
-                None
-            }
-            None => {
-                problems.push(format!(
-                    "The credential that the edge '{}' names is not held.",
-                    edge.name
-                ));
-                None
-            }
-            // The caller finds the credential; this checks that it is the one the edge names.
-            Some(target) if target.said() != edge.said => {
-                problems.push(format!(
-                    "The credential handed over for the edge '{}' is not the one the edge names.",
-                    edge.name
-                ));
-                None
-            }
-            Some(target) => {
-                problems.extend(issuer_rule(&edge, &issuer, &target, log));
-                if edge.schema.as_deref().is_some_and(|s| s != target.schema()) {
-                    problems.push(format!(
-                        "The credential that the edge '{}' names has another schema.",
-                        edge.name
-                    ));
-                }
-                Some(check(&target, log, registries, resolve, depth + 1))
-            }
-        };
-        if report.as_ref().is_some_and(|r| !r.ok) {
-            problems.push(format!(
-                "The credential that the edge '{}' names does not verify.",
-                edge.name
-            ));
+    if let Ok(Some(section)) = credential.edge_group() {
+        trail.push(credential.said().to_string());
+        let outcome = group(&section, &issuer, held, trail, &mut edges);
+        trail.pop();
+        if outcome.valid {
+            notes.extend(outcome.problems);
+        } else {
+            problems.extend(outcome.problems);
         }
-        edges.push((edge, report));
+        notes.extend(outcome.notes);
     }
     let ok = problems.is_empty();
     Report {
         said: credential.said().to_string(),
         issuer,
         status,
+        state,
         keys_at_issuance,
         keys_now,
         issuer_duplicitous,
         edges,
         problems,
+        notes,
         ok,
     }
 }
 
-/// The rule an edge places on who may issue the credential that carries it, given the credential it
-/// names. With no rule stated, the issuer must be the far credential's recipient where it has one.
-fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option<String> {
-    let other = |name: &str| !matches!(name, "I2I" | "NI2I" | "DI2I");
-    if let Some(operator) = edge.operators.iter().find(|o| other(o)) {
-        return Some(format!(
-            "The edge '{}' states the operator '{operator}', which this crate does not apply.",
-            edge.name
-        ));
+/// A group of edges: each member, then the group's operator over whether each holds. `AVG` and
+/// `WAVG` average a property that the schema or the governance framework names (see
+/// `EdgeGroup::average`); for whether the group holds they ask what `AND` asks.
+fn group(
+    section: &EdgeGroup,
+    issuer: &str,
+    held: &Held,
+    trail: &mut Vec<String>,
+    reports: &mut Vec<(Edge, Option<Report>)>,
+) -> Outcome {
+    let name = if section.name.is_empty() {
+        "The edge section".to_string()
+    } else {
+        format!("The edge group '{}'", section.name)
+    };
+    let outcomes: Vec<Outcome> = section
+        .members
+        .iter()
+        .map(|member| match member {
+            EdgeNode::Edge(e) => edge(e, issuer, held, trail, reports),
+            EdgeNode::Group(g) => group(g, issuer, held, trail, reports),
+            EdgeNode::Compact { name, said } => match (held.credentials)(said) {
+                Some(found) if found.said() == said => {
+                    let short = Edge {
+                        name: name.clone(),
+                        said: said.clone(),
+                        schema: None,
+                        operators: vec![],
+                        weight: None,
+                        block: None,
+                    };
+                    edge(&short, issuer, held, trail, reports)
+                }
+                _ => Outcome::failed(format!(
+                    "The edge '{name}' is given by one digest, and no credential with that digest is held: it is an edge that is not disclosed, or it names a credential that is not held."
+                )),
+            },
+        })
+        .collect();
+    let holding = outcomes.iter().filter(|o| o.valid).count();
+    let all = holding == outcomes.len();
+    let (valid, why) = match section.operator.as_str() {
+        "OR" => (
+            holding > 0,
+            format!("{name} states OR, and none of its members holds."),
+        ),
+        "NAND" => (
+            !all,
+            format!("{name} states NAND, and every one of its members holds."),
+        ),
+        "NOR" => (
+            holding == 0,
+            format!("{name} states NOR, and one of its members holds."),
+        ),
+        _ => (all, String::new()),
+    };
+    let mut problems = Vec::new();
+    let mut notes = Vec::new();
+    for outcome in outcomes {
+        notes.extend(outcome.notes);
+        // A member that fails counts against the group only under an operator that needs it.
+        if valid || matches!(section.operator.as_str(), "NAND" | "NOR") {
+            notes.extend(outcome.problems);
+        } else {
+            problems.extend(outcome.problems);
+        }
     }
-    let stated = edge.operators.first().map(String::as_str);
+    if !valid && !why.is_empty() {
+        problems.insert(0, why);
+    }
+    Outcome {
+        valid,
+        problems,
+        notes,
+    }
+}
+
+fn edge(
+    edge: &Edge,
+    issuer: &str,
+    held: &Held,
+    trail: &mut Vec<String>,
+    reports: &mut Vec<(Edge, Option<Report>)>,
+) -> Outcome {
+    let name = &edge.name;
+    let fail = |reports: &mut Vec<(Edge, Option<Report>)>, problem: String| {
+        reports.push((edge.clone(), None));
+        Outcome::failed(problem)
+    };
+    if trail.contains(&edge.said) {
+        return fail(
+            reports,
+            format!(
+                "The edge '{name}' leads back to a credential the chain already passed, and a chain of credentials has no cycle."
+            ),
+        );
+    }
+    if trail.len() > MAX_DEPTH {
+        return fail(
+            reports,
+            format!("The chain of credentials is deeper than {MAX_DEPTH}."),
+        );
+    }
+    let target = match (held.credentials)(&edge.said) {
+        None => {
+            return fail(
+                reports,
+                format!("The credential that the edge '{name}' names is not held."),
+            )
+        }
+        // The caller finds the credential; this checks that it is the one the edge names.
+        Some(target) if target.said() != edge.said => {
+            return fail(
+                reports,
+                format!(
+                "The credential handed over for the edge '{name}' is not the one the edge names."
+            ),
+            )
+        }
+        Some(target) => target,
+    };
+    let mut problems: Vec<String> = issuer_rule(edge, issuer, &target, held.log)
+        .into_iter()
+        .collect();
+    // An edge that states a schema holds the far credential to it, beside the far one's own.
+    if let Some(stated) = edge.schema.as_deref().filter(|s| *s != target.schema()) {
+        if held.schemas.is_some() {
+            problems.extend(against_schema(&target, stated, held));
+        } else {
+            problems.push(format!(
+                "The credential that the edge '{name}' names has another schema."
+            ));
+        }
+    }
+    let report = check(&target, held, trail);
+    let inverted = edge.operators.iter().any(|o| o == "NOT");
+    match (report.ok, inverted) {
+        (false, false) => problems.push(format!(
+            "The credential that the edge '{name}' names does not verify."
+        )),
+        (true, true) => problems.push(format!(
+            "The edge '{name}' states NOT, and the credential it names verifies."
+        )),
+        _ => {}
+    }
+    reports.push((edge.clone(), Some(report)));
+    Outcome {
+        valid: problems.is_empty(),
+        problems,
+        notes: vec![],
+    }
+}
+
+/// The rule an edge places on who may issue the credential that carries it, given the credential it
+/// names. Of `I2I`, `NI2I` and `DI2I` the one stated last applies. With none stated, the issuer
+/// must be the far credential's recipient where it has one.
+fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option<String> {
+    let stated = edge
+        .operators
+        .iter()
+        .rev()
+        .map(String::as_str)
+        .find(|o| matches!(*o, "I2I" | "NI2I" | "DI2I"));
     let rule = match (stated, far.recipient()) {
         (Some(rule), _) => rule,
         (None, Some(_)) => "I2I",

@@ -316,9 +316,9 @@ fn a_credential_chained_to_one_issued_to_someone_else_does_not_verify() {
     assert!(problems(&not_delegated, &far, &log, &registries)[0]
         .contains("was issued to another identifier"));
 
-    // An operator the crate does not apply is a problem, never a pass.
+    // NOT inverts whether the far credential verifies: it does, so the edge does not hold.
     let inverted = b.issue(None, edge(json!({ "o": "NOT" })), &mut log, &mut registries);
-    assert!(problems(&inverted, &far, &log, &registries)[0].contains("operator 'NOT'"));
+    assert!(problems(&inverted, &far, &log, &registries)[0].contains("states NOT"));
 }
 
 #[test]
@@ -354,31 +354,34 @@ fn an_edge_the_crate_cannot_read_is_reported() {
         problems(&near, &far, log, registries)
     };
 
-    // The edge given as text alone: the far digest, or the edge's own digest. The text does not say which.
+    // The edge given as one digest: the far digest, or the edge's own digest. The text does not
+    // say which. A held credential with that digest settles it; with none held, it is reported.
     let found = unread(
         json!({ "d": "", "source": far.said() }),
         &mut c,
         &mut log,
         &mut registries,
     );
+    assert_eq!(found, Vec::<String>::new());
+    let found = unread(
+        json!({ "d": "", "source": far.schema() }),
+        &mut c,
+        &mut log,
+        &mut registries,
+    );
     assert!(
-        found.len() == 1
-            && found[0].contains("edge 'source'")
-            && found[0].contains("does not read"),
+        found.len() == 1 && found[0].contains("edge 'source'") && found[0].contains("one digest"),
         "{found:?}"
     );
 
-    // An edge inside a nested group.
+    // An edge inside a nested group is followed.
     let found = unread(
         json!({ "d": "", "group": { "source": { "n": far.said() } } }),
         &mut c,
         &mut log,
         &mut registries,
     );
-    assert!(
-        found.len() == 1 && found[0].contains("edge 'group'"),
-        "{found:?}"
-    );
+    assert_eq!(found, Vec::<String>::new());
 
     // The edges as a list, as the reference implementation's version 1 vector writes them.
     let found = unread(json!([far.said()]), &mut c, &mut log, &mut registries);
@@ -387,7 +390,7 @@ fn an_edge_the_crate_cannot_read_is_reported() {
         "{found:?}"
     );
 
-    // Reserved fields of the block are not edges. "All must hold" is the rule the crate applies; another is reported.
+    // Reserved fields of the block are not edges, and the group's operator is applied.
     let found = unread(
         json!({ "d": "", "u": "0ABhY2Rlc3BlY3dvcmtyYXcw", "o": "AND", "source": { "n": far.said() } }),
         &mut c,
@@ -401,8 +404,16 @@ fn an_edge_the_crate_cannot_read_is_reported() {
         &mut log,
         &mut registries,
     );
+    assert_eq!(found, Vec::<String>::new());
+    // An operator that is not one of the six makes the section unreadable, which is reported.
+    let found = unread(
+        json!({ "d": "", "o": "XOR", "source": { "n": far.said() } }),
+        &mut c,
+        &mut log,
+        &mut registries,
+    );
     assert!(
-        found.len() == 1 && found[0].contains("operator 'OR'"),
+        found.len() == 1 && found[0].contains("not well formed"),
         "{found:?}"
     );
 }

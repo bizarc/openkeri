@@ -41,10 +41,10 @@
 |---|---|---|---|---|---|---|
 | Introduction | Digests and signatures have about 128 bits of strength | MUST | all | done | `src/cesr.rs`, `src/keys.rs`: Blake3-256 and Ed25519 only | - |
 | Ordered Nested Field Maps | Field maps are serialized in insertion order | MUST | all | done | `Cargo.toml` (`serde_json` with `preserve_order`); `KC::a_credential_with_a_registry_and_a_source_matches_byte_for_byte` | - |
-| Top-Level Fields | The top-level fields are `v, t, d, u, i, rd, s, a, A, e, r` | definition | all | partial | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: a version 2 credential holds `v, t, d, u, i, rd, s, a, e, r`. `A` is carried as its digest and not computed | K6 |
-| Field Ordering | Fields that are present appear in that order | MUST | all | partial | `acdc::credential` writes them in order; `Credential::parse` does not refuse another order | K6 |
+| Top-Level Fields | The top-level fields are `v, t, d, u, i, rd, s, a, A, e, r` | definition | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs the_aggregate_identifier_matches_the_specification`: every field, with `A` as its identifier or as a list | - |
+| Field Ordering | Fields that are present appear in that order | MUST | all | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `Credential::parse` refuses top-level fields out of their order | - |
 | Required Fields | `v`, `d`, `i` and `s` are present | MUST | all | done | `Credential::parse` in `src/acdc.rs` refuses a credential without any of them | - |
-| Other Reserved Fields | The labels `d, u, i, rd, dt, n, o, w, l` are reserved at every level | MUST | all | partial | `d, u, i, dt, n` are used with the stated meaning; `rd, o, w, l` are not read; only `d` is kept out of caller attributes | K6 |
+| Other Reserved Fields | The labels `d, u, i, rd, dt, n, o, w, l` are reserved at every level | MUST | all | partial | `rd`, `o`, `w` and `l` are now read with their meaning in every block (`src/acdc.rs`; `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs rules_are_a_tree_of_clauses`). A caller may still write a reserved label other than `d` among its own attributes | K6 |
 | Compact Labels | Normative labels are one or two characters | MUST | all | done | `src/acdc.rs` | - |
 | Version String Field | `v` is the first field of a JSON, CBOR or MessagePack ACDC | MUST | all | done | `k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form`: `Credential::parse` holds the fields to their order, `v` first | - |
 | Version String Field | The protocol in the version string is `ACDC` | MUST | all | done | `Credential::parse` refuses another protocol (`src/acdc.rs`, `said::parse_version`) | - |
@@ -54,27 +54,27 @@
 | Message Type Field | An ACDC without `t` is of type `acm` | definition | all | partial | `Credential::parse` reads a version 2 credential without `t` as `acm`; the crate always writes `t`, and no test reads one without it | K6 |
 | Message Type Field | `t` is present in every other message type and in every CESR-native message (the text is inconsistent on `acm` in JSON, CBOR and MessagePack: one sentence says optional, the next says required) | MUST | all | partial | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: `acm`, `act` and `acg` state `t`, natively too. The section and registry message types are not built | K6 |
 | SAID Fields | `d` is the SAID of the enclosing map, by the SAID protocol | MUST | all | done | `src/said.rs`; `KC::a_credential_with_a_changed_attribute_is_refused` | - |
-| SAID Fields | The value of `s`, `a`, `e`, `r` is a field map or the SAID of that map | MUST | all | partial | `parse` takes text or a map for `a, e, r` and text only for `s`; a compact section cannot be expanded or checked against a block given later | K6 |
-| Registry SAID Field | `rd` is the SAID of the registry's inception event; it may sit at the top level or inside `a` or `A` | definition | all | partial | `k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form`; `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: read and written at the top level. Inside `a` or `A` it is not read | K6 |
-| UUID Fields | A `u` field may appear in any block and blinds that block's SAID | MAY | issuer | partial | `Terms.nonce` writes one value at the top level and in `a` (`KC::a_private_credential_with_a_recipient_matches_byte_for_byte`); no other block; entropy not checked | K6 |
+| SAID Fields | The value of `s`, `a`, `e`, `r` is a field map or the SAID of that map | MUST | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_credential_validates_against_its_schema_in_every_form`: each of `s, a, e, r` is a block or its digest; `Credential::expand` puts a block back and checks it against the digest | - |
+| Registry SAID Field | `rd` is the SAID of the registry's inception event; it may sit at the top level or inside `a` or `A` | definition | all | partial | Read at the top level, inside `a` and inside a block of `A` (`Credential::registry`); `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open` covers the top level and `a`. No test places it in `A` | K6 |
+| UUID Fields | A `u` field may appear in any block and blinds that block's SAID | MAY | issuer | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs rules_are_a_tree_of_clauses`; `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: a `u` in any block, held to a nonce of 128 bits or more (`salt::is_nonce`) | - |
 | AID Fields | `i` is an identifier whose key state KERI establishes | MUST | all | done | `src/verify.rs` reports a problem when the issuer's log is not held; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
-| Datetime, dt Fields | `dt` is an RFC 3339 date and time with microseconds and a UTC offset (source only: the offset is numeric, never `Z`) | MUST | issuer | partial | The caller's text is written as given; neither `credential` nor `parse` checks the format | K6 |
-| Partially Disclosable Attribute Section Field | `a` may hold nested maps, each expanded or given by its SAID | MAY | issuer | missing | Nested blocks get no SAID and are not compacted | K6 |
-| Selectively Disclosable Aggregate Section Field | An ACDC does not have both a non-empty `a` and a non-empty `A` | MUST | all | missing | `A` is unknown to the crate; a credential with both parses | K6 |
+| Datetime, dt Fields | `dt` is an RFC 3339 date and time with microseconds and a UTC offset (source only: the offset is numeric, never `Z`) | MUST | issuer | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `cesr::datetime` holds `dt` to the form when a credential is made and when it is read | - |
+| Partially Disclosable Attribute Section Field | `a` may hold nested maps, each expanded or given by its SAID | MAY | issuer | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`: a nested block with `d` is compacted and expanded like a section | - |
+| Selectively Disclosable Aggregate Section Field | An ACDC does not have both a non-empty `a` and a non-empty `A` | MUST | all | done | `k6.rs the_aggregate_identifier_matches_the_specification`: `structure` in `src/acdc.rs` refuses a credential with both | - |
 
 ## ACDC variants
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| ACDC Variants | Every variant has a compact form, where each section is its SAID, and expanded forms | definition | all | missing | No function compacts or expands a credential | K6 |
+| ACDC Variants | Every variant has a compact form, where each section is its SAID, and expanded forms | definition | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`: `Credential::disclose` and `Credential::expand`, against the examples of the specification | - |
 | Most compact form SAID | Each block that has a `d` has exactly one SAID, computed depth first with every nested block that has a `d` replaced by its SAID | MUST | all | done | `k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form`: the specification's accreditation credential, expanded and most compact | - |
 | Most compact form SAID | A leaf block's SAID is computed on its fully expanded form | MUST | all | done | `k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form` (`acdc::compact`, to any depth) | - |
-| Most compact form SAID | The compact form is the first entry in the `oneOf` list for its field | MUST | issuer | missing | No schema handling | K6 |
-| Most compact form SAID | An edge names another ACDC by its most compact form SAID | definition | all | partial | A version 2 credential's `d` is that digest (`k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form`), and an edge is matched by it; no test chains version 2 credentials | K6 |
-| Compact ACDC | With an aggregate section, the compact form holds the aggregate identifier as the value of `A` | definition | all | missing | No `A` | K6 |
+| Most compact form SAID | The compact form is the first entry in the `oneOf` list for its field | MUST | issuer | partial | `schema::without_compact` and validation read a `oneOf` in any order (`k6.rs a_credential_validates_against_its_schema_in_every_form`); nothing refuses a schema whose compact variant is not first | K6 |
+| Most compact form SAID | An edge names another ACDC by its most compact form SAID | definition | all | done | `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`; `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: version 2 credentials chained by that digest | - |
+| Compact ACDC | With an aggregate section, the compact form holds the aggregate identifier as the value of `A` | definition | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
 | Public ACDC | An ACDC without a top-level `u` is treated as public | SHOULD | all | done | `Terms.nonce: None` in `src/acdc.rs`; `KC::a_credential_with_a_registry_and_a_source_matches_byte_for_byte` | - |
-| Private ACDC | A top-level `u` with enough entropy makes the ACDC private | MAY | issuer | partial | `u` is written (`KC::a_private_credential_with_a_recipient_matches_byte_for_byte`); with no compact form nothing is hidden in practice | K6 |
-| Metadata ACDC | An empty top-level `u` marks a metadata ACDC; its `a` or `A` may be empty or absent | definition | all | missing | Not built and not recognized; `credential` always writes `a` | K6 |
+| Private ACDC | A top-level `u` with enough entropy makes the ACDC private | MAY | issuer | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::is_private`; the compact form hides what the nonce blinds | - |
+| Metadata ACDC | An empty top-level `u` marks a metadata ACDC; its `a` or `A` may be empty or absent | definition | all | done | `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::metadata` and `is_metadata` | - |
 | Metadata ACDC | A metadata ACDC is presented with the discloser's commitments only, never the issuer's | definition | holder | missing | No presentation | K8 |
 
 ## Schema section
@@ -82,102 +82,102 @@
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | Type-is-schema | An ACDC has no type field; `s` is its type | definition | all | done | `src/acdc.rs` | - |
-| Type-is-schema | Schemas are JSON Schema 2020-12, used by the ACDC profile | MUST | all | missing | No schema is ever held or run | K6 |
-| Schema ID Field Label | The top-level `$id` of a schema is its bare SAID, and the ACDC's `s` equals it | MUST | all | partial | `api` operation `said` computes a SAID under any label (`AP::a_map_gets_its_own_digest_under_the_label_asked_for`); nothing checks a schema against `s` | K6 |
-| Schema ID Field Label | A bundled subschema's `$id` includes its SAID and the subschema verifies against it | MUST | all | missing | No schema handling | K6 |
-| Static (Immutable) Schema | A schema is self-contained and fixed; dynamic references and non-local `$id` or `$ref` without a SAID are not used | MUST | all | missing | No schema handling | K6 |
-| Static (Immutable) Schema | A `$ref` may use a bare SAID, a `sad:` URI or an OOBI URL | MAY | all | missing | No schema handling; OOBI is in K6 | K6 |
+| Type-is-schema | Schemas are JSON Schema 2020-12, used by the ACDC profile | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `src/schema.rs`, run by the `jsonschema` crate with the 2020-12 dialect forced | - |
+| Schema ID Field Label | The top-level `$id` of a schema is its bare SAID, and the ACDC's `s` equals it | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::saidify`, `schema::said`; `verify::credential_with` refuses a schema whose digest is not the credential's `s` | - |
+| Schema ID Field Label | A bundled subschema's `$id` includes its SAID and the subschema verifies against it | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` holds a bundled schema to the digest in its `$id` | - |
+| Static (Immutable) Schema | A schema is self-contained and fixed; dynamic references and non-local `$id` or `$ref` without a SAID are not used | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` refuses dynamic references and a reference that leaves the schema without a digest | - |
+| Static (Immutable) Schema | A `$ref` may use a bare SAID, a `sad:` URI or an OOBI URL | MAY | all | partial | A bare digest and a `sad:` URI are resolved from the schemas the verifier holds (`k6.rs a_credential_validates_against_its_schema_in_every_form`). A reference by OOBI URL is not followed: nothing is fetched | K7 |
 | Static (Immutable) Schema | A `$ref` may use a `did:` URL (`did:webs`, `did:keri`) | MAY | all | out of scope | Excluded by the roadmap's "Decided" section | - |
-| Schema dialect | `$schema`, when present, is `https://json-schema.org/draft/2020-12/schema`; it is an identifier and is never fetched | MUST | all | missing | No schema handling | K6 |
-| Schema dialect | The validator controls the validation code; a mismatch with `$schema` fails validation | SHOULD | verifier | missing | No schema handling | K6 |
-| Schema Versioning | A schema has a top-level `version` in `major.minor.patch` form; a new `$id` has a new `version`; a backward-incompatible schema has a higher major number | MUST | issuer | missing | No schema handling | K6 |
-| Schema Availability | An ACDC is verifiable when its schema is available; caches are available enough for the use | SHOULD | issuer | missing | No schema store | K6 |
-| Composable JSON Schema | `a`, `e` and `r` are described by `oneOf` with a compact and an expanded variant, and the ACDC validates against an allowed combination | MUST | all | missing | No schema validation | K6 |
-| Composable JSON Schema | The schema itself verifies against its SAID and against one of its `oneOf` variants | MUST | verifier | missing | No schema validation | K6 |
-| Composable JSON Schema | The validator checks the schema SAID it expects, and validates against the schema with the compact variant removed after full disclosure | SHOULD | verifier | missing | `Credential::schema` returns the SAID; nothing compares or validates | K6 |
+| Schema dialect | `$schema`, when present, is `https://json-schema.org/draft/2020-12/schema`; it is an identifier and is never fetched | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check` refuses another dialect; nothing is fetched | - |
+| Schema dialect | The validator controls the validation code; a mismatch with `$schema` fails validation | SHOULD | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: the validator is built for 2020-12 whatever the schema says, and `check` fails a schema that names another | - |
+| Schema Versioning | A schema has a top-level `version` in `major.minor.patch` form; a new `$id` has a new `version`; a backward-incompatible schema has a higher major number | MUST | issuer | partial | `schema::check` holds `version` to `major.minor.patch` where a schema has one, and `schema::follows` holds a new schema to the rule (`k6.rs a_credential_validates_against_its_schema_in_every_form`). A schema with no `version` is accepted, as the specification's own examples have none | K6 |
+| Schema Availability | An ACDC is verifiable when its schema is available; caches are available enough for the use | SHOULD | issuer | done | The verifier hands over the schemas it holds (`verify::Held.schemas`); a schema that is not held is reported and the credential is not passed as validated (`k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`) | - |
+| Composable JSON Schema | `a`, `e` and `r` are described by `oneOf` with a compact and an expanded variant, and the ACDC validates against an allowed combination | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` | - |
+| Composable JSON Schema | The schema itself verifies against its SAID and against one of its `oneOf` variants | MUST | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::said` and `schema::validate` | - |
+| Composable JSON Schema | The validator checks the schema SAID it expects, and validates against the schema with the compact variant removed after full disclosure | SHOULD | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::validate_full` removes the compact variants; `verify::credential_with` checks the digest it was given | - |
 
 ## Attribute section
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Reserved field labels | `d, u, i, rd, dt` are reserved at every level of `a` | definition | all | partial | `d, u, i, dt` written by `acdc::credential`; `rd` is not known | K6 |
-| Cargo, cargo field | `cargo` at the top of `a` holds opaque data, serializable in the ACDC's serialization | MUST | issuer | partial | Passed through like any attribute; no test | K6 |
-| Compact Attribute Section Schema | A compact `a` is a text SAID | definition | all | partial | `parse` accepts text for `a`; `attributes()` then returns nothing and no expansion exists | K6 |
-| Targeted Attribute Section | The recipient is named by `i` at the top of `a`, and is an identifier | MUST | issuer | partial | `Terms.recipient` (`KC::a_private_credential_with_a_recipient_matches_byte_for_byte`); not checked to be an identifier, and `verify` does not read it | K6 |
+| Reserved field labels | `d, u, i, rd, dt` are reserved at every level of `a` | definition | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: `rd` inside `a` is read as the registry | - |
+| Cargo, cargo field | `cargo` at the top of `a` holds opaque data, serializable in the ACDC's serialization | MUST | issuer | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: carried as it is, and not looked into | - |
+| Compact Attribute Section Schema | A compact `a` is a text SAID | definition | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`: a compact `a` is expanded with `Credential::expand` | - |
+| Targeted Attribute Section | The recipient is named by `i` at the top of `a`, and is an identifier | MUST | issuer | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `structure` refuses a recipient that is not one whole primitive; `Credential::recipient` reads it, and `verify` applies it to edges | - |
 | Untargeted Attribute Section | An ACDC without `i` in `a` has no recipient | definition | all | done | `Terms.recipient: None` in `src/acdc.rs`; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
-| Attribute Section Variants | `u` at the top of `a` makes the attributes private; without it they are public even in compact form | MUST | all | partial | `u` is written; nothing classifies a credential, and no compact form exists | K6 |
-| Targeted private-attribute section example | An expanded `a` disclosed later is verified against the SAID in the compact form | SHOULD | verifier | partial | The SAID of an expanded `a` is checked on parse (`block_holds`); a block supplied beside a compact `a` cannot be checked | K6 |
-| Nested Partially Disclosable Attribute Section Example | A nested block with `d` and `u` can be given by its SAID | MAY | holder | missing | No nested blocks | K6 |
+| Attribute Section Variants | `u` at the top of `a` makes the attributes private; without it they are public even in compact form | MUST | all | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`: `Credential::has_private_attributes` | - |
+| Targeted private-attribute section example | An expanded `a` disclosed later is verified against the SAID in the compact form | SHOULD | verifier | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`: `Credential::expand` refuses a block whose digest is not the one in the compact form | - |
+| Nested Partially Disclosable Attribute Section Example | A nested block with `d` and `u` can be given by its SAID | MAY | holder | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block` | - |
 
 ## Aggregate section and selective disclosure
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Aggregate Section | `A` is an aggregate identifier, or a list whose first entry is that identifier and whose other entries are blinded attribute blocks or their SAIDs | definition | all | missing | No `A` | K6 |
-| Selectively disclosable Aggregate of attribute blocks | Each block has its own `d` and `u`, and all its fields are disclosed together | MUST | holder | missing | No `A` | K6 |
-| Computation of the AGID | The aggregate identifier is the digest of the list of block SAIDs, serialized in the ACDC's own serialization with the first entry filled with `#` | definition | all | missing | No `A` | K6 |
-| Inclusion proof via aggregated list digest | The holder gives the disclosed block, the full list, the compact ACDC and the issuance seal | definition | holder | missing | No `A` | K6 |
-| Inclusion proof via aggregated list digest | The verifier computes the block SAID, finds it in the list, computes the aggregate, matches it to `A`, computes the most compact SAID and finds the seal in the issuer's log, directly or through a registry | definition | verifier | missing | No `A` | K6 |
-| Composed Schema for selectively disclosable Aggregate section | The schema uses `oneOf` for compact or expanded and `anyOf` over the blocks | definition | issuer | missing | No schema handling | K6 |
-| CESR Native Serialization | The aggregate is computed over the CESR-native list when the ACDC is CESR-native | definition | all | missing | No CESR-native form | K6 |
-| Annex, Selective Disclosure | Every implementation supports an ACDC that uses this minimal selective disclosure | MUST | all | missing | No `A` | K6 |
-| Annex, Inclusion proof via Merkle tree root digest | The aggregate may instead be a Merkle root (the body says this is beyond this version) | MAY | all | missing | Not built | new |
-| Annex, Hierarchical derivation | The `u` values may be derived from a shared salt with paths `0`, `0/0`, `0/1` | MAY | issuer | missing | No salt derivation | K10 |
+| Aggregate Section | `A` is an aggregate identifier, or a list whose first entry is that identifier and whose other entries are blinded attribute blocks or their SAIDs | definition | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
+| Selectively disclosable Aggregate of attribute blocks | Each block has its own `d` and `u`, and all its fields are disclosed together | MUST | holder | done | `k6.rs the_aggregate_identifier_matches_the_specification`: `Credential::disclose` gives a block whole or as its digest | - |
+| Computation of the AGID | The aggregate identifier is the digest of the list of block SAIDs, serialized in the ACDC's own serialization with the first entry filled with `#` | definition | all | done | `k6.rs the_aggregate_identifier_matches_the_specification`: `acdc::aggregate_id`, against the JSON and the CESR-native examples of the specification | - |
+| Inclusion proof via aggregated list digest | The holder gives the disclosed block, the full list, the compact ACDC and the issuance seal | definition | holder | done | `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: the selectively disclosed credential holds the block and the full list; the seal is found in the issuer's log | - |
+| Inclusion proof via aggregated list digest | The verifier computes the block SAID, finds it in the list, computes the aggregate, matches it to `A`, computes the most compact SAID and finds the seal in the issuer's log, directly or through a registry | definition | verifier | done | `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`: `Credential::parse` computes each step; `verify::credential_with` finds the seal, directly or through a registry | - |
+| Composed Schema for selectively disclosable Aggregate section | The schema uses `oneOf` for compact or expanded and `anyOf` over the blocks | definition | issuer | done | `k6.rs the_aggregate_identifier_matches_the_specification`: a schema with `oneOf` and `anyOf` over the blocks validates the full, compact and selectively disclosed forms | - |
+| CESR Native Serialization | The aggregate is computed over the CESR-native list when the ACDC is CESR-native | definition | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
+| Annex, Selective Disclosure | Every implementation supports an ACDC that uses this minimal selective disclosure | MUST | all | done | `k6.rs the_aggregate_identifier_matches_the_specification` | - |
+| Annex, Inclusion proof via Merkle tree root digest | The aggregate may instead be a Merkle root (the body says this is beyond this version) | MAY | all | missing | Not built. The specification leaves it outside this version | new |
+| Annex, Hierarchical derivation | The `u` values may be derived from a shared salt with paths `0`, `0/0`, `0/1` | MAY | issuer | done | `k6.rs a_salt_stretches_to_the_keys_of_the_specification`; `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `src/salt.rs`. The specification names the paths and not the function; the crate uses keripy's Argon2id | - |
 
 ## Edge section
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | Edge Section | `e` is an optional top-level block, the top edge group | MAY | issuer | done | `Terms.edges`; `RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked` | - |
-| Edge Section | The edge section can be given by its SAID alone | MUST | all | missing | A compact `e` parses, but `edges()` is then empty and verification passes without following any edge | K6 |
-| Edge-group, SAID | A `d` in an edge group is first and is the SAID of the block | MUST | all | partial | The SAID of the top `e` block is checked (`block_holds`); its position is not; nested groups are not checked | K6 |
-| Edge-group | Reserved fields appear in the order `d, u, o, w`; a group has no `n` | MUST | issuer | missing | Not checked | K6 |
-| Block Types | Edge groups nest, each under a locally unique label that is not reserved | MUST | issuer | missing | Not read; a nested group is now reported as a problem (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K6 |
-| Edge-group, Operator | A group's `o` is `AND`, `OR`, `NAND`, `NOR`, `AVG` or `WAVG`; without `o` it is `AND` | MUST | verifier | partial | Every top-level edge must verify, which is `AND` (`src/verify.rs`); `o` is never read | K6 |
-| Edge-group, Weight | `w` follows `d, u, o`; the top group has no `w` | MUST | issuer | missing | Not read | K6 |
-| Labeled nested edge and edge-group fields | Labeled entries follow all reserved fields, and no block has a type field | MUST | issuer | missing | Not checked | K6 |
-| Edge | An edge is a block with `n`; its reserved fields appear in the order `d, u, n, s, o, w` | MUST | issuer | partial | An entry with `n` is read as an edge (`Credential::edges`); order is not checked | K6 |
-| Edge, SAID | An edge's `d` is first and is the SAID of the edge block | MUST | all | missing | An edge's own `d` is not checked | K6 |
-| Compact edge | An edge with `d` can be given by its SAID, public or private | MAY | holder | missing | Not read; a text entry is now reported as a problem (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K6 |
-| Edge, UUID | An edge's `u` follows `d` and has about 128 bits of entropy | MUST | issuer | missing | Not read | K6 |
-| Edge, Node | `n` is the SAID of the ACDC the edge points to; without `d` it is the first field | MUST | issuer | partial | `n` is read (`RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`); position not checked | K6 |
+| Edge Section | The edge section can be given by its SAID alone | MUST | all | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`: a compact `e` is expanded with `Credential::expand`; `verify` reports edges it was not shown (`Credential::unread_edges`) | - |
+| Edge-group, SAID | A `d` in an edge group is first and is the SAID of the block | MUST | all | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`: checked in every group | - |
+| Edge-group | Reserved fields appear in the order `d, u, o, w`; a group has no `n` | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Block Types | Edge groups nest, each under a locally unique label that is not reserved | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds` | - |
+| Edge-group, Operator | A group's `o` is `AND`, `OR`, `NAND`, `NOR`, `AVG` or `WAVG`; without `o` it is `AND` | MUST | verifier | partial | `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: `AND`, `OR`, `NAND`, `NOR` decide validity. `AVG` and `WAVG` count as `AND` for validity; the property they average is named by the schema or governance framework, and the caller supplies it | K6 |
+| Edge-group, Weight | `w` follows `d, u, o`; the top group has no `w` | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Labeled nested edge and edge-group fields | Labeled entries follow all reserved fields, and no block has a type field | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Edge | An edge is a block with `n`; its reserved fields appear in the order `d, u, n, s, o, w` | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Edge, SAID | An edge's `d` is first and is the SAID of the edge block | MUST | all | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Compact edge | An edge with `d` can be given by its SAID, public or private | MAY | holder | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: a member written as one digest is read as an edge to a held credential with that digest, and otherwise reported | - |
+| Edge, UUID | An edge's `u` follows `d` and has about 128 bits of entropy | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `salt::is_nonce` on every `u` | - |
+| Edge, Node | `n` is the SAID of the ACDC the edge points to; without `d` it is the first field | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
 | Edge, Node | The verifier confirms that the SAID of the ACDC supplied for an edge equals `n` | MUST | verifier | done | `k1.rs a_credential_handed_over_for_an_edge_must_be_the_one_the_edge_names` | - |
-| Edge, Node | The verifier confirms that the ACDC an edge points to satisfies its own schema | MUST | verifier | missing | No schema validation | K6 |
-| Edge, Schema | With `s` on an edge, the ACDC it points to also validates against that schema; two validations when the SAIDs differ | MUST | verifier | partial | `src/verify.rs` compares the two schema SAIDs and reports a difference as a problem; a different but compatible schema fails | K6 |
-| Edge, Operator | An edge's `o` is one unary operator or a list of them; the later of two that conflict wins | definition | verifier | missing | Not read | K6 |
+| Edge, Node | The verifier confirms that the ACDC an edge points to satisfies its own schema | MUST | verifier | done | `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`: each credential in a chain is validated against its own schema when the verifier holds schemas | - |
+| Edge, Schema | With `s` on an edge, the ACDC it points to also validates against that schema; two validations when the SAIDs differ | MUST | verifier | done | `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`: `verify` runs the second validation when the digests differ | - |
+| Edge, Operator | An edge's `o` is one unary operator or a list of them; the later of two that conflict wins | definition | verifier | done | `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: one operator or a list; the last of the issuer rules wins | - |
 | Edge, Operator | Without `I2I`, `NI2I` or `DI2I`, the effective operator is `I2I` when the far ACDC has a recipient and `NI2I` when it has none | MUST | verifier | done | `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify`, `a_credential_issued_to_no_one_may_be_chained_from_by_anyone` | - |
 | Edge, Operator | `I2I`: the issuer of this ACDC is the recipient of the far ACDC | MUST | verifier | done | `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify` | - |
-| Edge, Operator | `DI2I`: the issuer is the far recipient or an identifier it delegated | MUST | verifier | partial | `verify::issuer_rule` walks the delegators in the log; `k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify` covers the recipient itself and an identifier it did not delegate, and no test covers a delegate | K6 |
-| Edge, Operator | `NI2I` lifts the requirement; `NOT` inverts the validity of the far ACDC | definition | verifier | partial | `NI2I` is applied (`k1.rs a_credential_chained_to_one_issued_to_someone_else_does_not_verify`); `NOT` is reported as an operator the crate does not apply | K6 |
-| Edge, Weight | An edge's `w` follows the other reserved fields | MUST | issuer | missing | Not read | K6 |
-| Simple compact edge | An edge with only `n` may be written as the far SAID alone | MAY | issuer | missing | Not read; a text entry, and `e` written as a list as in keripy's version 1.0.0 vector, are now reported as problems (`k1.rs an_edge_the_crate_cannot_read_is_reported`) | K6 |
+| Edge, Operator | `DI2I`: the issuer is the far recipient or an identifier it delegated | MUST | verifier | done | `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: a delegate of the far recipient passes `DI2I` and fails `I2I` | - |
+| Edge, Operator | `NI2I` lifts the requirement; `NOT` inverts the validity of the far ACDC | definition | verifier | done | `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds`: `NOT` inverts | - |
+| Edge, Weight | An edge's `w` follows the other reserved fields | MUST | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges` | - |
+| Simple compact edge | An edge with only `n` may be written as the far SAID alone | MAY | issuer | done | `k6.rs the_edge_section_is_a_tree_of_groups_and_edges`; `k6.rs edge_groups_and_operators_decide_whether_a_chain_holds` | - |
 | Edge-group, Operator | An ACDC whose edge points to an invalid ACDC is invalid, by the default chain logic | MAY | verifier | done | `RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`; `AP::a_revocation_fails_the_credential_and_the_one_that_hangs_from_it` | - |
-| Edge, Node | Edges and ACDCs form a directed graph without cycles | definition | all | partial | `src/verify.rs` stops at depth 16, which ends a cycle; a cycle is not named as such | K6 |
+| Edge, Node | Edges and ACDCs form a directed graph without cycles | definition | all | done | `k6.rs a_chain_that_leads_back_to_itself_is_reported`: `verify` names the cycle | - |
 
 ## Rule section
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Rule Section | `r` is a top-level block of legal language with its own SAID | definition | issuer | partial | `Terms.rules` and `block` in `src/acdc.rs`; `parse` checks the SAID when `d` is present; no test | K6 |
-| Rule Section | The rule section can be given by its SAID alone | MUST | all | partial | A text `r` parses; no expansion or check against a block given later | K6 |
-| Rule-group | A rule group's reserved fields are `d, u, l` in that order; labeled rules and groups follow them; no type field | MUST | issuer | missing | Not checked | K6 |
-| Rule | A rule has `l`, may have `d` and `u`, has no other field, in the order `d, u, l` | MUST | issuer | missing | Not checked | K6 |
-| Rule, SAID | A `d` in a rule or rule group is first and is the SAID of its block | MUST | all | missing | Only the top `r` block's SAID is checked | K6 |
-| Rule, UUID | A `u` in a rule or rule group follows `d` and has about 128 bits of entropy | MUST | issuer | missing | Not read | K6 |
-| Compact Rule | A rule with `d` can be given by its SAID; the schema says so with `oneOf` | MAY | holder | missing | No compaction | K6 |
-| Simple Compact Rule | A rule with only `l` may be written as the legal text alone | MAY | issuer | partial | Carried as data; not read as a rule | K6 |
+| Rule Section | `r` is a top-level block of legal language with its own SAID | definition | issuer | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Rule Section | The rule section can be given by its SAID alone | MUST | all | done | `k6.rs rules_are_a_tree_of_clauses`; `k6.rs the_specifications_credentials_compact_and_expand_block_by_block` | - |
+| Rule-group | A rule group's reserved fields are `d, u, l` in that order; labeled rules and groups follow them; no type field | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Rule | A rule has `l`, may have `d` and `u`, has no other field, in the order `d, u, l` | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Rule, SAID | A `d` in a rule or rule group is first and is the SAID of its block | MUST | all | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Rule, UUID | A `u` in a rule or rule group follows `d` and has about 128 bits of entropy | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `salt::is_nonce` on every `u` | - |
+| Compact Rule | A rule with `d` can be given by its SAID; the schema says so with `oneOf` | MAY | holder | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Simple Compact Rule | A rule with only `l` may be written as the legal text alone | MAY | issuer | done | `k6.rs rules_are_a_tree_of_clauses`: `Credential::rules` reads it as a rule | - |
 | Rule Discovery | A rule section or rule can be found by its SAID through an OOBI, or attached at issuance | MAY | issuer | missing | No discovery | K7 |
 
 ## Disclosure and protection from exploitation
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Binding to Key State | The issuer anchors a seal for the ACDC's state in its key event log, directly or through a registry (the text says "must" in lower case) | MUST | issuer | partial | Through a version 1 registry: `src/tel.rs`, `RU::a_credential_verifies_when_issued_and_fails_when_revoked`. Direct anchoring of the ACDC's SAID with no registry is not read: `verify` reports "names no registry" | K6 |
-| Binding to Key State | The registry inception's SAID and every update event are anchored in the issuer's log | MUST | issuer | partial | Done for `vcp`, `iss`, `rev` (`Registries::process`; `AP::after_a_rotation_an_issuance_signed_by_the_old_key_is_refused`); not for `rip`, `upd`, `bup` | K6 |
+| Binding to Key State | The issuer anchors a seal for the ACDC's state in its key event log, directly or through a registry (the text says "must" in lower case) | MUST | issuer | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: a seal of the digest in the issuer's log, or a registry | - |
+| Binding to Key State | The registry inception's SAID and every update event are anchored in the issuer's log | MUST | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`; `k6.rs the_specifications_registry_events_read_and_are_made_again`: `registry::Registries::process` takes no `rip`, `upd` or `bup` without its seal in the issuer's log | - |
 | Binding to Key State | The verifier finds the seal in the issuer's log and ties the state to the keys at that event | definition | verifier | done | `src/tel.rs` (`anchor`), `Report.keys_at_issuance` in `src/verify.rs`; `RU::a_credential_of_an_issuer_whose_log_forks_does_not_verify` | - |
-| TEL Registrars and TEL Observers | A registrar publishes a registry for the issuer; an observer caches it for verifiers so that checking state does not reach the issuer | definition | all | missing | Services, which the roadmap puts in sibling crates; no row names them | new |
-| Graduated Disclosure | The mechanisms are compact, metadata, partial, nested partial, full, selective and bulk-issued instance disclosure | definition | holder | partial | Full disclosure only | K6 |
-| Graduated Disclosure | A block disclosed in compact form has a schema with `oneOf` for its compact and full forms | MUST | issuer | missing | No schema handling | K6 |
+| TEL Registrars and TEL Observers | A registrar publishes a registry for the issuer; an observer caches it for verifiers so that checking state does not reach the issuer | definition | all | missing | Services, which the roadmap puts in sibling crates. `registry::Registries` is what an observer would hold | new |
+| Graduated Disclosure | The mechanisms are compact, metadata, partial, nested partial, full, selective and bulk-issued instance disclosure | definition | holder | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`; `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies` | - |
+| Graduated Disclosure | A block disclosed in compact form has a schema with `oneOf` for its compact and full forms | MUST | issuer | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` | - |
 | Contractually Protected Disclosure | Under chain-link confidentiality, each discloser applies the original terms of use to the next recipient | MUST | holder | missing | No exchange | K8 |
 | Contractually Protected Disclosure | A contingent disclosure is made by the responsible party when its condition is met | MUST | holder | missing | No exchange | K8 |
 | Three-party Exploitation Model | Encryption of a disclosure to its recipient is left to SPAC and the Trust Spanning Protocol | definition | all | out of scope | Excluded by the roadmap's "Decided" section | - |
@@ -199,8 +199,8 @@ The section says it is non-normative, and normative only "in the sense that it s
 | Commitments via SAID | A commitment to a SAID is checked by first verifying the SAID against its data, then the signature or seal | MUST | verifier | partial | SAIDs and anchors are verified (`src/said.rs`, `src/tel.rs`); no signature or seal on a variant is handled | K8 |
 | Commitments via SAID | Discloser and disclosee each sign or seal the variant exchanged; the discloser gives proof of issuance and proof of disclosure | SHOULD | all | missing | No IPEX | K8 |
 | Issuer Commitment Rules | The issuer signs or seals the SAID of the most compact form | MUST | issuer | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: the registry event the issuer's log anchors names the digest of the most compact form | - |
-| Issuer Commitment Rules | The issuer also signs or seals other variants | SHOULD | issuer | missing | One form only | K6 |
-| Issuer Commitment Rules | Proof of disclosure expands the most compact form block by block, each block verified against its SAID | MAY | verifier | partial | `k4.rs a_version_2_credential_has_the_digest_of_its_most_compact_form`: a credential with any of its blocks expanded is verified block by block against the one digest. There is no call that takes a compact credential and a block disclosed later | K6 |
+| Issuer Commitment Rules | The issuer also signs or seals other variants | SHOULD | issuer | partial | Every form of a version 2 credential has the one digest, so the one seal commits to each (`k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`). A signature or a separate seal on a form is part of the exchange | K8 |
+| Issuer Commitment Rules | Proof of disclosure expands the most compact form block by block, each block verified against its SAID | MAY | verifier | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block` | - |
 | Disclosure-specific (Bespoke) Issued ACDCs | A discloser may issue its own ACDC with an edge to the one it discloses | MAY | holder | partial | An ACDC with an edge can be issued (`RU::a_chained_credential_fails_when_the_one_it_hangs_from_is_revoked`); references into the far ACDC by JSON Pointer or SAD path are not read | K6 |
 
 ## Registries (transaction event logs)
@@ -209,46 +209,46 @@ The specification defines one registry: `rip`, `upd` and `bup` events with ACDC 
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Overview | A transaction event is anchored in a key event log by a seal whose JSON form is `{"s", "d"}`; the CESR form is a couple under count code `-T` | MUST | issuer | partial | `Kel::anchor_of` in `src/kel.rs` matches a seal `{"i", "s", "d"}`, keripy version 1's form; the `{"s", "d"}` form and `-T` are not read | K6 |
-| Validating transaction events | A registry has a unique identifier and belongs to the identifier whose log seals its events | definition | all | partial | `vcp` identifier is its own SAID and names its issuer in `ii` (`src/tel.rs`); `verify` reports "The registry belongs to another issuer" | K6 |
+| Overview | A transaction event is anchored in a key event log by a seal whose JSON form is `{"s", "d"}`; the CESR form is a couple under count code `-T` | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: `Transaction::seal` and `anchor`; the couple is `Seal::Source` of `src/event.rs` | - |
+| Validating transaction events | A registry has a unique identifier and belongs to the identifier whose log seals its events | definition | all | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: a registry is its `rip` digest and belongs to the `i` of that event | - |
 | Validating transaction events | Registry events carry no signature; the seal in the signed log stands for one | definition | all | done | `src/tel.rs`; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
 | Validating transaction events | The verifier confirms the state by finding the seal in the issuer's log | definition | verifier | done | `Registries::process` refuses an event the log does not anchor; `AP::after_a_rotation_an_issuance_signed_by_the_old_key_is_refused` | - |
-| Registry Message Types and Fields | The event types are `rip` (inception), `upd` (update) and `bup` (blindable update) | definition | all | missing | `Registries::process` reads `vcp`, `iss`, `rev` only | K6 |
-| Registry Inception event fields | `rip` has exactly `v, t, d, u, i, n, dt` in that order, with `n` equal to 0 | MUST | issuer | missing | No `rip` | K6 |
-| Update event fields | `upd` has exactly `v, t, d, rd, n, p, dt, td, ts` in that order (the field list writes `ta`; the descriptions and examples write `td`) | MUST | issuer | missing | No `upd` | K6 |
-| Blindable Update event fields | `bup` has exactly `v, t, d, rd, n, p, dt, b` in that order | MUST | issuer | missing | No `bup` | K6 |
-| Version String, v field | A registry event's version string names the protocol `ACDC` | MUST | issuer | missing | The crate's registry events carry `KERI10JSON` | K6 |
+| Registry Message Types and Fields | The event types are `rip` (inception), `upd` (update) and `bup` (blindable update) | definition | all | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
+| Registry Inception event fields | `rip` has exactly `v, t, d, u, i, n, dt` in that order, with `n` equal to 0 | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
+| Update event fields | `upd` has exactly `v, t, d, rd, n, p, dt, td, ts` in that order (the field list writes `ta`; the descriptions and examples write `td`) | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again`: the label is `td` | - |
+| Blindable Update event fields | `bup` has exactly `v, t, d, rd, n, p, dt, b` in that order | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
+| Version String, v field | A registry event's version string names the protocol `ACDC` | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
 | SAID, d field | `d` is the SAID of the event | MUST | all | done | `finish` in `src/tel.rs`; `KC::registry_events_match_byte_for_byte` | - |
-| UUID, u field | `u` in `rip` is a nonce with about 128 bits of entropy | MUST | issuer | partial | `vcp` carries a caller-supplied nonce in `n` (`tel::registry_incept`); its entropy is not checked | K6 |
-| Issuer, i field | `i` in `rip` is the issuer; a seal in another identifier's log is an endorsement, not issuance | MUST | all | partial | `process` looks for the anchor only in the log of the identifier in `ii` (`src/tel.rs`) | K6 |
-| Registry SAID, rd field | `rd` in every update is the SAID of the `rip` event, and an ACDC's `rd`, when given, has the same value | MUST | all | partial | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: a version 2 credential's `rd` is matched to a held registry. The registry is keripy's `vcp`, not the specification's `rip` | K6 |
-| Sequence number, n field | `n` is lowercase hex without leading zeros, starts at 0 and rises by one across the registry | MUST | issuer | partial | `said::hex` enforces the form on version 1's `s`; the count there is per credential (0 for `iss`, 1 for `rev`), not across the registry | K6 |
-| Prior event SAID, p field | `p` is the SAID of the event before it in the registry | MUST | issuer | partial | A `rev` must name its `iss` (`src/tel.rs`; `KC::registry_events_match_byte_for_byte` for the bytes) | K6 |
-| Datetime, dt field | `dt` is an RFC 3339 date and time with microseconds and UTC offset, by the issuer's clock | MUST | issuer | partial | Written as the caller gives it; not checked | K6 |
-| Transaction ACDC SAID, td field | `td` is the top-level `d` of the ACDC | definition | issuer | partial | Version 1 puts the credential's SAID in `i` of `iss` and `rev` (`src/tel.rs`) | K6 |
-| Transaction state, ts field | `ts` is one of a small set of text values, such as `issued` and `revoked` | MUST | issuer | partial | State comes from the event type; `tel::Status` gives issued, revoked, not issued (`RU::a_credential_verifies_when_issued_and_fails_when_revoked`) | K6 |
-| Blinded attribute, b field | `b` is the SAID of the blinded attribute block | MUST | issuer | missing | No `bup` | K6 |
-| Blinded Attribute Block | The block is `d, u, td, ts` as CESR primitives joined in that order, with no labels | MUST | all | missing | Not built | K6 |
-| Blinded Attribute Block | A disclosed block is attached under count code `-a` or `--a`; one group may hold several | MUST | holder | missing | The codes are not in `src/cesr.rs` | K6 |
-| Calculating the SAID of the serialized Blinded Attribute block | The block's SAID is the digest of the joined text with the first slot filled with `#` | MUST | all | missing | Not built | K6 |
+| UUID, u field | `u` in `rip` is a nonce with about 128 bits of entropy | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: `registry::incept` and `process` hold `u` to a nonce of 128 bits or more | - |
+| Issuer, i field | `i` in `rip` is the issuer; a seal in another identifier's log is an endorsement, not issuance | MUST | all | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: the seal is looked for in the log of `i` only | - |
+| Registry SAID, rd field | `rd` in every update is the SAID of the `rip` event, and an ACDC's `rd`, when given, has the same value | MUST | all | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`; `k6.rs a_chain_verifies_with_registries_schemas_and_groups_together` | - |
+| Sequence number, n field | `n` is lowercase hex without leading zeros, starts at 0 and rises by one across the registry | MUST | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: one count across the registry | - |
+| Prior event SAID, p field | `p` is the SAID of the event before it in the registry | MUST | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open` | - |
+| Datetime, dt field | `dt` is an RFC 3339 date and time with microseconds and UTC offset, by the issuer's clock | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: `cesr::datetime` | - |
+| Transaction ACDC SAID, td field | `td` is the top-level `d` of the ACDC | definition | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open` | - |
+| Transaction state, ts field | `ts` is one of a small set of text values, such as `issued` and `revoked` | MUST | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: the text is carried as the issuer wrote it; `verify` takes `issued` to mean issued | - |
+| Blinded attribute, b field | `b` is the SAID of the blinded attribute block | MUST | issuer | done | `k6.rs a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt` | - |
+| Blinded Attribute Block | The block is `d, u, td, ts` as CESR primitives joined in that order, with no labels | MUST | all | done | `k6.rs blinded_blocks_match_the_specification` | - |
+| Blinded Attribute Block | A disclosed block is attached under count code `-a` or `--a`; one group may hold several | MUST | holder | done | `k6.rs blinded_blocks_match_the_specification`: `Blinded::attach` and `Blinded::read`, several to a group | - |
+| Calculating the SAID of the serialized Blinded Attribute block | The block's SAID is the digest of the joined text with the first slot filled with `#` | MUST | all | done | `k6.rs blinded_blocks_match_the_specification`: against the blocks of the specification | - |
 | Blinded Attribute Block | An empty `td`, `ts` or `u` is the CESR empty primitive `1AAP`; `ts` uses a CESR tag or text code | MUST | all | missing | The codes are not in `src/cesr.rs` | K2 |
-| Blinded Attribute Block, UUID | `u` has about 128 bits of entropy; a `u` derived from a shared salt and the sequence number keeps that strength | MUST | issuer | missing | No salt derivation | K10 |
-| Blinded State Disclosure | Each new event raises the sequence number, and so the blind, whether or not the state changes | MUST | issuer | missing | No `bup` | K6 |
-| Blinded State Disclosure | The discloser finds the state by trying each possible `td` and `ts` against the published `b` | definition | holder | missing | No `bup` | K6 |
-| Registry Message Types and Fields | One registry may mix `upd` and `bup` events | MAY | issuer | missing | Neither exists | K6 |
-| Bound Blinded Attribute Block | The bound block is `d, u, td, ts, bn, bd`, attached under `-b` or `--b` | MUST | all | missing | Not built | K6 |
-| Bound Issuee Key Event fields | `bn` and `bd` are the sequence number and SAID of the recipient's latest key event when the update is published; placeholders are 0 and `1AAP` | MUST | issuer | missing | Not built | K6 |
+| Blinded Attribute Block, UUID | `u` has about 128 bits of entropy; a `u` derived from a shared salt and the sequence number keeps that strength | MUST | issuer | done | `k6.rs a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt`; `k6.rs a_salt_stretches_to_the_keys_of_the_specification`: `registry::blind` derives it at the path of the sequence number | - |
+| Blinded State Disclosure | Each new event raises the sequence number, and so the blind, whether or not the state changes | MUST | issuer | done | `k6.rs a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt` | - |
+| Blinded State Disclosure | The discloser finds the state by trying each possible `td` and `ts` against the published `b` | definition | holder | done | `k6.rs a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt`: `registry::unblind` | - |
+| Registry Message Types and Fields | One registry may mix `upd` and `bup` events | MAY | issuer | done | `k6.rs a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt` | - |
+| Bound Blinded Attribute Block | The bound block is `d, u, td, ts, bn, bd`, attached under `-b` or `--b` | MUST | all | done | `k6.rs blinded_blocks_match_the_specification`; `k6.rs a_bound_update_names_a_key_event_the_recipient_log_holds` | - |
+| Bound Issuee Key Event fields | `bn` and `bd` are the sequence number and SAID of the recipient's latest key event when the update is published; placeholders are 0 and `1AAP` | MUST | issuer | done | `k6.rs a_bound_update_names_a_key_event_the_recipient_log_holds`: `verify` looks for the key event in the recipient's log | - |
 
 ## Annex: bulk issuance
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Basic Bulk Issuance Procedure | The issuer anchors a seal for the set, directly or through a registry whose update names the aggregate `B` in `td` | MUST | issuer | missing | Not built | new |
-| Basic Bulk Issuance Procedure | `B` is the digest of the joined blinded digests, each the digest of a blinding nonce joined to one ACDC's SAID | definition | all | missing | Not built | new |
-| Basic Bulk Issuance Procedure | Source only: joins are over CESR text; one digest algorithm for the whole set; path indices are lowercase hex without leading zeros; the blinding nonce is derived at path `k.` | MUST | issuer | missing | Not built; needs the salt derivation of K9 | new |
-| Basic Bulk Issuance Procedure | A bulk registry uses `bup`, and the holder does not disclose the registry SAID before the terms are agreed | SHOULD | all | missing | Not built | new |
-| Basic Bulk Issuance Procedure | The verifier computes the ACDC's SAID and its blinded digest, finds it in the list, computes `B` and finds the seal | definition | verifier | missing | Not built | new |
-| Independent Registry Bulk-Issued ACDCs | Each copy with its own recipient identifier gets its own registry, and each registry event is anchored | MUST | issuer | missing | Not built | new |
+| Basic Bulk Issuance Procedure | The issuer anchors a seal for the set, directly or through a registry whose update names the aggregate `B` in `td` | MUST | issuer | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::Set::seal`, or a registry update whose `td` is the aggregate | - |
+| Basic Bulk Issuance Procedure | `B` is the digest of the joined blinded digests, each the digest of a blinding nonce joined to one ACDC's SAID | definition | all | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::blinded` and `bulk::aggregate` | - |
+| Basic Bulk Issuance Procedure | Source only: joins are over CESR text; one digest algorithm for the whole set; path indices are lowercase hex without leading zeros; the blinding nonce is derived at path `k.` | MUST | issuer | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`; `k6.rs a_salt_stretches_to_the_keys_of_the_specification` | - |
+| Basic Bulk Issuance Procedure | A bulk registry uses `bup`, and the holder does not disclose the registry SAID before the terms are agreed | SHOULD | all | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: the test registry is a `bup` one; `Credential::metadata` leaves `rd` out | - |
+| Basic Bulk Issuance Procedure | The verifier computes the ACDC's SAID and its blinded digest, finds it in the list, computes `B` and finds the seal | definition | verifier | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::verify` | - |
+| Independent Registry Bulk-Issued ACDCs | Each copy with its own recipient identifier gets its own registry, and each registry event is anchored | MUST | issuer | done | `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies`: `bulk::issue_each` | - |
 | Independent Registry Transaction Event Seals Using Merkle Tree Roots | One seal may be the root of a Merkle tree over many registry events | MAY | issuer | missing | Not built | new |
 
 ## Annex: message types and serialization
@@ -257,14 +257,14 @@ The specification defines one registry: `rip`, `upd` and `bup` events with ACDC 
 |---|---|---|---|---|---|---|
 | Ordered Nested Field Maps | JSON is a serialization of an ACDC | definition | all | done | `src/said.rs`, `src/acdc.rs`; `KC::a_credential_with_a_registry_and_a_source_matches_byte_for_byte` | - |
 | Ordered Nested Field Maps | CBOR and MessagePack are serializations of an ACDC | definition | all | missing | JSON only | K2 |
-| Message Type Table | The message types are `acm`, `act`, `acg`, the section types `sch`, `att`, `agg`, `edg`, `rul`, and the registry types | definition | all | partial | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: `acm`, `act` and `acg`. The section types and the registry types are not built | K6 |
+| Message Type Table | The message types are `acm`, `act`, `acg`, the section types `sch`, `att`, `agg`, `edg`, `rul`, and the registry types | definition | all | done | `k6.rs a_section_travels_as_a_message_of_its_own`; `k6.rs the_specifications_registry_events_read_and_are_made_again`, with `k4.rs` for `acm`, `act`, `acg` | - |
 | ACDC of type acm in CESR native format | A CESR-native `acm` is a field map under `-G` or `--G`, fields in the top-level order, `v, d, i, s` required | MUST | all | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry` | - |
 | ACDC of type act in CESR native format | An `act` is fixed fields under `-F` or `--F`: `v, t, d, u, i, rd, s, a, e, r`, all present, empty where unused | MUST | all | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry` (`Credential::fixed`) | - |
-| ACDC of type acg in CESR native format | An `acg` is fixed fields with `A` in place of `a` | MUST | all | partial | Read and written with the aggregate as its digest (`native::acdc_fixed_fields`); no test, and an aggregate given as a list is not written | K6 |
+| ACDC of type acg in CESR native format | An `acg` is fixed fields with `A` in place of `a` | MUST | all | done | `k6.rs the_aggregate_identifier_matches_the_specification`: with the aggregate as its identifier or as a list | - |
 | ACDC as a top-level set of fixed fields | Empty values are the empty text primitive, the empty map group or the empty list group (the text gives both `1AAK` and `4BAA` for an empty primitive) | MUST | all | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry`: empty text is `1AAP` and an empty section is the empty map group, as keripy writes them | - |
 | ACDC as a top-level field map | The CESR-native version field gives protocol and versions, not serialization or size | definition | all | done | `k4.rs a_version_2_credential_is_written_natively_and_verifies_against_its_registry` | - |
-| Section Message top-level fields | A section message has `v, t, d`, then its one section field; every field is present | MUST | all | missing | No section messages | K6 |
-| Section Message top-level fields | The section's own SAID equals the section value in the ACDC's most compact form | MUST | verifier | missing | No section messages | K6 |
+| Section Message top-level fields | A section message has `v, t, d`, then its one section field; every field is present | MUST | all | done | `k6.rs a_section_travels_as_a_message_of_its_own` | - |
+| Section Message top-level fields | The section's own SAID equals the section value in the ACDC's most compact form | MUST | verifier | done | `k6.rs a_section_travels_as_a_message_of_its_own` | - |
 
 ## Totals
 
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 32 |
-| partial | 48 |
-| missing | 93 |
+| done | 135 |
+| partial | 11 |
+| missing | 19 |
 | out of scope | 2 |
 | all | 167 |
 
@@ -293,6 +293,19 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 | Verifiable Credential TELs | `iis`, `irv`, `ibs`, `ibr` carry the credential's digest in `vi` when its identifier is not its SAID | definition | issuer | missing | Not read | K9 |
 | Self-Addressing Identifiers in a TEL | Backers sign each credential event, indexed into the backer list at that point (the draft states this in one sentence and gives no rule for thresholds or receipts) | `unverified` | verifier | missing | Not built | K9 |
 
+## What row K6 left
+
+Row K6 built the specification's credential, registry, schema handling, edge and rule trees, selective disclosure and bulk issuance. What it left, each stated in its row above:
+
+- The Merkle-root forms of the aggregate and of the registry seal. Both are optional, and the specification puts the first outside this version.
+- Registrars and observers, which are services.
+- A schema reference by OOBI URL, which needs the messages of K7.
+- `AVG` and `WAVG` decide validity as `AND` does. The value they average is named by a schema or a governance framework, so the caller reads it.
+- A schema with no `version` is accepted, and a schema whose compact variant is not first in its `oneOf` is accepted. The specification's own examples do both.
+- The specification names the derivation paths for nonces and not the function. The crate uses keripy's (Argon2id). It reproduces the keys of the specification's examples from their salt; the example blinds could not be reproduced, because their salt is not given.
+- The path of a nested block in a bulk-issued copy, `k/0/j`, is the crate's reading: the specification gives `k/0` for the attribute section and no rule below it.
+- A credential is written as JSON or CESR-native, not CBOR or MessagePack.
+
 ## What the roadmap missed or misordered
 
 **Which version the crate's credential matches.** The crate's credential and registry match keripy version 1 practice only. They do not match the specification's current version, which is ACDC 2.0, and the specification defines no version 1 shape to match: it requires a version 2 implementation to read the version 1 version string and says nothing else about version 1. The differences, each checked in the source:
@@ -307,7 +320,7 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 
 **Row K4 has no basis in the ACDC specification.** The specification has no backers, no registry rotation and none of `vcp`, `vrt`, `bis`, `brv`. They exist in keripy version 1 and in the PTEL draft of 2023, which the specification does not cite. K4 is conformance to keripy version 1, not to the specification. The registry the specification does require, with blindable state (`bup`, the blinded and bound attribute blocks, count codes `-a` and `-b`), is in no row by name; this table assigns it to K8.
 
-**Requirements no row covers.**
+**Requirements no row covers.** Row K6 built the first, second and fourth of these.
 
 - Bulk issuance (annex): the aggregate `B`, the blinded inclusion proof, and one registry per copy. Seven rows marked `new`. It depends on salt-derived nonces, which the roadmap puts in K9 for keys only.
 - Salt derivation is needed before K9 for three ACDC features: the blind of a `bup` event, the `u` values of a selectively disclosable ACDC, and bulk issuance. K9 names key sequences and encryption at rest, not nonces.

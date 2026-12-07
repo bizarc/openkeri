@@ -706,3 +706,58 @@ mod streams {
         assert!(stream::frames(genus(3, 0).as_bytes()).is_err());
     }
 }
+
+/// Typed and blinded media values travel under `-c`, several to a group, each held to its
+/// digest.
+#[test]
+fn typed_and_blinded_media_values_are_attached_and_read() {
+    use openkeri::registry::TypedMedia;
+    use openkeri::stream::{self, Element, Frame};
+    let nonce = "0AAxyHwW6htOZ_rANOaZb2N2";
+    let json = TypedMedia::new(nonce, "application/json", "{\"name\":\"Ada\"}").unwrap();
+    let plain = TypedMedia::new("", "text/plain", "a line of text").unwrap();
+    assert!(json.holds() && plain.holds());
+    assert_ne!(
+        json.d,
+        TypedMedia::new(
+            "0AAxyHwW6htOZ_rANOaZb2N3",
+            "application/json",
+            "{\"name\":\"Ada\"}"
+        )
+        .unwrap()
+        .d
+    );
+    let attachment = TypedMedia::attach(&[json.clone(), plain.clone()]).unwrap();
+    assert!(attachment.starts_with("-c"));
+    assert_eq!(
+        TypedMedia::read(&attachment).unwrap(),
+        [json.clone(), plain]
+    );
+
+    // The stream reader frames the group and reads eight primitives inside it.
+    let genus = openkeri::cesr::Counter {
+        code: "-_AAA".into(),
+        count: 2 << 12,
+    };
+    let frames = stream::frames((genus.text().unwrap() + &attachment).as_bytes()).unwrap();
+    let Frame::Group(group) = &frames[1] else {
+        panic!("a group")
+    };
+    assert_eq!(
+        group.name(),
+        Some("typed and blinded media type quadruples")
+    );
+    let elements = group.elements().unwrap();
+    assert_eq!(elements.len(), 8);
+    assert!(elements.iter().all(|e| matches!(e, Element::Primitive(_))));
+
+    // A changed value does not hold to the digest.
+    let mut forged = json.clone();
+    forged.value = "{\"name\":\"Bo\"}".into();
+    assert!(!forged.holds());
+    let text = TypedMedia::attach(&[json]).unwrap();
+    let swapped = text.replacen(nonce, "0AAxyHwW6htOZ_rANOaZb2N3", 1);
+    assert!(TypedMedia::read(&swapped).is_err());
+    assert!(TypedMedia::new(nonce, "", "x").is_err());
+    assert!(TypedMedia::attach(&[]).is_err());
+}

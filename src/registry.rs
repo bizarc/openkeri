@@ -384,6 +384,123 @@ impl Blinded {
     }
 }
 
+/// A typed and blinded media value: a value of a stated media type, behind a nonce, with the
+/// digest of the block. The code table gives it the group `-c`, as quadruples of the digest, the
+/// nonce, the media type and the value. Neither the KERI nor the ACDC specification says more,
+/// so the block is made as a blinded state block is: its primitives one after another with no
+/// labels, and its digest over that text with the digest's own place filled with `#`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedMedia {
+    /// The digest of the block.
+    pub d: String,
+    /// The nonce that blinds it. Empty where nothing is hidden.
+    pub u: String,
+    /// The media type, such as `application/json`.
+    pub media_type: String,
+    /// The value, as text.
+    pub value: String,
+}
+
+impl TypedMedia {
+    /// A block with its digest made.
+    pub fn new(u: &str, media_type: &str, value: &str) -> Result<Self> {
+        if media_type.is_empty() {
+            return err("a typed media value states its media type");
+        }
+        let mut block = Self {
+            d: String::new(),
+            u: u.to_string(),
+            media_type: media_type.to_string(),
+            value: value.to_string(),
+        };
+        block.d = block.digest(cesr::DIGEST)?;
+        Ok(block)
+    }
+
+    fn tail(&self) -> Result<String> {
+        Ok(or_empty(&self.u)?
+            + &native::text_value(&self.media_type)?
+            + &native::text_value(&self.value)?)
+    }
+
+    fn digest(&self, code: &str) -> Result<String> {
+        let filled = "#".repeat(cesr::full_size(code)?) + &self.tail()?;
+        digest::digest(code, filled.as_bytes())
+    }
+
+    /// Whether the block's digest is the digest of the block.
+    pub fn holds(&self) -> bool {
+        digest::code_of(&self.d)
+            .and_then(|code| self.digest(code).ok())
+            .is_some_and(|made| made == self.d)
+    }
+
+    /// The block as text: its four primitives one after another, with no labels.
+    pub fn text(&self) -> Result<String> {
+        Ok(or_empty(&self.d)? + &self.tail()?)
+    }
+
+    /// Blocks as an attachment, under `-c`.
+    pub fn attach(blocks: &[TypedMedia]) -> Result<String> {
+        if blocks.is_empty() {
+            return err("a group of typed media values holds at least one");
+        }
+        let body = blocks
+            .iter()
+            .map(TypedMedia::text)
+            .collect::<Result<String>>()?;
+        Ok(cesr::counter('c', body.len() / 4)? + &body)
+    }
+
+    /// The blocks in an attachment group `-c`. The digest of each must hold.
+    pub fn read(attachment: &str) -> Result<Vec<Self>> {
+        let (letter, quadlets) = cesr::parse_counter(attachment)?;
+        if letter != 'c' {
+            return err("typed media values are attached under '-c'");
+        }
+        let (_, head) = cesr::Counter::parse_text(attachment)?;
+        if attachment.len() != head + quadlets * 4 {
+            return err("the group of typed media values is not the whole of the text");
+        }
+        let mut rest = &attachment[head..];
+        let mut next = || -> Result<(Primitive, String)> {
+            let (p, used) = Primitive::parse_text(rest)?;
+            let held = rest[..used].to_string();
+            rest = &rest[used..];
+            Ok((p, held))
+        };
+        let plain = |held: String| if held == EMPTY { String::new() } else { held };
+        let mut out = Vec::new();
+        loop {
+            let d = next()?.1;
+            let u = plain(next()?.1);
+            let (Some(media_type), Some(value)) =
+                (native::text_of(&next()?.0)?, native::text_of(&next()?.0)?)
+            else {
+                return err("the media type and the value of a typed media value are text");
+            };
+            let block = Self {
+                d,
+                u,
+                media_type,
+                value,
+            };
+            if !block.holds() {
+                return err("the digest of a typed media value is not the digest of the block");
+            }
+            out.push(block);
+            if out
+                .iter()
+                .map(|b| b.text().map(|t| t.len()))
+                .sum::<Result<usize>>()?
+                >= quadlets * 4
+            {
+                return Ok(out);
+            }
+        }
+    }
+}
+
 /// The blind of the registry event at a sequence number, derived from the salt the issuer shares
 /// with the holder.
 pub fn blind(salt: &[u8], sn: u128, tier: Tier) -> Result<String> {

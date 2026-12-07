@@ -7,7 +7,7 @@ description: "Sign two versions of one event, and see how watchers, a juror and 
 
 A controller holds its own keys. So it can sign two different events for the same place in its log, and show one to a bank and the other to a supplier. Each party checks what it was shown, and each finds a valid log.
 
-This is called duplicity. KERI does not prevent it. It makes it easy to find, and once found it cannot be denied: both events carry the controller's signature.
+This is called duplicity. KERI cannot stop a controller from doing it. Other parties can find the two events by comparing logs, and the controller cannot deny them, because both carry its signature.
 
 Chapter 5 gave witnesses the job of making this hard. A high tally means the controller would need most of its witnesses to sign both versions. This chapter uses a tally of 1 out of 3 on purpose, so that the controller can do it, and then shows how it is caught.
 
@@ -35,7 +35,7 @@ A validator asks several watchers about one identifier with `watch::poll`, and s
 - `Lagging`: watcher 0 has event 1 and the others do not. One watcher is ahead. No watcher contradicts another.
 - `Conflict { sn: 1 }`: watcher 0 holds version A and watcher 1 holds version B.
 
-At the moment of the conflict, each watcher holds a log with no fault in it. The sample prints `false` for watcher 0 alone. The conflict is found only by comparing. A validator that asks one watcher learns nothing, which is why it asks several, and why it chooses them itself.
+At the moment of the conflict, each watcher holds a log with no fault in it. The sample prints `false` for watcher 0 alone. The conflict shows only when the logs are compared. A validator that asks one watcher would miss it, so it asks several, and it chooses them itself.
 
 ### The juror
 
@@ -52,7 +52,7 @@ Evidence that does not prove itself fails:
 - With the signature removed from the second event, the verdict is `Unproven`.
 - With the same event given twice, the verdict is `Unproven`: two copies of one event are one event.
 
-A juror therefore cannot accuse a controller falsely. The evidence is the controller's own two signatures.
+A juror therefore cannot accuse a controller falsely: the only evidence a judge accepts is two events that the controller signed.
 
 ### Recovery is not duplicity
 
@@ -70,7 +70,7 @@ Read three answers.
 
 "A verifier that is shown both" gives three outcomes: `accepted`, `accepted` and `fork`. In its answer `duplicitous` is true, and `forks` lists the digest of version B at sequence number 1.
 
-Try a change. In the last step, put `${bMessage.message}` before `${aMessage.message}`. The verifier then keeps version B and lists version A as the fork. The first version seen is the one that is kept.
+Try a change. In the last step, put `${bMessage.message}` before `${aMessage.message}`. The verifier then keeps version B and lists version A as the fork.
 
 ## What is Rust only
 

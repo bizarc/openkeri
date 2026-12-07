@@ -7,9 +7,9 @@ description: "Put a store behind a log, close it, open it again, and see every s
 
 The logs in earlier chapters live in memory. When the program ends, they are gone. A witness, a watcher or a verifier that runs for months needs its logs on disk.
 
-Storage raises a question of its own. Events are checked when they arrive. If they are then written to a file, and someone changes the file, is the changed log accepted the next time the program starts?
+Events are checked when they arrive. If they are then written to a file, and someone changes the file, is the changed log accepted the next time the program starts?
 
-In this crate the answer is no. A store is a record, and every event in it is verified again when it is opened.
+In this crate it is refused. Every event in a store is verified again when the store is opened.
 
 ## In Rust
 
@@ -40,7 +40,7 @@ The sample changes the store in two ways, and opens each.
 - One character of a stored signature is changed. The log is refused: `the signature of key 0 does not verify`.
 - An event is removed from the middle. The log is refused: the event after it is out of order.
 
-A store is therefore not a place of trust. A party that can write to the file can stop the log from opening. It cannot make the program accept an event that the keys did not sign.
+A party that can write to the file can stop the log from opening. It cannot make the program accept an event that the keys did not sign.
 
 ### The same log in a file
 
@@ -64,7 +64,7 @@ The state stays in memory while the program runs. The store is its record. A log
 
 ## What is Rust only
 
-All of this chapter. A page in a browser has no file to write to, and in release 0.4.0 the JSON interface does not expose `store`. The page has no browser steps.
+This whole chapter is Rust only. A page in a browser has no file to write to, and in release 0.4.0 the JSON interface does not expose `store`. The page has no browser steps.
 
 ## What you ran
 

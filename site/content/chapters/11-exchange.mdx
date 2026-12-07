@@ -1,7 +1,71 @@
 ---
 title: "Exchange: introductions by URL, routed messages, the credential exchange protocol"
 description: "Introduce an identifier by URL, send signed queries and replies, and grant a credential from one party to another."
-status: planned
 ---
 
-This chapter will write an introduction by URL (an OOBI) and prove it against a signed reply. It will make a query and a reply, and check each against the key state of its sender. It will then run the credential exchange protocol between two parties, from `apply` to `admit`. The steps use `endpoint`, `routed` and `ipex`. Each of these is a state machine: it is given a message and says what follows. The core crate opens no connection, so the chapter passes each message by hand. The JSON interface does not expose these modules today, so the steps are shown as Rust.
+## Parties that talk to each other
+
+The chapters so far have one party that makes data and another that verifies it. Real parties also need to find each other, ask questions, and hand credentials over.
+
+This chapter has four parties: a college, a holder with a degree, an employer, and an agent that receives messages for the holder. It covers three things:
+
+- An introduction: where can the holder be reached?
+- A query and a reply: who sent this message?
+- The credential exchange protocol: the holder gives its degree to the employer in five signed messages.
+
+The crate opens no connection. Each function gives a message as data, and the sample passes it by hand. The sibling crate `openkeri-net` sends the same messages over a network.
+
+## In Rust
+
+<Sample name="ch11_exchange" />
+
+### An introduction by URL
+
+The employer is given a URL. It names the holder's identifier, the role `agent`, and a web address. In KERI this is an out-of-band introduction, or OOBI.
+
+A URL proves nothing. Anyone can write one. So `proven` gives an empty list for the URL alone. Two signed statements are needed:
+
+- The holder signs a reply that says: this identifier is my agent.
+- The agent signs a reply that says: I am at this address.
+
+After the first statement the list is still empty. After both it has one entry. The address that is proven is the one the agent signed, `https://new.example.com/agent`, and not the one in the URL. The URL only says where to ask first.
+
+The sample then offers the role statement again, signed by the employer. It is refused. The message names the holder as its sender, and the holder did not sign it.
+
+### A query and a reply
+
+A query has the type `qry`. It has a route, which says what is asked, and a return route for the answer. A reply has the type `rpy`.
+
+`routed::authenticate` checks a message against the log of the party it names as its sender. The signature must be by the keys that the log shows for that party. The sample prints who each message is by.
+
+Two messages fail. A reply that names the holder and is signed by the employer is refused, in the same words as before. A reply with no signature is dropped.
+
+### The credential exchange protocol
+
+The protocol is called IPEX. It has five steps, and each is a signed message that holds the digest of the one before it.
+
+1. `apply`: the employer says what it wants, by schema and by attribute.
+2. `offer`: the holder shows a metadata form of the degree. It gives the schema and the rules, and no attribute.
+3. `agree`: the employer agrees to the offer.
+4. `grant`: the holder hands over the degree.
+5. `admit`: the employer confirms that it has it.
+
+The offer does not show the degree's digest. The sample prints `false` for that. A metadata form has a digest of its own, so the employer cannot use the offer to look the credential up anywhere.
+
+The agreement matters when the credential has rules. The employer has signed a message that holds the digest of the offer, and the offer holds the rules. The holder can later show that the employer accepted them.
+
+After the grant, the employer verifies what it was given, against the college's log. The report is ok. The exchange then lists its five routes in order.
+
+A message is answered once. A second `admit` for the same grant is refused.
+
+## What is Rust only
+
+All of this chapter. In release 0.4.0 the JSON interface does not expose `endpoint`, `routed` or `ipex`. The page has no browser steps.
+
+## What you ran
+
+- An introduction by URL that is proven only when the holder and the agent have both signed.
+- A query and a reply, each checked against its sender's log, and two messages that fail.
+- A degree that passes from holder to employer in five signed messages, and is verified on arrival.
+
+Next: [Watchers and duplicity](/chapters/watchers-and-duplicity/).

@@ -188,8 +188,9 @@ export default function Home() {
           </h2>
           <p className="mt-2 max-w-3xl text-secondary">
             Each chapter ends with something you ran. The Rust samples are files that the repository compiles and runs
-            on every change. The browser steps run the released WebAssembly build in the page. {written} of{" "}
-            {chapters.length} chapters are written; the rest are listed with what they will teach.
+            on every change. The browser steps run the released WebAssembly build in the page. {written === chapters.length
+              ? `All ${chapters.length} chapters are written.`
+              : `${written} of ${chapters.length} chapters are written; the rest are listed with what they will teach.`}
           </p>
           <div className="mt-6 grid gap-8 lg:grid-cols-[1fr_2fr]">
             <div>

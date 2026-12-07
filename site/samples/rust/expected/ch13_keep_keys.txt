@@ -1,0 +1,16 @@
+the inception, signed by the keeper  Accepted
+the keeper holds                     0 retired, 1 in use, 1 next
+the first rotation                   Accepted
+the first key, one rotation later    held
+the second rotation                  Accepted
+the first key, two rotations later   erased
+the first key, made from the salt    true
+stored in the clear, the salt shows  true
+the keeper encrypts to the key       true
+stored under protection, the salt shows  false
+the passcode's seed is stored            false
+the stored salt begins                   1AAH
+opened with no passcode       refused: the keeper is under protection and needs the seed of its aeid
+opened with another passcode  refused: the seed is not the seed of the keeper's aeid
+opened with the passcode, it signs as before  true
+a short passcode              refused: a passcode has at least 21 characters

@@ -1,0 +1,15 @@
+an empty log                     0 events, 0 waiting
+the inception: Accepted          1 events, 0 waiting
+the same event: Duplicate        1 events, 0 waiting
+an event with a wrong signature  refused, 1 events, 0 waiting
+event 2 first: Escrowed(OutOfOrder)
+                                 1 events, 1 waiting
+then event 1: Accepted           3 events, 0 waiting
+the log is at sequence number    2
+opened again, the same events    true
+opened again, the same key state true
+a changed signature   refused: the store holds the event EMIh57AESqDxJKeC5hPnfBHS8LCWuGIF6LNNOjtBoLVs of EM-WFDLO6Nx-gmVMPl4VhiKRhssBndTQB3hoCOG8gIz5, which does not hold: the signature of key 0 does not verify
+an event removed      refused: the store holds the event EI5A90REFH_bMcz1tn6e-PqXj7kkbjzoBQCrPZ4GmRqI of EM-WFDLO6Nx-gmVMPl4VhiKRhssBndTQB3hoCOG8gIz5, which does not hold: the event at sequence number 2 is out of order: the log of EM-WFDLO6Nx-gmVMPl4VhiKRhssBndTQB3hoCOG8gIz5 holds 1 events
+the file holds the tables   ["kel.event"]
+the file, opened again, is at sequence number  1
+the next event: Accepted    3 events, 0 waiting

@@ -1,7 +1,93 @@
 ---
 title: "Read a CESR stream by hand"
 description: "Take a signed event apart, code by code, in text and in binary."
-status: planned
 ---
 
-This chapter will take the signed events of the earlier chapters and read them one code at a time. It will find the version string and the size of the map, read the count code of each attachment group, and decode each primitive to its code and raw bytes. It will convert the stream to binary and back. The steps use `cesr` and `stream`. The JSON interface gives the messages to read. It does not expose the codes themselves, so the reading is shown as Rust.
+## What is in the text
+
+Every signed message in these chapters is one run of characters: a JSON event, and then a tail such as `-AABAAB1kSH…`. Earlier chapters handed that text to a function and read the result. This chapter reads the text itself.
+
+The format is CESR. It has one idea: every value starts with a short code, and the code says what the value is and how long it is. A reader therefore needs no commas, no quotes and no length fields. It reads a code, takes that many characters, and reads the next code.
+
+## In Rust
+
+<Sample name="ch15_read_a_cesr_stream" />
+
+### Frames
+
+The sample builds an inception with one witness, signed by the controller and by the witness. The stream is 529 characters. `stream::frames` cuts it into three parts.
+
+The first part is the event. A JSON event starts with a version string in its field `v`, here `KERI10JSON000159_`. It gives the protocol, the version, the format, and the size in hexadecimal: `159` is 345. The reader takes 345 characters and has the whole event, without parsing the JSON.
+
+The other two parts are groups. Each starts with a count code:
+
+| code | group | count |
+|---|---|---|
+| `-A` | controller indexed signatures | 1 |
+| `-B` | witness indexed signatures | 1 |
+
+A count code is a dash, a letter for the kind of group, and a count. `-AAB` is the group `A` with the count `AB`, which is 1 in Base64. So one signature follows.
+
+The sizes add up: 345 for the event, then 4 and 88 for each group.
+
+### One primitive
+
+A single value is called a primitive. The controller's key is `DIqI4910CfGV…`, and its first character is its code.
+
+| code | what it is | characters | bytes |
+|---|---|---|---|
+| `D` | an Ed25519 public key | 44 | 32 |
+| `B` | an Ed25519 public key that cannot rotate | 44 | 32 |
+| `E` | a Blake3 digest | 44 | 32 |
+| `0B` | an Ed25519 signature | 88 | 64 |
+
+The sample puts the key and the event's digest in a row with nothing between them. The reader takes 44 characters for the code `D`, and the next character is `E`, the code of the digest.
+
+A signature attached to an event is an indexed signature. Its code is `A`, and the next character is the place of the key that made it in the event's list of keys. `AA` is key 0. That is how a verifier with three keys knows which one to check a signature against.
+
+### Text and binary
+
+All of this is text, in the Base64 alphabet for URLs. CESR has a second form in binary, for a link where size matters.
+
+Every code and every primitive is a multiple of four characters, and four characters of Base64 are three bytes. So any part of a stream converts to binary and back by itself, and the parts stay aligned. The attachments here are 184 characters, or 138 bytes.
+
+The sample converts them to binary and back to the same text. It then reads the event with binary attachments. The message is the same, and a log accepts it.
+
+### A stream that was cut short
+
+Data from a network arrives in pieces. A reader needs to know how much of what it has is whole.
+
+The sample puts two messages in a row and removes the last 10 characters. `stream::cut` gives two places: where the last message starts, and where the last whole frame ends. Everything before the first place is complete, and one message is read from it. The rest waits for more data.
+
+Reading the cut stream whole is refused: `the text ends inside an indexed signature of 88 characters`. The code said 88, and fewer were there.
+
+## In the browser
+
+The steps build the same stream. Open the answer of each step and read the codes.
+
+<Run sample="ch15-read-a-cesr-stream" />
+
+Read four answers.
+
+In "The controller's key", the key starts with `D`. In "A witness's key", it starts with `B`. Both are 44 characters.
+
+In "The controller signs it", the signature starts with `AA`: an Ed25519 signature by key 0. It is 88 characters.
+
+In "The stream", find the end of the JSON, at the last `}`. The next four characters are `-AAB`. Count 88 more, and the next four are `-BAB`.
+
+In "The same stream twice", the two messages have nothing between them. The verifier reads two events, and the second outcome is `duplicate`.
+
+Try a change. In the step "A verifier reads the stream", write the stream by hand. Set `messages` to `${icp.event}-AAB${signature.signature}-BAB${receipt.signature}`. The verifier accepts it: this is all that the step "The stream" does. Then put `-AAC` in place of `-AAB`. The count is now 2, so the reader looks for a second signature, finds `-BAB` in its place, and the call fails with `the text does not start with an indexed signature code`.
+
+## What is Rust only
+
+In release 0.4.0 the JSON interface reads a stream only through `verify`. It does not expose `stream::frames`, the code tables of `cesr`, the binary form or `stream::cut`.
+
+## What you ran
+
+- A stream cut into an event and two groups, by the version string and the count codes.
+- A primitive read by its code, with no separator.
+- Attachments converted to binary and back.
+- A stream cut short, read up to the last whole message.
+
+This is the last chapter. The [reference](/reference/) lists every module, and the [roadmap](/reference/roadmap/) says what is not built.

@@ -1,0 +1,119 @@
+/*
+ * Design tokens, in two layers as on learn.cfdl.dev:
+ *   1. Primitives: raw scales. Only this file defines raw color values.
+ *   2. Semantic: what components read (`--ok-surface-*`, `--ok-text-*`, ...).
+ */
+
+:root {
+  --p-stone-0: #ffffff;
+  --p-stone-25: #fbfbfa;
+  --p-stone-50: #f6f6f4;
+  --p-stone-100: #ecece8;
+  --p-stone-200: #deded8;
+  --p-stone-300: #c6c6be;
+  --p-stone-400: #9a9a90;
+  --p-stone-500: #73736a;
+  --p-stone-600: #55554e;
+  --p-stone-700: #3d3d38;
+  --p-stone-800: #282825;
+  --p-stone-900: #1a1a18;
+  --p-stone-950: #10100f;
+
+  /* Brand: seal green. */
+  --p-brand-50: #ecfdf7;
+  --p-brand-100: #d1faec;
+  --p-brand-300: #5eead4;
+  --p-brand-400: #2dd4bf;
+  --p-brand-500: #14b8a6;
+  --p-brand-600: #0d9488;
+  --p-brand-700: #0f766e;
+  --p-brand-800: #115e59;
+
+  --p-green-400: #4ade80;
+  --p-green-600: #15803d;
+  --p-amber-400: #fbbf24;
+  --p-amber-600: #b45309;
+  --p-red-400: #f87171;
+  --p-red-600: #dc2626;
+
+  --p-leading-normal: 1.6;
+  --p-radius-sm: 4px;
+  --p-radius-md: 8px;
+  --p-radius-lg: 12px;
+  --p-radius-xl: 16px;
+  --p-shadow-sm: 0 1px 2px rgb(16 16 15 / 0.06);
+  --p-shadow-md: 0 4px 12px rgb(16 16 15 / 0.08);
+
+  --ok-surface-page: var(--p-stone-0);
+  --ok-surface-raised: var(--p-stone-25);
+  --ok-surface-sunken: var(--p-stone-50);
+  --ok-surface-code: var(--p-stone-50);
+
+  --ok-text-primary: var(--p-stone-900);
+  --ok-text-secondary: var(--p-stone-600);
+  /* 5.0:1 on the page, 4.7:1 on the sunken surface. */
+  --ok-text-muted: #6b6b62;
+  --ok-text-accent: var(--p-brand-700);
+
+  --ok-border-subtle: var(--p-stone-100);
+  --ok-border-default: var(--p-stone-200);
+  --ok-border-strong: var(--p-stone-300);
+
+  --ok-accent-solid: var(--p-brand-700);
+  --ok-accent-solid-hover: var(--p-brand-800);
+  --ok-accent-soft: var(--p-brand-50);
+  --ok-accent-text-on-solid: var(--p-stone-0);
+  --ok-accent-ring: var(--p-brand-500);
+
+  --ok-status-ok: var(--p-green-600);
+  --ok-status-warn: var(--p-amber-600);
+  --ok-status-err: var(--p-red-600);
+  --ok-status-ok-soft: #ecfdf3;
+  --ok-status-warn-soft: #fffaeb;
+  --ok-status-err-soft: #fef3f2;
+
+  --ok-hero-glow: radial-gradient(
+    60% 60% at 50% 0%,
+    rgb(13 148 136 / 0.12) 0%,
+    rgb(13 148 136 / 0) 100%
+  );
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --ok-surface-page: var(--p-stone-950);
+  --ok-surface-raised: var(--p-stone-900);
+  --ok-surface-sunken: #0b0b0a;
+  --ok-surface-code: var(--p-stone-900);
+
+  --ok-text-primary: #ededea;
+  --ok-text-secondary: #a8a89e;
+  --ok-text-muted: #8f8f85;
+  --ok-text-accent: var(--p-brand-300);
+
+  --ok-border-subtle: #22221f;
+  --ok-border-default: #30302c;
+  --ok-border-strong: #45453f;
+
+  --ok-accent-solid: var(--p-brand-600);
+  --ok-accent-solid-hover: var(--p-brand-500);
+  --ok-accent-soft: #0c2b28;
+  --ok-accent-text-on-solid: var(--p-stone-0);
+  --ok-accent-ring: var(--p-brand-400);
+
+  --ok-status-ok: var(--p-green-400);
+  --ok-status-warn: var(--p-amber-400);
+  --ok-status-err: var(--p-red-400);
+  --ok-status-ok-soft: #0d2a1b;
+  --ok-status-warn-soft: #2b2008;
+  --ok-status-err-soft: #2c1315;
+
+  --ok-hero-glow: radial-gradient(
+    60% 60% at 50% 0%,
+    rgb(45 212 191 / 0.12) 0%,
+    rgb(45 212 191 / 0) 100%
+  );
+
+  color-scheme: dark;
+}

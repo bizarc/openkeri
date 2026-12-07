@@ -1,0 +1,5 @@
+by the keys in force       true
+a changed statement        false
+another key                false
+forged event               refused: the signature of key 0 does not verify
+honest event               Accepted

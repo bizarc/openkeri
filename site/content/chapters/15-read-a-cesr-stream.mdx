@@ -1,0 +1,7 @@
+---
+title: "Under the hood: reading a CESR stream by hand"
+description: "Take a signed event apart, code by code, in text and in binary."
+status: planned
+---
+
+This chapter will take the signed events of the earlier chapters and read them one code at a time. It will find the version string and the size of the map, read the count code of each attachment group, and decode each primitive to its code and raw bytes. It will convert the stream to binary and back. The steps use `cesr` and `stream`. The JSON interface gives the messages to read. It does not expose the codes themselves, so the reading is shown as Rust.

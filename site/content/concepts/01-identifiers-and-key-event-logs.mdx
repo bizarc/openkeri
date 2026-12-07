@@ -1,0 +1,50 @@
+---
+title: "Identifiers and key event logs"
+description: "An identifier is bound to keys by a signed log that anyone can check, with no registry and no ledger."
+---
+
+## The problem
+
+A public key proves that a signature is by the holder of a private key. It does not say who that holder is, and it cannot change. If the key is lost or copied, an identity built on it is gone.
+
+The usual answer is a registry. A certificate authority, a directory or a ledger says which key belongs to which name today. Then every verifier trusts the registry.
+
+KERI (Key Event Receipt Infrastructure) gives a different answer. The controller of an identifier keeps a signed log of every change to its keys. The log itself is the proof. A verifier reads the log and reaches the current keys with no one to ask.
+
+## The identifier
+
+An identifier is made from the first event of its log, the **inception event**. That event lists the first keys. The identifier is the digest of the event.
+
+So the identifier and its first keys are bound by arithmetic. Nobody assigns the identifier, and nobody can make the same identifier with other keys.
+
+openkeri calls the identifier `pre`, for prefix. It is a text of 44 characters, for example `EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1`.
+
+## The log
+
+A key event log holds three types of event.
+
+| event | code | what it does |
+|---|---|---|
+| inception | `icp` | Starts the log. States the first keys and a commitment to the next keys. |
+| rotation | `rot` | Replaces the keys. Reveals the keys that the last commitment named. |
+| interaction | `ixn` | Changes no keys. Anchors data in the log, for example the digest of a credential's registry event. |
+
+Each event has a sequence number, and each event after the first holds the digest of the event before it. A signature by the keys in force covers each event. A verifier checks every event against the state that the events before it produced.
+
+## Key state
+
+The result of a log is the **key state**: the identifier, the sequence number, the keys now in force, the threshold of signatures, and the commitment to the next keys.
+
+A verifier does not ask "is this signature by this key?". It asks "is this signature by the keys that this identifier's log put in force?". [Chapter 3](/chapters/sign-and-verify/) runs that check.
+
+## One log only
+
+A controller could sign two different events with the same sequence number and show each to a different verifier. KERI calls this duplicity. A log that holds two valid events at one sequence number is a fork, and a verifier that sees both trusts neither.
+
+openkeri keeps the event it saw first and holds the other as evidence. [Witnesses and receipts](/concepts/witnesses-and-receipts/) says how a verifier comes to see both.
+
+## In openkeri
+
+- `event` makes and reads events.
+- `kel` holds the log. `Log::process` checks one message against the key state and accepts it or refuses it with the reason.
+- [Chapter 2](/chapters/create-an-identifier/) creates an identifier and reads its key state.

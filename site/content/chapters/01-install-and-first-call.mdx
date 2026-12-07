@@ -1,0 +1,67 @@
+---
+title: "Install and make the first call"
+description: "Add the crate to a Rust project, compute a self-addressing identifier, and make the same call in the browser."
+---
+
+## What you need
+
+- For Rust: a stable Rust toolchain with `cargo`.
+- For the browser steps: nothing. They run in this page.
+
+## Install in a Rust project
+
+Make a project and add the crate. The samples also use `serde_json` to write JSON.
+
+<Install kind="rust" />
+
+A plain dependency turns on every default feature. [Modules and features](/reference/modules/) lists them.
+
+## The first call in Rust
+
+A self-addressing identifier (SAID) is the digest of the data that holds it. It needs no keys, so it is a good first call. [CESR encoding and self-addressing identifiers](/concepts/cesr-and-saids/) says how it is computed.
+
+Put this in `src/main.rs` and run `cargo run`.
+
+<Sample name="ch01_first_call" />
+
+Read the output line by line:
+
+1. `saidify` filled the empty `d` field with the digest of the map. The digest starts with `E`, the code of a Blake3 digest of 256 bits.
+2. `verify` computes the digest again and compares.
+3. One more character in the note, and the digest no longer matches.
+4. `api::call` is the same operation as text in and text out. It is the whole crate as one function, for a host that is not Rust.
+
+## The first call in the browser
+
+The WebAssembly build exports exactly that one function, `call(operation, arguments)`. Both arguments are text, and the answer is text: a JSON map with `ok` true, or with `ok` false and an `error` in words.
+
+Each step below is one call. You can change the arguments and run the step again.
+
+<Run sample="ch01-first-call" />
+
+The first step gives the same SAID as the Rust program. The second step shows a refusal: a call does not throw, it answers.
+
+## Use the WebAssembly build in your own page
+
+Each release of openkeri carries the build as an archive, with a `SHA256SUMS.txt` beside it. Download the archive, check it, and unpack it:
+
+<Install kind="wasm" />
+
+The archive unpacks to a directory `web/` that holds `openkeri.js` and `openkeri_bg.wasm`. In Node, load the module and hand it the compiled bytes. Save this as `first-call.mjs` beside `web/` and run `node first-call.mjs`.
+
+<File path="samples/browser/first-call.mjs" lang="javascript" />
+
+In a page, import the module and give it the address of the compiled file. This site serves the page below at [/first-call.html](/first-call.html).
+
+<File path="public/first-call.html" lang="html" />
+
+<Note title="What the JSON interface covers">
+The JSON interface exposes key events, logs, credentials and the version 1 registry. It does not yet expose every module of the crate. Where a later chapter needs a module that it lacks, the chapter shows the step as Rust and says so. The [JSON interface](/reference/json-interface/) page has the list.
+</Note>
+
+## What you ran
+
+- A Rust program that computes and verifies a SAID.
+- The same operation through `call`, in Rust and in this page.
+
+Next, [create an identifier](/chapters/create-an-identifier/).

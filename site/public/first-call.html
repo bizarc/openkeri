@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>openkeri: the first call in a page</title>
+  </head>
+  <body>
+    <pre id="out">The page has not run yet.</pre>
+    <script type="module">
+      // `openkeri/` holds the two files of the release archive's `web/` directory.
+      import init, { call } from "./openkeri/openkeri.js";
+      await init({ module_or_path: "./openkeri/openkeri_bg.wasm" });
+
+      const answer = call("said", JSON.stringify({ data: { d: "", note: "the first call" } }));
+      document.getElementById("out").textContent = answer;
+    </script>
+  </body>
+</html>

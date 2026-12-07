@@ -1,0 +1,122 @@
+{
+  "title": "Rotate keys",
+  "steps": [
+    {
+      "id": "first",
+      "title": "The first key",
+      "note": "It signs from inception.",
+      "operation": "key",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB" }
+    },
+    {
+      "id": "second",
+      "title": "The second key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC" }
+    },
+    {
+      "id": "third",
+      "title": "The third key",
+      "note": "The rotation will commit to its digest.",
+      "operation": "key",
+      "arguments": { "seed": "AAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD" }
+    },
+    {
+      "id": "icp",
+      "title": "Inception",
+      "note": "Key 1 signs. Key 2 is committed to.",
+      "operation": "incept",
+      "arguments": { "keys": ["${first.key}"], "next": ["${second.digest}"] }
+    },
+    {
+      "id": "icpSignature",
+      "title": "Sign the inception",
+      "note": "With the first key.",
+      "operation": "sign",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${icp.event}" }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The signed inception",
+      "note": "The first message of the log.",
+      "operation": "message",
+      "arguments": { "event": "${icp.event}", "signatures": ["${icpSignature.signature}"] }
+    },
+    {
+      "id": "thief",
+      "title": "A thief's key",
+      "note": "The thief has also copied the first seed, the one that signs now.",
+      "operation": "key",
+      "arguments": { "seed": "AAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ" }
+    },
+    {
+      "id": "theft",
+      "title": "The thief writes a rotation",
+      "note": "It keeps the stolen key in place and commits to the thief's own key next.",
+      "operation": "rotate",
+      "arguments": { "pre": "${icp.pre}", "sn": 1, "prior": "${icp.said}", "keys": ["${first.key}"], "next": ["${thief.digest}"] }
+    },
+    {
+      "id": "theftSignature",
+      "title": "The thief signs it with the stolen seed",
+      "note": "The signature is valid for the first key.",
+      "operation": "sign",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${theft.event}" }
+    },
+    {
+      "id": "theftMessage",
+      "title": "The thief's message",
+      "note": "A well-formed rotation with a valid signature by the current key.",
+      "operation": "message",
+      "arguments": { "event": "${theft.event}", "signatures": ["${theftSignature.signature}"] }
+    },
+    {
+      "id": "refused",
+      "title": "The verifier refuses the thief's rotation",
+      "note": "The first key is not the key the inception committed to. The key state does not move.",
+      "operation": "verify",
+      "arguments": { "messages": "${icpMessage.message}${theftMessage.message}" },
+      "expect": {
+        "refused.0.event.type": "rot",
+        "refused.0.reason": "key 0 is not the key the prior event committed to at place 0",
+        "identifiers.0.sn": 0
+      }
+    },
+    {
+      "id": "rot",
+      "title": "The controller's rotation",
+      "note": "It reveals the second key and commits to the third.",
+      "operation": "rotate",
+      "arguments": { "pre": "${icp.pre}", "sn": 1, "prior": "${icp.said}", "keys": ["${second.key}"], "next": ["${third.digest}"] }
+    },
+    {
+      "id": "rotSignature",
+      "title": "Sign it with the second seed",
+      "note": "A rotation is signed by the keys it reveals.",
+      "operation": "sign",
+      "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC", "text": "${rot.event}" }
+    },
+    {
+      "id": "rotMessage",
+      "title": "The signed rotation",
+      "note": "The second message of the log.",
+      "operation": "message",
+      "arguments": { "event": "${rot.event}", "signatures": ["${rotSignature.signature}"] }
+    },
+    {
+      "id": "rotated",
+      "title": "The verifier accepts it",
+      "note": "`keys_at` lists the keys in force at each event: the first key at event 0, the second at event 1.",
+      "operation": "verify",
+      "arguments": { "messages": "${icpMessage.message}${rotMessage.message}" },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 1,
+        "identifiers.0.keys.0": "${second.key}",
+        "identifiers.0.keys_at.0.0": "${first.key}",
+        "identifiers.0.keys_at.1.0": "${second.key}"
+      }
+    }
+  ]
+}

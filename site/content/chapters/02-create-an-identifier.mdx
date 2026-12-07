@@ -1,0 +1,68 @@
+---
+title: "Create an identifier"
+description: "Stretch two key pairs from one salt, write the inception event, sign it, and read the key state from a log."
+---
+
+## The plan
+
+An identifier starts with an inception event. The event states the key that signs now, and the digest of the key that the first rotation will reveal. [Identifiers and key event logs](/concepts/identifiers-and-key-event-logs/) and [Pre-rotation](/concepts/pre-rotation/) give the reasons.
+
+This chapter does four things:
+
+1. Make two key pairs.
+2. Write the inception event.
+3. Sign it.
+4. Hand it to a log, and read the key state.
+
+## In Rust
+
+<Sample name="ch02_create_identifier" />
+
+### Keys from a salt
+
+`keep::Sequence` stretches every key of an identifier from one salt, with Argon2id. A key has a place: the number of the rotation that brings it into use, and its number in the sequence. The key that signs at inception is at place `(0, 0)`. The key that the first rotation reveals is at place `(1, 1)`.
+
+The last line of the output shows why this matters. The same salt and the same place give the same key again. A controller that keeps one salt safe can make every key again, and stores no other secret.
+
+The salt in the sample is fixed so that the page shows the same output each time. A real salt comes from `openkeri::keep::new_salt()`, which reads the randomness of the operating system. Chapter 13 is planned for the keeper, which does this work and holds each secret as a cipher.
+
+### The inception event
+
+`Inception::single` gives the terms of the simplest identifier: one key, one next key, no witnesses. `incept` writes the event.
+
+Read the event in the output:
+
+| field | holds |
+|---|---|
+| `t` | The type: `icp`, an inception. |
+| `d` | The event's SAID. |
+| `i` | The identifier. Here it is the same as `d`: the identifier is the digest of its inception event. |
+| `s` | The sequence number, `0`. |
+| `kt`, `k` | The signing threshold and the signing keys. |
+| `nt`, `n` | The next threshold and the digests of the next keys. |
+| `bt`, `b` | The witness threshold and the witnesses. |
+
+The key in `k` starts with `D`, a public key. The digest in `n` starts with `E`. The next key itself is not in the event.
+
+### The signature and the log
+
+The controller signs the event's bytes. `sign_indexed` attaches the index of the key, so a verifier knows which key in `k` to check.
+
+`Log::process` takes the message and checks it by the rules of an inception. The identifier must be the event's digest, and the signatures must meet the event's own threshold. Then `kel.state()` gives the key state: sequence number 0, one key, one commitment.
+
+## In the browser
+
+The same steps through the JSON interface. The interface does not expose `keep`, so these steps start from seeds. The seeds here are fixed and public. Do not use them for anything.
+
+<Run sample="ch02-create-identifier" />
+
+Look at the answer of the last step. `verify` took one argument, the message as text. It used no seed and no key. It reports the identifier, its sequence number and its keys: the key state that a verifier reaches alone.
+
+Try a change. In step 4, sign with the seed of step 2. Run the last step again: the log refuses the event and gives the reason.
+
+## What you ran
+
+- An identifier whose keys come from one salt, with its inception event accepted by a log.
+- The same identifier through the JSON interface, verified with no keys.
+
+Next, [sign a statement and verify it against the key state](/chapters/sign-and-verify/).

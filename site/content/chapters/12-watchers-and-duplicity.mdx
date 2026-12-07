@@ -1,0 +1,7 @@
+---
+title: "Watchers and duplicity"
+description: "Sign two versions of one event, and see how watchers, a juror and a judge find the fork."
+status: planned
+---
+
+This chapter will sign two valid events at one sequence number and show each to a different watcher. It will compare what the watchers hold, record the fork as a juror's evidence, and check that evidence as a judge that takes nothing on the juror's word. The steps use `kel` and `watch`. The `verify` operation of the JSON interface already reports a log's forks, so that part can run in the browser. The watcher, the juror and the judge are Rust only today.

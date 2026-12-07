@@ -1,0 +1,7 @@
+---
+title: "Delegate an identifier, and form a multi-signature group"
+description: "Create an identifier that another identifier approves, and an identifier that needs several signers."
+status: planned
+---
+
+This chapter will create a delegated identifier and show that its events count only when the delegator's log anchors them with a seal. It will then create an identifier with three keys and a weighted threshold, and gather the members' signatures on one event until they meet it. The steps use `delegation`, `threshold` and `group`. The JSON interface writes delegated events and takes thresholds. It does not expose `delegation` or `group`, so the approval and the gathering are shown as Rust.

@@ -1,10 +1,945 @@
-//! Parties behind handles.
+//! Parties behind handles. `party.open` makes a party inside this module and gives back a
+//! number; later calls name it. A party's records go to a store in memory after every call,
+//! and `party.export` gives that store as JSON for the host to keep; `party.open` takes it
+//! back under `records`. Handles belong to the thread that opened them.
 
-use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-use super::Args;
+use serde_json::{json, Value};
+
+use super::{
+    count, err, flag, identifier, number, optional_text, outcome, report, status, text, texts,
+    tier, Args,
+};
+use crate::acdc::{self, Credential};
+use crate::cesr::{self, IndexedSignature};
+use crate::endpoint::{self, Endpoints};
 use crate::error::Result;
+use crate::event::{Event, Message};
+use crate::group::{self, Gathering};
+use crate::http::{self, Request, Response};
+use crate::ipex::Ipex;
+use crate::kel::{Log, Source};
+use crate::keys::Signer;
+use crate::mailbox::Mailbox;
+use crate::notice::{self, Notice};
+use crate::observer::{self, Observer};
+use crate::registrar::Registrar;
+use crate::routed::{self, Checked, Exchanges, Released};
+use crate::store::{Change, Memory, Persist, Saved, Store};
+use crate::verify::{self, Held};
+use crate::watch::{self, Evidence, Juror, Watcher};
+use crate::witness::{self, Promulgation, Witness};
+use crate::{bulk, delegation, keep, merkle, registry, said, tel};
 
-pub(super) fn run(_operation: &str, _args: &Args) -> Option<Result<Value>> {
-    None
+/// A party with keys of its own or none: a controller, a holder, a verifier.
+#[derive(Default)]
+struct Controller {
+    log: Log,
+    registries: tel::Registries,
+    states: registry::Registries,
+    endpoints: Endpoints,
+    ipex: Ipex,
+    exchanges: Exchanges,
+    escrow: routed::Escrow,
+    juror: Juror,
+    keeper: Option<keep::Keeper>,
+    credentials: BTreeMap<String, Credential>,
+    schemas: BTreeMap<String, Value>,
+    gatherings: BTreeMap<String, Gathering>,
+    /// The spreading of an event to its witnesses, by the event's digest. Not stored: a host
+    /// that opens the party again starts the visits again.
+    promulgations: BTreeMap<String, Promulgation>,
+}
+
+/// What a handle names.
+enum Kind {
+    Controller(Box<Controller>),
+    Witness(Box<Witness>),
+    Watcher(Box<Watcher>),
+    Registrar(Box<Registrar>),
+    Observer(Box<Observer>),
+}
+
+struct Party {
+    kind: Kind,
+    /// A service's endpoints and mailbox. A controller keeps its endpoints with its own state.
+    endpoints: Endpoints,
+    mailbox: Mailbox,
+    store: Memory,
+    saved: BTreeMap<&'static str, Saved>,
+}
+
+thread_local! {
+    static PARTIES: RefCell<(u64, BTreeMap<u64, Party>)> = const { RefCell::new((0, BTreeMap::new())) };
+}
+
+const CREDENTIALS: &str = "api/credential";
+const SCHEMAS: &str = "api/schema";
+const GATHERINGS: &str = "api/gathering";
+
+/// The tables of one state machine, under its scope.
+fn scoped(store: &Memory, scope: &str) -> Result<Memory> {
+    let mut sub = Memory::new();
+    let prefix = format!("{scope}/");
+    for table in store.tables() {
+        if let Some(name) = table.strip_prefix(&prefix) {
+            let puts: Vec<Change> = store
+                .range(table, &[])?
+                .into_iter()
+                .map(|(key, value)| Change::put(name, key, value))
+                .collect();
+            sub.apply(&puts)?;
+        }
+    }
+    Ok(sub)
+}
+
+fn write(
+    store: &mut Memory,
+    saved: &mut BTreeMap<&'static str, Saved>,
+    scope: &'static str,
+    machine: &mut dyn Persist,
+) -> Result<()> {
+    let changes = machine.changes(saved.entry(scope).or_default())?;
+    let scoped: Vec<Change> = changes
+        .into_iter()
+        .map(|change| match change {
+            Change::Put { table, key, value } => Change::Put {
+                table: format!("{scope}/{table}"),
+                key,
+                value,
+            },
+            Change::Delete { table, key } => Change::Delete {
+                table: format!("{scope}/{table}"),
+                key,
+            },
+        })
+        .collect();
+    store.apply(&scoped)
+}
+
+impl Party {
+    /// Writes what the last call changed.
+    fn save(&mut self) -> Result<()> {
+        let (store, saved) = (&mut self.store, &mut self.saved);
+        match &mut self.kind {
+            Kind::Controller(c) => {
+                write(store, saved, "log", &mut c.log)?;
+                write(store, saved, "tel", &mut c.registries)?;
+                write(store, saved, "registry", &mut c.states)?;
+                write(store, saved, "endpoint", &mut c.endpoints)?;
+                write(store, saved, "ipex", &mut c.ipex)?;
+                write(store, saved, "exchange", &mut c.exchanges)?;
+                write(store, saved, "escrow", &mut c.escrow)?;
+                write(store, saved, "juror", &mut c.juror)?;
+                if let Some(keeper) = &mut c.keeper {
+                    write(store, saved, "keeper", keeper)?;
+                }
+                for gathering in c.gatherings.values_mut() {
+                    write(store, saved, "gathering", gathering)?;
+                }
+                let mut held = Vec::new();
+                for (said, credential) in &c.credentials {
+                    held.push(Change::put(CREDENTIALS, said.as_bytes().to_vec(), credential.raw.clone()));
+                }
+                for (said, schema) in &c.schemas {
+                    held.push(Change::put(SCHEMAS, said.as_bytes().to_vec(), schema.to_string().into_bytes()));
+                }
+                for said in c.gatherings.keys() {
+                    held.push(Change::put(GATHERINGS, said.as_bytes().to_vec(), vec![]));
+                }
+                store.apply(&held)
+            }
+            Kind::Witness(w) => write(store, saved, "log", w.as_mut()),
+            Kind::Watcher(w) => write(store, saved, "log", w.as_mut()),
+            Kind::Registrar(r) => write(store, saved, "log", r.as_mut()),
+            Kind::Observer(o) => write(store, saved, "log", o.as_mut()),
+        }?;
+        if !matches!(self.kind, Kind::Controller(_)) {
+            write(&mut self.store, &mut self.saved, "endpoint", &mut self.endpoints)?;
+            write(&mut self.store, &mut self.saved, "mailbox", &mut self.mailbox)?;
+        }
+        Ok(())
+    }
+
+    fn controller(&mut self) -> Result<&mut Controller> {
+        match &mut self.kind {
+            Kind::Controller(c) => Ok(c),
+            _ => err("the party is a service, and this operation is a controller's"),
+        }
+    }
+
+    fn log(&self) -> &Log {
+        match &self.kind {
+            Kind::Controller(c) => &c.log,
+            Kind::Witness(w) => &w.log,
+            Kind::Watcher(w) => &w.log,
+            Kind::Registrar(r) => &r.log,
+            Kind::Observer(o) => &o.log,
+        }
+    }
+}
+
+/// The store a host kept, from the JSON `party.export` gave: each table with its records, a
+/// key and a value in Base64.
+fn records(value: Option<&Value>) -> Result<Memory> {
+    let mut store = Memory::new();
+    let Some(Value::Object(tables)) = value else {
+        return match value {
+            None | Some(Value::Null) => Ok(store),
+            Some(_) => err("the argument 'records' is not a map of tables"),
+        };
+    };
+    for (table, held) in tables {
+        let Value::Array(held) = held else {
+            return err(format!("the table '{table}' is not a list of records"));
+        };
+        let mut puts = Vec::new();
+        for record in held {
+            let pair = record.as_array().map(Vec::as_slice);
+            let (Some([Value::String(key), Value::String(value)]),) = (pair,) else {
+                return err(format!("a record of the table '{table}' is not a key and a value"));
+            };
+            puts.push(Change::put(table, cesr::b64_decode(key)?, cesr::b64_decode(value)?));
+        }
+        store.apply(&puts)?;
+    }
+    Ok(store)
+}
+
+fn exported(store: &Memory) -> Result<Value> {
+    let mut tables = serde_json::Map::new();
+    for table in store.tables() {
+        let held: Vec<Value> = store
+            .range(table, &[])?
+            .into_iter()
+            .map(|(key, value)| json!([cesr::b64_encode(&key), cesr::b64_encode(&value)]))
+            .collect();
+        tables.insert(table.to_string(), Value::Array(held));
+    }
+    Ok(Value::Object(tables))
+}
+
+fn signer(args: &Args, transferable: bool) -> Result<Signer> {
+    Signer::from_qb64(&text(args, "seed")?, transferable)
+}
+
+fn open(args: &Args) -> Result<Value> {
+    let store = records(args.get("records"))?;
+    let logs = scoped(&store, "log")?;
+    let kind = optional_text(args, "kind")?.unwrap_or_else(|| "controller".into());
+    let mut pre = None;
+    let kind = match kind.as_str() {
+        "controller" => {
+            let log = Log::open(&logs)?;
+            let mut c = Controller {
+                registries: tel::Registries::open(&scoped(&store, "tel")?, &log)?,
+                states: registry::Registries::open(&scoped(&store, "registry")?, &log)?,
+                endpoints: Endpoints::open(&scoped(&store, "endpoint")?, &log)?,
+                ipex: Ipex::open(&scoped(&store, "ipex")?, &log)?,
+                exchanges: Exchanges::open(&scoped(&store, "exchange")?, &log)?,
+                escrow: routed::Escrow::open(&scoped(&store, "escrow")?)?,
+                juror: Juror::open(&scoped(&store, "juror")?)?,
+                keeper: keep::Keeper::open(
+                    &scoped(&store, "keeper")?,
+                    optional_text(args, "keeper_seed")?.as_deref(),
+                )?,
+                ..Default::default()
+            };
+            for (_, raw) in store.range(CREDENTIALS, &[])? {
+                let credential = Credential::from_bytes(&raw)?;
+                c.credentials.insert(credential.said().to_string(), credential);
+            }
+            for (key, raw) in store.range(SCHEMAS, &[])? {
+                let schema = serde_json::from_slice(&raw)
+                    .or_else(|e| err(format!("a stored schema is not JSON: {e}")))?;
+                c.schemas.insert(String::from_utf8_lossy(&key).into_owned(), schema);
+            }
+            let gatherings = scoped(&store, "gathering")?;
+            for (key, _) in store.range(GATHERINGS, &[])? {
+                let said = String::from_utf8_lossy(&key).into_owned();
+                if let Some(gathering) = Gathering::open(&gatherings, &said, &log)? {
+                    c.gatherings.insert(said, gathering);
+                }
+            }
+            c.log = log;
+            for own in texts(args, "own")? {
+                c.log.own(&own);
+            }
+            Kind::Controller(Box::new(c))
+        }
+        "witness" => {
+            let mut witness = Witness::new(signer(args, false)?)?;
+            let own = witness.pre().to_string();
+            witness.log = Log::open(&logs)?;
+            witness.log.own(&own);
+            if args.contains_key("serves") {
+                witness.serve_only(Some(texts(args, "serves")?));
+            }
+            pre = Some(own);
+            Kind::Witness(Box::new(witness))
+        }
+        "watcher" => {
+            let mut watcher = match args.contains_key("seed") {
+                true => Watcher::with_key(signer(args, false)?)?,
+                false => Watcher::new(),
+            };
+            watcher.log = Log::open(&logs)?;
+            pre = watcher.pre();
+            Kind::Watcher(Box::new(watcher))
+        }
+        "registrar" => {
+            let own = text(args, "pre")?;
+            let mut registrar = Registrar::new(&own)?;
+            registrar.log = Log::open(&logs)?;
+            registrar.log.own(&own);
+            pre = Some(own);
+            Kind::Registrar(Box::new(registrar))
+        }
+        "observer" => Kind::Observer(Box::new(Observer::open(&logs)?)),
+        other => return err(format!("'{other}' is not a kind of party")),
+    };
+    let service = !matches!(kind, Kind::Controller(_));
+    let mut party = Party {
+        endpoints: match service {
+            true => Endpoints::open(&scoped(&store, "endpoint")?, match &kind {
+                Kind::Witness(w) => &w.log,
+                Kind::Watcher(w) => &w.log,
+                Kind::Registrar(r) => &r.log,
+                Kind::Observer(o) => &o.log,
+                Kind::Controller(c) => &c.log,
+            })?,
+            false => Endpoints::new(),
+        },
+        mailbox: match service {
+            true => Mailbox::open(&scoped(&store, "mailbox")?)?,
+            false => Mailbox::new(),
+        },
+        kind,
+        store: Memory::new(),
+        saved: BTreeMap::new(),
+    };
+    // What was read is written to a store of the party's own, which then holds what the
+    // host's did.
+    party.save()?;
+    let handle = PARTIES.with(|parties| {
+        let mut parties = parties.borrow_mut();
+        parties.0 += 1;
+        let handle = parties.0;
+        parties.1.insert(handle, party);
+        handle
+    });
+    Ok(json!({ "party": handle, "pre": pre }))
+}
+
+fn checked(checked: &Checked) -> Value {
+    match checked {
+        Checked::By(authors) => {
+            json!({ "outcome": "checked", "by": authors.iter().map(|a| a.pre.clone()).collect::<Vec<_>>() })
+        }
+        Checked::Waits(why) => json!({ "outcome": "waits", "why": why }),
+    }
+}
+
+fn named(event: &Event) -> Value {
+    json!({ "type": event.ilk(), "said": event.said() })
+}
+
+/// Takes one message into a controller's state, by its type.
+fn take_one(c: &mut Controller, message: Message, source: Source) -> Result<Value> {
+    let ilk = message.event.ilk().to_string();
+    let route = said::text(&message.event.ked, "r").unwrap_or_default().to_string();
+    if acdc::is_credential_body(&message.event.ked) {
+        let credential = Credential::from_bytes(&message.event.raw)?;
+        c.credentials.insert(credential.said().to_string(), credential);
+        return Ok(json!({ "outcome": "held" }));
+    }
+    Ok(match ilk.as_str() {
+        "icp" | "rot" | "ixn" | "dip" | "drt" | "rct" => {
+            json!({ "outcome": outcome(&c.log.receive(message, source)?) })
+        }
+        "rip" | "upd" | "bup" => {
+            let event = registry::Transaction::from_sad(message.event.ked.clone())?;
+            c.states.process(event, &c.log)?;
+            json!({ "outcome": "accepted" })
+        }
+        ilk if observer::is_registry_event(ilk) => {
+            c.registries.process_message(&message, &c.log)?;
+            json!({ "outcome": "accepted" })
+        }
+        "rpy" if route.starts_with("/end/role/") || route == "/loc/scheme" => {
+            match c.endpoints.process(&message, &c.log)? {
+                endpoint::Outcome::Accepted => json!({ "outcome": "accepted" }),
+                endpoint::Outcome::Stale(why) => json!({ "outcome": "stale", "why": why }),
+                endpoint::Outcome::Waits(why) => json!({ "outcome": "waits", "why": why }),
+            }
+        }
+        "exn" | "xip" if route.starts_with("/ipex/") => checked(&c.ipex.accept(&message, &c.log)?),
+        "exn" if route.starts_with("/multisig/") => {
+            let (event, _) = group::proposed(&message.event)?;
+            match c.gatherings.get_mut(event.said()) {
+                Some(gathering) => checked(&gathering.accept(&message, &c.log)?),
+                None => {
+                    let mut gathering = Gathering::new(event.clone(), &c.log)?;
+                    let taken = checked(&gathering.accept(&message, &c.log)?);
+                    c.gatherings.insert(event.said().to_string(), gathering);
+                    taken
+                }
+            }
+        }
+        "exn" | "xip" => checked(&c.exchanges.accept(&message, &c.log)?),
+        _ => checked(&c.escrow.offer(message, &c.log)?),
+    })
+}
+
+fn take(party: &mut Party, args: &Args) -> Result<Value> {
+    let stream = text(args, "stream")?;
+    let source = match flag(args, "local", false) {
+        true => Source::Local,
+        false => Source::Remote,
+    };
+    let messages = Message::parse_bytes(stream.as_bytes())?;
+    let (mut taken, mut refused) = (Vec::new(), Vec::new());
+    match &mut party.kind {
+        Kind::Controller(c) => {
+            for message in messages {
+                let name = named(&message.event);
+                match take_one(c, message, source) {
+                    Ok(Value::Object(mut answer)) => {
+                        answer.insert("message".into(), name);
+                        taken.push(Value::Object(answer));
+                    }
+                    Ok(_) => {}
+                    Err(e) => refused.push(json!({ "message": name, "reason": e.0 })),
+                }
+            }
+            let released: Vec<Value> = c
+                .escrow
+                .retry(&c.log)
+                .into_iter()
+                .map(|released| match released {
+                    Released::Checked(message, authors) => json!({ "message": named(&message.event), "outcome": "checked", "by": authors.iter().map(|a| a.pre.clone()).collect::<Vec<_>>() }),
+                    Released::Refused(message, why) => json!({ "message": named(&message.event), "outcome": "refused", "reason": why }),
+                })
+                .collect();
+            Ok(json!({ "taken": taken, "refused": refused, "released": released }))
+        }
+        kind => {
+            for message in messages {
+                let name = named(&message.event);
+                let done = match kind {
+                    Kind::Witness(w) => w.log.receive(message, source).map(|o| outcome(&o)),
+                    Kind::Watcher(w) => w.see(message).map(|o| outcome(&o)),
+                    Kind::Registrar(r) => r.log.receive(message, source).map(|o| outcome(&o)),
+                    Kind::Observer(o) if observer::is_registry_event(message.event.ilk()) => {
+                        o.take(message).map(|taken| match taken {
+                            tel::Outcome::Accepted => "accepted",
+                            tel::Outcome::Waits(_) => "escrowed",
+                        })
+                    }
+                    Kind::Observer(o) => {
+                        let taken = o.log.receive(message, source).map(|o| outcome(&o));
+                        o.retry();
+                        taken
+                    }
+                    Kind::Controller(_) => unreachable!("matched above"),
+                };
+                match done {
+                    Ok(o) => taken.push(json!({ "message": name, "outcome": o })),
+                    Err(e) => refused.push(json!({ "message": name, "reason": e.0 })),
+                }
+            }
+            Ok(json!({ "taken": taken, "refused": refused, "released": [] }))
+        }
+    }
+}
+
+fn response(response: Response) -> Value {
+    let headers: serde_json::Map<String, Value> = response
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
+    json!({
+        "status": response.status,
+        "headers": headers,
+        "body": String::from_utf8_lossy(&response.body),
+    })
+}
+
+fn request_of(args: &Args) -> Result<Request> {
+    let headers = match args.get("headers") {
+        Some(Value::Object(headers)) => headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_string()))
+            .collect(),
+        _ => vec![],
+    };
+    Ok(Request {
+        method: optional_text(args, "method")?.unwrap_or_else(|| "GET".into()),
+        path: text(args, "path")?,
+        headers,
+        body: optional_text(args, "body")?.unwrap_or_default().into_bytes(),
+    })
+}
+
+/// A service's answer to an HTTP request, or to a stream on a direct connection.
+fn serve(party: &mut Party, args: &Args, direct: bool) -> Result<Value> {
+    let now = text(args, "now")?;
+    let (endpoints, mailbox) = (&mut party.endpoints, &mut party.mailbox);
+    if direct {
+        let stream = text(args, "stream")?;
+        let back = match &mut party.kind {
+            Kind::Witness(w) => http::witness_stream(w, endpoints, mailbox, stream.as_bytes(), &now),
+            Kind::Watcher(w) => http::watcher_stream(w, endpoints, mailbox, stream.as_bytes(), &now),
+            Kind::Observer(o) => http::observer_stream(o, endpoints, mailbox, stream.as_bytes(), &now),
+            _ => return err("a direct connection is answered by a witness, a watcher or an observer"),
+        };
+        return Ok(json!({ "stream": String::from_utf8_lossy(&back) }));
+    }
+    let request = request_of(args)?;
+    Ok(response(match &mut party.kind {
+        Kind::Witness(w) => http::witness(w, endpoints, mailbox, &request, &now),
+        Kind::Watcher(w) => http::watcher(w, endpoints, mailbox, &request, &now),
+        Kind::Registrar(r) => http::registrar(r, endpoints, mailbox, &request, &now),
+        Kind::Observer(o) => http::observer(o, endpoints, mailbox, &request, &now),
+        Kind::Controller(_) => return err("a controller answers no requests: only a service does"),
+    }))
+}
+
+fn credential_named(c: &Controller, args: &Args) -> Result<Credential> {
+    let given = text(args, "credential")?;
+    match c.credentials.get(&given) {
+        Some(held) => Ok(held.clone()),
+        None if given.starts_with('{') => Credential::parse(&given),
+        None => err(format!("the party holds no credential {given}")),
+    }
+}
+
+fn held(c: &Controller) -> (impl Fn(&str) -> Option<Credential> + '_, impl Fn(&str) -> Option<Value> + '_) {
+    (
+        |said: &str| c.credentials.get(said).cloned(),
+        |said: &str| c.schemas.get(said).cloned(),
+    )
+}
+
+fn evidence(e: &Evidence) -> Result<Value> {
+    Ok(json!({ "pre": e.pre, "sn": count(e.sn), "held": e.held.encode()?, "other": e.other.encode()? }))
+}
+
+fn one(stream: &str) -> Result<Message> {
+    let mut messages = Message::parse_stream(stream)?;
+    match messages.len() {
+        1 => Ok(messages.remove(0)),
+        n => err(format!("one message was expected, and the text holds {n}")),
+    }
+}
+
+fn indexed(text: &str) -> Result<IndexedSignature> {
+    match IndexedSignature::parse(text)? {
+        (signature, used) if used == text.len() => Ok(signature),
+        _ => err("an indexed signature has trailing text"),
+    }
+}
+
+fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> {
+    match operation {
+        "own" => {
+            let pre = text(args, "pre")?;
+            c.log.own(&pre);
+            Ok(json!({}))
+        }
+        "hold" => {
+            for raw in texts(args, "credentials")? {
+                let credential = Credential::parse(&raw)?;
+                c.credentials.insert(credential.said().to_string(), credential);
+            }
+            for schema in args.get("schemas").and_then(Value::as_array).into_iter().flatten() {
+                let Value::Object(map) = schema else {
+                    return err("a schema is a map");
+                };
+                crate::schema::check(map)?;
+                c.schemas.insert(crate::schema::said(map)?.to_string(), schema.clone());
+            }
+            Ok(json!({ "credentials": c.credentials.len(), "schemas": c.schemas.len() }))
+        }
+        "verify" => {
+            let credential = credential_named(c, args)?;
+            let (credentials, schemas) = held(c);
+            let held = Held {
+                log: &c.log,
+                registries: &c.registries,
+                states: &c.states,
+                credentials: &credentials,
+                schemas: match flag(args, "schema", !c.schemas.is_empty()) {
+                    true => Some(&schemas),
+                    false => None,
+                },
+            };
+            Ok(json!({ "report": report(&verify::credential_with(&credential, &held)) }))
+        }
+        "registry" => {
+            let (rd, credential) = (text(args, "registry")?, text(args, "credential")?);
+            let stated = match c.states.state(&rd, &credential) {
+                registry::State::Unstated => json!({ "known": true, "state": null }),
+                registry::State::Stated(s) => json!({ "known": true, "state": s.state, "at": count(s.at), "anchored_at": count(s.anchored_at) }),
+                registry::State::Hidden(s) => json!({ "known": false, "state": s.map(|s| s.state) }),
+            };
+            Ok(json!({ "status": status(&c.registries.status(&rd, &credential)), "stated": stated }))
+        }
+        "disclose" => {
+            let rd = text(args, "registry")?;
+            let blocks = registry::Blinded::read(&text(args, "attachment")?)?;
+            let n = blocks.len();
+            for block in blocks {
+                c.states.disclose(&rd, block)?;
+            }
+            Ok(json!({ "disclosed": n }))
+        }
+        "bulk" => {
+            let credential = credential_named(c, args)?;
+            let registry = optional_text(args, "registry")?;
+            let factor = text(args, "factor")?;
+            let anchor = match args.get("inclusion") {
+                Some(inclusion) if !inclusion.is_null() => {
+                    let proof = bulk::TreeProof { factor, inclusion: merkle::Proof::read(inclusion)? };
+                    bulk::verify_in_tree(&credential, &proof, registry.as_deref(), &c.log, &c.states)?
+                }
+                _ => {
+                    let proof = bulk::Proof { factor, blinded: texts(args, "blinded")? };
+                    bulk::verify(&credential, &proof, registry.as_deref(), &c.log, &c.states)?
+                }
+            };
+            Ok(match anchor {
+                bulk::Anchor::Direct { anchored_at } => json!({ "anchored_at": count(anchored_at) }),
+                bulk::Anchor::Registry(s) => json!({ "state": s.state, "anchored_at": count(s.anchored_at) }),
+            })
+        }
+        "endpoints" => {
+            let (cid, role) = (text(args, "cid")?, text(args, "role")?);
+            let found: Vec<Value> = c
+                .endpoints
+                .endpoints(&cid, &role, &c.log)
+                .into_iter()
+                .map(|e| json!({ "eid": e.eid, "scheme": e.scheme, "url": e.url }))
+                .collect();
+            Ok(json!({ "endpoints": found, "authorized": c.endpoints.authorized(&cid, &role, &c.log) }))
+        }
+        "compare" => {
+            let Some(Value::Object(sad)) = args.get("notice") else {
+                return err("the argument 'notice' is missing or is not a map");
+            };
+            let standing = match notice::compare(&Notice::from_sad(sad)?, &c.log) {
+                notice::Standing::Same => "same",
+                notice::Standing::Behind => "behind",
+                notice::Standing::Ahead => "ahead",
+                notice::Standing::Conflicts => "conflicts",
+            };
+            Ok(json!({ "standing": standing }))
+        }
+        "approve" => {
+            let message = one(&text(args, "message")?)?;
+            let policy = delegation::Policy { any_witness_change: flag(args, "any_witness_change", false) };
+            let source = match flag(args, "local", false) {
+                true => Source::Local,
+                false => Source::Remote,
+            };
+            Ok(json!({ "seal": delegation::approve(&c.log, &message, source, policy)? }))
+        }
+        "approval" => {
+            let delegated = Event::parse(&text(args, "event")?)?;
+            match delegation::approval(&c.log, &text(args, "delegator")?, &delegated) {
+                Some(message) => Ok(json!({ "approved": true, "message": message.encode()? })),
+                None => Ok(json!({ "approved": false })),
+            }
+        }
+        "promulgate" => {
+            let message = one(&text(args, "message")?)?;
+            let said = message.event.said().to_string();
+            let started = Promulgation::start(&mut c.log, message, Source::Local)?;
+            c.promulgations.insert(said.clone(), started);
+            visit(c, &said)
+        }
+        "visited" => {
+            let said = text(args, "said")?;
+            let Some(spreading) = c.promulgations.get_mut(&said) else {
+                return err(format!("no event {said} is being spread to its witnesses"));
+            };
+            let Some(due) = spreading.next() else {
+                return err("no visit is due");
+            };
+            let answer = match args.get("status").and_then(Value::as_u64) {
+                Some(status) => {
+                    let mut response = Response::status(status as u16);
+                    response.headers = request_of(&{
+                        let mut a = args.clone();
+                        a.insert("path".into(), json!("/"));
+                        a
+                    })?
+                    .headers;
+                    response.body = optional_text(args, "body")?.unwrap_or_default().into_bytes();
+                    http::answer(&due, &response)
+                }
+                None => witness::Answer::Silent,
+            };
+            spreading.visited(&mut c.log, answer)?;
+            visit(c, &said)
+        }
+        "gather" => {
+            let event = Event::parse(&text(args, "event")?)?;
+            let said = event.said().to_string();
+            if !c.gatherings.contains_key(&said) {
+                c.gatherings.insert(said.clone(), Gathering::new(event, &c.log)?);
+            }
+            let gathering = c.gatherings.get_mut(&said).expect("just placed");
+            let mut signed = None;
+            if args.contains_key("seed") {
+                signed = Some(gathering.sign(&signer(args, true)?)?.encode()?);
+            }
+            for signature in texts(args, "signatures")? {
+                gathering.add(indexed(&signature)?)?;
+            }
+            let mut message = None;
+            if let Some(exn) = optional_text(args, "proposal")? {
+                let exn = Event::parse(&exn)?;
+                let made = gathering.message(
+                    exn,
+                    indexed(&text(args, "member_signature")?)?,
+                    indexed(signed.as_deref().ok_or_else(|| crate::Error("a proposal goes out with the member's signature on the group event: give 'seed'".into()))?)?,
+                )?;
+                message = Some(made.encode()?);
+            }
+            let ready = gathering.ready();
+            let complete = match ready {
+                true => Some(gathering.complete().encode()?),
+                false => None,
+            };
+            Ok(json!({ "said": said, "signature": signed, "message": message, "ready": ready, "complete": complete }))
+        }
+        "ipex" => {
+            let said = text(args, "said")?;
+            if let Some(to) = optional_text(args, "owed_to")? {
+                c.ipex.oblige(&said, &text(args, "responsible")?, &to);
+            }
+            if flag(args, "condition_met", false) {
+                c.ipex.condition_met(&said);
+            }
+            let thread: Vec<Value> = c.ipex.thread(&said).into_iter().map(named).collect();
+            let contingent: Vec<Value> = c
+                .ipex
+                .contingent()
+                .iter()
+                .map(|x| json!({ "commitment": x.commitment, "responsible": x.responsible, "to": x.to, "due": x.due, "fulfilled": x.fulfilled }))
+                .collect();
+            Ok(json!({
+                "step": c.ipex.step(&said).map(|step| step.route()),
+                "answered": c.ipex.is_answered(&said),
+                "thread": thread,
+                "contingent": contingent,
+            }))
+        }
+        "admit" => {
+            let grant = text(args, "grant")?;
+            let (credentials, schemas) = held(c);
+            let held = Held {
+                log: &c.log,
+                registries: &c.registries,
+                states: &c.states,
+                credentials: &credentials,
+                schemas: match c.schemas.is_empty() {
+                    true => None,
+                    false => Some(&schemas),
+                },
+            };
+            Ok(json!({ "report": report(&c.ipex.verify(&grant, &held)?) }))
+        }
+        "examine" => {
+            let found = c.juror.examine(&c.log);
+            let pre = optional_text(args, "pre")?;
+            let listed: Vec<Value> = match &pre {
+                Some(pre) => c.juror.evidence(pre).into_iter().map(evidence).collect::<Result<_>>()?,
+                None => vec![],
+            };
+            Ok(json!({ "found": found, "evidence": listed }))
+        }
+        "judge" => {
+            let (held, other) = (one(&text(args, "held")?)?, one(&text(args, "other")?)?);
+            let evidence = Evidence { pre: held.event.pre().to_string(), sn: held.event.sn()?, held, other };
+            Ok(match watch::judge(&c.log, &evidence) {
+                watch::Verdict::Duplicitous { sn } => json!({ "duplicitous": true, "sn": count(sn) }),
+                watch::Verdict::Unproven(why) => json!({ "duplicitous": false, "why": why }),
+            })
+        }
+        "waiting" => {
+            let waiting: Vec<Value> = c.escrow.waiting().map(|m| named(&m.event)).collect();
+            Ok(json!({ "waiting": waiting }))
+        }
+        other => keeper_op(c, other, args),
+    }
+}
+
+/// The next visit of an event's spreading, as the request to send, or that it is done.
+fn visit(c: &Controller, said: &str) -> Result<Value> {
+    let spreading = &c.promulgations[said];
+    let next = match spreading.next() {
+        Some(visit) => {
+            let request = http::visit(&visit)?;
+            let headers: serde_json::Map<String, Value> = request.headers.iter().map(|(n, v)| (n.clone(), json!(v))).collect();
+            json!({ "witness": visit.witness, "method": request.method, "path": request.path, "headers": headers, "body": String::from_utf8_lossy(&request.body) })
+        }
+        None => Value::Null,
+    };
+    Ok(json!({ "said": said, "visit": next, "witnessed": spreading.witnessed(), "message": spreading.message().encode()? }))
+}
+
+fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> {
+    if operation == "keeper" {
+        let mut keeper = keep::Keeper::new(optional_text(args, "salt")?.as_deref(), tier(args)?)?;
+        if let Some(seed) = optional_text(args, "keeper_seed")? {
+            keeper.protect(&seed)?;
+        }
+        let aeid = keeper.aeid().to_string();
+        c.keeper = Some(keeper);
+        return Ok(json!({ "aeid": aeid }));
+    }
+    let Some(keeper) = c.keeper.as_mut() else {
+        return err("the party has no keeper: make one with 'party.keeper'");
+    };
+    match operation {
+        "keeper.incept" => {
+            let (stem, salt) = (optional_text(args, "stem")?, optional_text(args, "key_salt")?);
+            let terms = keep::Terms {
+                count: number(args, "count", Some(1))? as usize,
+                next_count: number(args, "next_count", Some(1))? as usize,
+                algo: match flag(args, "random", false) {
+                    true => keep::Algo::Randy,
+                    false => keep::Algo::Salty,
+                },
+                stem: stem.as_deref(),
+                salt: salt.as_deref(),
+                transferable: flag(args, "transferable", true),
+                ..Default::default()
+            };
+            let keys = keeper.incept(&terms)?;
+            Ok(json!({ "keys": keys.keys, "next": keys.next }))
+        }
+        "keeper.rename" => {
+            keeper.rename(&text(args, "old")?, &text(args, "new")?)?;
+            Ok(json!({}))
+        }
+        "keeper.rotate" => {
+            let keys = keeper.rotate(&text(args, "pre")?, number(args, "next_count", Some(1))? as usize)?;
+            Ok(json!({ "keys": keys.keys, "next": keys.next }))
+        }
+        "keeper.sign" => {
+            let signatures = keeper.sign(&text(args, "pre")?, text(args, "text")?.as_bytes())?;
+            let signatures: Vec<String> = signatures.iter().map(IndexedSignature::encode).collect::<Result<_>>()?;
+            Ok(json!({ "signatures": signatures }))
+        }
+        "keeper.identifiers" => Ok(json!({ "identifiers": keeper.identifiers().collect::<Vec<_>>() })),
+        other => err(format!("'party.{other}' is not an operation of this crate")),
+    }
+}
+
+fn with(args: &Args, run: impl FnOnce(&mut Party) -> Result<Value>) -> Result<Value> {
+    let handle = number(args, "party", None)?;
+    PARTIES.with(|parties| {
+        let mut parties = parties.borrow_mut();
+        let Some(party) = parties.1.get_mut(&handle) else {
+            return err(format!("no party {handle} is open"));
+        };
+        let answer = run(party);
+        // What a call changed is written whether or not the call's answer is a refusal.
+        party.save()?;
+        answer
+    })
+}
+
+fn poll(args: &Args) -> Result<Value> {
+    let handles: Vec<u64> = args
+        .get("parties")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    let (pre, quorum) = (text(args, "pre")?, number(args, "quorum", Some(1))? as usize);
+    PARTIES.with(|parties| {
+        let parties = parties.borrow();
+        let mut watchers = Vec::new();
+        for handle in &handles {
+            match parties.1.get(handle).map(|p| &p.kind) {
+                Some(Kind::Watcher(w)) => watchers.push(w.as_ref()),
+                _ => return err(format!("the party {handle} is not an open watcher")),
+            }
+        }
+        Ok(match watch::poll(&watchers, &pre, quorum) {
+            watch::Agreement::Unknown => json!({ "agreement": "unknown" }),
+            watch::Agreement::Agreed { sn, said } => json!({ "agreement": "agreed", "sn": count(sn), "said": said }),
+            watch::Agreement::Short { have, need } => json!({ "agreement": "short", "have": have, "need": need }),
+            watch::Agreement::Conflict { sn } => json!({ "agreement": "conflict", "sn": count(sn) }),
+            watch::Agreement::Lagging { least, most } => json!({ "agreement": "lagging", "least": count(least), "most": count(most) }),
+        })
+    })
+}
+
+pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
+    let operation = operation.strip_prefix("party.")?;
+    Some(match operation {
+        "open" => open(args),
+        "close" => number(args, "party", None).map(|handle| {
+            let closed = PARTIES.with(|parties| parties.borrow_mut().1.remove(&handle).is_some());
+            json!({ "closed": closed })
+        }),
+        "poll" => poll(args),
+        "export" => with(args, |party| Ok(json!({ "records": exported(&party.store)? }))),
+        "take" => with(args, |party| take(party, args)),
+        "request" => with(args, |party| serve(party, args, false)),
+        "stream" => with(args, |party| serve(party, args, true)),
+        "state" => with(args, |party| {
+            let log = party.log();
+            Ok(match optional_text(args, "pre")? {
+                Some(pre) => json!({ "identifier": identifier(log, &pre) }),
+                None => json!({ "identifiers": log.identifiers().map(|pre| identifier(log, pre)).collect::<Vec<_>>() }),
+            })
+        }),
+        "log" => with(args, |party| {
+            let pre = text(args, "pre")?;
+            let Some(kel) = party.log().kel(&pre) else {
+                return err(format!("the party holds no log of {pre}"));
+            };
+            let mut stream = String::new();
+            for message in kel.replay_messages() {
+                stream.push_str(&message.encode()?);
+            }
+            Ok(json!({ "stream": stream }))
+        }),
+        "notice" => with(args, |party| {
+            let pre = text(args, "pre")?;
+            let Some(kel) = party.log().kel(&pre) else {
+                return err(format!("the party holds no log of {pre}"));
+            };
+            Ok(json!({ "notice": Notice::of(kel, &text(args, "dt")?)?.to_sad()? }))
+        }),
+        "tally" => with(args, |party| {
+            let (pre, sn) = (text(args, "pre")?, number(args, "sn", None)?.into());
+            let log = party.log();
+            Ok(match witness::tally(log, &pre, sn) {
+                Some(t) => json!({ "held": true, "receipts": t.receipts, "threshold": t.threshold, "witnesses": t.witnesses, "agreed": witness::agreed(log, &pre, sn, None) }),
+                None => json!({ "held": false }),
+            })
+        }),
+        "due" => with(args, |party| match &mut party.kind {
+            Kind::Registrar(r) => {
+                let anchored = number(args, "anchored", Some(0))? as usize;
+                for entry in r.due().iter().take(anchored).cloned().collect::<Vec<_>>() {
+                    r.anchored(&entry);
+                }
+                let due: Vec<Value> = r.due().iter().map(|e| json!({ "pre": e.pre, "sn": count(e.sn), "said": e.said })).collect();
+                Ok(json!({ "due": due }))
+            }
+            _ => err("only a registrar owes its ledger entries"),
+        }),
+        other => with(args, |party| controller_op(party.controller()?, other, args)),
+    })
 }

@@ -227,6 +227,31 @@ pub(crate) fn outcome(o: &Outcome) -> &'static str {
     }
 }
 
+/// What a log holds of one identifier.
+pub(crate) fn identifier(log: &Log, pre: &str) -> Value {
+    let Some((kel, state)) = log.kel(pre).and_then(|kel| Some((kel, kel.state()?))) else {
+        return Value::Null;
+    };
+    let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
+    let keys: Vec<Value> = (0..=state.sn)
+        .filter_map(|sn| kel.state_at(sn))
+        .map(|s| json!(s.keys))
+        .collect();
+    json!({
+        "pre": pre,
+        "sn": count(state.sn),
+        "keys": state.keys,
+        "keys_at": keys,
+        "witnesses": state.witnesses,
+        "witness_threshold": state.witness_threshold,
+        "delegator": state.delegator,
+        "duplicitous": kel.is_duplicitous(),
+        "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
+        "superseded": kel.superseded.len(),
+        "events": history,
+    })
+}
+
 /// The threshold of a registry's backers, where the caller gives one.
 fn backer_threshold(args: &Args) -> Result<Option<u64>> {
     match args.contains_key("threshold") {
@@ -281,25 +306,7 @@ fn verify_all(args: &Args) -> Result<Value> {
         .collect();
     let identifiers: Vec<Value> = log
         .identifiers()
-        .map(|pre| {
-            let kel = log.kel(pre).expect("listed");
-            let state = kel.state().expect("a held log has an event");
-            let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
-            let keys: Vec<Value> = (0..=state.sn).filter_map(|sn| kel.state_at(sn)).map(|s| json!(s.keys)).collect();
-            json!({
-                "pre": pre,
-                "sn": count(state.sn),
-                "keys": state.keys,
-                "keys_at": keys,
-                "witnesses": state.witnesses,
-                "witness_threshold": state.witness_threshold,
-                "delegator": state.delegator,
-                "duplicitous": kel.is_duplicitous(),
-                "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
-                "superseded": kel.superseded.len(),
-                "events": history,
-            })
-        })
+        .map(|pre| identifier(&log, pre))
         .collect();
     Ok(
         json!({ "identifiers": identifiers, "outcomes": outcomes, "refused": refused, "reports": reports }),

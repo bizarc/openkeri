@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Event, Message};
 use openkeri::http::{self, Introduced, Request, Response, Url};
 use openkeri::kel::Log;
+use openkeri::mailbox::{self, Delivery};
 use openkeri::notice::Notice;
 use openkeri::witness::{Answer, Promulgation, Visit};
 use openkeri::Result;
@@ -81,28 +83,71 @@ impl Client {
     }
 
     async fn exchange(&self, url: &Url, request: Request) -> Result<Response> {
+        self.exchange_for(url, request, None).await
+    }
+
+    /// One request and its answer. With `quiet`, the answer's body is read as it arrives and
+    /// is taken as whole once nothing has come for that long, or when the client's time for a
+    /// request is up: the way to read an answer its server keeps open.
+    async fn exchange_for(
+        &self,
+        url: &Url,
+        request: Request,
+        quiet: Option<Duration>,
+    ) -> Result<Response> {
+        let reading = quiet.map(|quiet| (quiet, tokio::time::Instant::now() + self.timeout));
         let work = async {
             let Ok(tcp) = TcpStream::connect((url.host.as_str(), url.port)).await else {
                 return failed("no connection", format!("{}:{}", url.host, url.port));
             };
             match url.scheme.as_str() {
-                "http" => over(TokioIo::new(tcp), url, request).await,
+                "http" => over(TokioIo::new(tcp), url, request, reading).await,
                 "https" => {
                     let Ok(name) = ServerName::try_from(url.host.clone()) else {
                         return failed("not a host name", &url.host);
                     };
                     let connector = TlsConnector::from(self.tls.clone());
                     match connector.connect(name, tcp).await {
-                        Ok(tls) => over(TokioIo::new(tls), url, request).await,
+                        Ok(tls) => over(TokioIo::new(tls), url, request, reading).await,
                         Err(e) => failed("the TLS handshake failed", e),
                     }
                 }
                 other => failed("requests go over http or https, not", other),
             }
         };
-        match tokio::time::timeout(self.timeout, work).await {
+        // An answer read as it arrives ends by its own clock, a little inside this one.
+        let limit = match quiet {
+            Some(_) => self.timeout + Duration::from_secs(5),
+            None => self.timeout,
+        };
+        match tokio::time::timeout(limit, work).await {
             Ok(answer) => answer,
             Err(_) => failed("no answer in time from", &url.host),
+        }
+    }
+
+    /// Reads a mailbox: sends the signed query ([`openkeri::mailbox::query`]) to the host at
+    /// `url` and gives the messages that came back. The host may keep the connection open; the
+    /// answer is taken as whole once a message has come and nothing has for `quiet`, or when
+    /// the client's time for a request is up. The caller moves its places past what it was
+    /// given with [`openkeri::mailbox::read`], and takes each message in as it would any
+    /// other: a mailbox is not trusted for what it holds.
+    pub async fn mailbox(
+        &self,
+        url: &str,
+        query: &Message,
+        quiet: Duration,
+    ) -> Result<Vec<Delivery>> {
+        let url = Url::parse(url)?;
+        let mut request = http::post(query, None, "/")?;
+        request.path = url.at(&request.path);
+        let response = self.exchange_for(&url, request, Some(quiet)).await?;
+        match response.status {
+            200 => Ok(mailbox::deliveries(&response.body)),
+            status => failed(
+                "the mailbox query was refused",
+                format!("{status} {}", response.reason()),
+            ),
         }
     }
 
@@ -264,7 +309,8 @@ impl Client {
     /// verifies; `log` holds the log of `from` where its key rotates.
     ///
     /// The answer is read from the response to the query. A keripy witness answers `204` and
-    /// leaves the notice in a mailbox, which is not read here: against one, this is an error.
+    /// leaves the notice in the asker's mailbox: against one, use
+    /// [`Client::key_state_by_mailbox`].
     pub async fn key_state(
         &self,
         url: &str,
@@ -277,10 +323,58 @@ impl Client {
         let request = http::post(&query, Some(from), "/")?;
         http::key_state(&self.send(url, &request).await?, from, log)
     }
+
+    /// Asks `from`, at `url`, for the key state of `pre`, and reads the answer from the
+    /// mailbox `from` keeps for `asker`, which is where a keripy witness leaves it. `asker` is
+    /// an identifier whose log `from` holds, and `sign` attaches its signature to each of the
+    /// two queries. `places` holds the asker's place in each topic of that mailbox and is moved
+    /// past what was read. Nothing where no notice for `pre` came within `quiet`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn key_state_by_mailbox(
+        &self,
+        url: &str,
+        pre: &str,
+        from: &str,
+        asker: &str,
+        log: &Log,
+        places: &mut BTreeMap<String, u64>,
+        quiet: Duration,
+        sign: impl Fn(Event) -> Message,
+    ) -> Result<Option<Notice>> {
+        let now = crate::now();
+        let query = sign(http::state_query(pre, from, &now)?);
+        let asked = self
+            .send(url, &http::post(&query, Some(from), "/")?)
+            .await?;
+        if !(200..300).contains(&asked.status) {
+            return failed(
+                "the key state query was refused",
+                format!("{} {}", asked.status, asked.reason()),
+            );
+        }
+        places.entry("/reply".into()).or_insert(0);
+        let reads = sign(mailbox::query(asker, &now, asker, from, places)?);
+        let deliveries = self.mailbox(url, &reads, quiet).await?;
+        mailbox::read(places, &deliveries);
+        for delivery in deliveries.iter().rev().filter(|d| d.topic == "/reply") {
+            let notice = http::key_state(&Response::stream(delivery.message.clone()), from, log);
+            if let Ok(notice) = notice {
+                if notice.pre == pre {
+                    return Ok(Some(notice));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// One request and its answer over a connection that is open.
-async fn over<I>(io: I, url: &Url, request: Request) -> Result<Response>
+async fn over<I>(
+    io: I,
+    url: &Url,
+    request: Request,
+    reading: Option<(Duration, tokio::time::Instant)>,
+) -> Result<Response>
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -324,9 +418,37 @@ where
             )
         })
         .collect();
-    let body = match Limited::new(incoming.into_body(), MAX_BODY).collect().await {
-        Ok(body) => body.to_bytes().to_vec(),
-        Err(e) => return failed("the answer's body could not be read", e),
+    let body = match reading {
+        None => match Limited::new(incoming.into_body(), MAX_BODY).collect().await {
+            Ok(body) => body.to_bytes().to_vec(),
+            Err(e) => return failed("the answer's body could not be read", e),
+        },
+        Some((quiet, until)) => {
+            let mut incoming = incoming.into_body();
+            let mut body = Vec::new();
+            loop {
+                // Until something whole has come the wait is the client's; after, `quiet`.
+                let whole = !mailbox::deliveries(&body).is_empty();
+                let now = tokio::time::Instant::now();
+                let wait = match whole {
+                    true => quiet.min(until.saturating_duration_since(now)),
+                    false => until.saturating_duration_since(now),
+                };
+                match tokio::time::timeout(wait, incoming.frame()).await {
+                    Ok(Some(Ok(frame))) => {
+                        if let Some(data) = frame.data_ref() {
+                            body.extend_from_slice(data);
+                        }
+                        if body.len() > MAX_BODY {
+                            return failed("the answer is larger than is read", MAX_BODY);
+                        }
+                    }
+                    // Ended, failed, or quiet: what came is the answer.
+                    _ => break,
+                }
+            }
+            body
+        }
     };
     Ok(Response {
         status,

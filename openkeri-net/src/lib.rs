@@ -26,8 +26,11 @@ pub mod tcp;
 
 pub use client::Client;
 pub use clock::now;
-pub use host::{WatcherHost, WitnessHost};
-pub use server::{serve, Handler};
+pub use host::{
+    open_registrar, open_witness, Host, Ledger, ObserverHost, RegistrarHost, Service, Shelf,
+    WatcherHost, WitnessHost, HOLD,
+};
+pub use server::{serve, Follow, Handler, BEAT};
 pub use tokio_rustls::rustls;
 
 use openkeri::error::Error;

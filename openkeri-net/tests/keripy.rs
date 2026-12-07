@@ -7,7 +7,7 @@
 //! cargo test -p openkeri-net --test keripy -- --ignored
 //! ```
 //!
-//! CI starts keripy 1.2.6 from PyPI as one witness and runs them (the job
+//! CI starts keripy 1.3.6 from PyPI as one witness and runs them (the job
 //! `keripy` in `.github/workflows/ci.yml`). What they show is what works
 //! against keripy as it is, the one thing that does not included: a query
 //! for a key state is answered through a mailbox, which this crate does

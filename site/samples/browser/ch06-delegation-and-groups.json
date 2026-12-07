@@ -340,6 +340,136 @@
         "refused.length": 0,
         "identifiers.0.keys.length": 3
       }
+    },
+    {
+      "id": "delegatorParty",
+      "title": "The delegator as a party",
+      "note": "It holds its own log between calls.",
+      "operation": "party.open",
+      "arguments": {
+        "own": [
+          "${icp.pre}"
+        ]
+      }
+    },
+    {
+      "id": "delegatorLog",
+      "title": "The delegator's party takes its inception",
+      "note": "Its own event, so the call says `local`.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${delegatorParty.party}",
+        "stream": "${icpMessage.message}",
+        "local": true
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "checked",
+      "title": "The delegator checks the delegated inception",
+      "note": "`party.approve` checks the event and the delegate's signature. Its answer is the seal to anchor: the one the step \"The seal of the delegated event\" wrote by hand.",
+      "operation": "party.approve",
+      "arguments": {
+        "party": "${delegatorParty.party}",
+        "message": "${dipMessage.message}",
+        "local": true
+      },
+      "expect": {
+        "seal.i": "${dip.pre}",
+        "seal.d": "${dip.said}"
+      }
+    },
+    {
+      "id": "notYet",
+      "title": "Is the event approved?",
+      "note": "Not yet. The seal is not in the delegator's log.",
+      "operation": "party.approval",
+      "arguments": {
+        "party": "${delegatorParty.party}",
+        "delegator": "${icp.pre}",
+        "event": "${dip.event}"
+      },
+      "expect": {
+        "approved": false
+      }
+    },
+    {
+      "id": "delegatorAnchors",
+      "title": "The delegator's party takes the anchoring event",
+      "note": "The interaction event from the step \"The signed anchoring event\".",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${delegatorParty.party}",
+        "stream": "${ixnMessage.message}",
+        "local": true
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "nowApproved",
+      "title": "Is the event approved now?",
+      "note": "Yes. The answer also gives the delegated event as a message with the place of its seal.",
+      "operation": "party.approval",
+      "arguments": {
+        "party": "${delegatorParty.party}",
+        "delegator": "${icp.pre}",
+        "event": "${dip.event}"
+      },
+      "expect": {
+        "approved": true
+      }
+    },
+    {
+      "id": "gathering",
+      "title": "A party that gathers the group's signatures",
+      "note": "A gathering keeps the signatures it has and says when they meet the threshold.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "gatherC",
+      "title": "Member C signs",
+      "note": "One weight of 1/2. The gathering is not ready.",
+      "operation": "party.gather",
+      "arguments": {
+        "party": "${gathering.party}",
+        "event": "${group.event}",
+        "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f"
+      },
+      "expect": {
+        "ready": false
+      }
+    },
+    {
+      "id": "gatherA",
+      "title": "Member A signs",
+      "note": "Two weights of 1/2. The gathering is ready, and `complete` is the event with both signatures.",
+      "operation": "party.gather",
+      "arguments": {
+        "party": "${gathering.party}",
+        "event": "${group.event}",
+        "seed": "AAsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsL"
+      },
+      "expect": {
+        "ready": true
+      }
+    },
+    {
+      "id": "gathered",
+      "title": "A verifier accepts what was gathered",
+      "note": "The same result as the step \"A verifier with two signatures\".",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${gatherA.complete}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.keys.length": 3
+      }
     }
   ]
 }

@@ -1,0 +1,238 @@
+{
+  "title": "Keep a party's records, and open them again",
+  "steps": [
+    {
+      "id": "first",
+      "title": "The first key",
+      "note": "It signs every event of this log.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      }
+    },
+    {
+      "id": "second",
+      "title": "The next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+      }
+    },
+    {
+      "id": "icp",
+      "title": "The inception",
+      "note": "Event 0.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${first.key}"
+        ],
+        "next": [
+          "${second.digest}"
+        ]
+      }
+    },
+    {
+      "id": "icpSignature",
+      "title": "Sign the inception",
+      "note": "With the first key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The inception, signed",
+      "note": "Event 0 with its signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "one",
+      "title": "Event 1",
+      "note": "An interaction event.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "data": []
+      }
+    },
+    {
+      "id": "oneSignature",
+      "title": "Sign event 1",
+      "note": "With the first key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${one.event}"
+      }
+    },
+    {
+      "id": "oneMessage",
+      "title": "Event 1, signed",
+      "note": "Event 1 with its signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${one.event}",
+        "signatures": [
+          "${oneSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "two",
+      "title": "Event 2",
+      "note": "It follows event 1.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 2,
+        "prior": "${one.said}",
+        "data": []
+      }
+    },
+    {
+      "id": "twoSignature",
+      "title": "Sign event 2",
+      "note": "With the first key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${two.event}"
+      }
+    },
+    {
+      "id": "twoMessage",
+      "title": "Event 2, signed",
+      "note": "Event 2 with its signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${two.event}",
+        "signatures": [
+          "${twoSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "party",
+      "title": "A party with records",
+      "note": "Every change a call makes is written to the party's records before the call answers.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "takeIcp",
+      "title": "The party takes the inception",
+      "note": "Accepted, and written.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${party.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "takeAgain",
+      "title": "The same event again",
+      "note": "A duplicate. Nothing changes.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${party.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "duplicate"
+      }
+    },
+    {
+      "id": "takeTwo",
+      "title": "Event 2 arrives before event 1",
+      "note": "It cannot be placed yet, so it waits. The records hold it while it waits.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${party.party}",
+        "stream": "${twoMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "escrowed"
+      }
+    },
+    {
+      "id": "early",
+      "title": "The records, with an event waiting",
+      "note": "The party's tables as JSON, each key and value in Base64. The page could keep this in its own storage.",
+      "operation": "party.export",
+      "arguments": {
+        "party": "${party.party}"
+      }
+    },
+    {
+      "id": "reopenedEarly",
+      "title": "A second party from those records",
+      "note": "Every stored event is verified again as it is read.",
+      "operation": "party.open",
+      "arguments": {
+        "records": "${early.records}"
+      }
+    },
+    {
+      "id": "takeOne",
+      "title": "The second party takes event 1",
+      "note": "The event that waited was in the records, so event 2 is placed as soon as event 1 is accepted.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${reopenedEarly.party}",
+        "stream": "${oneMessage.message}"
+      }
+    },
+    {
+      "id": "state",
+      "title": "The second party's log",
+      "note": "It is at sequence number 2.",
+      "operation": "party.state",
+      "arguments": {
+        "party": "${reopenedEarly.party}",
+        "pre": "${icp.pre}"
+      },
+      "expect": {
+        "identifier.sn": 2,
+        "identifier.events.length": 3
+      }
+    },
+    {
+      "id": "log",
+      "title": "The log as a stream",
+      "note": "The three signed events, in order, as any other party can verify them.",
+      "operation": "party.log",
+      "arguments": {
+        "party": "${reopenedEarly.party}",
+        "pre": "${icp.pre}"
+      }
+    },
+    {
+      "id": "anyVerifier",
+      "title": "A verifier reads that stream",
+      "note": "It needs nothing else.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${log.stream}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 2
+      }
+    }
+  ]
+}

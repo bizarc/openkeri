@@ -51,14 +51,37 @@ The stored form opens with the passcode and with nothing else. With no passcode 
 
 A keeper under protection cannot be opened without the passcode, even by its owner. A lost passcode means lost keys.
 
+## In the browser
+
+A keeper belongs to a party. The steps give a party a keeper, and the keeper makes, rotates and signs.
+
+<Run sample="ch13-keep-keys" />
+
+Read five answers.
+
+"Give the party a keeper under protection" answers with `aeid`: the key that every secret is encrypted to. It is the public key of the passcode's pair.
+
+"The keeper makes the keys of an inception" has public keys and digests only. No call on this page returns a private key of the identifier.
+
+"The key state" shows the keys in use after the rotation, and `keys_at` lists the keys of each event.
+
+"The first key, made again from the salt" gives the key that the inception used. `keep.key` takes the salt and the key's place.
+
+"Open the records with no passcode" is refused: `the keeper is under protection and needs the seed of its aeid`. With the passcode's seed the records open, and the keeper gives the same signature as before.
+
+The steps differ from the Rust sample in one way. `party.keeper` makes a new keeper each time it is called, so the page puts the keeper under protection when it makes it.
+
+Try a change. In the step "A key pair from a passcode", change one character of the passcode and run all the steps again. Every identifier and signature is the same, since they come from the salt. The `aeid` differs, and so does every cipher in the records.
+
 ## What is Rust only
 
-This whole chapter is Rust only. In release 0.5.0 the JSON interface does not expose `keep`. Its `key` operation makes one key from one seed, and holds nothing. The page has no browser steps.
+In release 0.5.1 the JSON interface does not put a keeper that already holds keys under protection: that is `Keeper::protect`. It also has no call that asks whether a retired key is still held.
 
 ## What you ran
 
 - A keeper that makes the keys of an inception and of two rotations, and signs each event.
 - An old key that is erased and then made again from the salt.
 - A stored keeper with every secret encrypted, opened only with its passcode.
+- A keeper in the browser that makes, rotates and signs, and records that open only with the passcode.
 
 Next: [Store logs: the storage trait and `openkeri-store`](/chapters/store-logs/).

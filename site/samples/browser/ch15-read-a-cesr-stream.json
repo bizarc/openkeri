@@ -109,6 +109,27 @@
         "outcomes.1.outcome": "duplicate",
         "identifiers.length": 1
       }
+    },
+    {
+      "id": "annotated",
+      "title": "The stream with a note on every code",
+      "note": "`stream.annotate` puts each group and each primitive on a line of its own and says what its code is.",
+      "operation": "stream.annotate",
+      "arguments": {
+        "stream": "${message.message}"
+      }
+    },
+    {
+      "id": "plain",
+      "title": "The notes taken off again",
+      "note": "The same stream as before, character for character.",
+      "operation": "stream.deannotate",
+      "arguments": {
+        "text": "${annotated.text}"
+      },
+      "expect": {
+        "stream": "${message.message}"
+      }
     }
   ]
 }

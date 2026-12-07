@@ -47,7 +47,7 @@ The last line is a key that is not one of the group's. `sign` refuses it.
 
 ## In the browser
 
-Steps 1 to 16 are the delegation. The rest are the group.
+Steps 1 to 16 are the delegation, and steps 17 to 29 are the group. The last ten steps run both checks again with parties.
 
 <Run sample="ch06-delegation-and-groups" />
 
@@ -61,11 +61,15 @@ For the group, one signature gives `the signatures do not meet the signing thres
 
 Try a change. In the group's inception, set `threshold` to `["1", "1/2", "1/2"]`. Member A can then sign alone. Member C cannot, and members B and C together can.
 
-## What is Rust only
+### The delegator and the group as parties
 
-The JSON interface writes delegated events and takes thresholds, so every event in this chapter can be made in the browser. In release 0.5.0 it does not expose `delegation` or `group`. The delegator's check and the gathering of signatures are shown as Rust.
+The last ten steps run the two checks that the Rust sample runs.
 
-The members of a group also send each other proposals: signed messages that carry the event to sign. The module `group` builds and reads them, and the [modules page](/reference/modules/) describes it.
+The delegator is a party that holds its own log. `party.approve` is given the delegated inception. It checks the event and the delegate's signature, and it answers with the seal to anchor. `party.approval` then says whether the seal is in the delegator's log: `false` before the anchoring event, and `true` after it.
+
+For the group, a party gathers signatures with `party.gather`. After member C signs, `ready` is false. After member A signs, `ready` is true, and `complete` is the event with both signatures.
+
+The members of a group also send each other proposals: signed messages that carry the event to sign. `group.propose` writes one. The steps do not use it, since one page plays every member.
 
 ## What you ran
 
@@ -73,5 +77,6 @@ The members of a group also send each other proposals: signed messages that carr
 - The delegator's check, and the seal it gives.
 - A group of three keys in which any two sign.
 - An event that waits with one signature and is accepted with two.
+- The delegator's check and the gathering of signatures, as parties in the browser.
 
 Next: [Issue a credential against a schema](/chapters/issue-a-credential/).

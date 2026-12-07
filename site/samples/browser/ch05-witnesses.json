@@ -264,6 +264,281 @@
         "identifiers.0.sn": 1,
         "identifiers.0.witnesses.2": "${w3.key}"
       }
+    },
+    {
+      "id": "bare",
+      "title": "The inception with no receipts",
+      "note": "The controller's signature only. This is what the controller sends to its witnesses.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": [
+          "${icpSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "witness0",
+      "title": "Witness 0 as a party",
+      "note": "A witness is a service: it is given a request and gives an answer. Its identifier is its key.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "witness",
+        "seed": "AGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRk"
+      },
+      "expect": {
+        "pre": "${w0.key}"
+      }
+    },
+    {
+      "id": "witness1",
+      "title": "Witness 1 as a party",
+      "note": "Another witness.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "witness",
+        "seed": "AGVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVl"
+      },
+      "expect": {
+        "pre": "${w1.key}"
+      }
+    },
+    {
+      "id": "witness2",
+      "title": "Witness 2 as a party",
+      "note": "Another witness.",
+      "operation": "party.open",
+      "arguments": {
+        "kind": "witness",
+        "seed": "AGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm"
+      },
+      "expect": {
+        "pre": "${w2.key}"
+      }
+    },
+    {
+      "id": "controller",
+      "title": "The controller as a party",
+      "note": "It keeps its log and the progress of the round.",
+      "operation": "party.open",
+      "arguments": {
+        "own": [
+          "${icp.pre}"
+        ]
+      }
+    },
+    {
+      "id": "round",
+      "title": "Start the round",
+      "note": "`party.promulgate` gives the first visit: a request for one witness, as data. Nothing is sent.",
+      "operation": "party.promulgate",
+      "arguments": {
+        "party": "${controller.party}",
+        "message": "${bare.message}"
+      }
+    },
+    {
+      "id": "request1",
+      "title": "The first visit: witness 0 answers",
+      "note": "The witness checks the controller's signature, keeps the event and answers with its receipt.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${witness0.party}",
+        "method": "${round.visit.method}",
+        "path": "${round.visit.path}",
+        "headers": "${round.visit.headers}",
+        "body": "${round.visit.body}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "visited1",
+      "title": "The controller is given the answer",
+      "note": "The controller records the answer and gives the next visit, to witness 1.",
+      "operation": "party.visited",
+      "arguments": {
+        "party": "${controller.party}",
+        "said": "${round.said}",
+        "status": "${request1.status}",
+        "headers": "${request1.headers}",
+        "body": "${request1.body}"
+      },
+      "expect": {
+        "visit.witness": "${w1.key}"
+      }
+    },
+    {
+      "id": "request2",
+      "title": "The second visit: witness 1 answers",
+      "note": "The witness checks the controller's signature, keeps the event and answers with its receipt.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${witness1.party}",
+        "method": "${visited1.visit.method}",
+        "path": "${visited1.visit.path}",
+        "headers": "${visited1.visit.headers}",
+        "body": "${visited1.visit.body}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "visited2",
+      "title": "The controller is given the answer",
+      "note": "The controller records the answer and gives the next visit, to witness 2.",
+      "operation": "party.visited",
+      "arguments": {
+        "party": "${controller.party}",
+        "said": "${round.said}",
+        "status": "${request2.status}",
+        "headers": "${request2.headers}",
+        "body": "${request2.body}"
+      },
+      "expect": {
+        "visit.witness": "${w2.key}"
+      }
+    },
+    {
+      "id": "request3",
+      "title": "The third visit: witness 2 answers",
+      "note": "The witness checks the controller's signature, keeps the event and answers with its receipt.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${witness2.party}",
+        "method": "${visited2.visit.method}",
+        "path": "${visited2.visit.path}",
+        "headers": "${visited2.visit.headers}",
+        "body": "${visited2.visit.body}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "visited3",
+      "title": "The controller is given the answer",
+      "note": "The controller records the answer and gives the next visit, to witness 0.",
+      "operation": "party.visited",
+      "arguments": {
+        "party": "${controller.party}",
+        "said": "${round.said}",
+        "status": "${request3.status}",
+        "headers": "${request3.headers}",
+        "body": "${request3.body}"
+      },
+      "expect": {
+        "visit.witness": "${w0.key}"
+      }
+    },
+    {
+      "id": "request4",
+      "title": "The fourth visit: witness 0 answers",
+      "note": "The witness has receipted already. This visit brings it the receipts of the other witnesses.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${witness0.party}",
+        "method": "${visited3.visit.method}",
+        "path": "${visited3.visit.path}",
+        "headers": "${visited3.visit.headers}",
+        "body": "${visited3.visit.body}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "visited4",
+      "title": "The controller is given the answer",
+      "note": "The controller records the answer and gives the next visit, to witness 1.",
+      "operation": "party.visited",
+      "arguments": {
+        "party": "${controller.party}",
+        "said": "${round.said}",
+        "status": "${request4.status}",
+        "headers": "${request4.headers}",
+        "body": "${request4.body}"
+      },
+      "expect": {
+        "visit.witness": "${w1.key}"
+      }
+    },
+    {
+      "id": "request5",
+      "title": "The fifth visit: witness 1 answers",
+      "note": "The witness has receipted already. This visit brings it the receipts of the other witnesses.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${witness1.party}",
+        "method": "${visited4.visit.method}",
+        "path": "${visited4.visit.path}",
+        "headers": "${visited4.visit.headers}",
+        "body": "${visited4.visit.body}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      }
+    },
+    {
+      "id": "visited5",
+      "title": "The controller is given the answer",
+      "note": "The round is over: there is no next visit, and every witness holds every receipt.",
+      "operation": "party.visited",
+      "arguments": {
+        "party": "${controller.party}",
+        "said": "${round.said}",
+        "status": "${request5.status}",
+        "headers": "${request5.headers}",
+        "body": "${request5.body}"
+      },
+      "expect": {
+        "witnessed": true,
+        "visit": null
+      }
+    },
+    {
+      "id": "tally",
+      "title": "The controller's count",
+      "note": "Three receipts for a tally of two.",
+      "operation": "party.tally",
+      "arguments": {
+        "party": "${controller.party}",
+        "pre": "${icp.pre}",
+        "sn": 0
+      },
+      "expect": {
+        "receipts": 3,
+        "agreed": true
+      }
+    },
+    {
+      "id": "witnessTally",
+      "title": "What witness 2 holds",
+      "note": "It was visited once, last of the three, and it holds all three receipts.",
+      "operation": "party.tally",
+      "arguments": {
+        "party": "${witness2.party}",
+        "pre": "${icp.pre}",
+        "sn": 0
+      },
+      "expect": {
+        "receipts": 3
+      }
+    },
+    {
+      "id": "witnessed",
+      "title": "The event with every receipt",
+      "note": "The controller's party gives the inception with the receipts it gathered.",
+      "operation": "party.log",
+      "arguments": {
+        "party": "${controller.party}",
+        "pre": "${icp.pre}"
+      }
+    },
+    {
+      "id": "anyone",
+      "title": "A verifier accepts it",
+      "note": "With no keys, as before.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${witnessed.stream}"
+      },
+      "expect": {
+        "refused.length": 0,
+        "outcomes.0.outcome": "accepted"
+      }
     }
   ]
 }

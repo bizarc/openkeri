@@ -53,9 +53,27 @@ The sample checks copy 1 in three states:
 
 The list in the proof does not hold the digest of any copy. A verifier that is shown copy 1 cannot recognize copy 2 from it.
 
+## In the browser
+
+The JSON interface issues in bulk and proves a copy. The steps run the last part of the Rust sample.
+
+<Run sample="ch10-disclose-less" />
+
+Read four answers.
+
+In "Three copies of one credential", `copies` has three entries. Each has a credential, its digest, and a `factor`: the value that blinds this copy's digest. The three digests differ. `blinded` is the list of blinded digests, and `seal` is the one value the issuer anchors.
+
+"Copy 1, before the seal" is refused: `the issuer's key event log holds no seal of the aggregate of the set`.
+
+"Copy 1, after the seal" gives `anchored_at` 1. The verifier was handed the copy, its factor and the list.
+
+"Copy 2 with copy 1's factor" is refused: `the credential's blinded digest is not in the list of the set`.
+
+Try a change. In the step "Three copies of one credential", change `copies` to 5 and run all the steps again. The list has five blinded digests, and copy 1 still proves. The issuer still anchors one seal.
+
 ## What is Rust only
 
-This whole chapter is Rust only. In release 0.5.0 the JSON interface makes a credential in one form, and it does not expose `compact`, `disclose`, `expand`, the aggregate section, `bulk` or `salt`. The page has no browser steps.
+In release 0.5.1 the JSON interface makes a credential in one form. It has no operation for `compact`, `disclose` or `expand`, and it does not write an aggregate section. Compact, partial and selective disclosure are shown as Rust.
 
 ## What you ran
 
@@ -63,5 +81,6 @@ This whole chapter is Rust only. In release 0.5.0 the JSON interface makes a cre
 - A partial disclosure of the rules, and a changed block that is refused.
 - A selective disclosure of one block out of three.
 - Three copies of one credential under one seal, and a proof that passes for its own copy only.
+- Three copies under one seal in the browser, proved by a verifier that is a party.
 
 Next: [Exchange: introductions by URL, routed messages, the credential exchange protocol](/chapters/exchange/).

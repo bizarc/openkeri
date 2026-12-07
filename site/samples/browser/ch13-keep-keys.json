@@ -1,0 +1,244 @@
+{
+  "title": "Let a keeper make, rotate and protect an identifier's keys",
+  "steps": [
+    {
+      "id": "passcode",
+      "title": "A key pair from a passcode",
+      "note": "A passcode has at least 21 characters. `keep.passcode` stretches it into a seed and a public key. The keeper encrypts to that key.",
+      "operation": "keep.passcode",
+      "arguments": {
+        "passcode": "0123456789abcdefghijk",
+        "tier": "test"
+      }
+    },
+    {
+      "id": "party",
+      "title": "A controller",
+      "note": "A party keeps state between calls. `party.open` gives a number that names it in every later call.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "keeper",
+      "title": "Give the party a keeper under protection",
+      "note": "The keeper takes a salt, a cost tier and the passcode's seed. Its answer is the key it encrypts every secret to: the passcode's public key. The test tier stretches a salt fast; a real keeper uses `low` or higher.",
+      "operation": "party.keeper",
+      "arguments": {
+        "party": "${party.party}",
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "tier": "test",
+        "keeper_seed": "${passcode.seed}"
+      },
+      "expect": {
+        "aeid": "${passcode.key}"
+      }
+    },
+    {
+      "id": "keys",
+      "title": "The keeper makes the keys of an inception",
+      "note": "The answer has the public keys that sign and the digests of the next keys. The private keys stay in the keeper.",
+      "operation": "party.keeper.incept",
+      "arguments": {
+        "party": "${party.party}"
+      }
+    },
+    {
+      "id": "icp",
+      "title": "The inception",
+      "note": "It is written from the keeper's two lists.",
+      "operation": "incept",
+      "arguments": {
+        "keys": "${keys.keys}",
+        "next": "${keys.next}"
+      }
+    },
+    {
+      "id": "rename",
+      "title": "File the keys under the identifier",
+      "note": "The inception gave the identifier. The keeper held the keys under the first key until now.",
+      "operation": "party.keeper.rename",
+      "arguments": {
+        "party": "${party.party}",
+        "old": "${keys.keys.0}",
+        "new": "${icp.pre}"
+      }
+    },
+    {
+      "id": "own",
+      "title": "The party controls the identifier",
+      "note": "The party's log treats the identifier's events as its own.",
+      "operation": "party.own",
+      "arguments": {
+        "party": "${party.party}",
+        "pre": "${icp.pre}"
+      }
+    },
+    {
+      "id": "icpSigned",
+      "title": "The keeper signs the inception",
+      "note": "The call names the identifier and the text. It names no key and no seed.",
+      "operation": "party.keeper.sign",
+      "arguments": {
+        "party": "${party.party}",
+        "pre": "${icp.pre}",
+        "text": "${icp.event}"
+      }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The signed inception",
+      "note": "The event and the keeper's signature.",
+      "operation": "message",
+      "arguments": {
+        "event": "${icp.event}",
+        "signatures": "${icpSigned.signatures}"
+      }
+    },
+    {
+      "id": "icpTaken",
+      "title": "The party's log takes it",
+      "note": "The log verifies the signature as it does for any event.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${party.party}",
+        "stream": "${icpMessage.message}",
+        "local": true
+      }
+    },
+    {
+      "id": "rotKeys",
+      "title": "The keeper rotates",
+      "note": "The next key comes into use and a new next key is made.",
+      "operation": "party.keeper.rotate",
+      "arguments": {
+        "party": "${party.party}",
+        "pre": "${icp.pre}"
+      },
+      "expect": {
+        "keys.length": 1
+      }
+    },
+    {
+      "id": "rot",
+      "title": "The rotation",
+      "note": "Written from the keeper's two lists.",
+      "operation": "rotate",
+      "arguments": {
+        "pre": "${icp.pre}",
+        "sn": 1,
+        "prior": "${icp.said}",
+        "keys": "${rotKeys.keys}",
+        "next": "${rotKeys.next}"
+      }
+    },
+    {
+      "id": "rotSigned",
+      "title": "The keeper signs the rotation",
+      "note": "It signs with the keys now in use.",
+      "operation": "party.keeper.sign",
+      "arguments": {
+        "party": "${party.party}",
+        "pre": "${icp.pre}",
+        "text": "${rot.event}"
+      }
+    },
+    {
+      "id": "rotMessage",
+      "title": "The signed rotation",
+      "note": "Event 1 of the log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${rot.event}",
+        "signatures": "${rotSigned.signatures}"
+      }
+    },
+    {
+      "id": "rotTaken",
+      "title": "The party's log takes it",
+      "note": "The log is now at sequence number 1.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${party.party}",
+        "stream": "${rotMessage.message}",
+        "local": true
+      }
+    },
+    {
+      "id": "state",
+      "title": "The key state",
+      "note": "The keys in use are the keys the rotation gave.",
+      "operation": "party.state",
+      "arguments": {
+        "party": "${party.party}",
+        "pre": "${icp.pre}"
+      }
+    },
+    {
+      "id": "remade",
+      "title": "The first key, made again from the salt",
+      "note": "`keep.key` needs the salt and the place of the key: identifier 0, rotation 0, key 0. It gives the key the inception used.",
+      "operation": "keep.key",
+      "arguments": {
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "tier": "test",
+        "stem": "0",
+        "ridx": 0,
+        "kidx": 0
+      },
+      "expect": {
+        "key": "${keys.keys.0}"
+      }
+    },
+    {
+      "id": "records",
+      "title": "The party as it is stored",
+      "note": "The records of the party, for the page to keep. The salt and the seeds in them are ciphers.",
+      "operation": "party.export",
+      "arguments": {
+        "party": "${party.party}"
+      }
+    },
+    {
+      "id": "noPasscode",
+      "title": "Open the records with no passcode",
+      "note": "Refused. The keeper is under protection.",
+      "operation": "party.open",
+      "arguments": {
+        "records": "${records.records}",
+        "own": [
+          "${icp.pre}"
+        ]
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "reopened",
+      "title": "Open the records with the passcode",
+      "note": "A second party, made from the records and the passcode's seed.",
+      "operation": "party.open",
+      "arguments": {
+        "records": "${records.records}",
+        "own": [
+          "${icp.pre}"
+        ],
+        "keeper_seed": "${passcode.seed}"
+      }
+    },
+    {
+      "id": "signsAsBefore",
+      "title": "The reopened keeper signs",
+      "note": "The same text gives the same signature as before.",
+      "operation": "party.keeper.sign",
+      "arguments": {
+        "party": "${reopened.party}",
+        "pre": "${icp.pre}",
+        "text": "${rot.event}"
+      },
+      "expect": {
+        "signatures": "${rotSigned.signatures}"
+      }
+    }
+  ]
+}

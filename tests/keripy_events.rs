@@ -98,6 +98,7 @@ fn rotation_interaction_receipt_and_delegated_events_match() {
         adds: vec![],
         data: vec![],
         delegated: false,
+        config: vec![],
     };
     assert_eq!(rotate(&terms).unwrap().text(), s(&v, "rot"));
 
@@ -124,6 +125,7 @@ fn rotation_interaction_receipt_and_delegated_events_match() {
         keys: vec![drt.ked["k"][0].as_str().unwrap().to_string()],
         next: vec![key_digest(&key2)],
         delegated: true,
+        config: vec![],
         ..terms
     };
     assert_eq!(rotate(&terms).unwrap(), drt);

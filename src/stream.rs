@@ -306,6 +306,11 @@ impl Reader {
             self.at += used;
             return Ok(Frame::GenusVersion(counter));
         }
+        if !self.stated && matches!(counter.letter(), 'F' | 'G') {
+            if let Some(major) = native_genus(&rest[used..], binary) {
+                self.table = Table::of_version(major)?;
+            }
+        }
         let size = body_size(self.table, &counter, &rest[used..], binary)?;
         let Some(body) = rest.get(used..used + size) else {
             return err(format!(
@@ -334,6 +339,24 @@ impl Reader {
             binary,
         }))
     }
+}
+
+/// The major version of the code table that a native message states, where `body` starts one: the
+/// version primitive `0O`, the protocol, its version and the table's version, after the label `v`
+/// in a field map message. A version 1.00 group under `-F` or `-G` starts with an identifier or
+/// a sequence number, so the two do not collide.
+fn native_genus(body: &[u8], binary: bool) -> Option<u8> {
+    let head = if binary {
+        cesr::b64_encode(body.get(..12)?)
+    } else {
+        String::from_utf8_lossy(body.get(..16)?).into_owned()
+    };
+    let head = head.strip_prefix("0J_v").unwrap_or(&head);
+    let tag = head.strip_prefix("0O")?.get(..10)?;
+    if !matches!(&tag[..4], "KERI" | "ACDC") {
+        return None;
+    }
+    cesr::b64_to_int(&tag[7..8]).ok().map(|major| major as u8)
 }
 
 /// Every frame of a stream.

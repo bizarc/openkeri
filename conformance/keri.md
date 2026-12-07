@@ -22,17 +22,17 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | Scope | An implementation depends on no more than libraries for random numbers, digests and signatures | definition | both | done | `Cargo.toml`: `ed25519-dalek`, `blake3`, `serde_json`; no source of randomness, seeds come from the caller | - |
-| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | partial | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: Ed25519 and both ECDSA curves for keys and signatures, nine digest codes. Ed448 is carried and not computed | K2 |
-| Normative references | CESR, CBOR (RFC 8949), MessagePack, JSON, RFC 3339 date-times and Blake3 are normative | definition | both | partial | JSON and Blake3 only; see `cesr.md` | K1 |
+| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | partial | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: Ed25519 and both ECDSA curves for keys and signatures, nine digest codes. Ed448 is carried and not computed | K3 |
+| Normative references | CESR, CBOR (RFC 8949), MessagePack, JSON, RFC 3339 date-times and Blake3 are normative | definition | both | partial | JSON and Blake3 only; see `cesr.md` | K2 |
 
 ## KERI foundational overview
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Controller Application | The controller protects key pair generation, key storage, event generation, event signing and event validation | SHOULD | controller | partial | Events are generated, signed and validated (`src/event.rs`, `src/keys.rs`, `src/kel.rs`); no key generation from entropy, no key storage | K9 |
-| Controller Application | An agent may hold encrypted key storage and run validation for the controller | MAY | controller | missing | No key storage | K9 |
+| Controller Application | The controller protects key pair generation, key storage, event generation, event signing and event validation | SHOULD | controller | partial | Events are generated, signed and validated (`src/event.rs`, `src/keys.rs`, `src/kel.rs`); no key generation from entropy, no key storage | K10 |
+| Controller Application | An agent may hold encrypted key storage and run validation for the controller | MAY | controller | missing | No key storage | K10 |
 | Indirect exchange | A controller may designate a witness pool for its identifier and change it at will through key events | MAY | controller | done | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it` | - |
-| Indirect exchange | Each witness signs a receipt of each event it witnesses and exchanges it with the other witnesses | definition | witness | missing | Receipts are checked, never issued: the crate has no witness role | K7 |
+| Indirect exchange | Each witness signs a receipt of each event it witnesses and exchanges it with the other witnesses | definition | witness | missing | Receipts are checked, never issued: the crate has no witness role | K8 |
 | Indirect exchange | A validator may run a pool of watchers, which no key event designates | MAY | watcher | missing | No watcher role | new |
 | Indirect exchange | Watchers may exchange receipts and run the witness agreement algorithm among themselves | MAY | watcher | missing | No watcher role | new |
 | Indirect exchange | First seen: the first version of an event a watcher receives is its only true version | definition | watcher | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
@@ -41,10 +41,10 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Indirect exchange | A validator trusts a key state with no evidence of duplicity and does not trust one with evidence until it is reconciled | MUST | validator | done | `rules.rs a_credential_of_an_issuer_whose_log_forks_does_not_verify`; `api.rs a_fork_in_the_issuers_log_fails_its_credentials` | - |
 | End-verifiable | What a verifier needs to verify is under the verifier's own control | MUST | validator | done | `api.rs two_parties_chained_credentials_verify_with_no_keys`: verification takes text only, no keys and no network | - |
 | Self-certifying identifier | A basic identifier with no rotation is abandoned once its key is weak or compromised | MUST | controller | done | `src/kel.rs` `KeyState::transferable`: a `B` identifier takes no event after inception | - |
-| Qualified Cryptographic Primitives | Every cryptographic primitive is expressed in CESR with a code that names its algorithm | MUST | both | partial | Six codes (`codes.rs primitives_round_trip_and_refuse_what_is_malformed`); the code tables are in `cesr.md` | K1 |
-| CESR Encoding | Primitives convert without loss between text, binary and raw forms | definition | both | partial | Text and raw only; see `cesr.md` | K1 |
+| Qualified Cryptographic Primitives | Every cryptographic primitive is expressed in CESR with a code that names its algorithm | MUST | both | partial | Six codes (`codes.rs primitives_round_trip_and_refuse_what_is_malformed`); the code tables are in `cesr.md` | K2 |
+| CESR Encoding | Primitives convert without loss between text, binary and raw forms | definition | both | partial | Text and raw only; see `cesr.md` | K2 |
 | KERI's secure bindings | A public key is derived from its private key by a one-way function of about 128 bits of strength | MUST | controller | done | `keripy_events.rs keys_and_next_key_digests_match` (Ed25519) | - |
-| KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | missing | Seeds pass through the caller in the clear; no salt derivation | K9 |
+| KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | missing | Seeds pass through the caller in the clear; no salt derivation | K10 |
 | KERI's secure bindings | The incepting information includes the list of qualified public keys; the identifier is normally the digest of that information | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
 | KERI's secure bindings | With one key, the identifier may be the qualified public key itself, transferable or not | MAY | both | done | `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | KERI's secure bindings | The identifier's code says which kind of identifier it is | definition | both | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: a digest of any algorithm, or a key of any algorithm that can or cannot rotate | - |
@@ -52,7 +52,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Tetrad bindings | A transferable inception includes digests of the next keys and a next threshold | MUST | controller | done | `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | Tetrad bindings | A non-transferable identifier may have a log of one inception with an empty next list | MAY | both | done | `rules.rs an_abandoned_identifier_takes_no_further_events` | - |
 | Tetrad bindings | A rotation reveals the pre-rotated keys, is signed by them to the prior next threshold, and commits to new next digests and threshold | MUST | both | done | `rules.rs a_rotation_to_a_key_that_was_not_committed_to_is_refused` | - |
-| Tetrad bindings | A rotation to an empty next list abandons the identifier | MAY | both | partial | `src/kel.rs` `KeyState::transferable` refuses later events; the test covers an empty list at inception only | K3 |
+| Tetrad bindings | A rotation to an empty next list abandons the identifier | MAY | both | partial | `src/kel.rs` `KeyState::transferable` refuses later events; the test covers an empty list at inception only | K5 |
 | Tetrad bindings | Each event's sequence number is one more than the last, and each event after inception holds the digest of the event before it | MUST | both | done | `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |
 | Tetrad bindings | There is at most one valid log for an identifier; with duplicity that cannot be reconciled a validator relies on none | MUST | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork`; `Kel::is_duplicitous` | - |
 | Autonomic Namespaces | An identifier may be the prefix of a longer namespaced identifier; a library takes the prefix out to use it | definition | both | missing | No reading of a namespaced identifier | new |
@@ -61,93 +61,93 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Data structure format | A field map serializes in the order its fields were created; the kinds are JSON, CBOR, MessagePack and native CESR | definition | both | partial | JSON in field order (`src/said.rs`, `serde_json` with `preserve_order`); no CBOR, MessagePack or native CESR | K1 |
+| Data structure format | A field map serializes in the order its fields were created; the kinds are JSON, CBOR, MessagePack and native CESR | definition | both | done | `k4.rs a_log_runs_on_version_2_events_in_each_kind`: JSON, CBOR, MessagePack and the CESR-native form, each in field order | - |
 | Field labels | A field label never changes its value type from one context to another | MUST | both | done | `src/event.rs` builders; `src/said.rs` typed readers `text`, `texts`, `hex` | - |
-| Field labels | Field order is enforced in every structure | MUST | both | partial | `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused`: an event read is held to its field set and order; seals and attachments are not | K3 |
+| Field labels | Field order is enforced in every structure | MUST | both | partial | `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused`: an event read is held to its field set and order; seals and attachments are not | K5 |
 | Special label ordering | Every top-level field of a message type is required and appears in that type's order | MUST | both | done | `k1.rs an_event_with_a_field_added_missing_or_out_of_place_is_refused`, for the event types the crate reads | - |
 | Version string field | `v` is the first field of every message body | MUST | both | done | `src/event.rs` `Message::parse_one` requires the body to open with `{"v":"` | - |
-| Version string field | The version string is `KERIMmmGggKKKKSSSS.`: protocol, protocol version, CESR genus version, kind, size | MUST | both | missing | `src/said.rs` `parse_version` reads the 17-character version 1 string only | K8 |
-| Version string field | Each message body in a stream may use a different serialization kind | MAY | validator | missing | JSON only | K1 |
+| Version string field | The version string is `KERIMmmGggKKKKSSSS.`: protocol, protocol version, CESR genus version, kind, size | MUST | both | done | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes`: the specification's own events, read under `said::Version` and `event::Format` | - |
+| Version string field | Each message body in a stream may use a different serialization kind | MAY | validator | done | `k2.rs a_stream_starts_with_any_of_the_eight_cases`; `k4.rs a_native_message_is_found_in_a_stream_without_a_code_table_stated` | - |
 | Legacy version string | An implementation of version 2 also reads the version 1 version string | MUST | validator | done | `keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes` | - |
-| Message type field | `t` is a three-character type: `icp rot ixn dip drt rct qry rpy pro bar xip exn` | MUST | both | partial | Six of the twelve: `icp rot ixn dip drt rct` (`src/event.rs`) | K6 |
+| Message type field | `t` is a three-character type: `icp rot ixn dip drt rct qry rpy pro bar xip exn` | MUST | both | partial | Six of the twelve: `icp rot ixn dip drt rct` (`src/event.rs`) | K7 |
 | SAID fields | `d` is the digest of the block that holds it, by the SAID protocol | MUST | both | done | `keripy_events.rs an_event_whose_bytes_changed_is_refused`; `api.rs a_map_gets_its_own_digest_under_the_label_asked_for` | - |
-| SAID fields | A nested block that has a SAID may be replaced by that SAID | MAY | both | missing | No KERI message compacts a nested block | K5 |
+| SAID fields | A nested block that has a SAID may be replaced by that SAID | MAY | both | missing | No KERI message compacts a nested block | K6 |
 | SAID fields | In a key event `p` is the digest of the event whose sequence number is one less | MUST | both | done | `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |
 | AID fields | `i` and `di` each hold an identifier that is a qualified primitive | MUST | both | done | `src/kel.rs` `inception_state` checks the code of `i`; `di` must name a log the validator holds | - |
 | Sequence number field | `s` is hex with no leading zeros; it is 0 at inception and one more at each event after | MUST | both | done | `src/said.rs` `hex`; `rules.rs events_out_of_order_or_with_a_wrong_prior_are_refused` | - |
-| Sequence number field | The largest sequence number is 2^128 - 1 | MUST | both | partial | Sequence numbers are 64-bit (`src/said.rs` `hex`, `src/cesr.rs` `number_of`); a larger one is refused | K3 |
+| Sequence number field | The largest sequence number is 2^128 - 1 | MUST | both | partial | Sequence numbers are 64-bit (`src/said.rs` `hex`, `src/cesr.rs` `number_of`); a larger one is refused | K5 |
 | Threshold fields | `kt` and `nt` are a hex count (M of N) or a list of fractional weights | MAY | both | done | `codes.rs thresholds_read_write_and_count_exactly` | - |
 | Key list field | `k` is a list of qualified public keys and is never empty | MUST | both | done | `src/kel.rs` `key_terms`; `src/event.rs` `incept` | - |
 | Next key digest list | An empty `n` at inception makes the identifier non-transferable: no more events | MUST | validator | done | `rules.rs an_abandoned_identifier_takes_no_further_events` | - |
-| Next key digest list | An empty `n` in a rotation abandons the identifier: no more events | MUST | validator | partial | `src/kel.rs` `KeyState::transferable`; no test rotates to an empty list | K3 |
+| Next key digest list | An empty `n` in a rotation abandons the identifier: no more events | MUST | validator | partial | `src/kel.rs` `KeyState::transferable`; no test rotates to an empty list | K5 |
 | Backer threshold field | `bt` is a hex count: that many backers in the list support an event for it to be valid | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
 | Backer threshold field | A ledger registrar backer may show support by anchoring the event on its ledger | MAY | validator | missing | Witness signatures are the only support counted | new |
 | Backer threshold field | With an empty backer list `bt` is 0 | MUST | both | done | `src/kel.rs` `witness_terms`. The crate also refuses `bt` of 0 with witnesses, which the specification does not ask | - |
 | Backer list | No identifier appears twice in a backer list | MUST | both | done | `src/kel.rs` `witness_terms` | - |
 | Backer list | A witness identifier is a non-transferable qualified public key | MUST | both | done | `k1.rs a_witness_with_a_transferable_key_is_refused` | - |
-| Backer remove list | No identifier appears twice in `br`; removals are applied before additions | MUST | both | partial | `src/kel.rs` `rotation_state` removes, then adds, and refuses to remove a non-witness; a repeat inside `br` is not refused | K3 |
-| Backer add list | No identifier appears twice in `ba`; additions are appended in order, skipping any already in the list | MUST | both | partial | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it`; an addition already in the list is refused, where the specification skips it | K3 |
-| Configuration traits | A validator drops any event that breaks a constraint its log's traits impose | MUST | validator | partial | `EO` and `DND` are enforced in `src/kel.rs` with no test; `DID`, `RB` and `NRB` are not read | K3 |
-| Configuration traits | `EO`, `DND` and `DID` appear at inception only; `RB` and `NRB` may also appear in a rotation | MUST | both | partial | Traits are read from the inception; the version 1 rotation has no `c` field | K8 |
-| Configuration traits | When two traits in one list conflict, the later one holds | definition | validator | missing | No trait conflicts with another among those read | K3 |
-| Configuration traits | `EO`: a validator drops every non-establishment event of the log | MUST | validator | partial | `src/kel.rs` `validate` refuses an interaction; no test | K3 |
-| Configuration traits | `DND`: a validator drops every delegated event whose delegator has the trait | MUST | validator | partial | `src/kel.rs` `validate` refuses the delegated event; no test | K3 |
-| Configuration traits | `DID`: validators may treat a delegate as its delegator | MAY | validator | missing | Not read | K3 |
+| Backer remove list | No identifier appears twice in `br`; removals are applied before additions | MUST | both | partial | `src/kel.rs` `rotation_state` removes, then adds, and refuses to remove a non-witness; a repeat inside `br` is not refused | K5 |
+| Backer add list | No identifier appears twice in `ba`; additions are appended in order, skipping any already in the list | MUST | both | partial | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it`; an addition already in the list is refused, where the specification skips it | K5 |
+| Configuration traits | A validator drops any event that breaks a constraint its log's traits impose | MUST | validator | partial | `EO` and `DND` are enforced in `src/kel.rs` with no test; `DID`, `RB` and `NRB` are not read | K5 |
+| Configuration traits | `EO`, `DND` and `DID` appear at inception only; `RB` and `NRB` may also appear in a rotation | MUST | both | done | `k4.rs the_two_versions_keep_their_own_fields`: a version 2 rotation carries `c`; `EO`, `DND` or `DID` in a rotation is refused; `RB` and `NRB` are carried into the key state and not acted on | - |
+| Configuration traits | When two traits in one list conflict, the later one holds | definition | validator | missing | No trait conflicts with another among those read | K5 |
+| Configuration traits | `EO`: a validator drops every non-establishment event of the log | MUST | validator | partial | `src/kel.rs` `validate` refuses an interaction; no test | K5 |
+| Configuration traits | `DND`: a validator drops every delegated event whose delegator has the trait | MUST | validator | partial | `src/kel.rs` `validate` refuses the delegated event; no test | K5 |
+| Configuration traits | `DID`: validators may treat a delegate as its delegator | MAY | validator | missing | Not read | K5 |
 | Configuration traits | `RB`: the backer list names ledger registrars, and the event carries a registrar backer seal for each | MUST | both | missing | Not read | new |
 | Configuration traits | `NRB`: the backer list names witnesses again; where both appear the last one holds | MUST | both | missing | Not read | new |
 | Seals | In a JSON, CBOR or MessagePack message a seal is a field map | MUST | both | done | `src/event.rs` `seal`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
-| Seals | As an attachment, or inside a native CESR message, a seal is CESR under its seal count code (`-Q -R -S -T -U -V -W` and the big forms) | MUST | both | partial | One attached seal is read and written, the version 1 source couple `-G` (`keripy_credentials.rs a_seal_source_couple_matches`); the codes are in `cesr.md` | K8 |
-| Digest seal | `d`: the digest of an external item, its SAID where it has one | definition | both | partial | Any map is carried in `a`; no builder and no lookup by digest | K3 |
+| Seals | As an attachment, or inside a native CESR message, a seal is CESR under its seal count code (`-Q -R -S -T -U -V -W` and the big forms) | MUST | both | partial | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes`: inside a native key event each kind of seal is written and read under its count code (`native`); the specification's examples use `-T`. As an attachment, only the source couple is acted on | K5 |
+| Digest seal | `d`: the digest of an external item, its SAID where it has one | definition | both | partial | Any map is carried in `a`; no builder and no lookup by digest | K5 |
 | Merkle Tree root digest seal | `rd`: the root of a Merkle tree of digests | definition | both | partial | Carried in `a` as an opaque map; no tree and no inclusion proof | new |
-| Source Event seal | Fields in the order `s`, `d`; the identifier comes from the context | MUST | both | partial | As an attachment to a delegated event only (`src/event.rs` `seal_source`); not as a map in `a` | K3 |
+| Source Event seal | Fields in the order `s`, `d`; the identifier comes from the context | MUST | both | partial | As an attachment to a delegated event only (`src/event.rs` `seal_source`); not as a map in `a` | K5 |
 | Key Event seal | Fields in the order `i`, `s`, `d`: an event of another log | MUST | both | done | `src/event.rs` `seal`; `Kel::anchor_of`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
-| Latest establishment event seal | `i` alone: the latest establishment event of that identifier | definition | both | missing | No builder and no resolution | K3 |
+| Latest establishment event seal | `i` alone: the latest establishment event of that identifier | definition | both | missing | No builder and no resolution | K5 |
 | Registrar Backer seal | Fields `bi`, `d`; required with `RB`, in the same establishment event that lists the registrar | MUST | both | missing | Not read | new |
 | Registrar Backer seal | The first seal in the list with a given `bi` is the one that counts; `d` is the SAID of the registrar's metadata, which a `bar` message may carry | MUST | validator | missing | Not read | new |
-| Typed seal | Fields in the order `t`, `d`; `t` is a seven-character type and version under CESR code `Y` | MUST | both | missing | Not read; the code is in `cesr.md` | K3 |
+| Typed seal | Fields in the order `t`, `d`; `t` is a seven-character type and version under CESR code `Y` | MUST | both | partial | Carried in `a`, and written in a native event under `-W` (`native`); no test, and nothing acts on it | K5 |
 | Key event messages | A key event's type is one of `icp rot ixn dip drt` | MUST | both | done | `src/kel.rs` `Log::process` | - |
 | Key event messages | A validator may drop an event with no signature by the current keys | MAY | validator | done | `keripy_logs.rs a_message_with_a_changed_signature_is_refused` | - |
 | Key event messages | The examples serialize as JSON with no whitespace | definition | both | done | `src/said.rs` `serialize`; `Event::parse` refuses bytes that are not the compact form | - |
 | Inception | `icp` fields, all required, in order `v t d i s kt k nt n bt b c a`; no others | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; order and extra fields are not checked on a received event | - |
-| Delegated Inception | `dip` fields in order `v t d i s kt k nt n bt b c a di`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K3 |
-| Interaction | `ixn` fields in order `v t d i s p a`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K3 |
-| Rotation | `rot` fields in order `v t d i s p kt k nt n bt br ba c a`; no others | MUST | both | partial | The version 1 shape, which has no `c` (`keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`) | K8 |
-| Delegated Rotation | `drt` has the fields of `rot`, no `di`, and is validated by the rules for delegated events | MUST | both | partial | The version 1 shape, no `c`; `src/kel.rs` `rotation_state` holds a delegated identifier to `drt` | K8 |
-| Key event messages | Signatures and other attachments are attached with CESR attachment codes | MUST | both | partial | `-A -B -C -G` and the pipeline count `-V` (`keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes`); the rest is in `cesr.md` | K1 |
+| Delegated Inception | `dip` fields in order `v t d i s kt k nt n bt b c a di`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K5 |
+| Interaction | `ixn` fields in order `v t d i s p a`; no others | MUST | both | partial | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match`; not checked on receipt | K5 |
+| Rotation | `rot` fields in order `v t d i s p kt k nt n bt br ba c a`; no others | MUST | both | done | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` (the version 2 shape, with `c`); `k4.rs the_two_versions_keep_their_own_fields`; the version 1 shape, which has no `c`, in `keripy_events.rs` | - |
+| Delegated Rotation | `drt` has the fields of `rot`, no `di`, and is validated by the rules for delegated events | MUST | both | done | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` (the version 2 shape, with `c`); `k4.rs the_two_versions_keep_their_own_fields`; the version 1 shape, which has no `c`, in `keripy_events.rs` | - |
+| Key event messages | Signatures and other attachments are attached with CESR attachment codes | MUST | both | partial | `-A -B -C -G` and the pipeline count `-V` (`keripy_logs.rs every_message_reads_and_writes_back_to_the_same_bytes`); the rest is in `cesr.md` | K2 |
 | Receipt Message | `rct` fields in order `v t d i s`; `d`, `i`, `s` name the event receipted, and the body has no digest of its own | MUST | both | done | `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match` | - |
-| Receipt Message | Signatures and seals attached to a receipt are over the event it names, not over the receipt | MUST | validator | partial | `k1.rs a_receipt_message_adds_its_receipts_to_the_event_it_names`: witness receipts in a `rct` message are checked and added; receipts by validators with rotating keys, and a receipt for an event not yet held, are not handled | K3 |
-| Routed Messages | A routed message has a route `r` and may have a return route `rr`; the types are `qry rpy pro bar xip exn` | MUST | both | missing | None is built | K6 |
-| Routing Security | Query, reply and exchange carry data public to a log; prod and bare carry data sealed in a log, kept apart by type at the parser | definition | both | missing | None is built | K6 |
-| Reserved field labels | Labels `u ri x p dt r rr q a` with their value types | definition | both | missing | None is built | K6 |
-| UUID field | `u` is a random nonce of about 128 bits, which makes the message digest unique | definition | controller | missing | None is built | K6 |
-| Prior event SAID field | In `exn`, `p` is the digest of the exchange message before it, or empty outside a transaction | MUST | both | missing | None is built | K6 |
-| Exchange identifier field | `x` is the digest of the `xip` that opened the transaction, or empty outside one; a transaction opens with `xip` | MUST | both | missing | None is built | K6 |
-| Datetime field | `dt` is ISO 8601 with microseconds and a UTC offset, as RFC 3339 | MUST | both | missing | No KERI message carries `dt`; the crate's registry events take a date as unchecked text | K6 |
-| Route fields | `r` and `rr` are paths delimited by `/`; in an exchange the route names the transaction type and the step | definition | both | missing | None is built | K6 |
-| Query Message | `qry` fields in order `v t d dt r rr q`, all required, no others | MUST | both | missing | None is built | K6 |
-| Reply Message | `rpy` fields in order `v t d dt r a`, all required, no others | MUST | both | missing | None is built | K6 |
-| Prod Message | `pro` has the fields of `qry`; it asks for data whose SAID is sealed in the source's log | MUST | both | missing | None is built | K6 |
-| Bare Message | `bar` has the fields of `rpy`; it returns data whose SAID is sealed in the source's log | MUST | both | missing | None is built | K6 |
-| Exchange Transaction Inception | `xip` fields in order `v t d u i ri dt r q a`, all required, no others | MUST | both | missing | None is built | K6 |
-| Exchange Message | `exn` fields in order `v t d i ri x p dt r q a`, all required, no others | MUST | both | missing | None is built | K6 |
+| Receipt Message | Signatures and seals attached to a receipt are over the event it names, not over the receipt | MUST | validator | partial | `k1.rs a_receipt_message_adds_its_receipts_to_the_event_it_names`: witness receipts in a `rct` message are checked and added; receipts by validators with rotating keys, and a receipt for an event not yet held, are not handled | K5 |
+| Routed Messages | A routed message has a route `r` and may have a return route `rr`; the types are `qry rpy pro bar xip exn` | MUST | both | missing | None is built | K7 |
+| Routing Security | Query, reply and exchange carry data public to a log; prod and bare carry data sealed in a log, kept apart by type at the parser | definition | both | missing | None is built | K7 |
+| Reserved field labels | Labels `u ri x p dt r rr q a` with their value types | definition | both | missing | None is built | K7 |
+| UUID field | `u` is a random nonce of about 128 bits, which makes the message digest unique | definition | controller | missing | None is built | K7 |
+| Prior event SAID field | In `exn`, `p` is the digest of the exchange message before it, or empty outside a transaction | MUST | both | missing | None is built | K7 |
+| Exchange identifier field | `x` is the digest of the `xip` that opened the transaction, or empty outside one; a transaction opens with `xip` | MUST | both | missing | None is built | K7 |
+| Datetime field | `dt` is ISO 8601 with microseconds and a UTC offset, as RFC 3339 | MUST | both | missing | No KERI message carries `dt`; the crate's registry events take a date as unchecked text | K7 |
+| Route fields | `r` and `rr` are paths delimited by `/`; in an exchange the route names the transaction type and the step | definition | both | missing | None is built | K7 |
+| Query Message | `qry` fields in order `v t d dt r rr q`, all required, no others | MUST | both | missing | None is built | K7 |
+| Reply Message | `rpy` fields in order `v t d dt r a`, all required, no others | MUST | both | missing | None is built | K7 |
+| Prod Message | `pro` has the fields of `qry`; it asks for data whose SAID is sealed in the source's log | MUST | both | missing | None is built | K7 |
+| Bare Message | `bar` has the fields of `rpy`; it returns data whose SAID is sealed in the source's log | MUST | both | missing | None is built | K7 |
+| Exchange Transaction Inception | `xip` fields in order `v t d u i ri dt r q a`, all required, no others | MUST | both | missing | None is built | K7 |
+| Exchange Message | `exn` fields in order `v t d i ri x p dt r q a`, all required, no others | MUST | both | missing | None is built | K7 |
 | Indexed Signatures | A signature is made over the serialized structure and attached in CESR | MUST | both | done | `keripy_events.rs a_signature_matches_and_verifies` | - |
-| Indexed Signatures | An indexed signature on a message that is not a key event comes with a reference to the key state that made it (identifier, sequence number, digest), or the identifier alone for the latest state | MUST | both | partial | `rules.rs after_a_rotation_the_old_key_signs_nothing` checks a signature against the keys at a stated event (`verify::signed_at`); no attachment group carries the reference | K6 |
+| Indexed Signatures | An indexed signature on a message that is not a key event comes with a reference to the key state that made it (identifier, sequence number, digest), or the identifier alone for the latest state | MUST | both | partial | `rules.rs after_a_rotation_the_old_key_signs_nothing` checks a signature against the keys at a stated event (`verify::signed_at`); no attachment group carries the reference | K7 |
 | Indexed Signatures | A controller signature has one index into the signing keys, and on a rotation may have a second into the prior next-key list | definition | both | done | `codes.rs indexed_signatures_take_the_short_form_when_they_can`; `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
 | Indexed Signatures | With two indices: digest the revealed key with the digest type of the prior commitment, compare, then verify the signature | MUST | validator | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: a SHA3-256 and a SHA2-512 commitment, and a key that was not committed to refused | - |
 | Indexed Signatures | A witness signature has one index into the witness list in effect; the witness key is read from its identifier | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
 | Indexed Signatures | Signatures on an inception or interaction meet the current threshold | MUST | validator | done | `keripy_logs.rs a_weighted_log_with_too_few_signatures_is_refused`; `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
-| Indexed Signatures | Signatures on a message that is not a key event meet the threshold of the establishment event referenced | MUST | validator | partial | `verify::signed_at` (`rules.rs after_a_rotation_the_old_key_signs_nothing`); no message type uses it | K6 |
+| Indexed Signatures | Signatures on a message that is not a key event meet the threshold of the establishment event referenced | MUST | validator | partial | `verify::signed_at` (`rules.rs after_a_rotation_the_old_key_signs_nothing`); no message type uses it | K7 |
 | Indexed Signatures | Signatures on a rotation meet both the current threshold and the prior next threshold | MUST | validator | done | `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
 | Indexed Signatures | With a witness list that is not empty, witness signatures meet the witness threshold | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
-| Indexed Signatures | An event with some signatures but too few is held in escrow until more arrive, on the event or on a receipt | SHOULD | validator | missing | `src/kel.rs` refuses it | K3 |
+| Indexed Signatures | An event with some signatures but too few is held in escrow until more arrive, on the event or on a receipt | SHOULD | validator | missing | `src/kel.rs` refuses it | K5 |
 | Indexed Signatures | A message with no verifiable controller signature is dropped and never held in escrow | MUST | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork`; `keripy_logs.rs a_message_with_a_changed_signature_is_refused` | - |
-| Non-indexed signatures | A signature with no index comes in a CESR group with what is needed to verify it, such as the public key | MUST | both | partial | Couples of a witness key and its signature under `-C` (`rules.rs an_event_needs_receipts_from_enough_of_its_witnesses`); no other group | K1 |
-| Endorsements | A signature by an identifier that is neither controller nor witness carries the endorser's identifier and what is needed to find its key state | MUST | both | partial | A `-C` couple from a key that is not a witness is read and ignored, unverified; no group for an endorser with rotating keys | K3 |
+| Non-indexed signatures | A signature with no index comes in a CESR group with what is needed to verify it, such as the public key | MUST | both | partial | Couples of a witness key and its signature under `-C` (`rules.rs an_event_needs_receipts_from_enough_of_its_witnesses`); no other group | K2 |
+| Endorsements | A signature by an identifier that is neither controller nor witness carries the endorser's identifier and what is needed to find its key state | MUST | both | partial | A `-C` couple from a key that is not a witness is read and ignored, unverified; no group for an endorser with rotating keys | K5 |
 | Sealing | A seal holds a digest, or digest proof, of the sealed data; the SAID where the data has one | MUST | controller | done | `src/event.rs` `seal`; `rules.rs a_credential_verifies_when_issued_and_fails_when_revoked` | - |
 | Sealing | A delegator approves a delegated event by sealing its digest; the validator needs only an attached reference to the sealing event | definition | validator | done | `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
-| Receipt Signatures | A validator finds its copy of the receipted event and verifies the receipt's signatures as if attached to it | MUST | validator | missing | Receipt messages are not processed | K3 |
-| Receipt Signatures | A validator may hold a receipt in escrow for an event it has not yet received | MAY | validator | missing | No escrow | K3 |
-| Receipt Seals | A receipt may carry an attached seal source reference that points to the sealing event in the sealer's log | definition | validator | missing | Receipt messages are not processed | K3 |
+| Receipt Signatures | A validator finds its copy of the receipted event and verifies the receipt's signatures as if attached to it | MUST | validator | missing | Receipt messages are not processed | K5 |
+| Receipt Signatures | A validator may hold a receipt in escrow for an event it has not yet received | MAY | validator | missing | No escrow | K5 |
+| Receipt Seals | A receipt may carry an attached seal source reference that points to the sealing event in the sealer's log | definition | validator | missing | Receipt messages are not processed | K5 |
 
 ## KERI key management
 
@@ -159,7 +159,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | Pre-rotation | Each establishment event lists the current keys, their threshold, the next-key digests, their threshold, and the identifier | MUST | both | done | `src/kel.rs` `key_terms`; `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | Pre-rotation | An integer threshold is M of N over the key list | definition | both | done | `src/kel.rs` `key_terms`; `codes.rs thresholds_read_write_and_count_exactly` | - |
 | Pre-rotation | A non-establishment event is signed, to the threshold, by the current keys of the latest establishment event | MUST | both | done | `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
-| Inception event pre-rotation | The creator makes the current and the next key pairs and keeps the next public and private keys secret | MUST | controller | partial | `api` operation `key` gives a key and its digest from a seed; making and keeping the seed is the caller's | K9 |
+| Inception event pre-rotation | The creator makes the current and the next key pairs and keeps the next public and private keys secret | MUST | controller | partial | `api` operation `key` gives a key and its digest from a seed; making and keeping the seed is the caller's | K10 |
 | Inception event pre-rotation | The inception is signed to its threshold and verified against the keys it lists | MUST | both | done | `keripy_logs.rs a_single_key_log_of_inception_rotation_and_interaction_is_accepted` | - |
 | Inception event pre-rotation | A log has one inception; every later establishment event is a rotation | MUST | both | done | `src/kel.rs` `validate` refuses a second inception | - |
 | Inception event pre-rotation | Where `i` is a digest, `d` and `i` are the same value under the same code, computed with both filled with `#` | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
@@ -167,92 +167,92 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 | Rotation using pre-rotation | The new key list includes keys from the prior next list that meet the prior next threshold, shown as keys and no longer as digests | MUST | both | done | `rules.rs a_rotation_to_a_key_that_was_not_committed_to_is_refused` | - |
 | Rotation using pre-rotation | The rotation is signed to both the new current threshold and the prior next threshold | MUST | both | done | `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
 | Fractionally weighted threshold | A list of clauses of rational weights, one weight per key in key order; every clause is met; a clause is met when signed weights sum to one or more, exactly | MUST | both | done | `codes.rs thresholds_read_write_and_count_exactly`; `keripy_logs.rs a_log_with_weighted_thresholds_is_accepted_through_three_rotations` | - |
-| Fractionally weighted threshold | A weight may itself be a weighted list of weights, one layer deep | MAY | both | missing | `src/threshold.rs` `clause` refuses a weight that is not text | K3 |
+| Fractionally weighted threshold | A weight may itself be a weighted list of weights, one layer deep | MAY | both | missing | `src/threshold.rs` `clause` refuses a weight that is not text | K5 |
 | General Pre-rotation | Partial rotation: some pre-rotated keys are revealed and others are held back | MAY | both | done | `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
-| General Pre-rotation | Augmented rotation: the new key list adds keys that were never pre-rotated | MAY | both | partial | A signature with a current index only is read, written and counted toward the current threshold (`codes.rs indexed_signatures_take_the_short_form_when_they_can`); no test accepts such a rotation | K3 |
+| General Pre-rotation | Augmented rotation: the new key list adds keys that were never pre-rotated | MAY | both | partial | A signature with a current index only is read, written and counted toward the current threshold (`codes.rs indexed_signatures_take_the_short_form_when_they_can`); no test accepts such a rotation | K5 |
 | General Pre-rotation | Where the two key lists differ, in content or in order, the validator checks each threshold against its own list | MUST | validator | done | `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
-| Reserve Rotation | A pre-rotated key held back may be committed to again and used in a later rotation | MAY | controller | partial | Nothing prevents it; no test | K3 |
-| Custodial Rotation | Rotation keys may sit in the key list with weight 0: rotation authority and no signing authority | MAY | both | partial | `src/threshold.rs` reads a weight of `0`; no test | K3 |
-| Surprise Quantum Attack Recovery | In a recovery rotation of this kind the new signing keys are post-quantum safe | MUST | controller | missing | Ed25519 only | K2 |
+| Reserve Rotation | A pre-rotated key held back may be committed to again and used in a later rotation | MAY | controller | partial | Nothing prevents it; no test | K5 |
+| Custodial Rotation | Rotation keys may sit in the key list with weight 0: rotation authority and no signing authority | MAY | both | partial | `src/threshold.rs` reads a weight of `0`; no test | K5 |
+| Surprise Quantum Attack Recovery | In a recovery rotation of this kind the new signing keys are post-quantum safe | MUST | controller | missing | Ed25519 only | K3 |
 | Cooperative Delegation | A validator is given, or finds, the delegating seal in the delegator's log before it accepts a delegated event | MUST | validator | done | `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
 | Cooperative Delegation | A delegated identifier is the digest of its inception, which names the delegator | MUST | both | done | `src/kel.rs` `inception_state`; `keripy_events.rs rotation_interaction_receipt_and_delegated_events_match` | - |
 | Cooperative Delegation | One delegating event may hold several delegation seals | MAY | both | done | `src/kel.rs` `Kel::anchor_of` reads every seal in the list | - |
 | Cooperative Delegation | A delegated identifier's establishment events are a delegated inception and delegated rotations, each needing the delegator's event to be verified | MUST | validator | done | `src/kel.rs` `rotation_state` and `validate` (the delegator's log must be held) | - |
-| Dead-Attacks | The controller spreads each event widely enough that a validator cannot be cut off from the original | MUST | controller | missing | No network code and no dissemination policy | K7 |
+| Dead-Attacks | The controller spreads each event widely enough that a validator cannot be cut off from the original | MUST | controller | missing | No network code and no dissemination policy | K8 |
 | Dead-Attacks | A copy of the original history protects a validator from a later compromise of old keys: the forged version shows as duplicity | definition | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
-| Dead-Attacks | A controller may replay a validator's own signed receipt to it to recover it from a deletion attack | MAY | controller | missing | No receipts from validators | K3 |
+| Dead-Attacks | A controller may replay a validator's own signed receipt to it to recover it from a deletion attack | MAY | controller | missing | No receipts from validators | K5 |
 | Live-Attacks | Control lost to a compromised signing key is recovered by a recovery rotation | definition | both | done | `rules.rs a_rotation_supersedes_interactions_and_recovers_the_log` | - |
-| Delegated Event Live-attacks | A compromised delegated rotation is recovered by a superseding delegated rotation that the delegator anchors | definition | both | missing | `README.md` "What is left out"; a second delegated rotation is recorded as a fork | K3 |
+| Delegated Event Live-attacks | A compromised delegated rotation is recovered by a superseding delegated rotation that the delegator anchors | definition | both | missing | `README.md` "What is left out"; a second delegated rotation is recorded as a fork | K5 |
 
 ## Annex A
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
-| Cryptographic strength | A seed or key has about 128 bits of entropy, and later operations keep that strength | MUST | controller | partial | 32-byte seeds, Ed25519, Blake3-256; the entropy of a seed is the caller's | K9 |
-| Post-Quantum Security | The controller can always reproduce or recover the private keys of its pre-rotated keys | MUST | controller | missing | No key keeping | K9 |
-| KERI Security Properties | The chance of later compromise of old signing keys is mitigated | SHOULD | controller | partial | Rotation and fork detection are built, and a rotation may change algorithm (`k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`); none of the algorithms is post-quantum | K2 |
+| Cryptographic strength | A seed or key has about 128 bits of entropy, and later operations keep that strength | MUST | controller | partial | 32-byte seeds, Ed25519, Blake3-256; the entropy of a seed is the caller's | K10 |
+| Post-Quantum Security | The controller can always reproduce or recover the private keys of its pre-rotated keys | MUST | controller | missing | No key keeping | K10 |
+| KERI Security Properties | The chance of later compromise of old signing keys is mitigated | SHOULD | controller | partial | Rotation and fork detection are built, and a rotation may change algorithm (`k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`); none of the algorithms is post-quantum | K3 |
 | Verifier | A verifier establishes which keys controlled the identifier when the event was issued: the inception, and for a transferable identifier every rotation up to the event | MUST | validator | done | `keripy_logs.rs a_single_key_log_of_inception_rotation_and_interaction_is_accepted`; `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
-| Verifier | Structure is verified: the event's digest, the fields that appear, the prior digest | definition | validator | partial | Digest and prior digest (`keripy_events.rs an_event_whose_bytes_changed_is_refused`); the set and order of fields is not checked | K3 |
+| Verifier | Structure is verified: the event's digest, the fields that appear, the prior digest | definition | validator | partial | Digest and prior digest (`keripy_events.rs an_event_whose_bytes_changed_is_refused`); the set and order of fields is not checked | K5 |
 | Validator | A validator verifies first, then applies witnessing and delegation rules, then accepts the event into the log | MUST | validator | done | `src/kel.rs` `Log::validate`; `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
 | Duplicity | A duplicitous event is a verified, different version of the event at one sequence number | definition | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
 | Duplicity | A validator does not trust where there is evidence of duplicity | SHOULD | validator | done | `rules.rs a_credential_of_an_issuer_whose_log_forks_does_not_verify` | - |
 | Event Types and Classes | Establishment events are `icp rot dip drt`; the non-establishment event is `ixn`; `dip` and `drt` are delegated establishment events | definition | both | done | `src/kel.rs` `validate`, `last_establishment` | - |
-| Validator Roles and Event Locality | A controller accepts its own events into its own copy of its log: it is a validator of its own identifier | MUST | controller | partial | A caller can pass its own events through `Log::process`; nothing ties signing to acceptance | K3 |
-| Validator Roles and Event Locality | An event is local (from a protected source) or remote; a validator assumes a remote event may be malicious | MUST | validator | missing | `Log::process` treats every event alike, as remote | K3 |
-| Validation Rules | A controller signs and accepts a local event and sends it, signed, to its witnesses; it does neither for a remote event | SHOULD | controller | missing | No locality and no sending | K7 |
-| Validation Rules | A witness verifies the controller's signatures before it signs and accepts a local event | MUST | witness | missing | No witness role | K7 |
-| Validation Rules | A witness then makes a receipt and may pass the event on; it does not sign, accept or pass on a remote event | SHOULD | witness | missing | No witness role | K7 |
-| Validation Rules | A delegate sends a local delegated event to its witnesses and, with their signatures, to its delegator; it does neither for a remote event | SHOULD | controller | missing | No locality and no sending | K7 |
-| Validation Rules | A delegator verifies the delegate's signatures and witness signatures before it accepts a local delegated event | MUST | controller | missing | No delegator-side approval step | K7 |
-| Validation Rules | A delegator does not approve a remote delegated event, and does not approve by default a rotation that changes the witness pool by its prior threshold or more | SHOULD | controller | missing | No delegator-side approval step | K7 |
+| Validator Roles and Event Locality | A controller accepts its own events into its own copy of its log: it is a validator of its own identifier | MUST | controller | partial | A caller can pass its own events through `Log::process`; nothing ties signing to acceptance | K5 |
+| Validator Roles and Event Locality | An event is local (from a protected source) or remote; a validator assumes a remote event may be malicious | MUST | validator | missing | `Log::process` treats every event alike, as remote | K5 |
+| Validation Rules | A controller signs and accepts a local event and sends it, signed, to its witnesses; it does neither for a remote event | SHOULD | controller | missing | No locality and no sending | K8 |
+| Validation Rules | A witness verifies the controller's signatures before it signs and accepts a local event | MUST | witness | missing | No witness role | K8 |
+| Validation Rules | A witness then makes a receipt and may pass the event on; it does not sign, accept or pass on a remote event | SHOULD | witness | missing | No witness role | K8 |
+| Validation Rules | A delegate sends a local delegated event to its witnesses and, with their signatures, to its delegator; it does neither for a remote event | SHOULD | controller | missing | No locality and no sending | K8 |
+| Validation Rules | A delegator verifies the delegate's signatures and witness signatures before it accepts a local delegated event | MUST | controller | missing | No delegator-side approval step | K8 |
+| Validation Rules | A delegator does not approve a remote delegated event, and does not approve by default a rotation that changes the witness pool by its prior threshold or more | SHOULD | controller | missing | No delegator-side approval step | K8 |
 | Validation Rules | Any other validator verifies controller signatures, witness signatures and the delegator's seal before it accepts an event, local or remote | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
-| Validation Rules | A validator verifies the witness signatures or delegator seals on a receipt before it attaches them to its copy of the event | MUST | validator | missing | Receipt messages are not processed | K3 |
+| Validation Rules | A validator verifies the witness signatures or delegator seals on a receipt before it attaches them to its copy of the event | MUST | validator | missing | Receipt messages are not processed | K5 |
 | First Seen Policy | The version of an event first accepted at a sequence number is first seen, and is never unseen | definition | validator | done | `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
-| First Seen Policy | Each accepted event gets a first-seen number, rising by one, stored beside it and apart from its sequence number | definition | validator | missing | `src/kel.rs` orders entries by sequence number only | K3 |
-| Superseding Recovery | Superseded events stay in the log as a disputed branch and can be replayed in the order they were first seen | definition | validator | partial | `Kel.superseded` keeps them (`rules.rs a_rotation_supersedes_interactions_and_recovers_the_log`); no first-seen order and no replay | K3 |
+| First Seen Policy | Each accepted event gets a first-seen number, rising by one, stored beside it and apart from its sequence number | definition | validator | missing | `src/kel.rs` orders entries by sequence number only | K5 |
+| Superseding Recovery | Superseded events stay in the log as a disputed branch and can be replayed in the order they were first seen | definition | validator | partial | `Kel.superseded` keeps them (`rules.rs a_rotation_supersedes_interactions_and_recovers_the_log`); no first-seen order and no replay | K5 |
 | Superseding Recovery | An event that the rules do not allow to supersede is never first seen | MUST | validator | done | `src/kel.rs` `Log::process`: it is refused, or held in `forks` as evidence and not in the log | - |
 | Superseding Rules A0 | A rotation may supersede an interaction at its sequence number, when no rotation comes at or after that number | MAY | validator | done | `rules.rs a_rotation_supersedes_interactions_and_recovers_the_log` | - |
 | Superseding Rules A1 | A rotation that is not delegated does not supersede a rotation | MUST | validator | done | `src/kel.rs` `Log::process`: the second rotation is recorded as a fork | - |
 | Superseding Rules A2 | An interaction supersedes nothing | MUST | validator | done | `src/kel.rs` `Log::process` ("supersedes an interaction"); `rules.rs two_valid_events_at_one_sequence_number_are_a_fork` | - |
-| Superseding Rules B | A delegated rotation may supersede the latest-seen delegated rotation at its sequence number, and no earlier one | MAY | validator | missing | A second delegated rotation is recorded as a fork | K3 |
-| Superseding Rules B1 | It may when its delegating event has a higher sequence number in the delegator's log | MAY | validator | missing | As above | K3 |
-| Superseding Rules B2 | It may when both are delegated by one event and its seal comes later in that event's seal list | MAY | validator | missing | As above | K3 |
-| Superseding Rules B3 | It may when its delegating event is a rotation that superseded the interaction that delegated the other | MAY | validator | missing | As above | K3 |
-| Superseding Rules C | Otherwise rules A and B are applied to the delegating events, up through each delegator, to a root that is not delegated | MUST | validator | missing | Delegation is checked one level up only | K3 |
-| Superseding Rules C1 | If no rule is met at the root, the superseding rotation is discarded | MUST | validator | missing | As above | K3 |
+| Superseding Rules B | A delegated rotation may supersede the latest-seen delegated rotation at its sequence number, and no earlier one | MAY | validator | missing | A second delegated rotation is recorded as a fork | K5 |
+| Superseding Rules B1 | It may when its delegating event has a higher sequence number in the delegator's log | MAY | validator | missing | As above | K5 |
+| Superseding Rules B2 | It may when both are delegated by one event and its seal comes later in that event's seal list | MAY | validator | missing | As above | K5 |
+| Superseding Rules B3 | It may when its delegating event is a rotation that superseded the interaction that delegated the other | MAY | validator | missing | As above | K5 |
+| Superseding Rules C | Otherwise rules A and B are applied to the delegating events, up through each delegator, to a root that is not delegated | MUST | validator | missing | Delegation is checked one level up only | K5 |
+| Superseding Rules C1 | If no rule is met at the root, the superseding rotation is discarded | MUST | validator | missing | As above | K5 |
 | KAWA Witness Designation | The inception names the witnesses and their tally; a rotation may prune, graft and set a new tally | definition | controller | done | `rules.rs a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it` | - |
-| KAWA Witnessing Policy | A witness verifies signatures, content and consistency; it signs, stores and acknowledges the first version it sees and discards every other | definition | witness | missing | No witness role | K7 |
-| KAWA Witnessing Policy | The exception: a witness accepts a rotation that supersedes by the recovery rules | definition | witness | missing | No witness role | K7 |
-| KAWA Witnessing Policy | A witness's log is append-only; it adds verified receipts from other witnesses for the version it holds and discards receipts for another version | definition | witness | missing | No witness role | K7 |
+| KAWA Witnessing Policy | A witness verifies signatures, content and consistency; it signs, stores and acknowledges the first version it sees and discards every other | definition | witness | missing | No witness role | K8 |
+| KAWA Witnessing Policy | The exception: a witness accepts a rotation that supersedes by the recovery rules | definition | witness | missing | No witness role | K8 |
+| KAWA Witnessing Policy | A witness's log is append-only; it adds verified receipts from other witnesses for the version it holds and discards receipts for another version | definition | witness | missing | No witness role | K8 |
 | KAWA Witnessing Policy | A juror beside a witness may keep a log of duplicitous events and receipts | MAY | watcher | partial | `Kel.forks` keeps duplicitous events; not receipts | new |
-| KAWA Witnessing Policy | The controller may spread receipts round-robin, at most two passes over the witnesses, or by gossip | MAY | controller | missing | No network code | K7 |
-| KAWA Immunity | A controller may choose a tally M for N witnesses that allows at most one sufficient agreement with F faulty witnesses | MAY | controller | missing | `src/kel.rs` `witness_terms` checks only that 1 <= M <= N. This revision states no formula for M | K7 |
-| KAWA Security Properties | Validation gives the validator a means to protect itself from a dishonest controller; it may set its own sufficient tally | MUST | validator | partial | The event's own `bt` is enforced; a validator cannot ask for more | K7 |
+| KAWA Witnessing Policy | The controller may spread receipts round-robin, at most two passes over the witnesses, or by gossip | MAY | controller | missing | No network code | K8 |
+| KAWA Immunity | A controller may choose a tally M for N witnesses that allows at most one sufficient agreement with F faulty witnesses | MAY | controller | missing | `src/kel.rs` `witness_terms` checks only that 1 <= M <= N. This revision states no formula for M | K8 |
+| KAWA Security Properties | Validation gives the validator a means to protect itself from a dishonest controller; it may set its own sufficient tally | MUST | validator | partial | The event's own `bt` is enforced; a validator cannot ask for more | K8 |
 | KAWA Security Properties | Where controller and witnesses collude, protection comes from duplicity detection across observers the validator controls | MUST | validator | partial | Forks are detected inside one `Log`; nothing compares logs from several observers | new |
-| Working Examples Setup | The examples are made by keripy's `tests/spec/keri` with protocol version 2.0 | definition | both | missing | The crate's vectors are keripy `v1.0.0` version 1 events; the specification's own examples are not reproduced | K8 |
-| Native CESR Encodings | A message body may be native CESR: the top-level field values in the type's fixed order, with no labels | MUST | both | missing | JSON only; see `cesr.md` | K8 |
-| Native CESR Encodings | The version, date-time, threshold and route fields each have a compact CESR form | MUST | both | missing | See `cesr.md` | K8 |
-| OOBI | An introduction pairs a URL with an identifier; it is not trusted, and whatever its endpoint returns is verified | MUST | validator | missing | None is built | K6 |
-| OOBI | Data named by its SAID may be fetched (`sad:` scheme) and is verified by computing the SAID again | definition | validator | partial | `api.rs a_map_gets_its_own_digest_under_the_label_asked_for` computes it; no `sad:` reference is read | K6 |
-| Basic OOBI | Forms: a pair, a URL with the identifier in its path and role and name hints in its query, a well-known path, a path with controller, role and endpoint identifiers | MAY | both | missing | None is built | K6 |
-| Multi-OOBI | One introduction may give several URLs | MAY | both | missing | None is built | K6 |
-| KERI Reply Messages as OOBIs | An unsigned `rpy` whose route starts with `/oobi` is an introduction, with `cid` and `urls`, or `eid`, `scheme` and `url` | definition | both | missing | None is built | K6 |
-| Self (Blind) OOBI | A URL with no identifier introduces whatever the endpoint answers with | MAY | both | missing | None is built | K6 |
-| OOBI Forwarding | The proof may be for another URL; a URL is an endpoint only once KERI has authenticated it | definition | validator | missing | None is built | K6 |
-| OOBI with MFA | A recipient may require another out-of-band check before it accepts an introduction | MAY | validator | missing | None is built | K6 |
-| JIT/NTK Discovery | A party verifies data before it passes it on, and can pass the proofs with it | MUST | both | missing | None is built | K6 |
-| BADA Rules | Updates to a stored record are monotonic in the key state of the identifier that authorizes them | MUST | validator | missing | None is built | K6 |
-| BADA Rules | A signed update references the key state that signed it, unless its identifier is non-transferable | MUST | controller | missing | None is built | K6 |
-| KEL Anchored Updates | Accept an anchored update when there is no prior record, or when its anchor is later in the log than the prior's | MUST | validator | missing | None is built for KERI records | K6 |
-| Signed Updates | Accept when the signature verifies and there is no prior record; or its key state is later than the prior's; or the key state is the same and its date-time is later | MUST | validator | missing | None is built | K6 |
-| Security Issues | To detect a replay of stale data, a copy of its digest or signature is kept | MUST | validator | missing | No stored records | K6 |
-| RUN off the CRUD | Each peer is the source of truth for its own records and makes their identifiers | MUST | controller | missing | None is built | K6 |
-| RUN off the CRUD | A peer never deletes the latest version of a record; a record is nullified, by a null value or a flag | MUST | validator | missing | No stored records | K6 |
-| OKEA | A controller authorizes an endpoint provider in a role by a signed `rpy` at `/end/role/add`, and withdraws it at `/end/role/cut`, with `cid`, `role`, `eid` | definition | both | missing | None is built | K6 |
-| OKEA | An endpoint provider authorizes its URL by a signed `rpy` at `/loc/scheme`, with `eid`, `scheme`, `url`; an empty `url` nullifies it | definition | both | missing | None is built | K6 |
-| OKEA | A witness or registrar named in the log needs no role authorization, and still needs a signed `/loc/scheme` for its URL | definition | validator | missing | None is built | K6 |
-| OKEA | A role that the key state does not name is authorized by a signed reply | MUST | validator | missing | None is built | K6 |
-| OKEA | The key state or the log may be returned as proof for a witness introduced by an OOBI | definition | validator | missing | No key state record is defined as data | K6 |
+| Working Examples Setup | The examples are made by keripy's `tests/spec/keri` with protocol version 2.0 | definition | both | partial | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes`: the key event and receipt examples are reproduced byte for byte, in JSON and in the native form. The routed message examples are not | K7 |
+| Native CESR Encodings | A message body may be native CESR: the top-level field values in the type's fixed order, with no labels | MUST | both | partial | `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes`: the five key events and the receipt. The routed messages are not written natively | K7 |
+| Native CESR Encodings | The version, date-time, threshold and route fields each have a compact CESR form | MUST | both | partial | `k4.rs numbers_and_thresholds_take_their_native_forms`: the version and the threshold. The date-time and the route belong to the routed messages | K7 |
+| OOBI | An introduction pairs a URL with an identifier; it is not trusted, and whatever its endpoint returns is verified | MUST | validator | missing | None is built | K7 |
+| OOBI | Data named by its SAID may be fetched (`sad:` scheme) and is verified by computing the SAID again | definition | validator | partial | `api.rs a_map_gets_its_own_digest_under_the_label_asked_for` computes it; no `sad:` reference is read | K7 |
+| Basic OOBI | Forms: a pair, a URL with the identifier in its path and role and name hints in its query, a well-known path, a path with controller, role and endpoint identifiers | MAY | both | missing | None is built | K7 |
+| Multi-OOBI | One introduction may give several URLs | MAY | both | missing | None is built | K7 |
+| KERI Reply Messages as OOBIs | An unsigned `rpy` whose route starts with `/oobi` is an introduction, with `cid` and `urls`, or `eid`, `scheme` and `url` | definition | both | missing | None is built | K7 |
+| Self (Blind) OOBI | A URL with no identifier introduces whatever the endpoint answers with | MAY | both | missing | None is built | K7 |
+| OOBI Forwarding | The proof may be for another URL; a URL is an endpoint only once KERI has authenticated it | definition | validator | missing | None is built | K7 |
+| OOBI with MFA | A recipient may require another out-of-band check before it accepts an introduction | MAY | validator | missing | None is built | K7 |
+| JIT/NTK Discovery | A party verifies data before it passes it on, and can pass the proofs with it | MUST | both | missing | None is built | K7 |
+| BADA Rules | Updates to a stored record are monotonic in the key state of the identifier that authorizes them | MUST | validator | missing | None is built | K7 |
+| BADA Rules | A signed update references the key state that signed it, unless its identifier is non-transferable | MUST | controller | missing | None is built | K7 |
+| KEL Anchored Updates | Accept an anchored update when there is no prior record, or when its anchor is later in the log than the prior's | MUST | validator | missing | None is built for KERI records | K7 |
+| Signed Updates | Accept when the signature verifies and there is no prior record; or its key state is later than the prior's; or the key state is the same and its date-time is later | MUST | validator | missing | None is built | K7 |
+| Security Issues | To detect a replay of stale data, a copy of its digest or signature is kept | MUST | validator | missing | No stored records | K7 |
+| RUN off the CRUD | Each peer is the source of truth for its own records and makes their identifiers | MUST | controller | missing | None is built | K7 |
+| RUN off the CRUD | A peer never deletes the latest version of a record; a record is nullified, by a null value or a flag | MUST | validator | missing | No stored records | K7 |
+| OKEA | A controller authorizes an endpoint provider in a role by a signed `rpy` at `/end/role/add`, and withdraws it at `/end/role/cut`, with `cid`, `role`, `eid` | definition | both | missing | None is built | K7 |
+| OKEA | An endpoint provider authorizes its URL by a signed `rpy` at `/loc/scheme`, with `eid`, `scheme`, `url`; an empty `url` nullifies it | definition | both | missing | None is built | K7 |
+| OKEA | A witness or registrar named in the log needs no role authorization, and still needs a signed `/loc/scheme` for its URL | definition | validator | missing | None is built | K7 |
+| OKEA | A role that the key state does not name is authorized by a signed reply | MUST | validator | missing | None is built | K7 |
+| OKEA | The key state or the log may be returned as proof for a witness introduced by an OOBI | definition | validator | missing | No key state record is defined as data | K7 |
 
 ## Totals
 
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 80 |
+| done | 86 |
 | partial | 45 |
-| missing | 85 |
+| missing | 79 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 130 rows that are partial or missing: K3 41, K6 38, K7 14, `new` 12, K8 8, K1 7, K9 6, K2 3, K5 1.
+By roadmap row, for the 124 rows that are partial or missing: K5 42, K7 41, K8 14, `new` 12, K10 6, K2 5, K3 3, K6 1.
 
 ## What the roadmap missed or misordered
 

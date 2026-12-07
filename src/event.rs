@@ -1,5 +1,9 @@
-//! Key events and the messages that carry them. An event is a JSON map in a
-//! fixed field order, identified by its own digest (`d`). A message is the
+//! Key events and the messages that carry them. An event is a field map in a
+//! fixed field order, identified by its own digest (`d`). It is written in
+//! version 1 of the protocol (`KERI10JSON...`) or version 2
+//! (`KERICAACAAJSON...`), and in JSON, CBOR, MessagePack or, for version 2,
+//! the CESR-native form. A version 2 rotation carries configuration traits
+//! (`c`); nothing else differs in the fields. A message is the
 //! event's bytes followed by its attachments: the controller's indexed
 //! signatures, witness signatures, receipts from non-transferable
 //! identifiers, and, for a delegated event, where the delegator anchored it.
@@ -42,9 +46,70 @@ fn said_labels(ked: &Sad) -> &'static [&'static str] {
     }
 }
 
+/// The protocol version and the serialization a message is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    /// 1 or 2.
+    pub version: u8,
+    pub kind: Kind,
+}
+
+impl Format {
+    /// Version 1 in JSON: what keripy 1.x writes, and what this crate writes unless asked.
+    pub const V1: Format = Format {
+        version: 1,
+        kind: Kind::Json,
+    };
+
+    /// Version 2 of the protocol, under version 2 of the code table, in the given kind.
+    pub fn v2(kind: Kind) -> Self {
+        Self { version: 2, kind }
+    }
+
+    /// The version string of a message in this format, before its size is known.
+    pub fn version_string(self, protocol: &str) -> Result<String> {
+        match self.version {
+            1 if self.kind == Kind::Cesr => {
+                err("the CESR-native form belongs to version 2 of the protocol")
+            }
+            1 => Version::v1(protocol, self.kind, 0).text(),
+            2 => Version {
+                protocol: protocol.into(),
+                major: 2,
+                minor: 0,
+                genus: Some((2, 0)),
+                kind: self.kind,
+                size: 0,
+            }
+            .text(),
+            other => err(format!(
+                "version {other} of the protocol is not one this crate writes"
+            )),
+        }
+    }
+
+    /// The format a version string states.
+    pub fn of(version: &Version) -> Result<Self> {
+        match (version.major, version.genus) {
+            (1, None) if version.kind != Kind::Cesr => Ok(Self {
+                version: 1,
+                kind: version.kind,
+            }),
+            (2, Some((2, _))) => Ok(Self::v2(version.kind)),
+            _ => err(format!(
+                "version {}.{} of the protocol in that form of version string is not one this crate reads: version 1 has the 17-character string, version 2 the 19-character one under code table version 2",
+                version.major, version.minor
+            )),
+        }
+    }
+}
+
 /// The fields of each kind of event this crate reads, in the order they are written. An event with
 /// another field, without one of these, or with them in another order is not that kind of event.
-fn fields_of(ilk: &str) -> Option<&'static [&'static str]> {
+fn fields_of(version: u8, ilk: &str) -> Option<&'static [&'static str]> {
+    if version == 2 {
+        return crate::native::keri_fields(ilk);
+    }
     Some(match ilk {
         "icp" => &[
             "v", "t", "d", "i", "s", "kt", "k", "nt", "n", "bt", "b", "c", "a",
@@ -68,21 +133,25 @@ impl Event {
     /// An event from its fields, which must already hold its size and digest.
     pub fn from_sad(ked: Sad) -> Result<Self> {
         let ilk = ked.get("t").and_then(Value::as_str).unwrap_or("");
-        if let Some(fields) = fields_of(ilk) {
-            if !ked.keys().map(String::as_str).eq(fields.iter().copied()) {
-                return err(format!(
-                    "the fields of a '{ilk}' event are {}, in that order, and this event has {}",
-                    fields.join(" "),
-                    ked.keys().map(String::as_str).collect::<Vec<_>>().join(" ")
-                ));
-            }
-        }
         let version = Version::parse(said::text(&ked, "v")?)?;
-        if version.genus.is_some() || version.major != 1 {
-            return err(format!(
-                "the event states version {}.{} of its protocol in a version 2 string, and this crate reads version 1 events",
-                version.major, version.minor
-            ));
+        let format = Format::of(&version)?;
+        match fields_of(format.version, ilk) {
+            Some(fields) => {
+                if !ked.keys().map(String::as_str).eq(fields.iter().copied()) {
+                    return err(format!(
+                        "the fields of a version {} '{ilk}' event are {}, in that order, and this event has {}",
+                        format.version,
+                        fields.join(" "),
+                        ked.keys().map(String::as_str).collect::<Vec<_>>().join(" ")
+                    ));
+                }
+            }
+            None if format.version == 2 => {
+                return err(format!(
+                    "a version 2 '{ilk}' message is not one this crate reads as an event"
+                ))
+            }
+            None => {}
         }
         if !matches!(version.protocol.as_str(), "KERI" | "ACDC") {
             return err(format!(
@@ -122,21 +191,60 @@ impl Event {
         Ok(event)
     }
 
+    /// The protocol version and serialization the event is written in.
+    pub fn format(&self) -> Format {
+        Version::parse(said::text(&self.ked, "v").unwrap_or(""))
+            .and_then(|v| Format::of(&v))
+            .unwrap_or(Format::V1)
+    }
+
     /// The same event serialized in another kind. Its digest changes with its bytes, and so does
     /// the identifier of an inception whose identifier is that digest.
     pub fn recast(&self, kind: Kind) -> Result<Self> {
-        let mut ked = self.ked.clone();
-        let mut version = Version::parse(said::text(&ked, "v")?)?;
-        version.kind = kind;
-        version.size = 0;
-        ked.insert("v".into(), Value::String(version.text()?));
-        if self.ilk() == "rct" {
+        self.reformat(Format {
+            version: self.format().version,
+            kind,
+        })
+    }
+
+    /// The same event in another protocol version or kind. A rotation gains an empty list of
+    /// configuration traits on its way to version 2, and gives up an empty one on its way back; one
+    /// that holds traits has no version 1 form. The digest changes with the bytes.
+    pub fn reformat(&self, format: Format) -> Result<Self> {
+        let ilk = self.ilk().to_string();
+        let protocol = Version::parse(said::text(&self.ked, "v")?)?.protocol;
+        let Some(fields) = fields_of(format.version, &ilk) else {
+            return err(format!(
+                "a '{ilk}' message has no version {} form in this crate",
+                format.version
+            ));
+        };
+        let mut ked = Sad::new();
+        for field in fields {
+            let value = match (*field, self.ked.get(*field)) {
+                ("v", _) => Value::String(format.version_string(&protocol)?),
+                (_, Some(held)) => held.clone(),
+                ("c", None) => Value::Array(vec![]),
+                (other, None) => return err(format!("the event has no '{other}' field")),
+            };
+            ked.insert((*field).to_string(), value);
+        }
+        if self
+            .ked
+            .get("c")
+            .is_some_and(|c| !fields.contains(&"c") && c.as_array().is_some_and(|c| !c.is_empty()))
+        {
+            return err("a version 1 rotation holds no configuration traits");
+        }
+        if ilk == "rct" {
+            let mut version = Version::parse(said::text(&ked, "v")?)?;
             version.size = said::bytes_of(&ked)?.len();
             ked.insert("v".into(), Value::String(version.text()?));
             return Self::from_sad(ked);
         }
         let labels = said_labels(&self.ked);
-        Self::from_sad(said::saidify(&ked, labels)?)
+        let code = crate::digest::code_of(self.said()).unwrap_or(cesr::DIGEST);
+        Self::from_sad(said::saidify_as(&ked, labels, code)?)
     }
 
     /// The event's bytes as text, which is the event itself when it is JSON.
@@ -223,6 +331,11 @@ impl Inception {
 }
 
 pub fn incept(terms: &Inception) -> Result<Event> {
+    incept_as(terms, Format::V1)
+}
+
+/// An inception in the given protocol version and kind.
+pub fn incept_as(terms: &Inception, format: Format) -> Result<Event> {
     let delegated = terms.delegator.is_some();
     if terms.keys.is_empty() {
         return err("an inception needs at least one key");
@@ -234,7 +347,7 @@ pub fn incept(terms: &Inception) -> Result<Event> {
     let strings =
         |items: &[String]| -> Value { items.iter().cloned().map(Value::String).collect() };
     let mut fields = vec![
-        ("v", Value::String(said::version_string("KERI", 0))),
+        ("v", Value::String(format.version_string("KERI")?)),
         (
             "t",
             Value::String(if delegated { "dip" } else { "icp" }.into()),
@@ -285,48 +398,70 @@ pub struct Rotation {
     pub adds: Vec<String>,
     pub data: Vec<Value>,
     pub delegated: bool,
+    /// Configuration traits, which only a version 2 rotation holds.
+    pub config: Vec<String>,
 }
 
 pub fn rotate(terms: &Rotation) -> Result<Event> {
+    rotate_as(terms, Format::V1)
+}
+
+/// A rotation in the given protocol version and kind.
+pub fn rotate_as(terms: &Rotation, format: Format) -> Result<Event> {
     if terms.sn == 0 {
         return err("a rotation is not the first event");
     }
+    if format.version == 1 && !terms.config.is_empty() {
+        return err("a version 1 rotation holds no configuration traits");
+    }
     let strings =
         |items: &[String]| -> Value { items.iter().cloned().map(Value::String).collect() };
-    finish(
-        vec![
-            ("v", Value::String(said::version_string("KERI", 0))),
-            (
-                "t",
-                Value::String(if terms.delegated { "drt" } else { "rot" }.into()),
-            ),
-            ("d", Value::String(String::new())),
-            ("i", Value::String(terms.pre.clone())),
-            ("s", Value::String(format!("{:x}", terms.sn))),
-            ("p", Value::String(terms.prior.clone())),
-            ("kt", terms.threshold.to_json()),
-            ("k", strings(&terms.keys)),
-            ("nt", terms.next_threshold.to_json()),
-            ("n", strings(&terms.next)),
-            (
-                "bt",
-                Value::String(format!("{:x}", terms.witness_threshold)),
-            ),
-            ("br", strings(&terms.cuts)),
-            ("ba", strings(&terms.adds)),
-            ("a", Value::Array(terms.data.clone())),
-        ],
-        &["d"],
-    )
+    let mut fields = vec![
+        ("v", Value::String(format.version_string("KERI")?)),
+        (
+            "t",
+            Value::String(if terms.delegated { "drt" } else { "rot" }.into()),
+        ),
+        ("d", Value::String(String::new())),
+        ("i", Value::String(terms.pre.clone())),
+        ("s", Value::String(format!("{:x}", terms.sn))),
+        ("p", Value::String(terms.prior.clone())),
+        ("kt", terms.threshold.to_json()),
+        ("k", strings(&terms.keys)),
+        ("nt", terms.next_threshold.to_json()),
+        ("n", strings(&terms.next)),
+        (
+            "bt",
+            Value::String(format!("{:x}", terms.witness_threshold)),
+        ),
+        ("br", strings(&terms.cuts)),
+        ("ba", strings(&terms.adds)),
+    ];
+    if format.version == 2 {
+        fields.push(("c", strings(&terms.config)));
+    }
+    fields.push(("a", Value::Array(terms.data.clone())));
+    finish(fields, &["d"])
 }
 
 pub fn interact(pre: &str, sn: u64, prior: &str, data: Vec<Value>) -> Result<Event> {
+    interact_as(pre, sn, prior, data, Format::V1)
+}
+
+/// An interaction in the given protocol version and kind.
+pub fn interact_as(
+    pre: &str,
+    sn: u64,
+    prior: &str,
+    data: Vec<Value>,
+    format: Format,
+) -> Result<Event> {
     if sn == 0 {
         return err("an interaction is not the first event");
     }
     finish(
         vec![
-            ("v", Value::String(said::version_string("KERI", 0))),
+            ("v", Value::String(format.version_string("KERI")?)),
             ("t", Value::String("ixn".into())),
             ("d", Value::String(String::new())),
             ("i", Value::String(pre.into())),
@@ -340,9 +475,14 @@ pub fn interact(pre: &str, sn: u64, prior: &str, data: Vec<Value>) -> Result<Eve
 
 /// A receipt of the event with this identifier, sequence number and digest.
 pub fn receipt(pre: &str, sn: u64, said: &str) -> Result<Event> {
+    receipt_as(pre, sn, said, Format::V1)
+}
+
+/// A receipt in the given protocol version and kind.
+pub fn receipt_as(pre: &str, sn: u64, said: &str, format: Format) -> Result<Event> {
     let mut sad = Sad::new();
     for (k, v) in [
-        ("v", said::version_string("KERI", 0)),
+        ("v", format.version_string("KERI")?),
         ("t", "rct".into()),
         ("d", said.into()),
         ("i", pre.into()),
@@ -350,11 +490,9 @@ pub fn receipt(pre: &str, sn: u64, said: &str) -> Result<Event> {
     ] {
         sad.insert(k.into(), Value::String(v));
     }
-    let size = said::serialize(&sad).len();
-    sad.insert(
-        "v".into(),
-        Value::String(said::version_string("KERI", size)),
-    );
+    let mut version = Version::parse(said::text(&sad, "v")?)?;
+    version.size = said::bytes_of(&sad)?.len();
+    sad.insert("v".into(), Value::String(version.text()?));
     Event::from_sad(sad)
 }
 
@@ -390,34 +528,43 @@ impl Message {
             .or_else(|_| err("the event is not JSON, so the message is bytes and not text"))
     }
 
-    /// The message as bytes: the event, then its attachments in the text domain.
+    /// The message as bytes: the event, then its attachments in the text domain. The attachments
+    /// of a version 1 event are under the version 1.00 count code table, where a count is of
+    /// items; those of a version 2 event are under the version 2.00 table, where it is of quadlets.
     pub fn encode_bytes(&self) -> Result<Vec<u8>> {
+        let v2 = self.event.format().version == 2;
         let mut out = String::new();
-        if !self.signatures.is_empty() {
-            out += &cesr::counter('A', self.signatures.len())?;
-            for s in &self.signatures {
-                out += &s.encode()?;
+        let mut group = |v1: char, v2_letter: char, items: usize, body: String| -> Result<()> {
+            if items > 0 {
+                out += &if v2 {
+                    cesr::counter(v2_letter, body.len() / 4)?
+                } else {
+                    cesr::counter(v1, items)?
+                };
+                out += &body;
             }
-        }
+            Ok(())
+        };
+        let signed = |signatures: &[IndexedSignature]| -> Result<String> {
+            signatures.iter().map(IndexedSignature::encode).collect()
+        };
+        group('A', 'K', self.signatures.len(), signed(&self.signatures)?)?;
         if let Some((sn, said)) = &self.seal_source {
-            out += &cesr::counter('G', 1)?;
-            out += &cesr::number(*sn);
-            out += said;
+            group('G', 'S', 1, format!("{}{said}", cesr::number(*sn)))?;
         }
-        if !self.witness_signatures.is_empty() {
-            out += &cesr::counter('B', self.witness_signatures.len())?;
-            for s in &self.witness_signatures {
-                out += &s.encode()?;
-            }
+        group(
+            'B',
+            'L',
+            self.witness_signatures.len(),
+            signed(&self.witness_signatures)?,
+        )?;
+        let mut couples = String::new();
+        for (key, signature) in &self.receipts {
+            couples += key;
+            let (algorithm, _) = Algorithm::of_key(key)?;
+            couples += &cesr::encode(algorithm.signature_code(), signature)?;
         }
-        if !self.receipts.is_empty() {
-            out += &cesr::counter('C', self.receipts.len())?;
-            for (key, signature) in &self.receipts {
-                out += key;
-                let (algorithm, _) = Algorithm::of_key(key)?;
-                out += &cesr::encode(algorithm.signature_code(), signature)?;
-            }
-        }
+        group('C', 'M', self.receipts.len(), couples)?;
         let mut bytes = self.event.raw.clone();
         bytes.extend_from_slice(out.as_bytes());
         Ok(bytes)
@@ -428,8 +575,8 @@ impl Message {
         Self::parse_bytes(text.as_bytes())
     }
 
-    /// Every message in a stream: events in JSON, CBOR or MessagePack, each followed by its
-    /// attachments in text or in binary, under either count code table.
+    /// Every message in a stream: events in JSON, CBOR, MessagePack or the CESR-native form, each
+    /// followed by its attachments in text or in binary, under either count code table.
     pub fn parse_bytes(bytes: &[u8]) -> Result<Vec<Message>> {
         let mut out: Vec<Message> = Vec::new();
         let mut reader = Reader::new(bytes);
@@ -440,6 +587,14 @@ impl Message {
                     vec![],
                 )),
                 Frame::GenusVersion(_) => {}
+                Frame::Group(group)
+                    if group.table == Table::V2 && matches!(group.counter.letter(), 'F' | 'G') =>
+                {
+                    out.push(Message::new(
+                        Event::from_bytes(Kind::Cesr, group.to_text()?.as_bytes())?,
+                        vec![],
+                    ))
+                }
                 Frame::Group(group) => match out.last_mut() {
                     Some(message) => message.attach(&group)?,
                     None => {

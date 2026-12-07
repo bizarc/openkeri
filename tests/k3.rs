@@ -197,6 +197,7 @@ fn a_log_runs_on_ecdsa_keys_and_other_digests() {
             adds: vec![],
             data: vec![],
             delegated: false,
+            config: vec![],
         })
         .unwrap()
     };

@@ -23,14 +23,15 @@ unless a build turns it off.
 | `cesr` | every code of the KERI/ACDC tables, read and written in text and in binary as a code and raw bytes: the 104 primitive codes, the indexed signature codes, small and large count codes, the genus and version code, and the two count code tables (version 1.00 from keripy, version 2.00 from the specification) |
 | `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on |
 | `path` | SAD paths: resolved against a map, and written as a primitive |
-| `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR or MessagePack; version strings in the version 1 and version 2 forms |
+| `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR, MessagePack or the CESR-native form; version strings in the version 1 and version 2 forms |
+| `native` | CESR-native messages: key events and receipts with fixed fields, credentials as field maps or with fixed fields, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `threshold` | simple and weighted signing thresholds, summed exactly |
-| `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments |
+| `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
-| `acdc` | credentials with issuer, schema, registry, attributes, edges and rules, each block with its own digest |
+| `acdc` | credentials with issuer, schema, registry, attributes, edges and rules, each block with its own digest; in version 1, or in version 2 with the digest of the most compact form |
 | `tel` | a registry without backers: inception, issuance and revocation, each counted only when the issuer's log anchors it |
 | `verify` | a report on a credential and every credential its edges name, with the rule each edge sets on who may issue (`I2I`, `NI2I`, `DI2I`) and a problem for any edge the crate cannot read; whether a signature was made by the keys current at a point in a log |
 | `api` | all of the above as one function over JSON, which the `wasm` feature exports |
@@ -69,9 +70,14 @@ its row in `ROADMAP.md`; none changes what is here.
   no stable vetted crate signs with Ed448, and no reference names the
   HPKE suite. Post-quantum algorithms have no codes in the tables.
 - **CBOR and MessagePack credentials.** A key event is read and written
-  in JSON, CBOR or MessagePack; a credential is JSON.
-- **CESR-native messages.** The groups that hold them are framed; the
-  messages inside are not read.
+  in JSON, CBOR, MessagePack or the CESR-native form; a credential is JSON
+  or CESR-native.
+- **Native routed messages.** Key events, receipts and credentials are
+  written natively. Query, reply, prod, bare and exchange messages are
+  not built in any form yet.
+- **The registry of the ACDC specification** (`rip`, `upd`, `bup`). A
+  version 2 credential names its registry in `rd`; the registry the crate
+  runs is keripy's version 1 one.
 - **Multi-signature groups.** One identifier with several keys and a
   threshold is supported. The protocol by which separate members coordinate
   a signature is not.
@@ -79,8 +85,6 @@ its row in `ROADMAP.md`; none changes what is here.
   verifies receipts against the threshold, which is the result of that
   protocol; it does not run it.
 - **Registries with backers**, and registry rotation.
-- **Version 2 of the event format.** Events carry the version 1 string
-  (`KERI10JSON...`).
 - **Recovery of a delegated identifier by its delegator.** A delegated
   rotation supersedes an interaction by the same rule as any rotation.
 

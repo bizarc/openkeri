@@ -47,7 +47,8 @@ own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`,
 | `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments |
 | `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
-| `tel` | keripy's version 1 registry without backers: inception, issuance and revocation, each counted only when the issuer's log anchors it |
+| `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
+| `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event and give the entry to anchor), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator tells its log which registrars anchored an event, and each counts toward the backer threshold |
 | `verify` | a report on a credential and every credential its edges name: its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
 | `api` | all of the above as one function over JSON, which the `wasm` feature exports |
 
@@ -116,13 +117,14 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Merkle-root aggregates.** The aggregate of a selectively disclosable
   credential, and of a bulk-issued set, is the digest of a list. The
   specification also allows a Merkle root, which is not built.
-- **Registrars.** A registrar is a service. `registry::Registries` is what
-  one would hold.
+- **Registry services.** A credential registry's registrar is a
+  service. `registry::Registries` is what one would hold.
 - **Averages over edges.** `AVG` and `WAVG` decide validity as `AND` does;
   the caller reads the value they average.
 - **The JSON interface.** `api` does not yet expose the modules `schema`,
   `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`,
-  `witness`, `delegation`, `group`, `ipex` and `watch`.
+  `witness`, `delegation`, `group`, `ipex`, `watch` and `registrar`,
+  nor the registry events with backers.
 - **Fetching.** An introduction (OOBI) is read, written and proven
   against signed replies. The crate fetches nothing from the URL in it.
 - **Sending.** The protocols are state machines: a witness, a delegator,
@@ -132,10 +134,9 @@ its row in `ROADMAP.md`; none changes what is here.
   to come.
 - **Gossip.** Receipts are spread round-robin. The gossip alternative the
   specification allows is not built.
-- **Registries with backers**, and registry rotation.
-- **Ledger registrar backers.** The traits `RB` and `NRB` and the
-  registrar backer seal are read and enforced; anchoring a log to a
-  registrar's ledger is not built.
+- **Ledgers.** A registrar backer anchors events on a ledger. The crate
+  gives the entry to write and counts an anchoring the validator reports;
+  it reads and writes no ledger, and trusts the validator's report.
 
 ## Limits
 

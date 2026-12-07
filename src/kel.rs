@@ -344,6 +344,9 @@ pub struct Log {
     kels: BTreeMap<String, Kel>,
     escrows: Vec<Escrowed>,
     own: BTreeSet<String>,
+    /// Events a registrar backer anchored on its ledger, as this validator read the ledger:
+    /// the event's identifier and digest, and the registrar.
+    ledger: BTreeSet<(String, String, String)>,
     now: Option<String>,
     /// The most messages the escrows hold. A message past it is refused: an escrow fills on
     /// references anyone can make up.
@@ -356,6 +359,7 @@ impl Default for Log {
             kels: BTreeMap::new(),
             escrows: Vec::new(),
             own: BTreeSet::new(),
+            ledger: BTreeSet::new(),
             now: None,
             escrow_limit: 10_000,
         }
@@ -380,6 +384,25 @@ impl Log {
     /// or an event it delegates is then taken from a local source only.
     pub fn own(&mut self, pre: &str) {
         self.own.insert(pre.to_string());
+    }
+
+    /// Records that the registrar backer `registrar` anchored on its ledger the event of `pre`
+    /// with the digest `said`. That is the registrar's support for the event, and it counts
+    /// toward the backer threshold as a witness's receipt does, while the event's key state
+    /// names its backers as registrars and `registrar` is one of them. The validator reads the
+    /// ledger itself, or through an oracle it trusts: nothing here checks the claim. Escrowed
+    /// events are tried again.
+    pub fn anchored_on_ledger(&mut self, pre: &str, said: &str, registrar: &str) {
+        let entry = (pre.to_string(), said.to_string(), registrar.to_string());
+        if self.ledger.insert(entry) {
+            self.sweep();
+        }
+    }
+
+    /// Whether the validator recorded that `registrar` anchored this event on its ledger.
+    pub fn on_ledger(&self, pre: &str, said: &str, registrar: &str) -> bool {
+        self.ledger
+            .contains(&(pre.to_string(), said.to_string(), registrar.to_string()))
     }
 
     /// Whether this validator has a part of its own in the identifier (see [`Log::own`]).
@@ -1144,6 +1167,14 @@ impl Log {
             }
             if let Some(index) = index {
                 receipted.push(index as u32);
+            }
+        }
+        // A registrar backer supports an event by anchoring it on its ledger.
+        if state.registrar_backers {
+            for (index, registrar) in state.witnesses.iter().enumerate() {
+                if self.on_ledger(event.pre(), event.said(), registrar) {
+                    receipted.push(index as u32);
+                }
             }
         }
         receipted.sort_unstable();

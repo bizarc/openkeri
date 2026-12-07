@@ -22,6 +22,7 @@ pub mod keys;
 pub mod native;
 pub mod notice;
 pub mod path;
+pub mod registrar;
 pub mod registry;
 pub mod routed;
 pub mod said;

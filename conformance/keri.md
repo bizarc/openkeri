@@ -81,20 +81,20 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Next key digest list | An empty `n` at inception makes the identifier non-transferable: no more events | MUST | validator | done | `rules.rs an_abandoned_identifier_takes_no_further_events` | - |
 | Next key digest list | An empty `n` in a rotation abandons the identifier: no more events | MUST | validator | done | `k5.rs rotations_may_add_keys_hold_keys_back_and_keep_keys_that_only_rotate` | - |
 | Backer threshold field | `bt` is a hex count: that many backers in the list support an event for it to be valid | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
-| Backer threshold field | A ledger registrar backer may show support by anchoring the event on its ledger | MAY | validator | missing | Witness signatures are the only support counted | new |
+| Backer threshold field | A ledger registrar backer may show support by anchoring the event on its ledger | MAY | validator | done | `Log::anchored_on_ledger` records a registrar's anchoring as the validator read it from the ledger, and it counts toward `bt`; `k9.rs a_registrar_supports_an_event_by_anchoring_it_on_its_ledger`. The crate reads no ledger: the caller does | - |
 | Backer threshold field | With an empty backer list `bt` is 0 | MUST | both | done | `src/kel.rs` `witness_terms`. The crate also refuses `bt` of 0 with witnesses, which the specification does not ask | - |
 | Backer list | No identifier appears twice in a backer list | MUST | both | done | `src/kel.rs` `witness_terms` | - |
 | Backer list | A witness identifier is a non-transferable qualified public key | MUST | both | done | `k1.rs a_witness_with_a_transferable_key_is_refused` | - |
 | Backer remove list | No identifier appears twice in `br`; removals are applied before additions | MUST | both | done | `k5.rs a_backer_is_removed_or_added_once_and_an_addition_already_there_is_skipped` | - |
 | Backer add list | No identifier appears twice in `ba`; additions are appended in order, skipping any already in the list | MUST | both | done | `k5.rs a_backer_is_removed_or_added_once_and_an_addition_already_there_is_skipped`: an addition the list holds after the removals is skipped; one removed in the same event is appended | - |
-| Configuration traits | A validator drops any event that breaks a constraint its log's traits impose | MUST | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it`: `EO`, `DND` and `RB` each refuse the event that breaks them, and a rotation that states an inception-only trait is refused. Anchoring to a registrar's ledger is K9 | - |
-| Configuration traits | `EO`, `DND` and `DID` appear at inception only; `RB` and `NRB` may also appear in a rotation | MUST | both | done | `k4.rs the_two_versions_keep_their_own_fields`: a version 2 rotation carries `c`; `EO`, `DND` or `DID` in a rotation is refused; `RB` and `NRB` are carried into the key state and not acted on | - |
+| Configuration traits | A validator drops any event that breaks a constraint its log's traits impose | MUST | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it`: `EO`, `DND` and `RB` each refuse the event that breaks them, and a rotation that states an inception-only trait is refused. | - |
+| Configuration traits | `EO`, `DND` and `DID` appear at inception only; `RB` and `NRB` may also appear in a rotation | MUST | both | done | `k4.rs the_two_versions_keep_their_own_fields`: a version 2 rotation carries `c`; `EO`, `DND` or `DID` in a rotation is refused; `RB` and `NRB` set whether the backers are registrars (`KeyState.registrar_backers`) | - |
 | Configuration traits | When two traits in one list conflict, the later one holds | definition | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it`: of `RB` and `NRB` in one list the later holds (`KeyState.registrar_backers`) | - |
 | Configuration traits | `EO`: a validator drops every non-establishment event of the log | MUST | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it` | - |
 | Configuration traits | `DND`: a validator drops every delegated event whose delegator has the trait | MUST | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it` | - |
 | Configuration traits | `DID`: validators may treat a delegate as its delegator | MAY | validator | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it`: `Log::principal` gives the delegator, and so on up, for as long as each delegator states `DID` | - |
-| Configuration traits | `RB`: the backer list names ledger registrars, and the event carries a registrar backer seal for each | MUST | both | missing | Not read | new |
-| Configuration traits | `NRB`: the backer list names witnesses again; where both appear the last one holds | MUST | both | missing | Not read | new |
+| Configuration traits | `RB`: the backer list names ledger registrars, and the event carries a registrar backer seal for each | MUST | both | done | `kel.rs registrar_seals`; `k5.rs each_configuration_trait_binds_the_log_that_states_it`, `k9.rs a_registrar_supports_an_event_by_anchoring_it_on_its_ledger` | - |
+| Configuration traits | `NRB`: the backer list names witnesses again; where both appear the last one holds | MUST | both | done | `k5.rs each_configuration_trait_binds_the_log_that_states_it`; `k9.rs a_log_moves_between_witnesses_and_registrars`: after `NRB` an anchoring on a ledger no longer counts | - |
 | Seals | In a JSON, CBOR or MessagePack message a seal is a field map | MUST | both | done | `src/event.rs` `seal`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
 | Seals | As an attachment, or inside a native CESR message, a seal is CESR under its seal count code (`-Q -R -S -T -U -V -W` and the big forms) | MUST | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: as attachments all seven kinds are written and read under their count codes of the version 2.00 table, and the couple and triple under `-G` and `-I` of version 1.00; inside a native key event, `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` | - |
 | Digest seal | `d`: the digest of an external item, its SAID where it has one | definition | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::digest`, and `Kel::find_seal` finds the event that anchors it | - |
@@ -102,8 +102,8 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Source Event seal | Fields in the order `s`, `d`; the identifier comes from the context | MUST | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::source` as a map in `a`, held to the order `s`, `d`, and resolved in the log its context gives (`Log::resolve_for`); as an attachment on a delegated event and on a receipt (`k5.rs a_delegated_event_waits_for_its_delegators_seal`) | - |
 | Key Event seal | Fields in the order `i`, `s`, `d`: an event of another log | MUST | both | done | `src/event.rs` `seal`; `Kel::anchor_of`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
 | Latest establishment event seal | `i` alone: the latest establishment event of that identifier | definition | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::last`, and `Log::resolve` gives the latest inception or rotation the log holds | - |
-| Registrar Backer seal | Fields `bi`, `d`; required with `RB`, in the same establishment event that lists the registrar | MUST | both | missing | Not read | new |
-| Registrar Backer seal | The first seal in the list with a given `bi` is the one that counts; `d` is the SAID of the registrar's metadata, which a `bar` message may carry | MUST | validator | missing | Not read | new |
+| Registrar Backer seal | Fields `bi`, `d`; required with `RB`, in the same establishment event that lists the registrar | MUST | both | done | `seal::Seal::Backer`; an event that names a registrar without its seal is refused (`k5.rs each_configuration_trait_binds_the_log_that_states_it`) | - |
+| Registrar Backer seal | The first seal in the list with a given `bi` is the one that counts; `d` is the SAID of the registrar's metadata, which a `bar` message may carry | MUST | validator | done | `registrar::seal` takes the first; `registrar::metadata` checks the `sd` block of a `bar` message against the seal; `k9.rs a_registrar_supports_an_event_by_anchoring_it_on_its_ledger`, `a_log_moves_between_witnesses_and_registrars` | - |
 | Typed seal | Fields in the order `t`, `d`; `t` is a seven-character type and version under CESR code `Y` | MUST | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::typed` takes a `Y` primitive of seven characters and a digest, in that order, anchored and attached under `-W` | - |
 | Key event messages | A key event's type is one of `icp rot ixn dip drt` | MUST | both | done | `src/kel.rs` `Log::process` | - |
 | Key event messages | A validator may drop an event with no signature by the current keys | MAY | validator | done | `keripy_logs.rs a_message_with_a_changed_signature_is_refused` | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 187 |
+| done | 192 |
 | partial | 13 |
-| missing | 10 |
+| missing | 5 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 23 rows that are partial or missing: `new` 8, K10 6, K2 5, K3 3, and 1 that waits for the sibling crates after K10.
+By roadmap row, for the 18 rows that are partial or missing: `new` 3, K10 6, K2 5, K3 3, and 1 that waits for the sibling crates after K10.
 
 ## What the roadmap missed or misordered
 

@@ -129,6 +129,13 @@ fn fields_of(version: u8, ilk: &str) -> Option<&'static [&'static str]> {
         "vcp" => &["v", "t", "d", "i", "ii", "s", "c", "bt", "b", "n"],
         "iss" => &["v", "t", "d", "i", "s", "ri", "dt"],
         "rev" => &["v", "t", "d", "i", "s", "ri", "p", "dt"],
+        "vrt" => &["v", "t", "d", "i", "p", "s", "bt", "br", "ba"],
+        "bis" => &["v", "t", "d", "i", "ii", "s", "ra", "dt"],
+        "brv" => &["v", "t", "d", "i", "s", "p", "ra", "dt"],
+        "iis" => &["v", "t", "d", "i", "vi", "s", "ri", "dt"],
+        "irv" => &["v", "t", "d", "i", "vi", "s", "ri", "p", "dt"],
+        "ibs" => &["v", "t", "d", "i", "vi", "ii", "s", "ra", "dt"],
+        "ibr" => &["v", "t", "d", "i", "vi", "s", "p", "ra", "dt"],
         _ => return None,
     })
 }

@@ -307,6 +307,26 @@ pub trait Persist {
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>>;
 }
 
+/// Two state machines kept in one store: the changes of one call go to it in one batch, so what
+/// a request changed in both is written whole or not at all.
+impl<A: Persist, B: Persist> Persist for (A, B) {
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let mut changes = self.0.changes(saved)?;
+        changes.extend(self.1.changes(saved)?);
+        Ok(changes)
+    }
+}
+
+/// Three state machines kept in one store, as two are.
+impl<A: Persist, B: Persist, C: Persist> Persist for (A, B, C) {
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let mut changes = self.0.changes(saved)?;
+        changes.extend(self.1.changes(saved)?);
+        changes.extend(self.2.changes(saved)?);
+        Ok(changes)
+    }
+}
+
 /// A state machine with a store behind it. The state is read through it; a change goes through
 /// [`Stored::update`], which writes what the change touched before it returns.
 #[derive(Debug)]
@@ -358,6 +378,17 @@ impl<T: Persist, S: Store> Stored<T, S> {
 
     pub fn store(&self) -> &S {
         &self.store
+    }
+
+    /// Changes the state as [`Stored::update`] does, and writes nothing yet. A caller that makes
+    /// several changes for one request ends them with [`Stored::flush`].
+    pub fn held_mut(&mut self) -> &mut T {
+        &mut self.held
+    }
+
+    /// Writes every change made through [`Stored::held_mut`] since the last write, in one batch.
+    pub fn flush(&mut self) -> Result<()> {
+        self.save()
     }
 
     /// The state and the store, apart again.

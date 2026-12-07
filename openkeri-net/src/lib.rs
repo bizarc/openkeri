@@ -10,13 +10,20 @@
 //!   receipts or for a key state.
 //! - [`serve`] answers HTTP and HTTPS requests, and [`tcp::serve`] a stream
 //!   over TCP, each through a [`Handler`].
-//! - [`WitnessHost`] and [`WatcherHost`] are handlers around the core crate's
-//!   witness and watcher. A witness host gossips its receipts to the other
-//!   witnesses after each request that brought it one.
+//! - [`Host`] puts a party of the core crate behind a server with a store
+//!   behind the party: what a request changed is written before its answer
+//!   goes out. [`WitnessHost`], [`WatcherHost`], [`ObserverHost`] and
+//!   [`RegistrarHost`] are the hosts of a witness, a watcher, a registrar or
+//!   observer of credential registries, and a ledger registrar. A witness
+//!   host gossips its receipts to the other witnesses after each request
+//!   that brought it one.
+//! - A mailbox query is answered with what the mailbox holds and its
+//!   connection kept open for what arrives later; [`Client::mailbox`] reads
+//!   one.
 //!
 //! The HTTP requests are keripy's, as [`openkeri::http`] describes them.
-//! What is not here: a mailbox, configuration, and a binary to run. A
-//! deployable witness or watcher is a later row of the roadmap.
+//! What is not here: configuration, and a binary to run. The sibling crate
+//! `openkeri-serve` has both.
 
 mod client;
 mod clock;
@@ -26,8 +33,11 @@ pub mod tcp;
 
 pub use client::Client;
 pub use clock::now;
-pub use host::{WatcherHost, WitnessHost};
-pub use server::{serve, Handler};
+pub use host::{
+    open_registrar, open_witness, Host, Ledger, ObserverHost, RegistrarHost, Service, Shelf,
+    WatcherHost, WitnessHost, HOLD,
+};
+pub use server::{serve, Follow, Handler, BEAT};
 pub use tokio_rustls::rustls;
 
 use openkeri::error::Error;

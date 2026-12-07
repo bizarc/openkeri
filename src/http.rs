@@ -13,6 +13,13 @@
 //! | `GET /receipts?pre=&sn=` | | `200` with every receipt held for the event |
 //! | `GET /query?typ=kel&pre=&sn=` | | `200` with the log from that sequence number |
 //! | `GET /oobi/{cid}/{role}/{eid}` and the shorter forms | | `200` with the logs and the signed replies that prove the endpoints |
+//! | `POST /` with a `qry` at the route `mbx` | a signed mailbox query | `200` with the messages held, as server-sent events |
+//! | `POST /` with an `exn` at the route `/fwd` | a message wrapped for a recipient's mailbox | `204` |
+//!
+//! A witness signs a key event posted to `/` where the event names it, as
+//! one posted to `/receipts`, and leaves the receipt in the controller's
+//! mailbox ([`crate::mailbox`]), which is where keripy's controller looks
+//! for it.
 //!
 //! A stream in a response has the content type `application/json+cesr`. A
 //! posted event has `application/cesr+json`.
@@ -24,9 +31,10 @@
 //!   `application/cesr+msgpack` or, for a native message, `application/cesr`.
 //! - A query message (`qry`) at the route `logs` or `ksn` is answered in the
 //!   response to the request that brought it. keripy answers `204` and puts
-//!   the answer in a mailbox, which this crate does not have. A query is
-//!   signed, as keripy asks; one signed by an identifier whose log is not
-//!   held is answered all the same, since what it asks for is public.
+//!   the answer in the asker's mailbox; here it goes to both places, for an
+//!   asker whose log is held. A query is signed, as keripy asks; one signed
+//!   by an identifier whose log is not held is answered all the same, since
+//!   what it asks for is public.
 //! - A witness that holds another version of a posted event answers `409`.
 //!
 //! This module opens no connection. A [`Request`] and a [`Response`] are
@@ -34,13 +42,18 @@
 //! does. The service functions ([`witness`], [`watcher`]) take a request and
 //! give the response, so a server is a loop around them.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::endpoint::{self, Endpoint, Endpoints, Oobi};
 use crate::error::{err, Result};
 use crate::event::{Event, Format, Message};
 use crate::kel::{Log, Source};
+use crate::mailbox::{self, Mailbox};
 use crate::notice::Notice;
+use crate::observer::{self, Observer};
+use crate::registrar::{Registered, Registrar};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Kind, Sad};
 use crate::stream::{Frame, Reader};
@@ -556,7 +569,71 @@ trait Party {
     /// Takes a key event that came over a connection the operator vouches for, and gives what
     /// goes back on it.
     fn direct(&mut self, message: Message) -> Result<Option<Message>>;
+    /// Takes a key event that was posted to `/`, and gives the receipt for it where the party
+    /// signs one.
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        self.log().receive(message, Source::Remote).map(|_| None)
+    }
     fn receipt(&mut self, receipt: Message) -> Result<()>;
+    /// Takes a message of a kind only this party takes. Nothing where it takes none such.
+    fn other(&mut self, _message: &Message) -> Option<Result<()>> {
+        None
+    }
+}
+
+impl Party for Observer {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        None
+    }
+    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        self.posted(message)
+    }
+    /// A key event may anchor registry events that wait for it.
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        self.log.receive(message, Source::Remote)?;
+        self.retry();
+        Ok(None)
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        self.log.receive(receipt, Source::Remote).map(|_| ())
+    }
+    fn other(&mut self, message: &Message) -> Option<Result<()>> {
+        observer::is_registry_event(message.event.ilk())
+            .then(|| self.take(message.clone()).map(|_| ()))
+    }
+}
+
+impl Party for Registrar {
+    fn log(&mut self) -> &mut Log {
+        &mut self.log
+    }
+    fn pre(&self) -> Option<String> {
+        Some(Registrar::pre(self).to_string())
+    }
+    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// A registrar gives no receipt: its answer is the entry on its ledger.
+    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+        self.register(message, Source::Local).map(|_| None)
+    }
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        let named = self.log.state_after(&message);
+        let own = Registrar::pre(self).to_string();
+        match named.is_ok_and(|s| s.registrar_backers && s.witnesses.contains(&own)) {
+            true => self.direct(message),
+            false => self.log.receive(message, Source::Remote).map(|_| None),
+        }
+    }
+    fn receipt(&mut self, receipt: Message) -> Result<()> {
+        self.log.receive(receipt, Source::Remote).map(|_| ())
+    }
 }
 
 impl Party for Witness {
@@ -574,6 +651,16 @@ impl Party for Witness {
             Witnessed::Receipt(receipt) => Some(*receipt),
             _ => None,
         })
+    }
+    /// An event that names the witness is signed as one posted to `/receipts` is, which is
+    /// how keripy's witness takes it; any other is held as a validator holds it.
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        let named = self.log.state_after(&message);
+        if named.is_ok_and(|state| state.witnesses.iter().any(|w| w == Witness::pre(self))) {
+            self.direct(message)
+        } else {
+            self.log.receive(message, Source::Remote).map(|_| None)
+        }
     }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
         Witness::receipt(self, receipt).map(|_| ())
@@ -630,6 +717,7 @@ fn replayed(log: &Log, pre: &str, sn: u128) -> Result<Option<Vec<u8>>> {
 fn take<P: Party>(
     party: &mut P,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     message: Message,
     direct: bool,
     now: &str,
@@ -641,22 +729,59 @@ fn take<P: Party>(
         "rct" => party
             .receipt(message)
             .map_err(|e| Response::refused(409, e))?,
-        ilk if is_key_event(ilk) && direct => {
-            if let Some(answer) = party.direct(message).map_err(bad)? {
-                out.extend(answer.encode_bytes().map_err(bad)?);
-            }
-        }
         ilk if is_key_event(ilk) => {
-            party.log().receive(message, Source::Remote).map_err(bad)?;
+            let pre = message.event.pre().to_string();
+            let receipt = match direct {
+                true => party.direct(message),
+                false => party.posted(message),
+            };
+            // The receipt goes back on a direct connection, and into the controller's mailbox
+            // either way, where a controller that posted the event looks for it.
+            if let Some(receipt) = receipt.map_err(bad)? {
+                let bytes = receipt.encode_bytes().map_err(bad)?;
+                mailbox.put(&pre, "/receipt", &bytes);
+                if direct {
+                    out.extend(bytes);
+                }
+            }
         }
         "rpy" => {
             endpoints.process(&message, party.log()).map_err(bad)?;
+        }
+        "exn" if said::text(&message.event.ked, "r").ok() == Some(mailbox::FORWARD) => {
+            match mailbox.forward(&message, party.log()).map_err(bad)? {
+                Checked::By(_) => {}
+                Checked::Waits(why) => {
+                    return Err(Response::refused(
+                        404,
+                        format!("the forwarding message cannot be checked yet: {why}"),
+                    ))
+                }
+            }
+        }
+        "qry" if mailbox::asked(&message.event).is_some() => {
+            // On a direct connection the messages go back as they are; over HTTP the query is
+            // answered before it reaches here.
+            let (pre, mut topics) = reading(party.log(), &message)?;
+            for delivery in mailbox::deliveries(&mailbox.events(&pre, &mut topics)) {
+                out.extend(delivery.message);
+            }
         }
         "qry" => {
             // A query is signed, as keripy asks, and a signature that fails is refused. What is
             // asked for is public, so a query signed by an identifier whose log is not held,
             // whose signature cannot be checked yet, is answered all the same.
-            routed::authenticate(&message, party.log()).map_err(bad)?;
+            let asked_by = routed::authenticate(&message, party.log()).map_err(bad)?;
+            // The answer goes back at once, and into the mailbox of an asker who is known,
+            // which is where a keripy controller looks for it.
+            let askers: Vec<String> = match &asked_by {
+                Checked::By(authors) => authors
+                    .iter()
+                    .filter(|a| party.log().kel(&a.pre).is_some())
+                    .map(|a| a.pre.clone())
+                    .collect(),
+                Checked::Waits(_) => vec![],
+            };
             let event = &message.event;
             let q = event.ked.get("q");
             let field = |label: &str| q.and_then(|q| q.get(label));
@@ -668,7 +793,15 @@ fn take<P: Party>(
                 "logs" => {
                     let sn = number(field("s")).unwrap_or(0);
                     match replayed(party.log(), pre, sn).map_err(bad)? {
-                        Some(stream) => out.extend(stream),
+                        Some(stream) => {
+                            for asker in &askers {
+                                for one in Message::parse_bytes(&stream).map_err(bad)? {
+                                    let bytes = one.encode_bytes().map_err(bad)?;
+                                    mailbox.put(asker, "/replay", &bytes);
+                                }
+                            }
+                            out.extend(stream)
+                        }
                         None => {
                             return Err(Response::refused(
                                 404,
@@ -698,7 +831,11 @@ fn take<P: Party>(
                     let signature = party.sign(&reply.raw).expect("the party has a key");
                     let mut reply = Message::new(reply, vec![]);
                     reply.receipts.push((own, signature));
-                    out.extend(reply.encode_bytes().map_err(bad)?);
+                    let bytes = reply.encode_bytes().map_err(bad)?;
+                    for asker in &askers {
+                        mailbox.put(asker, "/reply", &bytes);
+                    }
+                    out.extend(bytes);
                 }
                 other => {
                     return Err(Response::refused(
@@ -708,14 +845,51 @@ fn take<P: Party>(
                 }
             }
         }
-        other => {
-            return Err(Response::refused(
-                400,
-                format!("'{other}' messages are not taken here"),
-            ))
-        }
+        other => match party.other(&message) {
+            Some(taken) => taken.map_err(bad)?,
+            None => {
+                return Err(Response::refused(
+                    400,
+                    format!("'{other}' messages are not taken here"),
+                ))
+            }
+        },
     }
     Ok(())
+}
+
+/// Checks a mailbox query, and gives whose mailbox it reads and from where.
+fn reading(
+    log: &Log,
+    message: &Message,
+) -> std::result::Result<(String, BTreeMap<String, u64>), Response> {
+    let checked = routed::authenticate(message, log).map_err(|e| Response::refused(400, e))?;
+    let Some((pre, topics)) = mailbox::asked(&message.event) else {
+        return Err(Response::refused(400, "the message is not a mailbox query"));
+    };
+    match checked {
+        Checked::Waits(why) => Err(Response::refused(
+            404,
+            format!("the query cannot be checked yet: {why}"),
+        )),
+        by if mailbox::may_read(&by, &pre, log) => Ok((pre, topics)),
+        _ => Err(Response::refused(
+            403,
+            format!("the query is not signed by {pre} or by a member of it"),
+        )),
+    }
+}
+
+/// Whose mailbox a request reads and from where, where the request is a mailbox query. A host
+/// that keeps the connection open after the first answer moves the places past what that
+/// answer held ([`mailbox::read`] over [`mailbox::deliveries`]) and sends what
+/// [`Mailbox::events`] gives from then on.
+pub fn following(request: &Request) -> Option<(String, BTreeMap<String, u64>)> {
+    let mut messages = posted(request).ok()?;
+    match messages.len() {
+        1 => mailbox::asked(&messages.remove(0).event),
+        _ => None,
+    }
 }
 
 /// The stream that answers an introduction request: the log of `cid`, the logs of the
@@ -791,6 +965,7 @@ fn introduction_path(route: &str) -> Option<[Option<&str>; 3]> {
 fn serve<P: Party>(
     party: &mut P,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     request: &Request,
     now: &str,
 ) -> Response {
@@ -803,9 +978,28 @@ fn serve<P: Party>(
                 Ok(messages) => messages,
                 Err(refusal) => return refusal,
             };
+            if messages.len() == 1 && mailbox::asked(&messages[0].event).is_some() {
+                // A mailbox query is answered with what is held now, as server-sent events.
+                return match reading(party.log(), &messages[0]) {
+                    Ok((pre, mut topics)) => {
+                        let mut body = mailbox::opening();
+                        body.extend(mailbox.events(&pre, &mut topics));
+                        Response {
+                            status: 200,
+                            headers: vec![
+                                ("Content-Type".into(), mailbox::EVENT_STREAM.into()),
+                                ("Cache-Control".into(), "no-cache".into()),
+                            ],
+                            body,
+                        }
+                    }
+                    Err(refusal) => refusal,
+                };
+            }
             let mut out = Vec::new();
             for message in messages {
-                if let Err(refusal) = take(party, endpoints, message, false, now, &mut out) {
+                let taken = take(party, endpoints, mailbox, message, false, now, &mut out);
+                if let Err(refusal) = taken {
                     return refusal;
                 }
             }
@@ -866,6 +1060,7 @@ fn serve<P: Party>(
 pub fn witness(
     witness: &mut Witness,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     request: &Request,
     now: &str,
 ) -> Response {
@@ -885,6 +1080,13 @@ pub fn witness(
                     Err(e) => Response::refused(400, e),
                 },
                 Ok(Witnessed::Waits(_)) => Response::status(202),
+                Ok(Witnessed::NotServed) => Response::refused(
+                    403,
+                    format!(
+                        "{} does not serve the identifier of the event",
+                        witness.pre()
+                    ),
+                ),
                 Ok(Witnessed::NotWitness) => Response::refused(
                     400,
                     format!("{} is not a witness of the event", witness.pre()),
@@ -928,7 +1130,7 @@ pub fn witness(
                 _ => Response::refused(404, format!("event for {pre} not found")),
             }
         }
-        _ => serve(witness, endpoints, request, now),
+        _ => serve(witness, endpoints, mailbox, request, now),
     }
 }
 
@@ -937,17 +1139,126 @@ pub fn witness(
 pub fn watcher(
     watcher: &mut Watcher,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     request: &Request,
     now: &str,
 ) -> Response {
-    serve(watcher, endpoints, request, now)
+    serve(watcher, endpoints, mailbox, request, now)
 }
 
-fn direct<P: Party>(party: &mut P, endpoints: &mut Endpoints, bytes: &[u8], now: &str) -> Vec<u8> {
+/// The answer of a registrar or an observer of credential registries. It takes key events and
+/// registry events as any validator does and answers for what it holds:
+///
+/// - `GET /query?typ=tel&reg={registry}&vcid={credential}`, keripy's request, with the
+///   registry's events as a stream of messages: those of one credential, or of all where
+///   `vcid` is left out;
+/// - `GET /registry/{rd}`, with the events of a registry of the ACDC specification as a stream
+///   of their bodies, and `PUT /registry` to hand it such a stream.
+///
+/// Who may send it events is the operator's to settle: an observer takes them from the
+/// registrars it follows, and a registrar from its issuers.
+pub fn observer(
+    observer: &mut Observer,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    request: &Request,
+    now: &str,
+) -> Response {
+    let route = request.route();
+    match (request.method.as_str(), route) {
+        ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
+            let Some(registry) = request.param("reg") else {
+                return Response::refused(400, "'reg' query param is required");
+            };
+            match observer.replay(&registry, request.param("vcid").as_deref()) {
+                Ok(stream) if !stream.is_empty() => Response::stream(stream),
+                Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        ("PUT", "/registry") => match observer.take_stream(&request.body) {
+            Ok(_) => Response::status(204),
+            Err(e) => Response::refused(400, e),
+        },
+        ("GET", route) if route.starts_with("/registry/") => {
+            let rd = route.trim_start_matches("/registry/");
+            match observer.stream(rd) {
+                Some(stream) => Response::stream(stream),
+                None => Response::refused(404, format!("no registry {rd} is held")),
+            }
+        }
+        _ => serve(observer, endpoints, mailbox, request, now),
+    }
+}
+
+/// What an observer or a registrar of credential registries sends back on a direct connection.
+pub fn observer_stream(
+    observer: &mut Observer,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    bytes: &[u8],
+    now: &str,
+) -> Vec<u8> {
+    direct(observer, endpoints, mailbox, bytes, now)
+}
+
+/// A ledger registrar's answer to a request. An event posted to `/receipts`, or to `/` where
+/// it names the registrar as a backer, is registered: the registrar holds it and owes its
+/// ledger an entry ([`Registrar::due`]), which the service writes and reports. The answer to
+/// `/receipts` is `202` with the entry as JSON, since the anchoring follows the answer.
+pub fn registrar(
+    registrar: &mut Registrar,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    request: &Request,
+    now: &str,
+) -> Response {
+    match (request.method.as_str(), request.route()) {
+        ("POST", "/receipts") => {
+            let message = match carried(request) {
+                Ok(mut messages) => messages.remove(0),
+                Err(refusal) => return refusal,
+            };
+            match registrar.register(message, Source::Local) {
+                Ok(Registered::Anchor(entry)) => {
+                    let body = serde_json::json!({
+                        "i": entry.pre,
+                        "s": format!("{:x}", entry.sn),
+                        "d": entry.said,
+                    });
+                    Response {
+                        status: 202,
+                        headers: vec![("Content-Type".into(), "application/json".into())],
+                        body: body.to_string().into_bytes(),
+                    }
+                }
+                Ok(Registered::Waits(_)) => Response::status(202),
+                Ok(Registered::NotRegistrar) => Response::refused(
+                    400,
+                    format!("{} is not a registrar of the event", registrar.pre()),
+                ),
+                Ok(Registered::Discarded) => Response::refused(
+                    409,
+                    "another version of the event was seen first at that place",
+                ),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        _ => serve(registrar, endpoints, mailbox, request, now),
+    }
+}
+
+fn direct<P: Party>(
+    party: &mut P,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    bytes: &[u8],
+    now: &str,
+) -> Vec<u8> {
     let mut out = Vec::new();
     for message in Message::parse_bytes(bytes).unwrap_or_default() {
         // A message that is refused is dropped: a stream has no place for a refusal.
-        let _ = take(party, endpoints, message, true, now, &mut out);
+        let _ = take(party, endpoints, mailbox, message, true, now, &mut out);
     }
     out
 }
@@ -958,10 +1269,11 @@ fn direct<P: Party>(party: &mut P, endpoints: &mut Endpoints, bytes: &[u8], now:
 pub fn witness_stream(
     witness: &mut Witness,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     bytes: &[u8],
     now: &str,
 ) -> Vec<u8> {
-    direct(witness, endpoints, bytes, now)
+    direct(witness, endpoints, mailbox, bytes, now)
 }
 
 /// What a watcher sends back on a direct connection for the stream it was sent: the answer to
@@ -969,8 +1281,9 @@ pub fn witness_stream(
 pub fn watcher_stream(
     watcher: &mut Watcher,
     endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
     bytes: &[u8],
     now: &str,
 ) -> Vec<u8> {
-    direct(watcher, endpoints, bytes, now)
+    direct(watcher, endpoints, mailbox, bytes, now)
 }

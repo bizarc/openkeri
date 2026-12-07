@@ -1,0 +1,22 @@
+[package]
+name = "openkeri-serve"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "Runnable KERI services on openkeri: a witness with a mailbox, a watcher, a ledger registrar, and the registrar and observer of credential registries."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "cesr", "acdc", "witness", "watcher"]
+categories = ["cryptography", "network-programming"]
+
+[[bin]]
+name = "openkeri-serve"
+path = "src/main.rs"
+
+[dependencies]
+openkeri = { path = "..", version = "0.4" }
+openkeri-net = { path = "../openkeri-net", version = "0.2" }
+openkeri-store = { path = "../openkeri-store", version = "0.2" }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }

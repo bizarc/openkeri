@@ -175,7 +175,7 @@
 | Binding to Key State | The issuer anchors a seal for the ACDC's state in its key event log, directly or through a registry (the text says "must" in lower case) | MUST | issuer | done | `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: a seal of the digest in the issuer's log, or a registry | - |
 | Binding to Key State | The registry inception's SAID and every update event are anchored in the issuer's log | MUST | issuer | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`; `k6.rs the_specifications_registry_events_read_and_are_made_again`: `registry::Registries::process` takes no `rip`, `upd` or `bup` without its seal in the issuer's log | - |
 | Binding to Key State | The verifier finds the seal in the issuer's log and ties the state to the keys at that event | definition | verifier | done | `src/tel.rs` (`anchor`), `Report.keys_at_issuance` in `src/verify.rs`; `RU::a_credential_of_an_issuer_whose_log_forks_does_not_verify` | - |
-| TEL Registrars and TEL Observers | A registrar publishes a registry for the issuer; an observer caches it for verifiers so that checking state does not reach the issuer | definition | all | missing | Services, which the roadmap puts in sibling crates. `registry::Registries` is what an observer would hold | new |
+| TEL Registrars and TEL Observers | A registrar publishes a registry for the issuer; an observer caches it for verifiers so that checking state does not reach the issuer | definition | all | done | `k14.rs registries::a_registrar_publishes_a_registry_and_an_observer_keeps_a_copy_for_verifiers` and `the_specifications_registry_travels_as_a_stream_of_its_events`: `observer::Observer` and `http::observer`. As services over sockets: `openkeri-serve/tests/serve.rs an_observer_keeps_a_copy_of_the_registries_a_registrar_publishes`. An event anchored under a Merkle root is served without its proof | K14 |
 | Graduated Disclosure | The mechanisms are compact, metadata, partial, nested partial, full, selective and bulk-issued instance disclosure | definition | holder | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`; `k6.rs the_aggregate_identifier_matches_the_specification`; `k6.rs a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies` | - |
 | Graduated Disclosure | A block disclosed in compact form has a schema with `oneOf` for its compact and full forms | MUST | issuer | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` | - |
 | Contractually Protected Disclosure | Under chain-link confidentiality, each discloser applies the original terms of use to the next recipient | MUST | holder | done | `ipex::carries_terms` checks that a form disclosed onward holds the rule section received; a metadata form made from a credential keeps it, and `Ipex::accept` refuses a grant whose rules are not those offered (`k8.rs an_exchange_runs_apply_offer_agree_grant_admit`, `an_exchange_holds_each_message_to_its_place`) | - |
@@ -272,9 +272,9 @@ Rows in the tables above, which follow the ACDC specification:
 
 | status | rows |
 |---|---|
-| done | 153 |
+| done | 154 |
 | partial | 8 |
-| missing | 4 |
+| missing | 3 |
 | out of scope | 2 |
 | all | 167 |
 
@@ -298,7 +298,7 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 Row K6 built the specification's credential, registry, schema handling, edge and rule trees, selective disclosure and bulk issuance. What it left, each stated in its row above:
 
 - The Merkle-root forms of the aggregate and of the registry seal, which are optional. Row K11 built both on the tree of `src/merkle.rs`.
-- Registrars and observers, which are services.
+- Registrars and observers, which are services. Row K14 built both.
 - A schema reference by OOBI URL, which needs the messages of K7.
 - `AVG` and `WAVG` decide validity as `AND` does. The value they average is named by a schema or a governance framework, so the caller reads it.
 - A schema with no `version` is accepted, and a schema whose compact variant is not first in its `oneOf` is accepted. The specification's own examples do both.
@@ -324,7 +324,7 @@ Row K6 built the specification's credential, registry, schema handling, edge and
 
 - Bulk issuance (annex): the aggregate `B`, the blinded inclusion proof, and one registry per copy. Seven rows marked `new`. It depends on salt-derived nonces, which the roadmap puts in K9 for keys only.
 - Salt derivation is needed before K9 for three ACDC features: the blind of a `bup` event, the `u` values of a selectively disclosable ACDC, and bulk issuance. K9 names key sequences and encryption at rest, not nonces.
-- Registrars and observers. The specification describes them as the way a verifier checks state without reaching the issuer. They are services, so they belong in a sibling crate, but no row names them.
+- Registrars and observers. The specification describes them as the way a verifier checks state without reaching the issuer. They are services, so they belong in a sibling crate, but no row names them. Row K14 built them in `openkeri-serve`.
 - Issuance with no registry, where the issuer's log anchors the ACDC's SAID directly. Today `verify` reports such a credential as not issued. Assigned to K6.
 - The CESR codes the registry needs (`1AAP`, the tag and text codes for `ts`, count codes `-T`, `-a`, `-b`, `-F`, `-G`, `-I`, `-J`) must be in K1's code tables before the registry part of K8.
 

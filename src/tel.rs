@@ -912,6 +912,40 @@ impl Registries {
         Ok(())
     }
 
+    /// The events of a registry as messages to send, in the order a verifier takes them: its
+    /// management events, then the events of one credential, or of every credential where none
+    /// is named. Each carries the place of its anchor in the issuer's log, taken from `log`,
+    /// and the backers' signatures held for it. Empty where the registry is not held.
+    pub fn replay(&self, registry: &str, credential: Option<&str>, log: &Log) -> Vec<Message> {
+        let Some(held) = self.registries.get(registry) else {
+            return Vec::new();
+        };
+        let kel = log.kel(&held.issuer);
+        let message = |event: &Event, at: u128, signatures: &[IndexedSignature]| {
+            let mut message = Message::new(event.clone(), vec![]);
+            message.seal_source = kel
+                .and_then(|kel| kel.event_at(at))
+                .map(|anchor| (at, anchor.said().to_string()));
+            message.witness_signatures = signatures.to_vec();
+            message
+        };
+        let mut out: Vec<Message> = held
+            .management
+            .iter()
+            .map(|m| message(&m.event, m.anchored_at, &m.signatures))
+            .collect();
+        for (id, changes) in &held.credentials {
+            if credential.is_none_or(|named| named == id) {
+                out.extend(
+                    changes
+                        .iter()
+                        .map(|c| message(&c.event, c.anchored_at, &c.signatures)),
+                );
+            }
+        }
+        out
+    }
+
     pub fn status(&self, registry: &str, credential: &str) -> Status {
         let history = self
             .registries

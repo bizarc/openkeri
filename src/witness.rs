@@ -44,6 +44,9 @@ pub enum Witnessed {
     Discarded,
     /// The event waits: it is out of order, short of signatures, or came from a remote source.
     Waits(Escrow),
+    /// The witness serves a list of identifiers, and the event's is not among them. Nothing is
+    /// held.
+    NotServed,
 }
 
 /// One witness: its key, and the logs it holds.
@@ -58,6 +61,8 @@ pub struct Witness {
     told: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
     /// The rounds of gossip made, which turn the order the other witnesses are taken in.
     rounds: usize,
+    /// The identifiers whose events the witness signs, where its operator lists them.
+    served: Option<BTreeSet<String>>,
 }
 
 impl Witness {
@@ -76,7 +81,21 @@ impl Witness {
             news: BTreeSet::new(),
             told: BTreeMap::new(),
             rounds: 0,
+            served: None,
         })
+    }
+
+    /// Limits the witness to the events of these identifiers: a local event of any other is
+    /// refused, not held and not signed. With no list the witness signs for every identifier
+    /// that names it, which is how it starts. The list is the operator's and is not stored
+    /// with the log.
+    pub fn serve_only(&mut self, identifiers: Option<Vec<String>>) {
+        self.served = identifiers.map(|list| list.into_iter().collect());
+    }
+
+    /// Whether the witness signs events of this identifier.
+    pub fn serves(&self, pre: &str) -> bool {
+        self.served.as_ref().is_none_or(|list| list.contains(pre))
     }
 
     /// The witness's signature over these bytes, as it signs its own replies.
@@ -103,6 +122,9 @@ impl Witness {
             return err(format!("'{}' is not a key event", event.ilk()));
         }
         let (pre, sn) = (event.pre().to_string(), event.sn()?);
+        if source == Source::Local && !self.serves(&pre) {
+            return Ok(Witnessed::NotServed);
+        }
         match self.log.receive(message.clone(), source)? {
             Outcome::Escrowed(Escrow::Delegation) => {
                 let witnesses = self.log.state_after(&message)?.witnesses;

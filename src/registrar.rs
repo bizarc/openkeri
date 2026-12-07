@@ -125,6 +125,8 @@ pub enum Registered {
 pub struct Registrar {
     pre: String,
     pub log: Log,
+    /// The entries given for anchoring that are not yet reported as written.
+    due: Vec<Entry>,
 }
 
 impl Registrar {
@@ -138,6 +140,7 @@ impl Registrar {
         Ok(Self {
             pre: pre.to_string(),
             log,
+            due: Vec::new(),
         })
     }
 
@@ -173,11 +176,22 @@ impl Registrar {
         if !state.registrar_backers || !state.witnesses.contains(&self.pre) {
             return Ok(Registered::NotRegistrar);
         }
-        Ok(Registered::Anchor(Entry { pre, sn, said }))
+        let entry = Entry { pre, sn, said };
+        if !self.due.contains(&entry) && !self.log.on_ledger(&entry.pre, &entry.said, &self.pre) {
+            self.due.push(entry.clone());
+        }
+        Ok(Registered::Anchor(entry))
+    }
+
+    /// The entries given for anchoring and not yet reported as written, oldest first. A service
+    /// writes each on its ledger and reports it with [`Registrar::anchored`].
+    pub fn due(&self) -> &[Entry] {
+        &self.due
     }
 
     /// Records that the registrar wrote this entry on its ledger.
     pub fn anchored(&mut self, entry: &Entry) {
+        self.due.retain(|due| due != entry);
         self.log
             .anchored_on_ledger(&entry.pre, &entry.said, &self.pre);
     }

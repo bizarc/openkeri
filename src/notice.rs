@@ -3,10 +3,13 @@
 //! record, not the KERI specification's, which names key state as a proof
 //! for an introduced witness and defines no format for it.
 //!
-//! The record's fields, in order: `v i s p d f dt et kt k nt n bt b c ee
-//! di`. `d` is the digest of the latest event, not of the record; `f` is
-//! the first-seen number of that event in the sender's log; `ee` names the
-//! latest establishment event and the backers it cut and added.
+//! The record's fields, in order: `vn i s p d f dt et kt k nt n bt b c ee
+//! di`. `vn` is the protocol version as two numbers, major and minor, as
+//! keripy 1.3.6 writes it; a record that opens with a version string under
+//! `v`, as earlier keripy wrote it, is read too. `d` is the digest of the
+//! latest event, not of the record; `f` is the first-seen number of that
+//! event in the sender's log; `ee` names the latest establishment event and
+//! the backers it cut and added.
 //!
 //! A notice is a claim. It is believed as far as its signer is, and it is
 //! checked against a log the receiver holds with [`compare`].
@@ -17,7 +20,7 @@ use crate::error::{err, Result};
 use crate::event::{Event, Format};
 use crate::kel::{Kel, Log};
 use crate::routed::{self, Heading};
-use crate::said::{self, Kind, Sad, Version};
+use crate::said::{self, Sad};
 
 /// A key state record.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,8 +109,8 @@ impl Notice {
     /// The record as a field map, as keripy writes it in JSON.
     pub fn to_sad(&self) -> Result<Sad> {
         let (s, d, br, ba) = &self.establishment;
-        let Value::Object(mut sad) = json!({
-            "v": Version::v1("KERI", Kind::Json, 0).text()?,
+        let Value::Object(sad) = json!({
+            "vn": [1, 0],
             "i": self.pre,
             "s": format!("{:x}", self.sn),
             "p": self.prior,
@@ -127,23 +130,26 @@ impl Notice {
         }) else {
             unreachable!()
         };
-        let size = said::serialize(&sad).len();
-        sad.insert(
-            "v".into(),
-            Value::String(Version::v1("KERI", Kind::Json, size).text()?),
-        );
         Ok(sad)
     }
 
     /// Reads a record. Its fields must be the record's, in order.
     pub fn from_sad(sad: &Sad) -> Result<Self> {
-        const FIELDS: [&str; 17] = [
-            "v", "i", "s", "p", "d", "f", "dt", "et", "kt", "k", "nt", "n", "bt", "b", "c", "ee",
-            "di",
+        const FIELDS: [&str; 16] = [
+            "i", "s", "p", "d", "f", "dt", "et", "kt", "k", "nt", "n", "bt", "b", "c", "ee", "di",
         ];
-        if !sad.keys().map(String::as_str).eq(FIELDS) {
+        let mut labels = sad.keys().map(String::as_str);
+        // The version: two numbers under `vn`, or a version string under `v`.
+        let versioned = match labels.next() {
+            Some("vn") => sad["vn"]
+                .as_array()
+                .is_some_and(|vn| vn.len() == 2 && vn.iter().all(Value::is_u64)),
+            Some("v") => sad["v"].is_string(),
+            _ => false,
+        };
+        if !versioned || !labels.eq(FIELDS) {
             return err(format!(
-                "the fields of a key state record are {}, in that order",
+                "the fields of a key state record are vn {}, in that order",
                 FIELDS.join(" ")
             ));
         }

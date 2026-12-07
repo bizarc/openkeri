@@ -1358,7 +1358,22 @@ fn a_key_state_notice_matches_keripy_and_is_checked_against_a_log() {
     );
     assert_eq!(read.establishment.0, 3);
     assert_eq!(read.delegator, None);
-    assert_eq!(said::serialize(&read.to_sad().unwrap()), text);
+    // The vector opens with a version string, as keripy wrote the record before 1.3. It is
+    // written back as keripy 1.3.6 writes it, with the version as two numbers.
+    let mut written = sad.clone();
+    written.shift_remove("v");
+    written.shift_insert(0, "vn".into(), json!([1, 0]));
+    assert_eq!(read.to_sad().unwrap(), written);
+    // A record a keripy 1.3.6 witness gave, in the `keripy` job of CI, is written back as it
+    // came.
+    let given = r#"{"vn":[1,0],"i":"EN2IWjHH-XKtnB10vQXMcVEzAZBgietjFHjrxk0zXCnV","s":"2","p":"EIM4KQ7yg4zD28aNgC9PEUvo1I2voOJQ7yYHoDjJIX_S","d":"EHZdptmTp9Xjpc7l-6SclvwZlq3vI-qxhk1kRJlSc6O_","f":"2","dt":"2026-12-07T18:39:22.227573+00:00","et":"rot","kt":"1","k":["DIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU"],"nt":"1","n":["EPFVfkiup3gnZfie_uvzwqom55GaRhNBKiXQhd3JGTGV"],"bt":"1","b":["BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha"],"c":[],"ee":{"s":"2","d":"EHZdptmTp9Xjpc7l-6SclvwZlq3vI-qxhk1kRJlSc6O_","br":[],"ba":[]},"di":""}"#;
+    let record: Sad = serde_json::from_str(given).unwrap();
+    let recent = Notice::from_sad(&record).unwrap();
+    assert_eq!((recent.sn, recent.ilk.as_str()), (2, "rot"));
+    assert_eq!(said::serialize(&recent.to_sad().unwrap()), given);
+    let mut unversioned = record.clone();
+    unversioned.shift_remove("vn");
+    assert!(Notice::from_sad(&unversioned).is_err());
     let mut shuffled = sad.clone();
     let di = shuffled.shift_remove("di").unwrap();
     shuffled.shift_insert(1, "di".into(), di);

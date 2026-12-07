@@ -39,15 +39,15 @@ order here follow that read.
 
 ## Where the crate stands
 
-Rows K0 to K12 are built. The crate reads and writes both the version 1
+Rows K0 to K14 are built. The crate reads and writes both the version 1
 practice of keripy and the version 2 formats of the specifications.
-`CONFORMANCE.md` holds the count, and this table repeats it as of row K11.
+`CONFORMANCE.md` holds the count, and this table repeats it as of row K14.
 
 | specification | requirements | done | partial | missing |
 |---|---|---|---|---|
-| KERI | 210 | 207 | 2 | 1 |
+| KERI | 210 | 208 | 1 | 1 |
 | CESR | 113 | 104 | 8 | 1 |
-| ACDC | 167 | 153 | 8 | 4 |
+| ACDC | 167 | 154 | 8 | 3 |
 
 Two ACDC requirements are out of scope and are counted in none of the three
 columns. At row K0 the count of done rows was 75, 16 and 18.
@@ -69,24 +69,34 @@ columns. At row K0 the count of done rows was 75, 16 and 18.
 | K10 | Key keeping: salt-derived key sequences and encryption at rest. **Built.** `keep` stretches an identifier's keys from a salt as keripy's key manager does (checked against keripy's keys), makes the keys of each inception and rotation, and holds every salt and seed as a cipher to one key pair, which a passcode can give. The operating system's randomness comes in through `getrandom`, behind the feature `entropy`. The crate still stores nothing: the keeper gives the form to store | built; released in 0.2.0 |
 | K11 | The Merkle tree behind a Merkle tree root seal. The specifications leave the tree's construction to the seal's type and define none. **Built**, by the owner's decision of 7 December 2026: `merkle` holds the tree of RFC 6962 and RFC 9162 with the crate's digests, inclusion proofs, and a typed seal that names the construction (`YCTMTBAA`). A root stands in for a list in three places: the aggregate of a bulk-issued set, the aggregate section of a credential, and one seal for the events of many registries. A sparse tree is not built | built, with tests in `tests/merkle.rs` against the Certificate Transparency reference roots; released in 0.3.0 |
 
-After K10 come the sibling crates: storage, transport, and runnable witness,
-watcher, registrar and observer services.
+## Rows K12 to K14: storage, transport and services
 
-## What is not complete
-
-Everything the crate still owes, and everything it carries without
-computing. Each conformance row that is partial or missing is under one of
-the rows below, and so is each item of the README's "What is left out".
-K12, storage, came first, by the owner's decision of 7 December 2026, and
-K13, transport, was built next at the owner's word, and K14, the services,
-after it. The order of K15 and K16 is a recommendation: the owner has not
-chosen it.
+These rows came after K11, and each is built. K12, storage, came first, by
+the owner's decision of 7 December 2026, K13, transport, was built next at
+the owner's word, and K14, the services, after it. Much of their work is in
+the sibling crates `openkeri-store`, `openkeri-net` and `openkeri-serve`.
+The third column names the conformance rows and the items of the README's
+"What is left out" that the row closed.
 
 | row | builds | closes | status |
 |---|---|---|---|
 | K12 | Storage. **Built.** `store` holds the trait (named tables of ordered keys, with all of a batch written or none), the store in memory, and `Stored`, which puts a state machine and a store together. The key event log, both kinds of registry, reply records, endpoints, exchanges, the credential exchange protocol, a juror's evidence, a group gathering, a keeper, and a witness, watcher and registrar through their logs each write what a change touched and open again from a store. On open every stored event, registry event, reply and exchange message is verified again as when it arrived; a juror's evidence and a keeper are taken as stored. The sibling crate `openkeri-store` is a database behind the trait, in one file, on `redb`. The state stays in memory: the store is its record, and is not read through | The decision of 6 December 2026 that this crate holds storage behind a trait. README: "Storing keys" | built, with tests in `tests/k12.rs`, in the tests of rows K5 to K9, and in `openkeri-store/tests`; released in 0.3.0, and `openkeri-store` is published as 0.1.0 |
 | K13 | Transport. **Built.** In this crate, with no network code: `http` gives a message as an HTTP request and reads one back, in keripy's form (the event as the body, its attachments in the `CESR-ATTACHMENT` header), and holds what a witness and a watcher answer to each request: an event to receipt, receipts, a stream, queries for a log, for receipts and for a key state, and introduction requests. `Witness::gossip` gives the receipts a witness passes to the other witnesses, as data. `stream::cut` says where a stream that is still arriving can be cut. The sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP, on `tokio`, `hyper` and `rustls`: a client that sends, fetches an introduction and takes it in verified, makes a controller's round-robin visits and asks for logs, receipts and key states; servers for HTTP, HTTPS and a TCP stream; and hosts that put a witness or a watcher behind a server, the witness gossiping after each request that brought it a receipt. The credential exchange travels as any message does, posted to `/`; a party that receives it while offline needs the mailbox of K14. A query is signed by its asker | KERI: "Dead-Attacks", the controller spreads each event widely enough (was partial, now done) | built, with tests in `tests/k13.rs` against keripy's requests and in `openkeri-net/tests` over loopback sockets; released in 0.3.0, and `openkeri-net` is published as 0.1.0. Its client is run against a keripy 1.3.6 witness in CI (`openkeri-net/tests/keripy.rs`); a keripy client is not run against its servers |
 | K14 | Runnable services. **Built.** The sibling crate `openkeri-serve` is one binary with a service for each: a witness, a watcher, a registrar and an observer of credential registries, and a ledger registrar. Each is a host of `openkeri-net` with a file of `openkeri-store` behind it, started from a JSON configuration; what a request changed is written before its answer goes out, and a service opens again from its file. A witness signs for an identifier that names it and, where its operator lists identifiers, only for those. With them, the mailbox, in this crate (`mailbox`): messages kept for a party that is offline and given to it when it asks, in keripy's form (the `/fwd` forwarding message, the signed `mbx` query, the answer as server-sent events on a connection kept open). A witness leaves its receipts in the controller's mailbox, and the answers to its queries. `observer` holds the logs and registries a registrar or an observer serves, and the ledger registrar writes through a trait to a ledger in a file | ACDC: "TEL Registrars and TEL Observers" (was missing, now done). README: "Registry services", "A mailbox" | built, with tests in `tests/k14.rs` and, over sockets, in `openkeri-serve/tests`; released in 0.4.0, with `openkeri-store` and `openkeri-net` published as 0.2.0 and `openkeri-serve` as 0.1.0. CI runs keripy 1.3.6's command line as a controller against this crate's witness, and reads a key state from a keripy witness's mailbox. Left: a ledger with many writers behind the trait, which needs the owner's choice of ledger; duplicity reports from the watcher service (`watch::Juror` is built, and no service runs it) |
+## What is not complete
+
+Everything the crate still owes, and everything it carries without
+computing. Each conformance row that is partial or missing is under row K15
+or under "Waiting on others". The README's "What is left out" also lists
+limits of rows K12 to K14, which are built: a store that is read through,
+a mailbox that removes nothing, a public ledger, registries with proofs,
+and the checks against keripy that are not yet run. Row K14 names two more
+in its status: a ledger with many writers, and duplicity reports from the
+watcher service. No open row holds these limits yet. The order of K15 and K16 is a
+recommendation: the owner has not chosen it.
+
+| row | builds | closes | status |
+|---|---|---|---|
 | K15 | The rows K2 to K8 left in the core crate. For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages | ACDC: 8 partial and 3 missing. CESR: 3 partial and 1 missing. README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | open |
 | K16 | The JSON interface. `api` exposes the modules built since K6: `schema`, `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`, `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar`, `keep`, `namespace`, `merkle`, and the registry events with backers. The website's chapters 5 to 15 (under `site/`) state what the JSON interface exposes, so the row includes telling the site what changed, for those chapters to be rewritten with it | README: "The JSON interface" | open; built when a caller needs it |
 

@@ -118,3 +118,214 @@ fn a_log_runs_on_ed448_keys() {
     assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
     assert_eq!(log.kel(icp.pre()).unwrap().state().unwrap().sn, 1);
 }
+
+mod credentials {
+    use openkeri::acdc::{self, credential_as, Credential, Signed, Terms};
+    use openkeri::event::{incept, interact, Format, Inception, Message};
+    use openkeri::kel::{Log, Source};
+    use openkeri::keys::{key_digest, Signer};
+    use openkeri::routed::Checked;
+    use openkeri::said::{self, Kind, Sad, Version};
+    use openkeri::seal::Seal;
+    use serde_json::{json, Value};
+
+    const SCHEMA: &str = "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B";
+    const ISSUER: &str = "EN2IWjHH-XKtnB10vQXMcVEzAZBgietjFHjrxk0zXCnV";
+    const KINDS: [Kind; 4] = [Kind::Json, Kind::Cbor, Kind::Mgpk, Kind::Cesr];
+
+    fn issuer(log: &mut Log) -> (Signer, String, String) {
+        let signer = Signer::from_seed(&[21; 32], true);
+        let next = Signer::from_seed(&[22; 32], true);
+        let icp = incept(&Inception::single(
+            &signer.public_key(),
+            &key_digest(&next.public_key()),
+        ))
+        .unwrap();
+        let (pre, said) = (icp.pre().to_string(), icp.said().to_string());
+        let message = Message::new(icp.clone(), vec![signer.sign_indexed(&icp.raw, 0)]);
+        log.receive(message, Source::Local).unwrap();
+        (signer, pre, said)
+    }
+
+    fn terms(issuer: &str, name: &str) -> Terms {
+        let Value::Object(data) = json!({ "name": name, "score": 7 }) else {
+            unreachable!()
+        };
+        Terms {
+            issuer: issuer.into(),
+            schema: SCHEMA.into(),
+            dt: "2026-12-07T00:00:00.000000+00:00".into(),
+            data,
+            ..Terms::default()
+        }
+    }
+
+    /// A version 2 credential is written and read in each serialization, and its compact form
+    /// has its digest in each.
+    #[test]
+    fn a_credential_is_written_in_cbor_and_messagepack() {
+        let mut saids = Vec::new();
+        for kind in KINDS {
+            let made = credential_as(&terms(ISSUER, "Ada"), Format::v2(kind)).unwrap();
+            let version = Version::parse(made.sad["v"].as_str().unwrap()).unwrap();
+            assert_eq!((version.kind, version.size), (kind, made.raw.len()));
+            let read = Credential::from_bytes(&made.raw).unwrap();
+            assert_eq!(read, made);
+            assert_eq!(read.attributes().unwrap()["name"], "Ada");
+            assert_eq!(made.text().is_ok(), matches!(kind, Kind::Json | Kind::Cesr));
+            let compact = made.compact().unwrap();
+            assert_eq!(compact.said(), made.said());
+            assert_eq!(Credential::from_bytes(&compact.raw).unwrap(), compact);
+            // One changed byte of the attributes is refused.
+            let at = made
+                .raw
+                .windows(3)
+                .position(|w| w == b"Ada")
+                .expect("the name is in the bytes");
+            let mut forged = made.raw.clone();
+            forged[at] = b'I';
+            assert!(Credential::from_bytes(&forged).is_err());
+            saids.push(made.said().to_string());
+        }
+        // The digest is over the bytes, so each serialization has its own.
+        saids.sort();
+        saids.dedup();
+        assert_eq!(saids.len(), KINDS.len());
+        // Version 1 is JSON only.
+        let cbor = Format {
+            version: 1,
+            kind: Kind::Cbor,
+        };
+        assert!(credential_as(&terms(ISSUER, "Ada"), cbor).is_err());
+    }
+
+    /// Credentials in four serializations, each with attachments of its own, in one stream
+    /// with a key event between them.
+    #[test]
+    fn signed_credentials_stream_in_line_with_other_messages() {
+        let mut log = Log::new();
+        let (signer, pre, icp_said) = issuer(&mut log);
+        let witness = Signer::from_seed(&[23; 32], false);
+        let made: Vec<Credential> = KINDS
+            .iter()
+            .map(|kind| credential_as(&terms(&pre, "Ada"), Format::v2(*kind)).unwrap())
+            .collect();
+
+        // The issuer's log seals the last credential's digest.
+        let seal = Seal::digest(made[3].said()).unwrap().to_json();
+        let ixn = interact(&pre, 1, &icp_said, vec![seal]).unwrap();
+        let sealing = Message::new(ixn.clone(), vec![signer.sign_indexed(&ixn.raw, 0)]);
+        log.receive(sealing.clone(), Source::Local).unwrap();
+
+        let mut stream = Vec::new();
+        for (n, credential) in made.iter().enumerate() {
+            let mut signed = Signed::new(credential.clone());
+            match n {
+                // Signed by the issuer's keys, under its latest establishment event.
+                0 | 1 => signed.message.endorse(
+                    pre.clone(),
+                    None,
+                    vec![signer.sign_indexed(&credential.raw, 0)],
+                ),
+                // Signed by the issuer's keys under a named event, and by a key that cannot
+                // rotate.
+                2 => {
+                    signed.message.endorse(
+                        pre.clone(),
+                        Some((0, icp_said.clone())),
+                        vec![signer.sign_indexed(&credential.raw, 0)],
+                    );
+                    signed
+                        .message
+                        .receipts
+                        .push((witness.public_key(), witness.sign(&credential.raw)));
+                }
+                // Sealed in the issuer's log.
+                _ => signed.message.seal_source = Some((1, ixn.said().to_string())),
+            }
+            stream.extend(signed.encode().unwrap());
+            if n == 1 {
+                stream.extend(sealing.encode_bytes().unwrap());
+            }
+        }
+
+        let read = acdc::read_stream(&stream).unwrap();
+        assert_eq!(read.len(), 4);
+        for (signed, credential) in read.iter().zip(&made) {
+            assert_eq!(&signed.credential, credential);
+            let Checked::By(authors) = signed.authenticate(&log).unwrap() else {
+                panic!("the issuer's log is held")
+            };
+            assert!(authors.iter().any(|a| a.pre == pre));
+        }
+        assert_eq!(read[2].message.receipts.len(), 1);
+        // The whole stream holds five messages; the key event is the third.
+        let all = Message::parse_bytes(&stream).unwrap();
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[2].event.ilk(), "ixn");
+        assert!(Signed::of(all[2].clone()).unwrap().is_none());
+
+        // A credential with no attachment is not vouched for here.
+        assert!(Signed::new(made[0].clone()).authenticate(&log).is_err());
+        // A signature by another key is refused.
+        let mut forged = Signed::new(made[0].clone());
+        let other = Signer::from_seed(&[29; 32], true);
+        forged
+            .message
+            .endorse(pre.clone(), None, vec![other.sign_indexed(&made[0].raw, 0)]);
+        assert!(forged.authenticate(&log).is_err());
+        // A credential whose bytes changed in the stream is refused when the stream is read.
+        let at = stream.windows(3).position(|w| w == b"Ada").unwrap();
+        let mut changed = stream.clone();
+        changed[at] = b'I';
+        assert!(acdc::read_stream(&changed).is_err());
+    }
+
+    /// A version 2 credential that states no message type is of type `acm`.
+    #[test]
+    fn a_credential_without_a_message_type_is_read_as_acm() {
+        let typed = credential_as(&terms(ISSUER, "Ada"), Format::v2(Kind::Json))
+            .unwrap()
+            .compact()
+            .unwrap();
+        assert_eq!(typed.message_type(), Some("acm"));
+        let mut sad: Sad = typed.sad.clone();
+        sad.shift_remove("t");
+        let mut version = Version::parse(sad["v"].as_str().unwrap()).unwrap();
+        version.size = said::serialize(&sad).len();
+        sad.insert("v".into(), Value::String(version.text().unwrap()));
+        let sad = said::saidify(&sad, &["d"]).unwrap();
+        let text = said::serialize(&sad);
+        assert!(!text.contains("\"t\""));
+        let read = Credential::parse(&text).unwrap();
+        assert_eq!(read.message_type(), Some("acm"));
+        assert_ne!(read.said(), typed.said());
+        assert_eq!(read.schema(), SCHEMA);
+        // A version 1 credential has no message type.
+        let v1 = acdc::credential(&terms(ISSUER, "Ada")).unwrap();
+        assert_eq!(v1.message_type(), None);
+    }
+
+    /// The registry's digest may sit inside a block of the aggregate section.
+    #[test]
+    fn the_registry_is_named_inside_a_block_of_the_aggregate_section() {
+        let registry = "EPtkyMbfxNj0qxtnfm5vGDb7UjE2EZRLKbJQ7Va2CZRL";
+        let mut terms = terms(ISSUER, "Ada");
+        terms.aggregate = Some(vec![
+            json!({ "u": "0AAxyHwW6htOZ_rANOaZb2N2", "name": "Ada" }),
+            json!({ "u": "0AAxyHwW6htOZ_rANOaZb2N3", "rd": registry }),
+        ]);
+        for kind in KINDS {
+            let made = credential_as(&terms, Format::v2(kind)).unwrap();
+            assert!(made.sad.get("rd").is_none());
+            assert_eq!(made.registry(), Some(registry));
+            let read = Credential::from_bytes(&made.raw).unwrap();
+            assert_eq!(read.registry(), Some(registry));
+            // A form that discloses only the first block does not show the registry.
+            let partly = made.disclose(&["A", "A.1"]).unwrap();
+            assert_eq!(partly.registry(), None);
+            let other = made.disclose(&["A", "A.2"]).unwrap();
+            assert_eq!(other.registry(), Some(registry));
+        }
+    }
+}

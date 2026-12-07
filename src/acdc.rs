@@ -37,9 +37,11 @@ use serde_json::Value;
 use crate::cesr;
 use crate::digest;
 use crate::error::{err, Result};
-use crate::event::Format;
+use crate::event::{Event, Format, Message};
+use crate::kel::Log;
 use crate::merkle;
 use crate::native;
+use crate::routed::{self, Checked};
 use crate::said::{self, Kind, Sad, Version};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -959,7 +961,99 @@ fn version_1(terms: &Terms) -> Result<Credential> {
     })
 }
 
+/// Whether a field map lifted off a stream is a credential or a section message: it states the
+/// ACDC protocol and has no message type, or one of `acm`, `act`, `acg`, `sch`, `att`, `agg`,
+/// `edg` and `rul`. A registry event states the ACDC protocol too, and is an event.
+pub fn is_credential_body(sad: &Sad) -> bool {
+    let acdc = sad
+        .get("v")
+        .and_then(Value::as_str)
+        .and_then(|v| Version::parse(v).ok())
+        .is_some_and(|version| version.protocol == "ACDC");
+    let ilk = sad.get("t").and_then(Value::as_str);
+    acdc && ilk.is_none_or(|t| {
+        matches!(t, "acm" | "act" | "acg") || SECTIONS.iter().any(|(section, _)| *section == t)
+    })
+}
+
+/// A credential as it travels in a stream: its bytes, then attachments of its own. The
+/// attachments are those of any message that is not a key event: signatures by its issuer's
+/// keys under an event of the issuer's log, signatures by keys that cannot rotate, or the place
+/// in the issuer's log that seals the credential's digest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Signed {
+    pub credential: Credential,
+    /// The credential as a message body, with the attachments.
+    pub message: Message,
+}
+
+impl Signed {
+    /// A credential with no attachments yet. They are added to `message`.
+    pub fn new(credential: Credential) -> Self {
+        let body = Event {
+            ked: credential.sad.clone(),
+            raw: credential.raw.clone(),
+        };
+        Self {
+            credential,
+            message: Message::new(body, vec![]),
+        }
+    }
+
+    /// The credential a message carries, read and verified. Nothing where the message is not
+    /// a credential.
+    pub fn of(message: Message) -> Result<Option<Self>> {
+        let typed = message.event.ked.get("t").and_then(Value::as_str);
+        let section = SECTIONS.iter().any(|(t, _)| Some(*t) == typed);
+        if section || !is_credential_body(&message.event.ked) {
+            return Ok(None);
+        }
+        let credential = Credential::from_bytes(&message.event.raw)?;
+        Ok(Some(Self {
+            credential,
+            message,
+        }))
+    }
+
+    /// The credential's bytes, then its attachments as text.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.message.encode_bytes()
+    }
+
+    /// Checks the attachments against the log: who signed the credential, or which event of
+    /// its issuer's log seals it. A credential with no attachments is refused, as its issuer
+    /// has neither signed nor sealed it here.
+    pub fn authenticate(&self, log: &Log) -> Result<Checked> {
+        routed::authenticate(&self.message, log)
+    }
+}
+
+/// Every credential in a stream, each with the attachments that follow it. The credentials may
+/// differ in serialization: each is found and read by its version string, or by its count
+/// code where it is CESR-native. Key events and other messages in the stream are passed over;
+/// [`Message::parse_bytes`] gives those.
+pub fn read_stream(bytes: &[u8]) -> Result<Vec<Signed>> {
+    let mut out = Vec::new();
+    for message in Message::parse_bytes(bytes)? {
+        if let Some(signed) = Signed::of(message)? {
+            out.push(signed);
+        }
+    }
+    Ok(out)
+}
+
 impl Credential {
+    /// The message type: `acm`, `act` or `acg`. A version 2 credential that states none is of
+    /// type `acm`. A version 1 credential has no message type.
+    pub fn message_type(&self) -> Option<&str> {
+        let version = Version::parse(self.sad.get("v")?.as_str()?).ok()?;
+        match self.sad.get("t").and_then(Value::as_str) {
+            Some(stated) => Some(stated),
+            None if version.major == 2 => Some("acm"),
+            None => None,
+        }
+    }
+
     /// A credential from its text, in JSON or in the CESR-native form. Its digest, and the digest
     /// of each block that has one, must hold.
     pub fn parse(raw: &str) -> Result<Self> {

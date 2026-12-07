@@ -210,12 +210,13 @@ impl Client {
         };
         match tcp::exchange(url, &bytes, wait).await {
             Ok(_) if is_receipt => Answer::Taken,
-            Ok(back) => match Message::parse_bytes(&back) {
-                Ok(mut receipts) if receipts.len() == 1 && receipts[0].event.ilk() == "rct" => {
-                    Answer::Receipt(Box::new(receipts.remove(0)))
-                }
-                _ => Answer::Silent,
-            },
+            // keripy sends its own inception ahead of its first receipt for an identifier, so
+            // the receipt is looked for among what came back.
+            Ok(back) => Message::parse_bytes(&back)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|m| m.event.ilk() == "rct" && m.event.said() == visit.message.event.said())
+                .map_or(Answer::Silent, |receipt| Answer::Receipt(Box::new(receipt))),
             Err(_) => Answer::Silent,
         }
     }

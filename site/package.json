@@ -6,7 +6,7 @@
   "scripts": {
     "fetch:wasm": "node scripts/fetch-openkeri.mjs",
     "samples:browser": "node scripts/run-browser-samples.mjs",
-    "check:prose": "node scripts/check-prose.mjs",
+    "check:prose": "python3 ../tools/check-english.py",
     "predev": "node scripts/fetch-openkeri.mjs",
     "dev": "next dev --port 3210",
     "prebuild": "node scripts/fetch-openkeri.mjs",

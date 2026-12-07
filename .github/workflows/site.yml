@@ -5,7 +5,7 @@ name: site
 #            crate at this commit, each held to its expected output
 #   build    the browser samples against the released WebAssembly build
 #            (fetched and checked against SHA256SUMS.txt), the install lines
-#            the site shows, the prose gate, the lint and the static build
+#            the site shows, the controlled English gate, the lint and the static build
 # It runs on every change, not only on changes under site/: a change to the
 # crate that breaks a chapter's sample must show here.
 
@@ -76,7 +76,8 @@ jobs:
         run: node scripts/check-install.mjs
 
       - name: Prose
-        run: node scripts/check-prose.mjs
+        working-directory: .
+        run: python3 tools/check-english.py --selftest && python3 tools/check-english.py
 
       - name: Lint
         run: npm run lint

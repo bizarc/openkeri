@@ -15,7 +15,7 @@ KERI (Key Event Receipt Infrastructure) gives a different answer. The controller
 
 An identifier is made from the first event of its log, the **inception event**. That event lists the first keys. The identifier is the digest of the event.
 
-So the identifier and its first keys are bound by arithmetic. Nobody assigns the identifier, and nobody can make the same identifier with other keys.
+No authority assigns the identifier, and other keys cannot make the same identifier.
 
 openkeri calls the identifier `pre`, for prefix. It is a text of 44 characters, for example `EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1`.
 
@@ -35,7 +35,7 @@ Each event has a sequence number, and each event after the first holds the diges
 
 The result of a log is the **key state**: the identifier, the sequence number, the keys now in force, the threshold of signatures, and the commitment to the next keys.
 
-A verifier does not ask "is this signature by this key?". It asks "is this signature by the keys that this identifier's log put in force?". [Chapter 3](/chapters/sign-and-verify/) runs that check.
+A verifier asks one question: is this signature by the keys that this identifier's log put in force? [Chapter 3](/chapters/sign-and-verify/) runs that check.
 
 ## One log only
 

@@ -32,7 +32,7 @@ export default function Home() {
         <div className="relative mx-auto max-w-5xl px-4 pt-20 pb-16 sm:px-6">
           <p className="font-mono text-sm text-accent-text">KERI · CESR · ACDC, in Rust</p>
           <h1 className="mt-3 max-w-3xl text-4xl font-semibold tracking-tight text-primary sm:text-5xl">
-            Identifiers their controllers prove. Credentials anyone can check.
+            Identifiers that their controllers prove, and credentials that anyone can check.
           </h1>
           <p className="mt-5 max-w-3xl text-lg leading-relaxed text-secondary">
             openkeri is a Rust crate that implements KERI, CESR and ACDC from the specifications. A controller proves

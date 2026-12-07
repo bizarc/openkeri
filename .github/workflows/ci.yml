@@ -48,6 +48,9 @@ jobs:
   # controllers whose witness and mailbox are this crate's.
   keripy:
     runs-on: ubuntu-latest
+    env:
+      # What keripy prints in the background reaches the log as it is printed.
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -122,8 +125,11 @@ jobs:
             --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
           kli vc schema import --name issuer --schema "$schema"
           timeout 120 kli vc registry incept --name issuer --alias issuer --registry-name checks
+          # keripy takes the recipient as an identifier it holds a log of, or as a contact.
+          issuer="$(kli aid --name issuer --alias issuer)"
+          test -n "$issuer"
           timeout 120 kli vc create --name issuer --alias issuer --registry-name checks \
-            --schema "$schema_said" --recipient issuer --data '{"LEI": "5493001KJTIIGC8Y1R17"}'
+            --schema "$schema_said" --recipient "$issuer" --data '{"LEI": "5493001KJTIIGC8Y1R17"}'
           kli vc list --name issuer --alias issuer --issued --said --schema "$schema_said" \
             | tee "$home/issued"
           said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issued" | tail -n 1)"
@@ -183,7 +189,8 @@ jobs:
             "store": "witness.redb",
             "key": "witness.key",
             "http": "127.0.0.1:5652",
-            "urls": ["http://127.0.0.1:5652/"]
+            "urls": ["http://127.0.0.1:5652/"],
+            "log": true
           }
           JSON
           nohup ./target/debug/openkeri-serve witness "$home/witness.json" \

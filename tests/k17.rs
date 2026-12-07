@@ -641,3 +641,64 @@ fn the_json_interface_trims_a_mailbox_and_says_where_a_message_goes() {
         ask("party.close", json!({ "party": party }));
     }
 }
+
+/// A forwarded message that itself holds a message, as keripy's request to a delegator and
+/// its proposal to a group do: the outer pathed material carries the inner message's own.
+#[test]
+fn a_forwarded_message_keeps_what_the_message_it_wraps_carries() {
+    let sender = signer(40);
+    let icp = incept(&terms(40, &[], 0)).unwrap();
+    let pre = icp.pre().to_string();
+    let held = signed(icp.clone(), &sender);
+    // The message to forward: an exchange that holds the inception at `-e-evt`, with the
+    // inception's signature as pathed material.
+    let e =
+        openkeri::routed::embed(vec![("evt", serde_json::Value::Object(icp.ked.clone()))]).unwrap();
+    let heading = Heading {
+        sender: &pre,
+        dt: T0,
+        route: "/delegate/request",
+    };
+    let request = openkeri::routed::exchange_with(
+        heading,
+        "",
+        None,
+        Default::default(),
+        Default::default(),
+        e,
+        Format::V1,
+    )
+    .unwrap();
+    let mut request = endorsed(request, &pre, &sender);
+    request
+        .pathed
+        .push(openkeri::event::Pathed::of("-e-evt", &held));
+
+    let recipient = incept(&terms(42, &[], 0)).unwrap().pre().to_string();
+    let wrapped = mailbox::forwarding(&pre, T0, &recipient, "delegate", &request).unwrap();
+    let mut wrapped = wrapped;
+    wrapped.endorsements.push(Endorsement {
+        pre: pre.clone(),
+        at: None,
+        signatures: vec![sender.sign_indexed(&wrapped.event.raw, 0)],
+    });
+    assert_eq!(wrapped.pathed[0].pathed.len(), 1);
+
+    // It reads back the same from its bytes, nested material and all.
+    let read = Message::parse_bytes(&wrapped.encode_bytes().unwrap()).unwrap();
+    assert_eq!(read, vec![wrapped.clone()]);
+
+    // A mailbox keeps the wrapped message with what it carries.
+    let mut log = Log::new();
+    log.process(held.clone()).unwrap();
+    let mut mailbox = Mailbox::new();
+    mailbox.forward(&wrapped, &log).unwrap();
+    let (to, topic, inner) = mailbox::forwarded(&wrapped).unwrap();
+    assert_eq!(
+        (to.as_str(), topic.as_str()),
+        (recipient.as_str(), "/delegate")
+    );
+    assert_eq!(inner, request);
+    let again = inner.pathed[0].message(&inner.event).unwrap();
+    assert_eq!(again, held);
+}

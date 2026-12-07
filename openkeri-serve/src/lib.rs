@@ -25,7 +25,7 @@ use std::time::Duration;
 use openkeri::cesr::Primitive;
 use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Format, Message};
-use openkeri::http::{self, Request};
+use openkeri::http::{self, Request, Response};
 use openkeri::keys::Signer;
 use openkeri::observer::Observer;
 use openkeri::routed::Heading;
@@ -34,7 +34,7 @@ use openkeri::{keep, Error, Result};
 use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use openkeri_net::rustls::ServerConfig;
 use openkeri_net::{
-    open_registrar, open_witness, Client, Handler, Host, RegistrarHost, Shelf, WitnessHost,
+    open_registrar, open_witness, Client, Follow, Handler, Host, RegistrarHost, Shelf, WitnessHost,
 };
 use openkeri_store::File;
 use tokio::net::TcpListener;
@@ -301,6 +301,63 @@ async fn follow_round(client: &Client, handler: &Arc<dyn Handler>, follow: &[Sou
     }
 }
 
+/// A handler that writes each request and its answer to standard error: one line with the
+/// method, the path, the type and the route of each message in the body, the status, and the
+/// reason where the request is refused. It writes no body and no header.
+struct Logged(Arc<dyn Handler>);
+
+/// The values of the field `label` in a stream of JSON messages, in the order they appear.
+fn fields(body: &[u8], label: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(body);
+    let mark = format!("\"{label}\":\"");
+    text.match_indices(&mark)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + mark.len()..];
+            rest.find('"').map(|end| rest[..end].to_string())
+        })
+        .collect()
+}
+
+impl Logged {
+    fn line(request: &Request, response: &Response) -> String {
+        let mut line = format!("{} {}", request.method, request.path);
+        let (types, routes) = (fields(&request.body, "t"), fields(&request.body, "r"));
+        if !types.is_empty() {
+            line += &format!(" [{}]", types.join(" "));
+        }
+        if !routes.is_empty() {
+            line += &format!(" ({})", routes.join(" "));
+        }
+        line += &format!(" -> {}", response.status);
+        if response.status >= 400 {
+            line += &format!(" {}", String::from_utf8_lossy(&response.body));
+        }
+        line
+    }
+}
+
+impl Handler for Logged {
+    fn request(&self, request: Request) -> Response {
+        let response = self.0.request(request.clone());
+        eprintln!("{}", Self::line(&request, &response));
+        response
+    }
+
+    fn stream(&self, bytes: &[u8]) -> Vec<u8> {
+        let answer = self.0.stream(bytes);
+        eprintln!(
+            "stream [{}] -> {} bytes",
+            fields(bytes, "t").join(" "),
+            answer.len()
+        );
+        answer
+    }
+
+    fn follow(&self, request: &Request, first: &Response) -> Option<Follow> {
+        self.0.follow(request, first)
+    }
+}
+
 /// Starts a service: opens its store, takes up the state it holds, and listens. It runs on
 /// the tokio runtime it is called in, until [`Running::stop`].
 pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
@@ -414,6 +471,11 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             host.settle();
             (Arc::new(host), Some(pre))
         }
+    };
+
+    let handler: Arc<dyn Handler> = match config.log {
+        true => Arc::new(Logged(handler)),
+        false => handler,
     };
 
     if config.mailbox_age.is_some() || config.mailbox_bytes.is_some() {

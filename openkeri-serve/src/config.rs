@@ -96,6 +96,8 @@ pub struct Config {
     /// How many bytes of messages the mailbox keeps for one recipient: the oldest go first.
     /// With none, a recipient's messages are not removed for their size.
     pub mailbox_bytes: Option<usize>,
+    /// Whether each request is written to standard error with its answer.
+    pub log: bool,
 }
 
 /// How many days a message stays in a mailbox, unless the configuration says another count.
@@ -163,9 +165,9 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 15] = [
+        const KNOWN: [&str; 16] = [
             "store", "key", "http", "tcp", "tls", "urls", "serves", "fanout", "hold", "watch",
-            "follow", "every", "ledger", "peers", "mailbox",
+            "follow", "every", "ledger", "peers", "mailbox", "log",
         ];
         match &value["mailbox"] {
             Value::Null => {}
@@ -257,6 +259,11 @@ impl Config {
                 .map(|days| Duration::from_secs_f64(days * 86_400.0)),
             mailbox_bytes: limit(&value, "megabytes", MAILBOX_MEGABYTES)?
                 .map(|megabytes| (megabytes * 1_048_576.0) as usize),
+            log: match &value["log"] {
+                Value::Null => false,
+                Value::Bool(log) => *log,
+                _ => return Err(wrong("'log' is true or false")),
+            },
         })
     }
 }

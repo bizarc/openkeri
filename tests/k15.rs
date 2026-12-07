@@ -306,6 +306,81 @@ mod credentials {
         assert_eq!(v1.message_type(), None);
     }
 
+    /// A reserved label among the attributes keeps its meaning at every level, in what is
+    /// written and in what is read.
+    #[test]
+    fn reserved_labels_among_attributes_keep_their_meaning() {
+        let format = Format::v2(Kind::Json);
+        for (label, field) in [("u", "nonce"), ("i", "recipient"), ("dt", "dt")] {
+            let mut terms = terms(ISSUER, "Ada");
+            terms.data.insert(label.into(), json!("anything"));
+            let refused = credential_as(&terms, format).unwrap_err().0;
+            assert!(refused.contains(field), "{refused}");
+        }
+        for label in ["n", "o", "w", "l"] {
+            let mut terms = terms(ISSUER, "Ada");
+            terms.data.insert(label.into(), json!("anything"));
+            assert!(credential_as(&terms, format)
+                .unwrap_err()
+                .0
+                .contains("reserved"));
+            // At a lower level too.
+            let mut terms = self::terms(ISSUER, "Ada");
+            terms
+                .data
+                .insert("address".into(), json!({ "city": "Paris", label: 1 }));
+            assert!(credential_as(&terms, format)
+                .unwrap_err()
+                .0
+                .contains("reserved"));
+            let mut terms = self::terms(ISSUER, "Ada");
+            terms.aggregate = Some(vec![json!({ "name": "Ada", label: "x" })]);
+            assert!(credential_as(&terms, format)
+                .unwrap_err()
+                .0
+                .contains("reserved"));
+        }
+        // `i`, `dt` and `rd` are read with their meaning inside a nested block.
+        for (label, bad) in [
+            ("i", "not an identifier"),
+            ("dt", "yesterday"),
+            ("rd", "a registry"),
+        ] {
+            let mut terms = terms(ISSUER, "Ada");
+            terms.data.insert("inner".into(), json!({ label: bad }));
+            assert!(credential_as(&terms, format).is_err(), "{label}");
+        }
+        let mut terms = terms(ISSUER, "Ada");
+        terms.recipient = Some(ISSUER.into());
+        terms.data.insert(
+            "inner".into(),
+            json!({ "i": ISSUER, "dt": "2026-12-07T00:00:00.000000+00:00", "rd": SCHEMA }),
+        );
+        let made = credential_as(&terms, format).unwrap();
+        assert_eq!(made.recipient(), Some(ISSUER));
+
+        // A credential someone else wrote with an attribute named `l` is refused when read.
+        let mut sad = credential_as(&self::terms(ISSUER, "Ada"), format)
+            .unwrap()
+            .sad;
+        let Value::Object(a) = &mut sad["a"] else {
+            unreachable!()
+        };
+        a.insert("l".into(), json!("text"));
+        a.insert("d".into(), json!(""));
+        let a = said::saidify(a, &["d"]).unwrap();
+        let mut compact = sad.clone();
+        compact.insert("a".into(), a["d"].clone());
+        let d = said::saidify(&compact, &["d"]).unwrap()["d"].clone();
+        sad.insert("a".into(), Value::Object(a));
+        sad.insert("d".into(), d);
+        let mut version = Version::parse(sad["v"].as_str().unwrap()).unwrap();
+        version.size = said::serialize(&sad).len();
+        sad.insert("v".into(), Value::String(version.text().unwrap()));
+        let refused = Credential::parse(&said::serialize(&sad)).unwrap_err().0;
+        assert!(refused.contains("reserved"), "{refused}");
+    }
+
     /// The registry's digest may sit inside a block of the aggregate section.
     #[test]
     fn the_registry_is_named_inside_a_block_of_the_aggregate_section() {
@@ -327,5 +402,78 @@ mod credentials {
             let other = made.disclose(&["A", "A.2"]).unwrap();
             assert_eq!(other.registry(), Some(registry));
         }
+    }
+}
+
+mod schemas {
+    use openkeri::said::Sad;
+    use openkeri::schema;
+    use serde_json::{json, Value};
+
+    fn schema_of(value: Value) -> Sad {
+        let Value::Object(map) = value else {
+            unreachable!()
+        };
+        map
+    }
+
+    fn with(version: Option<&str>, compact_first: bool) -> Sad {
+        let digest = json!({ "description": "attribute section SAID", "type": "string" });
+        let block = json!({
+            "description": "attribute section",
+            "type": "object",
+            "properties": { "d": { "type": "string" }, "name": { "type": "string" } },
+        });
+        let one_of = if compact_first {
+            json!([digest, block])
+        } else {
+            json!([block, digest])
+        };
+        let mut schema = schema_of(json!({
+            "$id": "",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "A name",
+            "type": "object",
+            "properties": { "a": { "oneOf": one_of } },
+        }));
+        if let Some(version) = version {
+            schema.shift_insert(2, "version".into(), json!(version));
+        }
+        schema
+    }
+
+    /// An issuer's schema states its version and puts the compact variant first. A verifier
+    /// still reads one that does neither.
+    #[test]
+    fn an_issuer_publishes_a_schema_with_a_version_and_the_compact_variant_first() {
+        let made = schema::issue(&with(Some("1.0.0"), true)).unwrap();
+        schema::check(&made).unwrap();
+        schema::check_issued(&made).unwrap();
+
+        let unversioned = with(None, true);
+        assert!(schema::issue(&unversioned)
+            .unwrap_err()
+            .0
+            .contains("version"));
+        let read = schema::saidify(&unversioned).unwrap();
+        schema::check(&read).unwrap();
+        assert!(schema::check_issued(&read).is_err());
+
+        let misordered = with(Some("1.0.0"), false);
+        assert!(schema::issue(&misordered)
+            .unwrap_err()
+            .0
+            .contains("/properties/a/oneOf"));
+        let read = schema::saidify(&misordered).unwrap();
+        schema::check(&read).unwrap();
+        // Either order reads the same once the compact variant is taken out.
+        assert_eq!(
+            schema::without_compact(&Value::Object(read))["properties"]["a"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(schema::issue(&with(Some("1.0"), true)).is_err());
     }
 }

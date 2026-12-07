@@ -183,6 +183,54 @@ pub fn check(schema: &Sad) -> Result<()> {
     references(&Value::Object(schema.clone())).map(|_| ())
 }
 
+/// The schema an issuer publishes: its `$id` filled with its own digest, and held to the rules
+/// the specification puts on an issuer ([`check_issued`]).
+pub fn issue(schema: &Sad) -> Result<Sad> {
+    let made = saidify(schema)?;
+    check_issued(&made)?;
+    Ok(made)
+}
+
+/// Holds a schema to what its issuer must do, beyond [`check`]: it states a `version`, and
+/// wherever a `oneOf` offers a digest or a block, the compact variant, the digest, is first.
+/// A verifier reads a schema that breaks these rules; an issuer does not publish one.
+pub fn check_issued(schema: &Sad) -> Result<()> {
+    check(schema)?;
+    if !schema.contains_key("version") {
+        return err("a schema an issuer publishes states its 'version' as major.minor.patch");
+    }
+    compact_first(&Value::Object(schema.clone()), "")
+}
+
+fn compact_first(schema: &Value, path: &str) -> Result<()> {
+    match schema {
+        Value::Array(items) => {
+            for (n, item) in items.iter().enumerate() {
+                compact_first(item, &format!("{path}/{n}"))?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                let at = format!("{path}/{k}");
+                if let ("oneOf", Value::Array(variants)) = (k.as_str(), v) {
+                    let is_text =
+                        |v: &Value| v.get("type").and_then(Value::as_str) == Some("string");
+                    let texts = variants.iter().filter(|v| is_text(v)).count();
+                    let mixed = texts > 0 && texts < variants.len();
+                    if mixed && !variants.first().is_some_and(is_text) {
+                        return err(format!(
+                            "the compact variant is the first entry of the 'oneOf' at {at}"
+                        ));
+                    }
+                }
+                compact_first(v, &at)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Whether `newer` may follow `older` as a version of one schema: a new digest has a new
 /// version, and `breaking` (a change an old credential would not validate against) needs a
 /// higher major number.

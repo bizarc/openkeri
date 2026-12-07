@@ -706,17 +706,12 @@ fn structure(sad: &Sad) -> Result<()> {
             nonces(value)?;
         }
     }
-    if let Some(Value::String(dt)) = sad.get("a").and_then(|a| a.get("dt")) {
-        cesr::datetime(dt)?;
+    if let Some(section) = sad.get("a") {
+        reserved_attributes(section, "the attribute section")?;
     }
-    if let Some(Value::String(recipient)) = sad.get("a").and_then(|a| a.get("i")) {
-        match cesr::Primitive::parse_text(recipient) {
-            Ok((_, used)) if used == recipient.len() => {}
-            _ => {
-                return err(format!(
-                    "the recipient '{recipient}' in the attribute section is not an identifier"
-                ))
-            }
+    if let Some(Value::Array(blocks)) = sad.get("A") {
+        for block in blocks {
+            reserved_attributes(block, "a block of the aggregate section")?;
         }
     }
     if let Some(Value::Object(block)) = sad.get("e") {
@@ -724,6 +719,58 @@ fn structure(sad: &Sad) -> Result<()> {
     }
     if let Some(Value::Object(block)) = sad.get("r") {
         rules_of("", block, &mut Vec::new())?;
+    }
+    Ok(())
+}
+
+/// Holds the reserved labels among attributes to their meaning, at every level: `i` is an
+/// identifier, `dt` a date and time, `rd` the digest of a registry, and `n`, `o`, `w` and `l`
+/// belong to edges and rules, so no attribute has one of those names. (`d` and `u` are held to
+/// their place and form with every other block.)
+fn reserved_attributes(value: &Value, what: &str) -> Result<()> {
+    let Value::Object(block) = value else {
+        return Ok(());
+    };
+    for (label, held) in block {
+        let text = held.as_str();
+        match label.as_str() {
+            "i" => {
+                let whole = text.is_some_and(|i| {
+                    matches!(cesr::Primitive::parse_text(i), Ok((_, used)) if used == i.len())
+                });
+                if !whole {
+                    return err(format!("the 'i' in {what} is not an identifier"));
+                }
+            }
+            "dt" => match text {
+                Some(dt) => cesr::datetime(dt).map(|_| ())?,
+                None => return err(format!("the 'dt' in {what} is not a date and time")),
+            },
+            "rd" => {
+                if !text.is_some_and(|rd| rd.is_empty() || is_said(rd)) {
+                    return err(format!("the 'rd' in {what} is not the digest of a registry"));
+                }
+            }
+            "n" | "o" | "w" | "l" => {
+                return err(format!(
+                    "'{label}' is reserved for edges and rules, and {what} has an attribute of that name"
+                ))
+            }
+            _ => reserved_attributes(held, what)?,
+        }
+    }
+    Ok(())
+}
+
+/// The labels a caller does not write among the attributes it gives: each has a field of its
+/// own in [`Terms`].
+fn own_attributes(data: &Sad) -> Result<()> {
+    for (label, field) in [("u", "nonce"), ("i", "recipient"), ("dt", "dt")] {
+        if data.contains_key(label) {
+            return err(format!(
+                "the attribute '{label}' is reserved: it is given in the '{field}' of the terms"
+            ));
+        }
     }
     Ok(())
 }
@@ -844,8 +891,10 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
         if format.kind != Kind::Json {
             return err("a version 1 credential is written in JSON");
         }
+        // keripy writes `i` where the caller's attributes put it, so version 1 takes it there.
         return version_1(terms);
     }
+    own_attributes(&terms.data)?;
     let text = |s: &str| Value::String(s.to_string());
     let mut subject = Sad::new();
     subject.insert("d".into(), text(""));

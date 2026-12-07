@@ -7,15 +7,19 @@ randomness, depends on nothing else in this repository, and is licensed
 Apache-2.0 so it can move to a repository of its own.
 
 It uses no KERI, CESR or ACDC package. The primitives come from vetted
-crates: `ed25519-dalek` for signatures, `blake3` for digests, and
-`serde_json` (with field order preserved) for JSON.
+crates: `ed25519-dalek` for signatures, `blake3` for digests,
+`serde_json` (with field order preserved) for JSON, `ciborium` for CBOR
+and `rmp-serde` for MessagePack. The last two sit behind the features
+`cbor` and `msgpack`, which are on unless a build turns them off.
 
 ## What is built
 
 | module | holds |
 |---|---|
-| `cesr` | text codes for an Ed25519 seed, public key (transferable and not) and signature, a Blake3-256 digest, a 16-byte number, indexed signatures, and the attachment counters |
-| `said` | self-addressing identifiers: the digest of the data that holds it, over compact JSON in field order |
+| `cesr` | every code of the KERI/ACDC tables, read and written in text and in binary as a code and raw bytes: the 104 primitive codes, the indexed signature codes, small and large count codes, the genus and version code, and the two count code tables (version 1.00 from keripy, version 2.00 from the specification) |
+| `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on |
+| `path` | SAD paths: resolved against a map, and written as a primitive |
+| `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR or MessagePack; version strings in the version 1 and version 2 forms |
 | `keys` | a signer made from a 32-byte seed the caller supplies; verification |
 | `threshold` | simple and weighted signing thresholds, summed exactly |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments |
@@ -54,7 +58,12 @@ The rules a log enforces:
 The goal is a full implementation. Each item below is owed work, listed with
 its row in `ROADMAP.md`; none changes what is here.
 
-- **CBOR and MessagePack.** Events are JSON.
+- **Algorithms behind most codes.** Every code is carried; the crate
+  signs, verifies and digests with Ed25519 and Blake3-256 only.
+- **CBOR and MessagePack credentials.** A key event is read and written
+  in JSON, CBOR or MessagePack; a credential is JSON.
+- **CESR-native messages.** The groups that hold them are framed; the
+  messages inside are not read.
 - **Multi-signature groups.** One identifier with several keys and a
   threshold is supported. The protocol by which separate members coordinate
   a signature is not.
@@ -64,7 +73,6 @@ its row in `ROADMAP.md`; none changes what is here.
 - **Registries with backers**, and registry rotation.
 - **Version 2 of the event format.** Events carry the version 1 string
   (`KERI10JSON...`).
-- **Other algorithms.** Ed25519 and Blake3-256 only.
 - **Recovery of a delegated identifier by its delegator.** A delegated
   rotation supersedes an interaction by the same rule as any rotation.
 
@@ -75,6 +83,10 @@ its row in `ROADMAP.md`; none changes what is here.
   what keripy writes for the same value in every case tested here; a
   producer in another language should write decimal values as text when in
   doubt.
+- CBOR is written with the shortest form of each number, as `ciborium`
+  writes it. A decimal value in an event's data may be written shorter
+  than another producer writes it, and the digest then differs; write
+  decimal values as text when in doubt.
 - A credential carries no signature of its own. It is vouched for by its
   registry's issuance event, which the issuer's signed log anchors.
 

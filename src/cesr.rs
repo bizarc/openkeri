@@ -1,19 +1,24 @@
-//! CESR text codes: a primitive is a code followed by its bytes in URL-safe
-//! Base64, sized so every primitive is a whole number of four-character
-//! groups. This module holds the codes the crate uses and no others:
+//! CESR codes: a primitive is a code followed by its bytes, sized so every
+//! primitive is a whole number of four-character groups in text and of
+//! three-byte groups in binary. The code says how long the primitive is, so
+//! one is lifted off a stream with no delimiter.
 //!
-//! | code | primitive | bytes |
-//! |---|---|---|
-//! | `A` | Ed25519 seed | 32 |
-//! | `B` | Ed25519 public key of a non-transferable identifier | 32 |
-//! | `D` | Ed25519 public key | 32 |
-//! | `E` | Blake3-256 digest | 32 |
-//! | `0A` | a 16-byte number or nonce | 16 |
-//! | `0B` | Ed25519 signature | 64 |
+//! This module holds the size of every code in the KERI/ACDC tables, and
+//! reads and writes any of them in both domains as a code and raw bytes,
+//! whether or not the crate can compute with the algorithm the code names:
 //!
-//! An indexed signature carries the index of its key in the event's key list
-//! (`A`, `B`, and the two-character-index forms `2A`, `2B`). A counter
-//! (`-A`, `-B`, `-C`, `-G`) says how many primitives or groups follow.
+//! - [`Primitive`]: the primitive codes of the specification's master table
+//!   (fixed sizes, tags and other values carried in the code itself, and the
+//!   variable sizes).
+//! - [`Indexed`]: the indexed signature codes, read only where a group calls
+//!   for them. [`IndexedSignature`] is the Ed25519 one the logs use.
+//! - [`Counter`]: small and large count codes and the genus and version
+//!   code, with the two count code tables of the KERI/ACDC genus
+//!   ([`Table`]).
+//!
+//! Text and binary convert as a whole: the binary form of any run of
+//! primitives and groups is the Base64 decoding of its text ([`to_binary`],
+//! [`to_text`]).
 
 use crate::error::{err, Result};
 
@@ -51,9 +56,7 @@ pub fn b64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// The bytes of URL-safe Base64 text without padding. Unused trailing bits must be zero.
-pub fn b64_decode(text: &str) -> Result<Vec<u8>> {
-    let bytes = text.as_bytes();
+fn b64_decode_ascii(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() % 4 == 1 {
         return err("Base64 text of this length encodes no whole number of bytes");
     }
@@ -74,6 +77,11 @@ pub fn b64_decode(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The bytes of URL-safe Base64 text without padding. Unused trailing bits must be zero.
+pub fn b64_decode(text: &str) -> Result<Vec<u8>> {
+    b64_decode_ascii(text.as_bytes())
+}
+
 /// A non-negative integer as `length` Base64 characters, most significant first.
 pub fn int_to_b64(mut n: u64, length: usize) -> Result<String> {
     let mut chars = vec![b'A'; length];
@@ -87,79 +95,376 @@ pub fn int_to_b64(mut n: u64, length: usize) -> Result<String> {
     Ok(String::from_utf8(chars).expect("alphabet is ASCII"))
 }
 
-pub fn b64_to_int(text: &str) -> Result<u64> {
+fn ascii_to_int(text: &[u8]) -> Result<u64> {
     let mut n = 0u64;
-    for &c in text.as_bytes() {
+    for &c in text {
         n = n << 6 | value_of(c)? as u64;
     }
     Ok(n)
 }
 
-/// The raw size in bytes of each primitive code this crate reads.
-fn raw_size(code: &str) -> Result<usize> {
-    match code {
-        SEED | KEY_NON_TRANSFERABLE | KEY | DIGEST => Ok(32),
-        NUMBER => Ok(16),
-        SIGNATURE => Ok(64),
-        _ => err(format!("the code '{code}' is not one this crate reads")),
-    }
+pub fn b64_to_int(text: &str) -> Result<u64> {
+    ascii_to_int(text.as_bytes())
 }
 
-/// The code at the head of a primitive: one character, or two when the first is `0`.
-fn code_of(text: &str) -> Result<&str> {
-    let size = match text.as_bytes().first() {
-        Some(b'0') => 2,
-        Some(c) if c.is_ascii_alphabetic() => 1,
-        _ => return err("the text does not start with a primitive code"),
+fn ascii(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The first `chars` Base64 characters of binary `bytes`.
+fn head(bytes: &[u8], chars: usize) -> Result<String> {
+    let need = (chars * 6).div_ceil(8);
+    let Some(front) = bytes.get(..need) else {
+        return err("the bytes end inside a code");
     };
-    text.get(..size)
-        .ok_or_else(|| crate::Error("the text ends inside a primitive code".into()))
+    Ok(b64_encode(front)[..chars].to_string())
 }
 
-/// The full size in characters of a primitive with this code.
+/// The binary form of text that is a whole number of four-character groups.
+pub fn to_binary(text: &str) -> Result<Vec<u8>> {
+    if !text.len().is_multiple_of(4) {
+        return err("text is converted to binary in whole groups of four characters");
+    }
+    b64_decode(text)
+}
+
+/// The text form of binary that is a whole number of three-byte groups.
+pub fn to_text(bytes: &[u8]) -> Result<String> {
+    if !bytes.len().is_multiple_of(3) {
+        return err("binary is converted to text in whole groups of three bytes");
+    }
+    Ok(b64_encode(bytes))
+}
+
+/// The sizes of a primitive code, in characters of text: the stable part of the code (`hard`), the
+/// part that varies (`soft`: a size, or a value carried in the code), how many of the soft
+/// characters are filler (`extra`), the whole primitive (`full`, absent when the soft part gives
+/// the size), and the zero bytes put in front of the raw value (`lead`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sizes {
+    pub hard: usize,
+    pub soft: usize,
+    pub extra: usize,
+    pub full: Option<usize>,
+    pub lead: usize,
+}
+
+/// How many characters the stable part of a primitive code takes, from its first character.
+fn hard_size(first: u8) -> Result<usize> {
+    match first {
+        b'A'..=b'Z' | b'a'..=b'z' => Ok(1),
+        b'0' | b'4' | b'5' | b'6' => Ok(2),
+        b'1' | b'2' | b'3' | b'7' | b'8' | b'9' => Ok(4),
+        b'-' => err("the text starts with a count code where a primitive is expected"),
+        b'_' => err("the text starts with an op code, and none is defined"),
+        _ => err("the text does not start with a primitive code"),
+    }
+}
+
+/// The sizes of a primitive code of the KERI/ACDC table, version 2.00.
+pub fn sizes(code: &str) -> Result<Sizes> {
+    let fixed = |hard, soft, extra, full, lead| {
+        Ok(Sizes {
+            hard,
+            soft,
+            extra,
+            full: Some(full),
+            lead,
+        })
+    };
+    let plain = |full| fixed(code.len(), 0, 0, full, 0);
+    match code {
+        "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "O" | "Q" | "a" => plain(44),
+        "K" | "L" => plain(76),
+        "M" => plain(4),
+        "N" => plain(12),
+        "P" => plain(124),
+        "R" => plain(8),
+        "S" => plain(16),
+        "T" => plain(20),
+        "U" => plain(24),
+        "V" => fixed(1, 0, 0, 4, 1),
+        "W" => plain(4),
+        "X" => fixed(1, 3, 0, 4, 0),
+        "Y" => fixed(1, 7, 0, 8, 0),
+        "Z" => fixed(1, 11, 0, 12, 0),
+        "0A" => plain(24),
+        "0B" | "0C" | "0D" | "0E" | "0F" | "0G" | "0I" => plain(88),
+        "0H" => plain(8),
+        "0J" => fixed(2, 2, 1, 4, 0),
+        "0K" => fixed(2, 2, 0, 4, 0),
+        "0L" => fixed(2, 6, 1, 8, 0),
+        "0M" => fixed(2, 6, 0, 8, 0),
+        "0N" => fixed(2, 10, 1, 12, 0),
+        "0O" => fixed(2, 10, 0, 12, 0),
+        "0P" => fixed(2, 22, 0, 32, 0),
+        "0Q" => fixed(2, 22, 0, 28, 0),
+        "0R" => fixed(2, 22, 0, 76, 0),
+        "0S" => fixed(2, 22, 0, 72, 0),
+        "1AAA" | "1AAB" | "1AAI" | "1AAJ" => plain(48),
+        "1AAC" | "1AAD" => plain(80),
+        "1AAE" => plain(156),
+        "1AAF" => fixed(4, 4, 0, 8, 0),
+        "1AAG" => plain(36),
+        "1AAH" => plain(100),
+        "1AAK" | "1AAL" | "1AAM" | "1AAO" | "1AAP" => plain(4),
+        "1AAN" => fixed(4, 8, 0, 12, 0),
+        _ => {
+            let b = code.as_bytes();
+            let kind = |c: u8| matches!(c, b'A'..=b'F' | b'H');
+            let (soft, lead) = match b {
+                [s @ b'4'..=b'6', k] if kind(*k) => (2, s - b'4'),
+                [s @ b'7'..=b'9', b'A', b'A', k] if kind(*k) => (4, s - b'7'),
+                _ => return err(format!("'{code}' is not a primitive code of the table")),
+            };
+            Ok(Sizes {
+                hard: b.len(),
+                soft,
+                extra: 0,
+                full: None,
+                lead: lead as usize,
+            })
+        }
+    }
+}
+
+/// The full size in characters of a primitive with this fixed-size code.
 pub fn full_size(code: &str) -> Result<usize> {
-    Ok((raw_size(code)? + code.len() % 4).div_ceil(3) * 4)
+    sizes(code)?.full.ok_or_else(|| {
+        crate::Error(format!(
+            "a '{code}' primitive has no fixed size; its code carries the size"
+        ))
+    })
 }
 
-/// A primitive: `code` then `raw`. The bytes are left-padded with as many zero
-/// bytes as the code has characters (modulo four), encoded, and the code
-/// written over the characters the padding made.
+/// A primitive of any code in the table: the code, the value the code itself carries where it
+/// carries one (a tag, the head of a datagram), and the raw bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Primitive {
+    pub code: String,
+    pub soft: String,
+    pub raw: Vec<u8>,
+}
+
+impl Primitive {
+    pub fn new(code: &str, raw: &[u8]) -> Self {
+        Self {
+            code: code.into(),
+            soft: String::new(),
+            raw: raw.to_vec(),
+        }
+    }
+
+    /// A primitive of a variable-size family (`A` Base64 text, `B` bytes, `C` to `F` ciphers, `H`
+    /// decimal text): the code is chosen by the size of `raw`.
+    pub fn variable(family: char, raw: &[u8]) -> Result<Self> {
+        let lead = (3 - raw.len() % 3) % 3;
+        let small = (raw.len() + lead) / 3 < 4096;
+        let code = if small {
+            format!("{}{family}", lead + 4)
+        } else {
+            format!("{}AA{family}", lead + 7)
+        };
+        sizes(&code)?;
+        Ok(Self::new(&code, raw))
+    }
+
+    /// A tag: one to eleven Base64 characters carried in the code, with no raw bytes.
+    pub fn tag(text: &str) -> Result<Self> {
+        let code = match text.len() {
+            1 => "0J",
+            2 => "0K",
+            3 => "X",
+            4 => "1AAF",
+            5 => "0L",
+            6 => "0M",
+            7 => "Y",
+            8 => "1AAN",
+            9 => "0N",
+            10 => "0O",
+            11 => "Z",
+            _ => return err("a tag is one to eleven characters"),
+        };
+        for &c in text.as_bytes() {
+            value_of(c)?;
+        }
+        Ok(Self {
+            code: code.into(),
+            soft: text.into(),
+            raw: vec![],
+        })
+    }
+
+    /// Text made only of Base64 characters, as a primitive of the `A` family. This is how a SAD
+    /// path is written. Text that starts with `A` does not always read back the same.
+    pub fn base64_text(text: &str) -> Result<Self> {
+        let over = text.len() % 4;
+        let filled = format!("{}{text}", "A".repeat((4 - over) % 4));
+        let lead = (3 - over) % 3;
+        Self::variable('A', &b64_decode(&filled)?[lead..])
+    }
+
+    /// The text of a primitive of the `A` family.
+    pub fn as_base64_text(&self) -> Result<String> {
+        let z = sizes(&self.code)?;
+        if z.full.is_some() || !self.code.ends_with('A') {
+            return err(format!("a '{}' primitive is not Base64 text", self.code));
+        }
+        let mut padded = vec![0u8; z.lead];
+        padded.extend_from_slice(&self.raw);
+        let text = b64_encode(&padded);
+        let filler = match z.lead {
+            0 if text.starts_with('A') => 1,
+            0 => 0,
+            lead => lead + 1,
+        };
+        Ok(text[filler..].to_string())
+    }
+
+    /// The primitive in the text domain.
+    pub fn text(&self) -> Result<String> {
+        let code = &self.code;
+        let z = sizes(code)?;
+        let raw = &self.raw;
+        let Some(full) = z.full else {
+            if !self.soft.is_empty() {
+                return err(format!(
+                    "a '{code}' primitive carries its size, not a value"
+                ));
+            }
+            if z.lead != (3 - raw.len() % 3) % 3 {
+                return err(format!(
+                    "the code '{code}' does not fit {} bytes",
+                    raw.len()
+                ));
+            }
+            let groups = ((raw.len() + z.lead) / 3) as u64;
+            let Ok(size) = int_to_b64(groups, z.soft) else {
+                return err(format!(
+                    "{} bytes are too many for the code '{code}'",
+                    raw.len()
+                ));
+            };
+            let mut padded = vec![0u8; z.lead];
+            padded.extend_from_slice(raw);
+            return Ok(format!("{code}{size}{}", b64_encode(&padded)));
+        };
+        if self.soft.len() != z.soft - z.extra {
+            return err(format!(
+                "the code '{code}' carries {} characters of its own, not {}",
+                z.soft - z.extra,
+                self.soft.len()
+            ));
+        }
+        for &c in self.soft.as_bytes() {
+            value_of(c)?;
+        }
+        let code_size = z.hard + z.soft;
+        let pad = code_size % 4;
+        let takes = (full - code_size + pad) / 4 * 3 - pad - z.lead;
+        if raw.len() != takes {
+            return err(format!(
+                "the code '{code}' takes {takes} bytes, not {}",
+                raw.len()
+            ));
+        }
+        let mut padded = vec![0u8; pad + z.lead];
+        padded.extend_from_slice(raw);
+        Ok(format!(
+            "{code}{}{}{}",
+            "_".repeat(z.extra),
+            self.soft,
+            &b64_encode(&padded)[pad..]
+        ))
+    }
+
+    /// The primitive in the binary domain.
+    pub fn binary(&self) -> Result<Vec<u8>> {
+        b64_decode(&self.text()?)
+    }
+
+    pub(crate) fn parse_ascii(text: &[u8]) -> Result<(Self, usize)> {
+        let short = || crate::Error("the text ends inside a primitive".into());
+        let hard = hard_size(*text.first().ok_or_else(short)?)?;
+        let code = ascii(text.get(..hard).ok_or_else(short)?);
+        let z = sizes(&code)?;
+        let code_size = z.hard + z.soft;
+        let soft = text.get(hard..code_size).ok_or_else(short)?;
+        let (full, soft) = match z.full {
+            Some(full) => {
+                if soft[..z.extra].iter().any(|&c| c != b'_') {
+                    return err(format!(
+                        "the filler of a '{code}' primitive is not '_' characters"
+                    ));
+                }
+                for &c in &soft[z.extra..] {
+                    value_of(c)?;
+                }
+                (full, ascii(&soft[z.extra..]))
+            }
+            None => (code_size + ascii_to_int(soft)? as usize * 4, String::new()),
+        };
+        let body = text.get(code_size..full).ok_or_else(|| {
+            crate::Error(format!(
+                "a '{code}' primitive is {full} characters, and the text ends before that"
+            ))
+        })?;
+        let pad = code_size % 4;
+        let mut filled = vec![b'A'; pad];
+        filled.extend_from_slice(body);
+        let padded = b64_decode_ascii(&filled)?;
+        if padded[..pad + z.lead].iter().any(|&b| b != 0) {
+            return err("the primitive has non-zero padding bits");
+        }
+        Ok((
+            Self {
+                code,
+                soft,
+                raw: padded[pad + z.lead..].to_vec(),
+            },
+            full,
+        ))
+    }
+
+    /// The primitive at the head of `text`, and the characters it took.
+    pub fn parse_text(text: &str) -> Result<(Self, usize)> {
+        Self::parse_ascii(text.as_bytes())
+    }
+
+    /// The primitive at the head of binary `bytes`, and the bytes it took.
+    pub fn parse_binary(bytes: &[u8]) -> Result<(Self, usize)> {
+        let first = head(bytes, 1)?;
+        let hard = hard_size(first.as_bytes()[0])?;
+        let z = sizes(&head(bytes, hard)?)?;
+        let code_size = z.hard + z.soft;
+        let full = match z.full {
+            Some(full) => full,
+            None => code_size + b64_to_int(&head(bytes, code_size)?[hard..])? as usize * 4,
+        };
+        let Some(whole) = bytes.get(..full / 4 * 3) else {
+            return err("the bytes end inside a primitive");
+        };
+        let (primitive, _) = Self::parse_text(&b64_encode(whole))?;
+        Ok((primitive, whole.len()))
+    }
+}
+
+/// A primitive: `code` then `raw`, for a code that carries no value of its own.
 pub fn encode(code: &str, raw: &[u8]) -> Result<String> {
-    if raw.len() != raw_size(code)? {
-        return err(format!(
-            "the code '{code}' takes {} bytes, not {}",
-            raw_size(code)?,
-            raw.len()
-        ));
-    }
-    let pad = code.len() % 4;
-    if !(raw.len() + pad).is_multiple_of(3) {
-        return err(format!(
-            "the code '{code}' does not fit {} bytes",
-            raw.len()
-        ));
-    }
-    let mut padded = vec![0u8; pad];
-    padded.extend_from_slice(raw);
-    Ok(format!("{code}{}", &b64_encode(&padded)[pad..]))
+    Primitive::new(code, raw).text()
 }
 
 /// The code and bytes of a primitive that is the whole of `text`.
 pub fn decode(text: &str) -> Result<(&str, Vec<u8>)> {
-    let code = code_of(text)?;
-    if text.len() != full_size(code)? {
+    let (primitive, used) = Primitive::parse_text(text)?;
+    if used != text.len() {
         return err(format!(
-            "a '{code}' primitive is {} characters, not {}",
-            full_size(code)?,
+            "a '{}' primitive is {used} characters, not {}",
+            primitive.code,
             text.len()
         ));
     }
-    let pad = code.len() % 4;
-    let padded = b64_decode(&format!("{}{}", "A".repeat(pad), &text[pad..]))?;
-    if text.len() < pad || padded[..pad].iter().any(|&b| b != 0) {
-        return err("the primitive has non-zero padding bits");
-    }
-    Ok((code, padded[pad..].to_vec()))
+    Ok((&text[..primitive.code.len()], primitive.raw))
 }
 
 /// The bytes of a primitive that must carry `code`.
@@ -187,7 +492,144 @@ pub fn number_of(text: &str) -> Result<u64> {
     u64::try_from(n).or_else(|_| err("the sequence number is too large"))
 }
 
-/// A signature with the index of the key that made it. `ondex` is the index of
+/// The sizes of an indexed signature code: the code, the characters of index and other index after
+/// it, how many of those are the other index, and the whole.
+fn indexed_sizes(code: &str) -> Result<(usize, usize, usize)> {
+    match code {
+        // `E` and `F` (ECDSA secp256r1) are keripy's; the specification's table does not list them.
+        "A" | "B" | "C" | "D" | "E" | "F" => Ok((1, 0, 88)),
+        "0A" | "0B" => Ok((2, 1, 156)),
+        "2A" | "2B" | "2C" | "2D" | "2E" | "2F" => Ok((4, 2, 92)),
+        "3A" | "3B" => Ok((6, 3, 160)),
+        _ => err(format!("'{code}' is not an indexed signature code")),
+    }
+}
+
+/// Whether an indexed code says the key is in the current list only.
+fn current_only(code: &str) -> bool {
+    matches!(code, "B" | "D" | "F" | "0B" | "2B" | "2D" | "2F" | "3B")
+}
+
+/// An indexed signature of any algorithm in the table: its code, the index of its key in the
+/// current key list, the index of that key's digest in the prior next-key list (absent when the
+/// code says current only), and the signature bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Indexed {
+    pub code: String,
+    pub index: u32,
+    pub ondex: Option<u32>,
+    pub raw: Vec<u8>,
+}
+
+impl Indexed {
+    pub fn text(&self) -> Result<String> {
+        let code = &self.code;
+        let (soft, other, full) = indexed_sizes(code)?;
+        let code_size = code.len() + soft;
+        let pad = code_size % 4;
+        let takes = (full - code_size + pad) / 4 * 3 - pad;
+        if self.raw.len() != takes {
+            return err(format!(
+                "a signature under the code '{code}' is {takes} bytes, not {}",
+                self.raw.len()
+            ));
+        }
+        let ondex = match (current_only(code), other, self.ondex) {
+            (true, _, None) => 0,
+            (true, _, Some(_)) => return err(format!("the code '{code}' carries no other index")),
+            (false, 0, Some(o)) if o == self.index => 0,
+            (false, 0, _) => {
+                return err(format!("the code '{code}' says both indices are the same"))
+            }
+            (false, _, Some(o)) => o,
+            (false, _, None) => return err(format!("the code '{code}' needs the other index")),
+        };
+        let fits = |n: u32, chars: usize| {
+            int_to_b64(n as u64, chars)
+                .or_else(|_| err(format!("the index {n} does not fit the code '{code}'")))
+        };
+        let mut padded = vec![0u8; pad];
+        padded.extend_from_slice(&self.raw);
+        Ok(format!(
+            "{code}{}{}{}",
+            fits(self.index, soft - other)?,
+            fits(ondex, other)?,
+            &b64_encode(&padded)[pad..]
+        ))
+    }
+
+    pub fn binary(&self) -> Result<Vec<u8>> {
+        b64_decode(&self.text()?)
+    }
+
+    pub(crate) fn parse_ascii(text: &[u8]) -> Result<(Self, usize)> {
+        let short = || crate::Error("the text ends inside an indexed signature".into());
+        let hard = match text.first() {
+            Some(b'A'..=b'Z' | b'a'..=b'z') => 1,
+            Some(b'0'..=b'9') => 2,
+            _ => return err("the text does not start with an indexed signature code"),
+        };
+        let code = ascii(text.get(..hard).ok_or_else(short)?);
+        let (soft, other, full) = indexed_sizes(&code)?;
+        let code_size = hard + soft;
+        let whole = text.get(..full).ok_or_else(|| {
+            crate::Error(format!(
+                "the text ends inside an indexed signature of {full} characters"
+            ))
+        })?;
+        let index = ascii_to_int(&whole[hard..code_size - other])? as u32;
+        let stated = ascii_to_int(&whole[code_size - other..code_size])? as u32;
+        let ondex = match (current_only(&code), other) {
+            (true, _) if stated != 0 => {
+                return err(format!(
+                    "the code '{code}' carries no other index, and one is given"
+                ))
+            }
+            (true, _) => None,
+            (false, 0) => Some(index),
+            (false, _) => Some(stated),
+        };
+        let pad = code_size % 4;
+        let mut filled = vec![b'A'; pad];
+        filled.extend_from_slice(&whole[code_size..]);
+        let padded = b64_decode_ascii(&filled)?;
+        if padded[..pad].iter().any(|&b| b != 0) {
+            return err("the indexed signature has non-zero padding bits");
+        }
+        Ok((
+            Self {
+                code,
+                index,
+                ondex,
+                raw: padded[pad..].to_vec(),
+            },
+            full,
+        ))
+    }
+
+    /// The indexed signature at the head of `text`, and the characters it took.
+    pub fn parse_text(text: &str) -> Result<(Self, usize)> {
+        Self::parse_ascii(text.as_bytes())
+    }
+
+    /// The indexed signature at the head of binary `bytes`, and the bytes it took.
+    pub fn parse_binary(bytes: &[u8]) -> Result<(Self, usize)> {
+        let first = head(bytes, 1)?;
+        let hard = if first.as_bytes()[0].is_ascii_alphabetic() {
+            1
+        } else {
+            2
+        };
+        let (_, _, full) = indexed_sizes(&head(bytes, hard)?)?;
+        let Some(whole) = bytes.get(..full / 4 * 3) else {
+            return err("the bytes end inside an indexed signature");
+        };
+        let (indexed, _) = Self::parse_text(&b64_encode(whole))?;
+        Ok((indexed, whole.len()))
+    }
+}
+
+/// An Ed25519 signature with the index of the key that made it. `ondex` is the index of
 /// that key's digest in the prior event's next-key list: the same as `index`
 /// in the plain form, absent when the key was not committed to there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,89 +652,302 @@ impl IndexedSignature {
         if self.raw.len() != 64 {
             return err("an Ed25519 signature is 64 bytes");
         }
-        let mut padded = vec![0u8; 2];
-        padded.extend_from_slice(&self.raw);
-        let body = &b64_encode(&padded)[2..];
-        let head = match self.ondex {
-            Some(o) if o == self.index && self.index < 64 => {
-                format!("A{}", int_to_b64(self.index as u64, 1)?)
-            }
-            None if self.index < 64 => format!("B{}", int_to_b64(self.index as u64, 1)?),
-            Some(o) => format!(
-                "2A{}{}",
-                int_to_b64(self.index as u64, 2)?,
-                int_to_b64(o as u64, 2)?
-            ),
-            None => format!("2B{}AA", int_to_b64(self.index as u64, 2)?),
+        let code = match self.ondex {
+            Some(o) if o == self.index && self.index < 64 => "A",
+            None if self.index < 64 => "B",
+            Some(_) => "2A",
+            None => "2B",
         };
-        Ok(format!("{head}{body}"))
+        Indexed {
+            code: code.into(),
+            index: self.index,
+            ondex: self.ondex,
+            raw: self.raw.clone(),
+        }
+        .text()
     }
 
-    /// The indexed signature at the head of `text`, and the characters it took.
+    /// The Ed25519 signature an indexed signature of any code holds.
+    pub fn from_indexed(indexed: Indexed) -> Result<Self> {
+        if !matches!(indexed.code.as_str(), "A" | "B" | "2A" | "2B") {
+            return err(format!(
+                "the indexed signature code '{}' is carried, and only Ed25519 signatures are verified",
+                indexed.code
+            ));
+        }
+        Ok(Self {
+            index: indexed.index,
+            ondex: indexed.ondex,
+            raw: indexed.raw,
+        })
+    }
+
+    /// The indexed Ed25519 signature at the head of `text`, and the characters it took.
     pub fn parse(text: &str) -> Result<(Self, usize)> {
-        let short = |size: usize| {
-            crate::Error(format!(
-                "the text ends inside an indexed signature of {size} characters"
-            ))
+        let (indexed, used) = Indexed::parse_text(text)?;
+        Ok((Self::from_indexed(indexed)?, used))
+    }
+}
+
+/// A count code table of the KERI/ACDC genus. In version 1.00 most counts are of items (signatures,
+/// couples); in version 2.00 every count is of four-character groups, so any group is lifted off
+/// whole. Version 1.00 is keripy's table: the specification does not list it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Table {
+    V1,
+    V2,
+}
+
+/// What a group holds, as far as framing goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    /// Indexed signatures.
+    Indexed,
+    /// Primitives and nested groups, each told by its own code.
+    Mixed,
+    /// Carried whole and not read inside.
+    Opaque,
+}
+
+/// One count code of a table: what it is called, what its count counts, and what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupKind {
+    pub name: &'static str,
+    /// Whether the count is of four-character groups. Otherwise it is of items.
+    pub counts_groups: bool,
+    pub contents: Contents,
+    /// For a count of items: the primitives in each item.
+    pub item: usize,
+    /// For a count of items: whether each item ends with a nested group.
+    pub nested: bool,
+    /// Whether a genus and version code that comes first inside the group changes the table for
+    /// the rest of the group.
+    pub allows_override: bool,
+}
+
+impl Table {
+    /// The table a genus and version code names.
+    pub fn of_version(major: u8) -> Result<Self> {
+        match major {
+            1 => Ok(Table::V1),
+            2 => Ok(Table::V2),
+            _ => err(format!(
+                "version {major} of the KERI/ACDC code table is not one this crate holds"
+            )),
+        }
+    }
+
+    /// The count code with this letter, where the table has one.
+    pub fn group(self, letter: char) -> Option<GroupKind> {
+        use Contents::*;
+        let items = |name, contents, item, nested| {
+            Some(GroupKind {
+                name,
+                counts_groups: false,
+                contents,
+                item,
+                nested,
+                allows_override: false,
+            })
         };
-        let (head, size, index, ondex) = match text.as_bytes().first() {
-            Some(b'A') | Some(b'B') => {
-                let t = text.get(..88).ok_or_else(|| short(88))?;
-                let index = b64_to_int(&t[1..2])? as u32;
-                (
-                    2,
-                    88,
-                    index,
-                    if t.starts_with('A') {
-                        Some(index)
-                    } else {
-                        None
-                    },
-                )
-            }
-            Some(b'2') => {
-                let t = text.get(..92).ok_or_else(|| short(92))?;
-                let index = b64_to_int(&t[2..4])? as u32;
-                let ondex = b64_to_int(&t[4..6])? as u32;
-                match &t[..2] {
-                    "2A" => (6, 92, index, Some(ondex)),
-                    "2B" => (6, 92, index, None),
-                    other => {
-                        return err(format!(
-                            "the indexed signature code '{other}' is not one this crate reads"
-                        ))
-                    }
-                }
-            }
-            _ => return err("the text does not start with an indexed Ed25519 signature"),
+        let groups = |name, contents, allows_override| {
+            Some(GroupKind {
+                name,
+                counts_groups: true,
+                contents,
+                item: 0,
+                nested: false,
+                allows_override,
+            })
         };
-        let padded = b64_decode(&format!("AA{}", &text[head..size]))?;
-        if padded[..2] != [0, 0] {
-            return err("the indexed signature has non-zero padding bits");
+        match (self, letter) {
+            (Table::V1, 'A') => items("controller indexed signatures", Indexed, 1, false),
+            (Table::V1, 'B') => items("witness indexed signatures", Indexed, 1, false),
+            (Table::V1, 'C') => items("non-transferable receipt couples", Mixed, 2, false),
+            // keripy 1.0.0 had `-D`; its later version 1 table leaves it out.
+            (Table::V1, 'D') => items("transferable receipt quadruples", Mixed, 4, false),
+            (Table::V1, 'E') => items("first seen replay couples", Mixed, 2, false),
+            (Table::V1, 'F') => items("transferable indexed signature groups", Mixed, 3, true),
+            (Table::V1, 'G') => items("seal source couples", Mixed, 2, false),
+            (Table::V1, 'H') => items("transferable last indexed signature groups", Mixed, 1, true),
+            (Table::V1, 'I') => items("seal source triples", Mixed, 3, false),
+            (Table::V1, 'L') => groups("pathed material", Mixed, false),
+            (Table::V1, 'T') => groups("generic group", Mixed, true),
+            (Table::V1, 'U') => groups("message with attachments", Mixed, true),
+            (Table::V1, 'V') => groups("attachments", Mixed, true),
+            (Table::V1, 'W') => groups("enclosed non-native message", Mixed, false),
+            (Table::V1, 'Z') => groups("ESSR payload", Opaque, false),
+            (Table::V2, 'A') => groups("generic pipeline group", Mixed, true),
+            (Table::V2, 'B') => groups("message with attachments", Mixed, true),
+            (Table::V2, 'C') => groups("attachments", Mixed, true),
+            (Table::V2, 'D') => groups("datagram stream segment", Opaque, false),
+            (Table::V2, 'E') => groups("ESSR wrapper", Opaque, false),
+            (Table::V2, 'F') => groups("native message with fixed fields", Mixed, false),
+            (Table::V2, 'G') => groups("native message as a field map", Mixed, false),
+            (Table::V2, 'H') => groups("enclosed non-native message", Mixed, false),
+            (Table::V2, 'I') => groups("generic field map", Mixed, false),
+            (Table::V2, 'J') => groups("generic list", Mixed, false),
+            (Table::V2, 'K') => groups("controller indexed signatures", Indexed, false),
+            (Table::V2, 'L') => groups("witness indexed signatures", Indexed, false),
+            (Table::V2, 'M') => groups("non-transferable receipt couples", Mixed, false),
+            (Table::V2, 'N') => groups("transferable receipt quadruples", Mixed, false),
+            (Table::V2, 'O') => groups("first seen replay couples", Mixed, false),
+            (Table::V2, 'P') => groups("pathed material", Mixed, false),
+            (Table::V2, 'Q') => groups("digest seals", Mixed, false),
+            (Table::V2, 'R') => groups("Merkle tree root seals", Mixed, false),
+            (Table::V2, 'S') => groups("seal source couples", Mixed, false),
+            (Table::V2, 'T') => groups("seal source triples", Mixed, false),
+            (Table::V2, 'U') => groups("last event seals", Mixed, false),
+            (Table::V2, 'V') => groups("backer registrar seal couples", Mixed, false),
+            (Table::V2, 'W') => groups("typed digest seal couples", Mixed, false),
+            (Table::V2, 'X') => groups("transferable indexed signature groups", Mixed, false),
+            (Table::V2, 'Y') => groups("transferable last indexed signature groups", Mixed, false),
+            (Table::V2, 'Z') => groups("ESSR payload", Opaque, false),
+            (Table::V2, 'a') => groups("blinded state quadruples", Mixed, false),
+            (Table::V2, 'b') => groups("bound blinded state sextuples", Mixed, false),
+            (Table::V2, 'c') => groups("typed and blinded media type quadruples", Mixed, false),
+            _ => None,
+        }
+    }
+}
+
+/// A count code. `code` is `-` and a letter for a small count (to 4,095), `--` and a letter for a
+/// large one (to 1,073,741,823), or `-_` and three characters of genus for the genus and version
+/// code, whose `count` is the version: the major version times 4,096 plus the minor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counter {
+    pub code: String,
+    pub count: u64,
+}
+
+impl Counter {
+    /// The count code with this letter: small when the count fits, large otherwise.
+    pub fn new(letter: char, count: u64) -> Result<Self> {
+        if !letter.is_ascii_alphabetic() {
+            return err(format!("'{letter}' is not the letter of a count code"));
+        }
+        if count >= 1 << 30 {
+            return err("the count does not fit a large count code");
+        }
+        let dashes = if count < 4096 { "-" } else { "--" };
+        Ok(Self {
+            code: format!("{dashes}{letter}"),
+            count,
+        })
+    }
+
+    /// The genus and version code of the KERI/ACDC genus (`AAA`).
+    pub fn genus_version(major: u8, minor: u16) -> Result<Self> {
+        if major >= 64 || minor >= 4096 {
+            return err("a table version is a major below 64 and a minor below 4,096");
+        }
+        Ok(Self {
+            code: "-_AAA".into(),
+            count: (major as u64) << 12 | minor as u64,
+        })
+    }
+
+    pub fn is_genus_version(&self) -> bool {
+        self.code.starts_with("-_")
+    }
+
+    /// The major and minor version a genus and version code states.
+    pub fn version(&self) -> (u8, u16) {
+        ((self.count >> 12) as u8, (self.count & 4095) as u16)
+    }
+
+    /// The letter of a small or large count code.
+    pub fn letter(&self) -> char {
+        self.code.chars().last().unwrap_or('-')
+    }
+
+    fn count_size(&self) -> usize {
+        match self.code.len() {
+            2 => 2,
+            3 => 5,
+            _ => 3,
+        }
+    }
+
+    pub fn text(&self) -> Result<String> {
+        Ok(format!(
+            "{}{}",
+            self.code,
+            int_to_b64(self.count, self.count_size())?
+        ))
+    }
+
+    pub fn binary(&self) -> Result<Vec<u8>> {
+        b64_decode(&self.text()?)
+    }
+
+    pub(crate) fn parse_ascii(text: &[u8]) -> Result<(Self, usize)> {
+        let short = || crate::Error("the text ends inside a count code".into());
+        if text.first() != Some(&b'-') {
+            return err("the text does not start with a count code");
+        }
+        let (hard, full) = match text.get(1).ok_or_else(short)? {
+            b'A'..=b'Z' | b'a'..=b'z' => (2, 4),
+            b'-' => (3, 8),
+            b'_' => (5, 8),
+            other => {
+                return err(format!(
+                    "'-{}' selects a count code table that is not defined",
+                    *other as char
+                ))
+            }
+        };
+        let whole = text.get(..full).ok_or_else(short)?;
+        if hard == 3 && !whole[2].is_ascii_alphabetic() {
+            return err(format!(
+                "'{}' is not a large count code",
+                ascii(&whole[..3])
+            ));
+        }
+        for &c in &whole[..hard] {
+            value_of(c)?;
         }
         Ok((
             Self {
-                index,
-                ondex,
-                raw: padded[2..].to_vec(),
+                code: ascii(&whole[..hard]),
+                count: ascii_to_int(&whole[hard..])?,
             },
-            size,
+            full,
         ))
     }
-}
 
-/// A counter: `-` and a letter, then the count as two Base64 characters.
-pub fn counter(letter: char, count: usize) -> Result<String> {
-    Ok(format!("-{letter}{}", int_to_b64(count as u64, 2)?))
-}
-
-/// The letter and count of the counter at the head of `text`.
-pub fn parse_counter(text: &str) -> Result<(char, usize)> {
-    let t = text
-        .get(..4)
-        .ok_or_else(|| crate::Error("the text ends inside a counter".into()))?;
-    if !t.starts_with('-') {
-        return err("the text does not start with a counter");
+    /// The count code at the head of `text`, and the characters it took.
+    pub fn parse_text(text: &str) -> Result<(Self, usize)> {
+        Self::parse_ascii(text.as_bytes())
     }
-    Ok((t.as_bytes()[1] as char, b64_to_int(&t[2..])? as usize))
+
+    /// The count code at the head of binary `bytes`, and the bytes it took.
+    pub fn parse_binary(bytes: &[u8]) -> Result<(Self, usize)> {
+        let front = head(bytes, 2)?;
+        let size = if front.as_bytes()[1].is_ascii_alphabetic() {
+            3
+        } else {
+            6
+        };
+        let Some(whole) = bytes.get(..size) else {
+            return err("the bytes end inside a count code");
+        };
+        let (counter, _) = Self::parse_text(&b64_encode(whole))?;
+        Ok((counter, size))
+    }
+}
+
+/// A count code as text: `-` and a letter with a two-character count, or `--` and a letter with a
+/// five-character count when the count is above 4,095.
+pub fn counter(letter: char, count: usize) -> Result<String> {
+    Counter::new(letter, count as u64)?.text()
+}
+
+/// The letter and count of the small or large count code at the head of `text`.
+pub fn parse_counter(text: &str) -> Result<(char, usize)> {
+    let (counter, _) = Counter::parse_text(text)?;
+    if counter.is_genus_version() {
+        return err("the text starts with a genus and version code, not a count");
+    }
+    Ok((counter.letter(), counter.count as usize))
 }

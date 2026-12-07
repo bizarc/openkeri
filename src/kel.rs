@@ -146,6 +146,15 @@ impl Log {
             .collect()
     }
 
+    /// Every message of a stream of bytes: events in JSON, CBOR or MessagePack with attachments in
+    /// text or binary. Stops at the first that is refused.
+    pub fn process_bytes(&mut self, bytes: &[u8]) -> Result<Vec<Outcome>> {
+        Message::parse_bytes(bytes)?
+            .into_iter()
+            .map(|m| self.process(m))
+            .collect()
+    }
+
     /// Checks one message against the log of its identifier and, where it holds, takes it in.
     pub fn process(&mut self, message: Message) -> Result<Outcome> {
         let event = &message.event;
@@ -243,7 +252,7 @@ impl Log {
                     state.witnesses.len()
                 ));
             };
-            if !verify(witness, raw.as_bytes(), &signature.raw)? {
+            if !verify(witness, &raw, &signature.raw)? {
                 return err(format!(
                     "the receipt of witness {} does not verify",
                     signature.index
@@ -251,7 +260,7 @@ impl Log {
             }
         }
         for (key, signature) in &message.receipts {
-            if !verify(key, raw.as_bytes(), signature)? {
+            if !verify(key, &raw, signature)? {
                 return err(format!("the receipt by {key} does not verify"));
             }
         }
@@ -331,7 +340,7 @@ impl Log {
                     state.keys.len()
                 ));
             };
-            if !verify(key, event.raw.as_bytes(), &signature.raw)? {
+            if !verify(key, &event.raw, &signature.raw)? {
                 return err(format!(
                     "the signature of key {} does not verify",
                     signature.index
@@ -353,7 +362,7 @@ impl Log {
                     state.witnesses.len()
                 ));
             };
-            if !verify(witness, event.raw.as_bytes(), &signature.raw)? {
+            if !verify(witness, &event.raw, &signature.raw)? {
                 return err(format!(
                     "the receipt of witness {} does not verify",
                     signature.index
@@ -363,7 +372,7 @@ impl Log {
         }
         for (key, signature) in &message.receipts {
             if let Some(index) = state.witnesses.iter().position(|w| w == key) {
-                if !verify(key, event.raw.as_bytes(), signature)? {
+                if !verify(key, &event.raw, signature)? {
                     return err(format!("the receipt of witness {index} does not verify"));
                 }
                 receipted.push(index as u32);

@@ -43,7 +43,10 @@ fn numbers_and_counters_round_trip() {
     assert_eq!(cesr::number_of(&cesr::number(4096)).unwrap(), 4096);
     assert_eq!(cesr::counter('A', 1).unwrap(), "-AAB");
     assert_eq!(cesr::parse_counter("-BAD").unwrap(), ('B', 3));
-    assert!(cesr::counter('A', 5000).is_err());
+    // Above 4,095 the count takes the large code.
+    assert_eq!(cesr::counter('A', 5000).unwrap(), "--AAABOI");
+    assert_eq!(cesr::parse_counter("--AAABOI").unwrap(), ('A', 5000));
+    assert!(cesr::counter('A', 1 << 30).is_err());
 }
 
 #[test]

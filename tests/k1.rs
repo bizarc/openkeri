@@ -23,7 +23,7 @@ fn witness(n: u8) -> Signer {
 }
 
 fn signed(event: Event, by: &Signer) -> Message {
-    let signature = by.sign_indexed(event.raw.as_bytes(), 0);
+    let signature = by.sign_indexed(&event.raw, 0);
     Message::new(event, vec![signature])
 }
 
@@ -46,10 +46,7 @@ fn a_witness_with_a_transferable_key_is_refused() {
     };
     let icp = incept(&terms).unwrap();
     let mut message = signed(icp.clone(), &signer(1));
-    message.witness_signatures = vec![IndexedSignature::both(
-        0,
-        witness(1).sign(icp.raw.as_bytes()),
-    )];
+    message.witness_signatures = vec![IndexedSignature::both(0, witness(1).sign(&icp.raw))];
     let refused = Log::new().process(message).unwrap_err();
     assert!(
         refused.0.contains("a witness's key cannot rotate"),
@@ -73,7 +70,7 @@ fn remade(event: &Event, change: impl Fn(Vec<(String, Value)>) -> Vec<(String, V
 #[test]
 fn an_event_with_a_field_added_missing_or_out_of_place_is_refused() {
     let icp = incept(&single(1)).unwrap();
-    assert!(Event::parse(&icp.raw).is_ok());
+    assert!(Event::parse(&icp.text()).is_ok());
 
     let extra = remade(&icp, |mut f| {
         f.push(("x".into(), json!("anything")));
@@ -121,7 +118,7 @@ fn a_receipt_message_adds_its_receipts_to_the_event_it_names() {
         ..single(1)
     })
     .unwrap();
-    let by = |n: u8| IndexedSignature::both(n as u32 - 1, witness(n).sign(icp.raw.as_bytes()));
+    let by = |n: u8| IndexedSignature::both(n as u32 - 1, witness(n).sign(&icp.raw));
     let mut first = signed(icp.clone(), &signer(1));
     first.witness_signatures = vec![by(1)];
     let mut log = Log::new();
@@ -135,7 +132,7 @@ fn a_receipt_message_adds_its_receipts_to_the_event_it_names() {
     // Witness 2 receipts by its place in the list, witness 3 by its key; the message goes through the stream form.
     let mut rct = Message::new(receipt(icp.pre(), 0, icp.said()).unwrap(), vec![]);
     rct.witness_signatures = vec![by(2)];
-    rct.receipts = vec![(witness(3).public_key(), witness(3).sign(icp.raw.as_bytes()))];
+    rct.receipts = vec![(witness(3).public_key(), witness(3).sign(&icp.raw))];
     let outcomes = log.process_stream(&rct.encode().unwrap()).unwrap();
     assert_eq!(outcomes, vec![Outcome::Receipted(2)]);
     assert_eq!(receipts(&log), 3);
@@ -146,10 +143,7 @@ fn a_receipt_message_adds_its_receipts_to_the_event_it_names() {
 
     // A receipt that does not verify is refused, and so is one for an event the log does not hold.
     let mut forged = Message::new(receipt(icp.pre(), 0, icp.said()).unwrap(), vec![]);
-    forged.witness_signatures = vec![IndexedSignature::both(
-        1,
-        witness(3).sign(icp.raw.as_bytes()),
-    )];
+    forged.witness_signatures = vec![IndexedSignature::both(1, witness(3).sign(&icp.raw))];
     assert!(log
         .process(forged)
         .unwrap_err()

@@ -26,31 +26,100 @@ use serde_json::{json, Map, Value};
 
 use crate::acdc::{self, Credential};
 use crate::cesr::IndexedSignature;
-use crate::error::{err, Result};
-use crate::event::{self, Event, Inception, Message, Rotation};
+use crate::error::Result;
+use crate::event::{self, Event, Format, Inception, Message, Rotation};
+use crate::said::{Kind, Sad};
+use crate::salt::Tier;
 use crate::kel::{Log, Outcome};
 use crate::keys::{key_digest, Signer};
 use crate::tel::{self, Registries, Status};
 use crate::threshold::Threshold;
 use crate::verify::{self, Report};
 
-type Args = Map<String, Value>;
+pub(crate) type Args = Map<String, Value>;
 
-fn text(args: &Args, name: &str) -> Result<String> {
+mod party;
+mod pure;
+
+pub(crate) use crate::error::err;
+
+/// A map among the arguments.
+pub(crate) fn map(args: &Args, name: &str) -> Result<Sad> {
+    match args.get(name) {
+        Some(Value::Object(map)) => Ok(map.clone()),
+        _ => err(format!("the argument '{name}' is missing or is not a map")),
+    }
+}
+
+/// A map among the arguments, empty where it is left out.
+pub(crate) fn sad(args: &Args, name: &str) -> Result<Sad> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(Sad::new()),
+        Some(_) => map(args, name),
+    }
+}
+
+/// The format a message is written in: `version` 1 or 2 and `kind` (`json`, `cbor`, `mgpk` or
+/// `cesr`). Version 1 in JSON where both are left out.
+pub(crate) fn format(args: &Args) -> Result<Format> {
+    let kind = match optional_text(args, "kind")?.as_deref() {
+        None | Some("json") => Kind::Json,
+        Some("cbor") => Kind::Cbor,
+        Some("mgpk") => Kind::Mgpk,
+        Some("cesr") => Kind::Cesr,
+        Some(other) => return err(format!("'{other}' is not a serialization")),
+    };
+    match number(args, "version", Some(1))? {
+        1 if kind == Kind::Json => Ok(Format::V1),
+        1 => Ok(Format { version: 1, kind }),
+        2 => Ok(Format::v2(kind)),
+        other => err(format!("{other} is not a version of the protocol")),
+    }
+}
+
+/// The cost tier of a derivation from a salt: `low`, `med`, `high` or `test`. `low` where it
+/// is left out.
+pub(crate) fn tier(args: &Args) -> Result<Tier> {
+    Ok(match optional_text(args, "tier")?.as_deref() {
+        None | Some("low") => Tier::Low,
+        Some("med") => Tier::Medium,
+        Some("high") => Tier::High,
+        Some("test") => Tier::Test,
+        Some(other) => return err(format!("'{other}' is not a cost tier")),
+    })
+}
+
+/// The terms of a credential, as the operation `credential` takes them.
+pub(crate) fn terms(args: &Args) -> Result<acdc::Terms> {
+    Ok(acdc::Terms {
+        issuer: text(args, "issuer")?,
+        schema: text(args, "schema")?,
+        registry: optional_text(args, "registry")?,
+        recipient: optional_text(args, "recipient")?,
+        nonce: optional_text(args, "nonce")?,
+        dt: text(args, "dt")?,
+        data: map(args, "data")?,
+        edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
+        rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn text(args: &Args, name: &str) -> Result<String> {
     match args.get(name) {
         Some(Value::String(s)) => Ok(s.clone()),
         _ => err(format!("the argument '{name}' is missing or is not text")),
     }
 }
 
-fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
+pub(crate) fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => text(args, name).map(Some),
     }
 }
 
-fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
+pub(crate) fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(vec![]),
         Some(Value::Array(items)) => items
@@ -66,7 +135,7 @@ fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
     }
 }
 
-fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
+pub(crate) fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
     match (args.get(name).and_then(Value::as_u64), default) {
         (Some(n), _) => Ok(n),
         (None, Some(n)) if !args.contains_key(name) => Ok(n),
@@ -76,11 +145,11 @@ fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
     }
 }
 
-fn flag(args: &Args, name: &str, default: bool) -> bool {
+pub(crate) fn flag(args: &Args, name: &str, default: bool) -> bool {
     args.get(name).and_then(Value::as_bool).unwrap_or(default)
 }
 
-fn list(args: &Args, name: &str) -> Vec<Value> {
+pub(crate) fn list(args: &Args, name: &str) -> Vec<Value> {
     args.get(name)
         .and_then(Value::as_array)
         .cloned()
@@ -88,7 +157,7 @@ fn list(args: &Args, name: &str) -> Vec<Value> {
 }
 
 /// A threshold argument; absent, it is one signature, or none where there are no keys.
-fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
+pub(crate) fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(Threshold::Simple(keys.min(1) as u64)),
         Some(Value::Number(n)) => n
@@ -99,7 +168,7 @@ fn threshold(args: &Args, name: &str, keys: usize) -> Result<Threshold> {
     }
 }
 
-fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
+pub(crate) fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
     texts(args, name)?
         .iter()
         .map(|s| match IndexedSignature::parse(s)? {
@@ -109,11 +178,11 @@ fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature>> {
         .collect()
 }
 
-fn made(event: Event) -> Value {
+pub(crate) fn made(event: Event) -> Value {
     json!({ "event": event.text(), "pre": event.pre(), "said": event.said() })
 }
 
-fn status(status: &Status) -> Value {
+pub(crate) fn status(status: &Status) -> Value {
     match status {
         Status::NotIssued => json!({ "state": "not issued" }),
         Status::Issued { anchored_at } => json!({ "state": "issued", "issued_at": anchored_at }),
@@ -124,7 +193,7 @@ fn status(status: &Status) -> Value {
     }
 }
 
-fn report(r: &Report) -> Value {
+pub(crate) fn report(r: &Report) -> Value {
     let edges: Vec<Value> = r.edges.iter().map(|(e, target)| json!({ "name": e.name, "said": e.said, "report": target.as_ref().map(report) })).collect();
     json!({
         "said": r.said,
@@ -140,14 +209,14 @@ fn report(r: &Report) -> Value {
 }
 
 /// A sequence number as JSON: a number, or decimal text where it is past 64 bits.
-fn count(n: u128) -> Value {
+pub(crate) fn count(n: u128) -> Value {
     match u64::try_from(n) {
         Ok(n) => json!(n),
         Err(_) => json!(n.to_string()),
     }
 }
 
-fn outcome(o: &Outcome) -> &'static str {
+pub(crate) fn outcome(o: &Outcome) -> &'static str {
     match o {
         Outcome::Accepted => "accepted",
         Outcome::Duplicate => "duplicate",
@@ -155,6 +224,23 @@ fn outcome(o: &Outcome) -> &'static str {
         Outcome::Duplicitous => "fork",
         Outcome::Receipted(_) => "receipted",
         Outcome::Escrowed(_) => "escrowed",
+    }
+}
+
+/// The threshold of a registry's backers, where the caller gives one.
+fn backer_threshold(args: &Args) -> Result<Option<u64>> {
+    match args.contains_key("threshold") {
+        true => number(args, "threshold", None).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// A registry event with the credential's digest in `vi`, where the caller names one: for a
+/// credential whose identifier is not its digest.
+fn digest_named(event: Event, args: &Args) -> Result<Event> {
+    match optional_text(args, "digest")? {
+        Some(vi) => tel::with_digest(&event, &vi),
+        None => Ok(event),
     }
 }
 
@@ -290,41 +376,70 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             message.witness_signatures = signatures(args, "witness_signatures")?;
             Ok(json!({ "message": message.encode()? }))
         }
-        "registry" => tel::registry_incept(&text(args, "issuer")?, &text(args, "nonce")?).map(made),
-        "issue" => tel::issue(
-            &text(args, "credential")?,
-            &text(args, "registry")?,
-            &text(args, "dt")?,
-        )
+        "registry" => match args.contains_key("backers") {
+            true => tel::registry_incept_backed(
+                &text(args, "issuer")?,
+                &text(args, "nonce")?,
+                &texts(args, "backers")?,
+                backer_threshold(args)?,
+            ),
+            false => tel::registry_incept(&text(args, "issuer")?, &text(args, "nonce")?),
+        }
         .map(made),
-        "revoke" => tel::revoke(
-            &text(args, "credential")?,
+        "registry.rotate" => tel::registry_rotate(
             &text(args, "registry")?,
             &text(args, "prior")?,
-            &text(args, "dt")?,
+            number(args, "sn", None)?.into(),
+            &texts(args, "backers")?,
+            &texts(args, "cuts")?,
+            &texts(args, "adds")?,
+            backer_threshold(args)?,
         )
         .map(made),
-        "credential" => {
-            let terms = acdc::Terms {
-                issuer: text(args, "issuer")?,
-                schema: text(args, "schema")?,
-                registry: optional_text(args, "registry")?,
-                recipient: optional_text(args, "recipient")?,
-                nonce: optional_text(args, "nonce")?,
-                dt: text(args, "dt")?,
-                data: args
-                    .get("data")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::Error("the argument 'data' is missing or is not a map".into())
-                    })?,
-                edges: args.get("edges").filter(|v| !v.is_null()).cloned(),
-                rules: args.get("rules").filter(|v| !v.is_null()).cloned(),
-                ..Default::default()
+        "issue" => {
+            let (credential, registry, dt) = (
+                text(args, "credential")?,
+                text(args, "registry")?,
+                text(args, "dt")?,
+            );
+            let event = match optional_text(args, "management")? {
+                Some(said) => tel::backed_issue(
+                    &credential,
+                    &registry,
+                    number(args, "management_sn", None)?.into(),
+                    &said,
+                    &dt,
+                )?,
+                None => tel::issue(&credential, &registry, &dt)?,
             };
-            let made = acdc::credential(&terms)?;
-            Ok(json!({ "credential": made.text()?, "said": made.said() }))
+            digest_named(event, args).map(made)
+        }
+        "revoke" => {
+            let (credential, registry, prior, dt) = (
+                text(args, "credential")?,
+                text(args, "registry")?,
+                text(args, "prior")?,
+                text(args, "dt")?,
+            );
+            let event = match optional_text(args, "management")? {
+                Some(said) => tel::backed_revoke(
+                    &credential,
+                    &registry,
+                    number(args, "management_sn", None)?.into(),
+                    &said,
+                    &prior,
+                    &dt,
+                )?,
+                None => tel::revoke(&credential, &registry, &prior, &dt)?,
+            };
+            digest_named(event, args).map(made)
+        }
+        "credential" => {
+            let made = match args.contains_key("version") || args.contains_key("kind") {
+                true => acdc::credential_as(&terms(args)?, format(args)?)?,
+                false => acdc::credential(&terms(args)?)?,
+            };
+            Ok(json!({ "credential": String::from_utf8_lossy(&made.raw), "said": made.said() }))
         }
         "said" => {
             let label = optional_text(args, "label")?.unwrap_or_else(|| "d".into());
@@ -340,7 +455,10 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             Ok(json!({ "said": done.get(&label), "data": done }))
         }
         "verify" => verify_all(args),
-        other => err(format!("'{other}' is not an operation of this crate")),
+        other => match pure::run(other, args).or_else(|| party::run(other, args)) {
+            Some(answer) => answer,
+            None => err(format!("'{other}' is not an operation of this crate")),
+        },
     }
 }
 

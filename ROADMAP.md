@@ -70,12 +70,17 @@ columns. At row K0 the count of done rows was 75, 16 and 18.
 
 | K11 | The Merkle tree behind a Merkle tree root seal. The specifications leave the tree's construction to the seal's type and define none. **Built**, by the owner's decision of 7 December 2026: `merkle` holds the tree of RFC 6962 and RFC 9162 with the crate's digests, inclusion proofs, and a typed seal that names the construction (`YCTMTBAA`). A root stands in for a list in three places: the aggregate of a bulk-issued set, the aggregate section of a credential, and one seal for the events of many registries. A sparse tree is not built | built, with tests in `tests/merkle.rs` against the Certificate Transparency reference roots; in no release yet |
 
+After K10 come the sibling crates: storage, transport, and runnable witness,
+watcher, registrar and observer services.
+
 ## What is not complete
 
 Everything the crate still owes, and everything it carries without
 computing. Each conformance row that is partial or missing is under one of
 the rows below, and so is each item of the README's "What is left out".
-The order of K12 to K16 is a recommendation and is not yet decided.
+The order of K12 to K16 is a recommendation. The owner has not chosen
+it: the order among storage, transport, the JSON interface and the rows
+left in the core crate is his to choose.
 
 | row | builds | closes | status |
 |---|---|---|---|
@@ -149,3 +154,16 @@ Decided by the owner on 6 December 2026.
 - **Full means the three specifications.** `did:webs` and `did:keri`, the
   agent interface of KERIA and Signify, and the Trust Spanning Protocol stay
   out. They are separate specifications built on KERI.
+
+Decided by the owner on 7 December 2026.
+
+- **Post-quantum signing keys stay open.** The two KERI rows that need
+  them are left open until CESR assigns a code to a post-quantum
+  signature. No code is invented here.
+- **The Merkle tree behind a root seal is built.** It is the tree of
+  RFC 6962 with the crate's digests, with inclusion proofs and a typed
+  seal. The README states it as this crate's choice, since the
+  specifications name no construction. Row K11.
+- **Ed448 and X448 stay carried.** Their codes are read and written, and
+  nothing is computed with them.
+- **The HPKE ciphers stay carried.** No suite is chosen here.

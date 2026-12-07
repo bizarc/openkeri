@@ -554,6 +554,7 @@ fn a_rotation_may_reveal_only_some_committed_keys_and_names_their_places() {
     let unplaced = Message::new(
         rot.clone(),
         vec![IndexedSignature {
+            algorithm: Default::default(),
             index: 0,
             ondex: None,
             raw: signer(3).sign(&rot.raw),
@@ -566,6 +567,7 @@ fn a_rotation_may_reveal_only_some_committed_keys_and_names_their_places() {
         .contains("next threshold"));
 
     let placed = IndexedSignature {
+        algorithm: Default::default(),
         index: 0,
         ondex: Some(1),
         raw: signer(3).sign(&rot.raw),

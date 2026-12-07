@@ -22,7 +22,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
 | Scope | An implementation depends on no more than libraries for random numbers, digests and signatures | definition | both | done | `Cargo.toml`: `ed25519-dalek`, `blake3`, `serde_json`; no source of randomness, seeds come from the caller | - |
-| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | partial | Codes carry the algorithm (`src/cesr.rs`); Ed25519 and Blake3-256 only | K2 |
+| Scope | The protocol supports more than one algorithm for keys, signatures and digests (agility) | definition | both | partial | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: Ed25519 and both ECDSA curves for keys and signatures, nine digest codes. Ed448 is carried and not computed | K2 |
 | Normative references | CESR, CBOR (RFC 8949), MessagePack, JSON, RFC 3339 date-times and Blake3 are normative | definition | both | partial | JSON and Blake3 only; see `cesr.md` | K1 |
 
 ## KERI foundational overview
@@ -47,7 +47,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | KERI's secure bindings | Private key material is kept secret; a salt of about 128 bits may be stretched into a sequence of keys | MUST | controller | missing | Seeds pass through the caller in the clear; no salt derivation | K9 |
 | KERI's secure bindings | The incepting information includes the list of qualified public keys; the identifier is normally the digest of that information | MUST | both | done | `keripy_events.rs inception_events_match_byte_for_byte`; `src/kel.rs` `inception_state` | - |
 | KERI's secure bindings | With one key, the identifier may be the qualified public key itself, transferable or not | MAY | both | done | `keripy_events.rs inception_events_match_byte_for_byte` | - |
-| KERI's secure bindings | The identifier's code says which kind of identifier it is | definition | both | partial | `src/kel.rs` `inception_state` reads `E`, `D` and `B`; no other code | K2 |
+| KERI's secure bindings | The identifier's code says which kind of identifier it is | definition | both | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: a digest of any algorithm, or a key of any algorithm that can or cannot rotate | - |
 | Tetrad bindings | An inception includes the controlling keys and a threshold and is signed by keys that meet it | MUST | both | done | `keripy_logs.rs a_weighted_log_with_too_few_signatures_is_refused` | - |
 | Tetrad bindings | A transferable inception includes digests of the next keys and a next threshold | MUST | controller | done | `keripy_events.rs inception_events_match_byte_for_byte` | - |
 | Tetrad bindings | A non-transferable identifier may have a log of one inception with an empty next list | MAY | both | done | `rules.rs an_abandoned_identifier_takes_no_further_events` | - |
@@ -133,7 +133,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Indexed Signatures | A signature is made over the serialized structure and attached in CESR | MUST | both | done | `keripy_events.rs a_signature_matches_and_verifies` | - |
 | Indexed Signatures | An indexed signature on a message that is not a key event comes with a reference to the key state that made it (identifier, sequence number, digest), or the identifier alone for the latest state | MUST | both | partial | `rules.rs after_a_rotation_the_old_key_signs_nothing` checks a signature against the keys at a stated event (`verify::signed_at`); no attachment group carries the reference | K6 |
 | Indexed Signatures | A controller signature has one index into the signing keys, and on a rotation may have a second into the prior next-key list | definition | both | done | `codes.rs indexed_signatures_take_the_short_form_when_they_can`; `rules.rs a_rotation_may_reveal_only_some_committed_keys_and_names_their_places` | - |
-| Indexed Signatures | With two indices: digest the revealed key with the digest type of the prior commitment, compare, then verify the signature | MUST | validator | partial | `src/kel.rs` `rotation_state`; the digest is always Blake3-256 | K2 |
+| Indexed Signatures | With two indices: digest the revealed key with the digest type of the prior commitment, compare, then verify the signature | MUST | validator | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: a SHA3-256 and a SHA2-512 commitment, and a key that was not committed to refused | - |
 | Indexed Signatures | A witness signature has one index into the witness list in effect; the witness key is read from its identifier | MUST | validator | done | `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
 | Indexed Signatures | Signatures on an inception or interaction meet the current threshold | MUST | validator | done | `keripy_logs.rs a_weighted_log_with_too_few_signatures_is_refused`; `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
 | Indexed Signatures | Signatures on a message that is not a key event meet the threshold of the establishment event referenced | MUST | validator | partial | `verify::signed_at` (`rules.rs after_a_rotation_the_old_key_signs_nothing`); no message type uses it | K6 |
@@ -190,7 +190,7 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 |---|---|---|---|---|---|---|
 | Cryptographic strength | A seed or key has about 128 bits of entropy, and later operations keep that strength | MUST | controller | partial | 32-byte seeds, Ed25519, Blake3-256; the entropy of a seed is the caller's | K9 |
 | Post-Quantum Security | The controller can always reproduce or recover the private keys of its pre-rotated keys | MUST | controller | missing | No key keeping | K9 |
-| KERI Security Properties | The chance of later compromise of old signing keys is mitigated | SHOULD | controller | partial | Rotation and fork detection are built; no other algorithm to rotate to | K2 |
+| KERI Security Properties | The chance of later compromise of old signing keys is mitigated | SHOULD | controller | partial | Rotation and fork detection are built, and a rotation may change algorithm (`k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`); none of the algorithms is post-quantum | K2 |
 | Verifier | A verifier establishes which keys controlled the identifier when the event was issued: the inception, and for a transferable identifier every rotation up to the event | MUST | validator | done | `keripy_logs.rs a_single_key_log_of_inception_rotation_and_interaction_is_accepted`; `rules.rs after_a_rotation_the_old_key_signs_nothing` | - |
 | Verifier | Structure is verified: the event's digest, the fields that appear, the prior digest | definition | validator | partial | Digest and prior digest (`keripy_events.rs an_event_whose_bytes_changed_is_refused`); the set and order of fields is not checked | K3 |
 | Validator | A validator verifies first, then applies witnessing and delegation rules, then accepts the event into the log | MUST | validator | done | `src/kel.rs` `Log::validate`; `rules.rs an_event_needs_receipts_from_enough_of_its_witnesses` | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 78 |
-| partial | 47 |
+| done | 80 |
+| partial | 45 |
 | missing | 85 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, for the 132 rows that are partial or missing: K3 41, K6 38, K7 14, `new` 12, K8 8, K1 7, K9 6, K2 5, K5 1.
+By roadmap row, for the 130 rows that are partial or missing: K3 41, K6 38, K7 14, `new` 12, K8 8, K1 7, K9 6, K2 3, K5 1.
 
 ## What the roadmap missed or misordered
 

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::cesr::{self, IndexedSignature, Table};
 use crate::error::{err, Result};
+use crate::keys::Algorithm;
 use crate::said::{self, Kind, Sad, Version};
 use crate::stream::{Element, Frame, Group, Reader};
 use crate::threshold::Threshold;
@@ -413,7 +414,8 @@ impl Message {
             out += &cesr::counter('C', self.receipts.len())?;
             for (key, signature) in &self.receipts {
                 out += key;
-                out += &cesr::encode(cesr::SIGNATURE, signature)?;
+                let (algorithm, _) = Algorithm::of_key(key)?;
+                out += &cesr::encode(algorithm.signature_code(), signature)?;
             }
         }
         let mut bytes = self.event.raw.clone();
@@ -489,21 +491,26 @@ impl Message {
             }
             (Table::V1, 'C') | (Table::V2, 'M') => {
                 for item in primitives(2)? {
-                    if item[1].code != cesr::SIGNATURE {
+                    let key = item[0].text()?;
+                    let code = Algorithm::of_key(&key)?.0.signature_code();
+                    if item[1].code != code {
                         return err(format!(
-                            "expected a '{}' primitive, found '{}'",
-                            cesr::SIGNATURE,
+                            "expected a '{code}' primitive, found '{}'",
                             item[1].code
                         ));
                     }
-                    self.receipts.push((item[0].text()?, item[1].raw.clone()));
+                    self.receipts.push((key, item[1].raw.clone()));
                 }
             }
             (Table::V1, 'G') | (Table::V2, 'S') => {
                 for item in primitives(2)? {
                     let sn = cesr::number_of(&item[0].text()?)?;
                     let said = item[1].text()?;
-                    cesr::decode_as(cesr::DIGEST, &said)?;
+                    if crate::digest::code_of(&said).is_none() {
+                        return err(format!(
+                            "the seal source names {said}, which is not a digest"
+                        ));
+                    }
                     self.seal_source = Some((sn, said));
                 }
             }

@@ -9,8 +9,12 @@ Apache-2.0 so it can move to a repository of its own.
 It uses no KERI, CESR or ACDC package. The primitives come from vetted
 crates: `ed25519-dalek` for signatures, `blake3` for digests,
 `serde_json` (with field order preserved) for JSON, `ciborium` for CBOR
-and `rmp-serde` for MessagePack. The last two sit behind the features
-`cbor` and `msgpack`, which are on unless a build turns them off.
+and `rmp-serde` for MessagePack. The other algorithms come from `k256`
+and `p256` (ECDSA), `blake2`, `sha2` and `sha3` (digests), and
+`crypto_box` with `curve25519-dalek` (X25519 sealed boxes). Everything
+after `serde_json` sits behind a feature of its own (`cbor`, `msgpack`,
+`secp256k1`, `secp256r1`, `blake2`, `sha2`, `sha3`, `x25519`), each on
+unless a build turns it off.
 
 ## What is built
 
@@ -20,7 +24,9 @@ and `rmp-serde` for MessagePack. The last two sit behind the features
 | `stream` | one reader for a stream of JSON, CBOR and MessagePack maps and count code groups, in text or binary; it frames each group and reads inside it, and carries what the crate does not act on |
 | `path` | SAD paths: resolved against a map, and written as a primitive |
 | `said` | self-addressing identifiers: the digest of the data that holds it, in field order, over JSON, CBOR or MessagePack; version strings in the version 1 and version 2 forms |
-| `keys` | a signer made from a 32-byte seed the caller supplies; verification |
+| `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
+| `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1 and ECDSA secp256r1; verification by the algorithm the key's code names |
+| `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
 | `threshold` | simple and weighted signing thresholds, summed exactly |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; forks recorded; recovery by a superseding rotation; delegation checked against the delegator's log |
@@ -58,8 +64,10 @@ The rules a log enforces:
 The goal is a full implementation. Each item below is owed work, listed with
 its row in `ROADMAP.md`; none changes what is here.
 
-- **Algorithms behind most codes.** Every code is carried; the crate
-  signs, verifies and digests with Ed25519 and Blake3-256 only.
+- **Ed448, X448 and HPKE.** Their codes are carried. The crate does not
+  sign or verify with Ed448, derive X448 keys, or open an HPKE cipher:
+  no stable vetted crate signs with Ed448, and no reference names the
+  HPKE suite. Post-quantum algorithms have no codes in the tables.
 - **CBOR and MessagePack credentials.** A key event is read and written
   in JSON, CBOR or MessagePack; a credential is JSON.
 - **CESR-native messages.** The groups that hold them are framed; the

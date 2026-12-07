@@ -70,9 +70,7 @@ pub fn digest(code: &str, bytes: &[u8]) -> Result<String> {
 /// Whether `primitive` is the digest of `bytes`, by the algorithm its own code names.
 pub fn holds(primitive: &str, bytes: &[u8]) -> Result<bool> {
     let Some(code) = code_of(primitive) else {
-        return err(format!(
-            "'{primitive}' does not start with a digest code"
-        ));
+        return err(format!("'{primitive}' does not start with a digest code"));
     };
     Ok(digest(code, bytes)? == primitive)
 }

@@ -275,10 +275,11 @@ fn indexed_codes_of_every_algorithm_are_carried() {
             Indexed::parse_binary(&binary).unwrap(),
             (indexed.clone(), full / 4 * 3)
         );
-        // Only an Ed25519 signature is one the logs verify; the others are carried.
+        // Each code names the algorithm of its signature.
         let ed25519 = matches!(code, "A" | "B" | "2A" | "2B");
+        let signature = IndexedSignature::from_indexed(indexed).unwrap();
         assert_eq!(
-            IndexedSignature::from_indexed(indexed).is_ok(),
+            signature.algorithm == openkeri::keys::Algorithm::Ed25519,
             ed25519,
             "{code}"
         );

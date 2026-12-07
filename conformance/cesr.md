@@ -34,7 +34,7 @@ over IP Foundation. Specification Status: **v1.1**. DOI
 **How to read the tables.** The specification's sections are not numbered,
 so `§` holds the section heading, shortened. `level` is the specification's
 own word (MUST, SHOULD, MAY) or `definition` where the text defines a format
-without a requirement word. `status` is about the crate after roadmap row K2 (CESR framing). `evidence` names a test function (in `tests/`) or a source
+without a requirement word. `status` is about the crate after roadmap row K3 (algorithms). `evidence` names a test function (in `tests/`) or a source
 file for `done` and `partial`, and says what is lacking. `row` is the roadmap
 row that would build what is lacking; `-` means nothing is owed.
 
@@ -142,28 +142,28 @@ the Ed25519 and Blake3-256 codes and the 128-bit number.
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
 | One-character: Ed25519 and Blake3-256 (4 codes) | `A` Ed25519 seed, `B` Ed25519 non-transferable key, `D` Ed25519 key, `E` Blake3-256 digest. | MUST | done | 4 of 4. `primitives_round_trip_and_refuse_what_is_malformed`, `keys_and_next_key_digests_match`. | - |
-| One-character: other 256-bit digests (4 codes) | `F` Blake2b-256, `G` Blake2s-256, `H` SHA3-256, `I` SHA2-256. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
-| One-character: other seeds (3 codes) | `J` ECDSA secp256k1 seed, `K` Ed448 seed, `Q` ECDSA secp256r1 seed. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
-| One-character: encryption keys and ciphers (4 codes) | `C` X25519 public key, `L` X448 public key, `O` X25519 private key, `P` X25519 cipher of a seed. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| One-character: other 256-bit digests (4 codes) | `F` Blake2b-256, `G` Blake2s-256, `H` SHA3-256, `I` SHA2-256. | MUST | done | `k3.rs each_digest_code_names_its_algorithm` (`digest::digest`), against values from Python's hashlib | - |
+| One-character: other seeds (3 codes) | `J` ECDSA secp256k1 seed, `K` Ed448 seed, `Q` ECDSA secp256r1 seed. | MUST | partial | `k3.rs ecdsa_keys_and_signatures_match_keripy`: the secp256k1 and secp256r1 seeds make keripy's keys. The Ed448 seed is carried | K2 |
+| One-character: encryption keys and ciphers (4 codes) | `C` X25519 public key, `L` X448 public key, `O` X25519 private key, `P` X25519 cipher of a seed. | MUST | partial | `k3.rs a_sealed_box_opens_only_with_the_private_key`: `C` and `O` are derived from an Ed25519 key pair and `P` is sealed and opened (`cipher`). The derivation is not checked against another implementation. The X448 key `L` is carried | K2 |
 | One-character: numbers (6 codes) | `M` 2 bytes, `N` 8, `R` 5, `S` 11, `T` 14, `U` 17. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`; `k2.rs primitives_match_keripy_in_both_domains` (`M`, `R`) | - |
 | One-character: labels and tags (5 codes) | `V` Label1, `W` Label2, `X` Tag3, `Y` Tag7, `Z` Tag11. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`; `k2.rs primitives_match_keripy_in_both_domains` (`X`) | - |
 | One-character: blinding factor (1 code) | `a` 256-bit blinding factor. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Two-character: number and Ed25519 signature (2 codes) | `0A` 128-bit salt, seed, nonce or sequence number; `0B` Ed25519 signature. | MUST | done | 2 of 2. `numbers_and_counters_round_trip`, `a_signature_matches_and_verifies`. | - |
-| Two-character: other signatures (2 codes) | `0C` ECDSA secp256k1, `0I` ECDSA secp256r1. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
-| Two-character: 512-bit digests (4 codes) | `0D` Blake3-512, `0E` Blake2b-512, `0F` SHA3-512, `0G` SHA2-512. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Two-character: other signatures (2 codes) | `0C` ECDSA secp256k1, `0I` ECDSA secp256r1. | MUST | done | `k3.rs ecdsa_keys_and_signatures_match_keripy`, against keripy's published signatures; `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests` | - |
+| Two-character: 512-bit digests (4 codes) | `0D` Blake3-512, `0E` Blake2b-512, `0F` SHA3-512, `0G` SHA2-512. | MUST | done | `k3.rs each_digest_code_names_its_algorithm` | - |
 | Two-character: number (1 code) | `0H` 4 bytes. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains` | - |
 | Two-character: tags (6 codes) | `0J` Tag1, `0K` Tag2, `0L` Tag5, `0M` Tag6, `0N` Tag9, `0O` Tag10. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains` (`0J`, `0K`, `0O`); `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Two-character: datagram heads (4 codes) | `0P` gram head with neck, `0Q` gram head, `0R` gram head with AID and neck, `0S` gram head with AID. | MUST | done | Carried at the sizes the table gives (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`). The specification does not describe their use, and the crate does not act on them | - |
-| Four-character: ECDSA keys (4 codes) | `1AAA`, `1AAB` secp256k1 non-transferable key and key; `1AAI`, `1AAJ` secp256r1 non-transferable key and key. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
-| Four-character: Ed448 keys and signature (3 codes) | `1AAC` non-transferable key, `1AAD` key, `1AAE` signature. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Four-character: ECDSA keys (4 codes) | `1AAA`, `1AAB` secp256k1 non-transferable key and key; `1AAI`, `1AAJ` secp256r1 non-transferable key and key. | MUST | done | `k3.rs ecdsa_keys_and_signatures_match_keripy`; `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests` (a witness and an identifier named by a non-transferable ECDSA key) | - |
+| Four-character: Ed448 keys and signature (3 codes) | `1AAC` non-transferable key, `1AAD` key, `1AAE` signature. | MUST | partial | Carried, and named as Ed448 (`keys::Algorithm`); signing and verifying report that the algorithm is not computed (`k3.rs ecdsa_keys_and_signatures_match_keripy`) | K2 |
 | Four-character: tags (2 codes) | `1AAF` Tag4, `1AAN` Tag8. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Four-character: date-time (1 code) | `1AAG` ISO-8601 date-time in 32 characters, custom Base64 encoding. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains`, against keripy's value. The crate carries the 24 bytes; it does not convert to and from ISO-8601 text | - |
-| Four-character: cipher of a salt (1 code) | `1AAH` X25519 cipher of a salt. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Four-character: cipher of a salt (1 code) | `1AAH` X25519 cipher of a salt. | MUST | done | `k3.rs a_sealed_box_opens_only_with_the_private_key` | - |
 | Four-character: values with no raw part (5 codes) | `1AAK` null, `1AAL` no, `1AAM` yes, `1AAO` escape for map field values, `1AAP` empty. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Variable: Base64 text (6 codes) | `4A`, `5A`, `6A`, `7AAA`, `8AAA`, `9AAA`. Also the encoding of a SAD path. | MUST | done | `Primitive::base64_text`; `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Variable: bytes (6 codes) | `4B`, `5B`, `6B`, `7AAB`, `8AAB`, `9AAB`. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
-| Variable: X25519 sealed box ciphers (18 codes) | Types `C` (sniffable plaintext), `D` (text-domain plaintext), `E` (binary-domain plaintext), six codes each. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
-| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | partial | The code and its raw bytes are read and written in both domains (`k2.rs every_primitive_code_is_carried_in_text_and_in_binary`); the algorithm behind it is not built | K2 |
+| Variable: X25519 sealed box ciphers (18 codes) | Types `C` (sniffable plaintext), `D` (text-domain plaintext), `E` (binary-domain plaintext), six codes each. | MUST | done | `k3.rs a_sealed_box_opens_only_with_the_private_key`: the three families are sealed and opened | - |
+| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | partial | Carried. Neither the specification nor keripy names the HPKE suite, so there is nothing to compute against | - |
 | Variable: decimal number text (6 codes) | `4H`, `5H`, `6H`, `7AAH`, `8AAH`, `9AAH`. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`. The crate carries the bytes; it does not convert to and from a number | - |
 
 ## Annex A: KERI/ACDC genus, indexed signature codes
@@ -174,8 +174,8 @@ four more of keripy's for secp256r1, and verifies the 4 Ed25519 ones.
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
 | Indexed: Ed25519 (4 codes) | `A#` both lists same index, `B#` current only, `2A####` big dual, `2B####` big current only. | MUST | done | 4 of 4. `indexed_signatures_take_the_short_form_when_they_can`, `every_message_reads_and_writes_back_to_the_same_bytes`. | - |
-| Indexed: ECDSA secp256k1 (4 codes) | `C#`, `D#`, `2C####`, `2D####`. | MUST | partial | Carried: `k2.rs indexed_codes_of_every_algorithm_are_carried`. keripy's secp256r1 codes `E`, `F`, `2E`, `2F` are carried too. Not verified | K2 |
-| Indexed: Ed448 (4 codes) | `0A##` dual, `0B##` current only, `3A######` big dual, `3B######` big current only. | MUST | partial | Carried, with the four- and eight-character schemes: `k2.rs indexed_codes_of_every_algorithm_are_carried`. Not verified | K2 |
+| Indexed: ECDSA secp256k1 (4 codes) | `C#`, `D#`, `2C####`, `2D####`. | MUST | done | `k3.rs a_log_runs_on_ecdsa_keys_and_other_digests`: written under the code of the key's algorithm, read back and verified. keripy's secp256r1 codes `E`, `F`, `2E`, `2F` likewise | - |
+| Indexed: Ed448 (4 codes) | `0A##` dual, `0B##` current only, `3A######` big dual, `3B######` big current only. | MUST | partial | Carried under the four- and eight-character schemes; not verified | K2 |
 
 ## Annex A: version string
 
@@ -194,11 +194,11 @@ four more of keripy's for secp256r1, and verifies the 4 Ed25519 ones.
 | § | requirement | level | status | evidence | row |
 |---|---|---|---|---|---|
 | SAID | A SAID is a CESR primitive whose code names the digest algorithm. | MUST | done | `cesr::digest`, `said::saidify`; `a_block_digest_matches`, `a_map_gets_its_own_digest_under_the_label_asked_for`. | - |
-| Generation and verification | To verify: copy the SAID, put `#` characters of the same length in its place, digest the serialization with the algorithm the copied SAID's code names, encode, and compare. | MUST | partial | `said::verify`; `an_event_whose_bytes_changed_is_refused`, `a_credential_with_a_changed_attribute_is_refused`. Lacking: the placeholder is always 44 characters and the digest always Blake3-256; the code of the embedded SAID is not read, so a SAID made with another algorithm fails as a mismatch. The crate also recomputes the `v` size, which this section does not ask for. | K2 |
+| Generation and verification | To verify: copy the SAID, put `#` characters of the same length in its place, digest the serialization with the algorithm the copied SAID's code names, encode, and compare. | MUST | done | `k3.rs a_said_is_checked_with_the_algorithm_its_code_names`: the placeholder takes the length of the SAID in the data and the digest is made by the algorithm its code names. `said::verify` also recomputes the `v` size, which this section does not ask for | - |
 | Generation and verification | The serialization keeps fields in insertion order, with no added white space in JSON. | definition | done | `said::serialize` over `serde_json` with `preserve_order`; `inception_events_match_byte_for_byte`, `a_credential_with_a_registry_and_a_source_matches_byte_for_byte`. | - |
 | Generation and verification | The same protocol applies to CBOR, MessagePack and fixed-field serializations. | definition | done | `k2.rs cbor_and_messagepack_maps_match_keripy`; `said::saidify_text` for a serialization that is not a map (`k2.rs the_specifications_said_examples_hold`) | - |
 | Generation and verification | The specification's worked examples: the 76-character fixed-field text gives `ENI2bDYg...5IIH`; the `said`/`first`/`last`/`role` map gives `EJymtAC4...XIVJ`; the JSON Schema with `$id` gives `EGU_SHY-...UCDW`. | definition | done | `k2.rs the_specifications_said_examples_hold`: all three published values | - |
-| SAID | Each serialization may use a different digest algorithm, shown by its code. | definition | missing | Blake3-256 only. | K2 |
+| SAID | Each serialization may use a different digest algorithm, shown by its code. | definition | done | `k3.rs a_said_is_checked_with_the_algorithm_its_code_names` (`said::saidify_as`) | - |
 
 ## Annex A: SAD path signatures
 
@@ -224,15 +224,16 @@ Counted over the 113 rows above.
 
 | status | rows |
 |---|---|
-| done | 83 |
-| partial | 25 |
-| missing | 5 |
+| done | 92 |
+| partial | 17 |
+| missing | 4 |
 
 By code count in the KERI/ACDC 2.00 tables: all 104 primitive codes, all 12
 indexed signature codes and all 60 count codes (10 universal and 19 genus
 codes, each small and large, plus 2 genus/version codes) are framed in text
-and in binary. The crate computes with 6 primitive codes and 4 indexed
-codes, and acts on 5 count codes of the 2.00 table (`-C`, `-K`, `-L`, `-M`,
+and in binary. The crate computes with the Ed25519, ECDSA and X25519 key codes, every
+digest code and the sealed box cipher codes; Ed448, X448 and the HPKE
+ciphers are carried. It and acts on 5 count codes of the 2.00 table (`-C`, `-K`, `-L`, `-M`,
 `-S`); the rest are carried.
 
 A row that is `partial` with a `-` in the last column is one where this

@@ -23,10 +23,10 @@ pub const QUIET: Duration = Duration::from_millis(100);
 /// How long a connection with nothing on it is kept open.
 pub const IDLE: Duration = Duration::from_secs(300);
 
-/// Sends a stream to a `tcp` URL, closes the sending side, and gives what comes back: the bytes
-/// that arrive until the connection closes, or has been quiet for three times [`QUIET`] after
-/// an answer started. `wait` is the longest to wait for an answer to start; with no wait,
-/// nothing is read.
+/// Sends a stream to a `tcp` URL and gives what comes back: the bytes that arrive until the
+/// connection closes, or has been quiet for three times [`QUIET`] after an answer started.
+/// `wait` is the longest to wait for an answer to start. With no wait nothing is read, and the
+/// connection is held open for three times [`QUIET`] so that the other end takes the stream.
 pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>> {
     let url = Url::parse(url)?;
     if url.scheme != "tcp" {
@@ -38,11 +38,11 @@ pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>
     if let Err(e) = connection.write_all(bytes).await {
         return failed("the stream could not be sent", e);
     }
-    // Closing this side tells the other end that the stream is whole, so it need not wait for
-    // quiet before it takes the last message.
-    let _ = connection.shutdown().await;
+    // The connection stays open while the other end works: keripy drops a connection that
+    // closes before it has taken what arrived on it, and what arrived with it.
     let mut back = Vec::new();
     if wait.is_zero() {
+        tokio::time::sleep(QUIET * 3).await;
         return Ok(back);
     }
     let mut buffer = [0u8; 8192];

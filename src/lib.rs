@@ -44,3 +44,8 @@ pub mod watch;
 pub mod witness;
 
 pub use error::{Error, Result};
+
+/// The README's examples, compiled and run with the crate's tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

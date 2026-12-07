@@ -216,7 +216,7 @@ use openkeri::keys::{key_digest, Signer};
 let now = Signer::from_seed(&[1; 32], true);
 let next = Signer::from_seed(&[2; 32], true);
 let icp = incept(&Inception::single(&now.public_key(), &key_digest(&next.public_key())))?;
-let signature = now.sign_indexed(icp.raw.as_bytes(), 0);
+let signature = now.sign_indexed(&icp.raw, 0);
 
 let mut log = Log::new();
 log.process(Message::new(icp, vec![signature]))?;
@@ -227,6 +227,6 @@ From a host that is not Rust, `api::call(operation, arguments)` takes and
 returns JSON; `src/api.rs` lists the operations. Build it to WebAssembly
 with:
 
-```
+```sh
 cargo build --release --target wasm32-unknown-unknown --features wasm
 ```

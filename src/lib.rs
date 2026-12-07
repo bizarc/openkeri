@@ -10,10 +10,13 @@ pub mod bulk;
 pub mod cesr;
 #[cfg(feature = "x25519")]
 pub mod cipher;
+pub mod delegation;
 pub mod digest;
 pub mod endpoint;
 pub mod error;
 pub mod event;
+pub mod group;
+pub mod ipex;
 pub mod kel;
 pub mod keys;
 pub mod native;
@@ -31,5 +34,7 @@ pub mod threshold;
 pub mod verify;
 #[cfg(feature = "wasm")]
 pub mod wasm;
+pub mod watch;
+pub mod witness;
 
 pub use error::{Error, Result};

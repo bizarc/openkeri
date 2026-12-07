@@ -229,6 +229,17 @@ impl Kel {
         self.event_at(self.state()?.last_establishment)
     }
 
+    /// The valid events that contradict one the log holds: each is a second version at a
+    /// sequence number, first seen after the one held.
+    pub fn forks(&self) -> &[Message] {
+        &self.forks
+    }
+
+    /// The events a recovery rotation superseded.
+    pub fn superseded(&self) -> &[Message] {
+        &self.superseded
+    }
+
     pub fn is_duplicitous(&self) -> bool {
         !self.forks.is_empty()
     }
@@ -369,6 +380,63 @@ impl Log {
     /// or an event it delegates is then taken from a local source only.
     pub fn own(&mut self, pre: &str) {
         self.own.insert(pre.to_string());
+    }
+
+    /// Whether this validator has a part of its own in the identifier (see [`Log::own`]).
+    pub fn owns(&self, pre: &str) -> bool {
+        self.own.contains(pre)
+    }
+
+    /// The key state `message` would produce as the next event of its log, as the log is held.
+    /// Nothing is verified but the event's own terms: its place, its keys and its witness list.
+    pub fn state_after(&self, message: &Message) -> Result<KeyState> {
+        let event = &message.event;
+        let sn = event.sn()?;
+        match event.ilk() {
+            "icp" | "dip" => inception_state(event),
+            "rot" | "drt" | "ixn" => {
+                let prior = sn
+                    .checked_sub(1)
+                    .and_then(|at| self.kels.get(event.pre())?.state_at(at))
+                    .ok_or_else(|| {
+                        Error(format!(
+                            "the log of {} has no event before sequence number {sn}",
+                            event.pre()
+                        ))
+                    })?;
+                match event.ilk() {
+                    "ixn" => Ok(KeyState {
+                        sn,
+                        said: event.said().to_string(),
+                        ..prior.clone()
+                    }),
+                    _ => Ok(rotation_state(prior, message)?.0),
+                }
+            }
+            other => err(format!("'{other}' is not a key event")),
+        }
+    }
+
+    /// Checks a delegated event as its delegator must before approving it: the delegate's
+    /// signatures meet their threshold and the witness receipts meet theirs. That the delegator
+    /// has not yet anchored the event is no fault here. Nothing is accepted.
+    pub fn check_delegated(&self, message: &Message) -> Result<()> {
+        let event = &message.event;
+        if !matches!(event.ilk(), "dip" | "drt") {
+            return err("only a delegated inception or rotation is approved by a delegator");
+        }
+        let sn = event.sn()?;
+        let prior = sn
+            .checked_sub(1)
+            .and_then(|at| self.kels.get(event.pre())?.state_at(at));
+        match self.validate(prior, message, Source::Local) {
+            Ok(_) => Ok(()),
+            Err(Fail {
+                wait: Some(Escrow::Delegation),
+                ..
+            }) => Ok(()),
+            Err(fail) => Err(fail.error),
+        }
     }
 
     /// The time the log stores beside each event it accepts from now on, for example

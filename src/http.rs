@@ -24,7 +24,9 @@
 //!   `application/cesr+msgpack` or, for a native message, `application/cesr`.
 //! - A query message (`qry`) at the route `logs` or `ksn` is answered in the
 //!   response to the request that brought it. keripy answers `204` and puts
-//!   the answer in a mailbox, which this crate does not have.
+//!   the answer in a mailbox, which this crate does not have. A query is
+//!   signed, as keripy asks; one signed by an identifier whose log is not
+//!   held is answered all the same, since what it asks for is public.
 //! - A witness that holds another version of a posted event answers `409`.
 //!
 //! This module opens no connection. A [`Request`] and a [`Response`] are
@@ -36,7 +38,7 @@ use serde_json::Value;
 
 use crate::endpoint::{self, Endpoint, Endpoints, Oobi};
 use crate::error::{err, Result};
-use crate::event::{Format, Message};
+use crate::event::{Event, Format, Message};
 use crate::kel::{Log, Source};
 use crate::notice::Notice;
 use crate::routed::{self, Checked, Heading};
@@ -424,9 +426,11 @@ pub fn receipt_query(pre: &str, sn: u128) -> Request {
     Request::get(&format!("/receipts?pre={pre}&sn={sn}"))
 }
 
-/// Asks for the key state of `pre` as `to` holds it: a query message at the route `ksn`, posted
-/// to `/`. It is not signed: what it asks for is public.
-pub fn state_query(pre: &str, to: &str, dt: &str) -> Result<Request> {
+/// A query for the key state of `pre` as `to` holds it: a query message at the route `ksn`. The
+/// asker signs it and posts it to `/` ([`post`]): keripy drops a query that is not signed. One
+/// whose key does not rotate signs with [`Message::receipts`], one whose keys rotate with
+/// [`Message::endorse`] and no event named.
+pub fn state_query(pre: &str, to: &str, dt: &str) -> Result<Event> {
     let Value::Object(q) = serde_json::json!({ "i": pre, "src": to }) else {
         unreachable!()
     };
@@ -435,8 +439,7 @@ pub fn state_query(pre: &str, to: &str, dt: &str) -> Result<Request> {
         dt,
         route: "ksn",
     };
-    let query = routed::query(heading, "", q, Format::V1)?;
-    post(&Message::new(query, vec![]), Some(to), "/")
+    routed::query(heading, "", q, Format::V1)
 }
 
 /// The key state notice in the answer to [`state_query`], once its signature by `from`
@@ -490,7 +493,7 @@ pub fn introduced(
             return err("the introduction was answered with a body that is not a field map");
         };
         if data.get("t").and_then(Value::as_str) == Some("rpy") {
-            let reply = crate::event::Event::from_sad(data)?;
+            let reply = Event::from_sad(data)?;
             return Ok(Introduced::More(Oobi::from_reply(&reply)?));
         }
         endpoint::fetched(oobi.id.as_deref().unwrap_or(&oobi.url), &data)?;
@@ -650,6 +653,10 @@ fn take<P: Party>(
             endpoints.process(&message, party.log()).map_err(bad)?;
         }
         "qry" => {
+            // A query is signed, as keripy asks, and a signature that fails is refused. What is
+            // asked for is public, so a query signed by an identifier whose log is not held,
+            // whose signature cannot be checked yet, is answered all the same.
+            routed::authenticate(&message, party.log()).map_err(bad)?;
             let event = &message.event;
             let q = event.ked.get("q");
             let field = |label: &str| q.and_then(|q| q.get(label));

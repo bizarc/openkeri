@@ -23,10 +23,10 @@ pub const QUIET: Duration = Duration::from_millis(100);
 /// How long a connection with nothing on it is kept open.
 pub const IDLE: Duration = Duration::from_secs(300);
 
-/// Sends a stream to a `tcp` URL, closes the sending side, and gives what comes back: the bytes
-/// that arrive until the connection closes, or has been quiet for three times [`QUIET`] after
-/// an answer started. `wait` is the longest to wait for an answer to start; with no wait,
-/// nothing is read.
+/// Sends a stream to a `tcp` URL and gives what comes back: the bytes that arrive until the
+/// connection closes, or has been quiet for three times [`QUIET`] after an answer started.
+/// `wait` is the longest to wait for an answer to start. With no wait nothing is read, and the
+/// connection is held open for three times [`QUIET`] so that the other end takes the stream.
 pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>> {
     let url = Url::parse(url)?;
     if url.scheme != "tcp" {
@@ -38,11 +38,11 @@ pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>
     if let Err(e) = connection.write_all(bytes).await {
         return failed("the stream could not be sent", e);
     }
-    // Closing this side tells the other end that the stream is whole, so it need not wait for
-    // quiet before it takes the last message.
-    let _ = connection.shutdown().await;
+    // The connection stays open while the other end works: keripy drops a connection that
+    // closes before it has taken what arrived on it, and what arrived with it.
     let mut back = Vec::new();
     if wait.is_zero() {
+        tokio::time::sleep(QUIET * 3).await;
         return Ok(back);
     }
     let mut buffer = [0u8; 8192];
@@ -70,15 +70,25 @@ pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>
 }
 
 /// Takes streams on a listener and hands the messages on each connection to the handler, whose
-/// answers go back on the same connection, until the task is dropped.
+/// answers go back on the same connection, until the task is dropped. A connection with
+/// nothing on it for [`IDLE`] is closed.
 pub async fn serve(listener: TcpListener, handler: Arc<dyn Handler>) -> std::io::Result<()> {
+    serve_for(listener, handler, IDLE).await
+}
+
+/// As [`serve`], with another limit on how long a connection with nothing on it is kept open.
+pub async fn serve_for(
+    listener: TcpListener,
+    handler: Arc<dyn Handler>,
+    idle: Duration,
+) -> std::io::Result<()> {
     loop {
         let (connection, _) = listener.accept().await?;
-        tokio::spawn(connected(connection, handler.clone()));
+        tokio::spawn(connected(connection, handler.clone(), idle));
     }
 }
 
-async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>) {
+async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>, idle: Duration) {
     let (mut held, mut buffer) = (Vec::new(), [0u8; 8192]);
     let mut last = Instant::now();
     loop {
@@ -109,7 +119,7 @@ async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>) {
                 return;
             }
         }
-        if last.elapsed() > IDLE {
+        if last.elapsed() > idle {
             return;
         }
     }

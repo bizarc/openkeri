@@ -63,8 +63,6 @@ Try a change. In the group's inception, set `threshold` to `["1", "1/2", "1/2"]`
 
 ### The delegator and the group as parties
 
-The last ten steps run the two checks that the Rust sample runs.
-
 The delegator is a party that holds its own log. `party.approve` is given the delegated inception. It checks the event and the delegate's signature, and it answers with the seal to anchor. `party.approval` then says whether the seal is in the delegator's log: `false` before the anchoring event, and `true` after it.
 
 For the group, a party gathers signatures with `party.gather`. After member C signs, `ready` is false. After member A signs, `ready` is true, and `complete` is the event with both signatures.

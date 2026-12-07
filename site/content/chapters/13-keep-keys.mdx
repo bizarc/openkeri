@@ -53,11 +53,9 @@ A keeper under protection cannot be opened without the passcode, even by its own
 
 ## In the browser
 
-A keeper belongs to a party. The steps give a party a keeper, and the keeper makes, rotates and signs.
+In the JSON interface a keeper belongs to a party. The steps give a party a keeper, and the keeper makes keys, rotates them and signs.
 
 <Run sample="ch13-keep-keys" />
-
-Read five answers.
 
 "Give the party a keeper under protection" answers with `aeid`: the key that every secret is encrypted to. It is the public key of the passcode's pair.
 
@@ -69,7 +67,7 @@ Read five answers.
 
 "Open the records with no passcode" is refused: `the keeper is under protection and needs the seed of its aeid`. With the passcode's seed the records open, and the keeper gives the same signature as before.
 
-The steps differ from the Rust sample in one way. `party.keeper` makes a new keeper each time it is called, so the page puts the keeper under protection when it makes it.
+Unlike the Rust sample, the page puts the keeper under protection in the call that makes it, because `party.keeper` makes a new keeper each time it is called.
 
 Try a change. In the step "A key pair from a passcode", change one character of the passcode and run all the steps again. Every identifier and signature is the same, since they come from the salt. The `aeid` differs, and so does every cipher in the records.
 

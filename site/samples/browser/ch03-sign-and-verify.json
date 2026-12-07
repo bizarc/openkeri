@@ -1,0 +1,108 @@
+{
+  "title": "Anchor a statement in the log",
+  "steps": [
+    {
+      "id": "now",
+      "title": "The controller's keys",
+      "note": "As in chapter 2.",
+      "operation": "key",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB" }
+    },
+    {
+      "id": "next",
+      "title": "The next key",
+      "note": "Its digest goes into the inception event.",
+      "operation": "key",
+      "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC" }
+    },
+    {
+      "id": "icp",
+      "title": "Inception",
+      "note": "The identifier of chapter 2 again.",
+      "operation": "incept",
+      "arguments": { "keys": ["${now.key}"], "next": ["${next.digest}"] }
+    },
+    {
+      "id": "icpSignature",
+      "title": "Sign the inception",
+      "note": "With the current key.",
+      "operation": "sign",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${icp.event}" }
+    },
+    {
+      "id": "icpMessage",
+      "title": "The signed inception",
+      "note": "The first message of the log.",
+      "operation": "message",
+      "arguments": { "event": "${icp.event}", "signatures": ["${icpSignature.signature}"] }
+    },
+    {
+      "id": "statement",
+      "title": "A statement and its digest",
+      "note": "The statement is a map that holds its own digest.",
+      "operation": "said",
+      "arguments": { "data": { "d": "", "statement": "The meeting is on 15 March." } }
+    },
+    {
+      "id": "ixn",
+      "title": "An interaction event that anchors the digest",
+      "note": "The event's data holds a seal: the digest of the statement. The keys do not change.",
+      "operation": "interact",
+      "arguments": { "pre": "${icp.pre}", "sn": 1, "prior": "${icp.said}", "data": [{ "d": "${statement.said}" }] }
+    },
+    {
+      "id": "forgedSignature",
+      "title": "A stranger signs the event",
+      "note": "This seed is not the identifier's.",
+      "operation": "sign",
+      "arguments": { "seed": "AAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ", "text": "${ixn.event}" }
+    },
+    {
+      "id": "forgedMessage",
+      "title": "The forged message",
+      "note": "It is well formed. Only the signature is wrong.",
+      "operation": "message",
+      "arguments": { "event": "${ixn.event}", "signatures": ["${forgedSignature.signature}"] }
+    },
+    {
+      "id": "forged",
+      "title": "The verifier refuses it",
+      "note": "The inception is accepted. The interaction is refused, with the reason.",
+      "operation": "verify",
+      "arguments": { "messages": "${icpMessage.message}${forgedMessage.message}" },
+      "expect": {
+        "outcomes.length": 1,
+        "refused.0.event.type": "ixn",
+        "refused.0.reason": "the signature of key 0 does not verify",
+        "identifiers.0.sn": 0
+      }
+    },
+    {
+      "id": "honestSignature",
+      "title": "The controller signs the event",
+      "note": "With the key in force.",
+      "operation": "sign",
+      "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${ixn.event}" }
+    },
+    {
+      "id": "honestMessage",
+      "title": "The honest message",
+      "note": "The same event with the controller's signature.",
+      "operation": "message",
+      "arguments": { "event": "${ixn.event}", "signatures": ["${honestSignature.signature}"] }
+    },
+    {
+      "id": "honest",
+      "title": "The verifier accepts it",
+      "note": "The log now holds two events, and the second anchors the statement's digest.",
+      "operation": "verify",
+      "arguments": { "messages": "${icpMessage.message}${honestMessage.message}" },
+      "expect": {
+        "refused.length": 0,
+        "identifiers.0.sn": 1,
+        "identifiers.0.events.1.type": "ixn",
+        "identifiers.0.events.1.said": "${ixn.said}"
+      }
+    }
+  ]
+}

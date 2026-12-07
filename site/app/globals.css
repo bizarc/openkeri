@@ -1,0 +1,89 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* Tailwind v4 theme bridge: every utility resolves to a semantic token. */
+@theme inline {
+  --color-surface-page: var(--ok-surface-page);
+  --color-surface-raised: var(--ok-surface-raised);
+  --color-surface-sunken: var(--ok-surface-sunken);
+  --color-surface-code: var(--ok-surface-code);
+
+  --color-primary: var(--ok-text-primary);
+  --color-secondary: var(--ok-text-secondary);
+  --color-muted: var(--ok-text-muted);
+
+  --color-accent: var(--ok-accent-solid);
+  --color-accent-hover: var(--ok-accent-solid-hover);
+  --color-accent-soft: var(--ok-accent-soft);
+  --color-accent-fg: var(--ok-accent-text-on-solid);
+  --color-accent-text: var(--ok-text-accent);
+  --color-accent-ring: var(--ok-accent-ring);
+
+  --color-subtle: var(--ok-border-subtle);
+  --color-default: var(--ok-border-default);
+  --color-strong: var(--ok-border-strong);
+
+  --color-ok: var(--ok-status-ok);
+  --color-warn: var(--ok-status-warn);
+  --color-err: var(--ok-status-err);
+  --color-ok-soft: var(--ok-status-ok-soft);
+  --color-warn-soft: var(--ok-status-warn-soft);
+  --color-err-soft: var(--ok-status-err-soft);
+
+  /* System fonts: the build and the page ask no font host for anything. */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --radius-sm: var(--p-radius-sm);
+  --radius-md: var(--p-radius-md);
+  --radius-lg: var(--p-radius-lg);
+  --radius-xl: var(--p-radius-xl);
+
+  --shadow-sm: var(--p-shadow-sm);
+  --shadow-md: var(--p-shadow-md);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--ok-surface-page);
+  color: var(--ok-text-primary);
+  font-family: var(--font-sans);
+  line-height: var(--p-leading-normal);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--ok-accent-soft);
+  color: var(--ok-text-accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ok-accent-ring);
+  outline-offset: 2px;
+  border-radius: var(--p-radius-sm);
+}
+
+/* Shiki dual theme: the markup carries both, the theme attribute picks one. */
+.shiki,
+.shiki span {
+  background-color: transparent;
+  color: var(--shiki-light);
+}
+
+[data-theme="dark"] .shiki,
+[data-theme="dark"] .shiki span {
+  color: var(--shiki-dark);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,8 @@
+key      DH9lJFIXsId6TORemFWKp8dBz-FghhLhycRIeDJXE5Kg
+next     EA9V6rflea94a3lgTOHgV2DRwLifNcfucJCzLA5yKVEm
+pre      EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1
+event    {"v":"KERI10JSON00012b_","t":"icp","d":"EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1","i":"EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1","s":"0","kt":"1","k":["DH9lJFIXsId6TORemFWKp8dBz-FghhLhycRIeDJXE5Kg"],"nt":"1","n":["EA9V6rflea94a3lgTOHgV2DRwLifNcfucJCzLA5yKVEm"],"bt":"0","b":[],"c":[],"a":[]}
+sn       0
+keys     ["DH9lJFIXsId6TORemFWKp8dBz-FghhLhycRIeDJXE5Kg"]
+commits  ["EA9V6rflea94a3lgTOHgV2DRwLifNcfucJCzLA5yKVEm"]
+again    true

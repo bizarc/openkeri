@@ -1,0 +1,34 @@
+---
+title: "Witnesses and receipts"
+description: "Witnesses sign receipts for the events they see first, so a controller cannot show different logs to different verifiers."
+---
+
+## What signatures do not prove
+
+A log's signatures prove that the controller made each event. They do not prove that the controller made only one log. A controller, or a thief with its keys, can sign two versions of an event and show each to a different verifier.
+
+## Witnesses
+
+A controller names **witnesses** in its inception event, and a threshold: the number of witness receipts that an event needs. A rotation can remove witnesses and add others.
+
+A witness does one job. It verifies an event, and it signs a **receipt** for the first version of that event that it sees. It does not sign a second version.
+
+A verifier accepts an event only when enough of the identifier's witnesses have signed receipts for it. To show two versions of an event, a controller would need enough witnesses to sign both. A witness that keeps to first seen does not.
+
+In openkeri a witness is named by a key that cannot rotate. A receipt arrives as a signature attached to the event, or later in a receipt message (`rct`).
+
+## Watchers
+
+A witness is chosen by the controller. A **watcher** is chosen by a verifier. It keeps the logs it has seen first, and a verifier compares what a pool of watchers holds. If two watchers hold different versions of one event, the verifier has evidence of duplicity.
+
+openkeri also holds the two roles the specification names for that evidence. A juror records each fork with both versions. A judge checks the evidence against logs of its own.
+
+## What openkeri does and does not do
+
+openkeri holds each of these parts as a state machine. A witness, a watcher or a controller is given a message and says what follows. The crate sends and receives nothing and runs no service. The [roadmap](/reference/roadmap/) lists transport and the services that run as rows K13 and K14.
+
+- `kel` counts receipts against the witness threshold.
+- `witness` holds the witness's part.
+- `watch` holds watchers, jurors and judges.
+
+Chapters 5 and 12 are planned for these.

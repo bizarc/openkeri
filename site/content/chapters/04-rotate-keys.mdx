@@ -1,0 +1,65 @@
+---
+title: "Rotate keys"
+description: "Replace an identifier's keys with a rotation event, and see why a stolen current key cannot rotate."
+---
+
+## The rule
+
+The inception event committed to the next key by digest. A rotation event must reveal that key, and that key must sign it. The current signing key cannot rotate. [Pre-rotation](/concepts/pre-rotation/) says why the rule is there.
+
+This chapter breaks the rule on purpose, twice, then follows it.
+
+## In Rust
+
+<Sample name="ch04_rotate" />
+
+### The thief
+
+The thief has a copy of the first seed, the one that signs now. It tries two rotations at sequence number 1.
+
+In the first, it reveals a key of its own. In the second, it keeps the stolen key in place and signs with it. That signature is a valid signature by the current key.
+
+The log refuses both, with the same reason: `key 0 is not the key the prior event committed to at place 0`. The log does not look for a valid signature by the current key. It looks for the key whose digest the inception holds.
+
+### The controller
+
+The controller reveals the second key and signs with it. The event also commits to a third key, by digest, for the rotation after this one. The log accepts it.
+
+The key state is now at sequence number 1. Its key is the second key, and its commitment is to the third.
+
+### A signature has a place in history
+
+The last two lines ask `signed_at` about a statement that the first key signed.
+
+- At event 0, the first key was in force: true.
+- At event 1, it is not: false.
+
+A verifier judges a signature by the keys in force at a point in the log. A statement that was anchored before a rotation stays valid. A new signature by a key that was rotated away does not.
+
+## In the browser
+
+The same story through the JSON interface. Steps 7 to 11 are the thief. Steps 12 to 15 are the controller.
+
+<Run sample="ch04-rotate" />
+
+Read two answers.
+
+In step 11, `verify` accepts the inception and lists the thief's rotation under `refused`, with the reason. The identifier stays at sequence number 0.
+
+In step 15, `keys_at` lists the keys in force at each event: the first key at event 0 and the second key at event 1. This is the history that `signed_at` reads in Rust.
+
+Try a change. In step 12, commit to the thief's digest in `next`. The log accepts the rotation, because the controller made it. The commitment is the controller's choice at each rotation, and only the controller can make it.
+
+## After a theft
+
+A controller that learns its signing key was copied rotates. The stolen key goes out of force at once.
+
+A thief could also sign an interaction event before the controller rotates. A rotation at the same sequence number supersedes that interaction event and every event after it. The crate holds this recovery rule in `kel`, and the [modules page](/reference/modules/) states it with the other rules of a log.
+
+## What you ran
+
+- Two rotations by a thief, both refused with the reason.
+- The controller's rotation, accepted, and the new key state.
+- One signature that is valid at event 0 and not valid at event 1.
+
+The next chapters are planned. [Add witnesses and count receipts](/chapters/witnesses-and-receipts/) is the first of them.

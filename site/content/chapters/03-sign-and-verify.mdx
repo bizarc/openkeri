@@ -1,0 +1,56 @@
+---
+title: "Sign and verify against the key state"
+description: "Verify a signature against the keys that an identifier's log puts in force, and anchor a statement in the log."
+---
+
+## Signed by whom?
+
+A signature check needs a public key. The question is where the verifier gets it.
+
+In KERI the verifier gets it from the identifier's log. The log gives the key state, and the verifier checks the signature against the keys in force. The signer sends an identifier and a log, not a bare key.
+
+## In Rust
+
+<Sample name="ch03_sign_and_verify" />
+
+### The verifier holds text only
+
+The controller sends its inception as a message: `inception.encode()` gives the event and its signature as text. The verifier's log reads it with `process_stream`. The verifier has no key of its own at any point.
+
+### `signed_at`
+
+`verify::signed_at` takes the log of one identifier, a sequence number, a message and its signatures. It answers whether the signatures meet the signing threshold of the keys in force at that event.
+
+The first three lines of the output are three checks:
+
+1. The statement, signed by the current key: true.
+2. A statement with one character changed, under the same signature: false.
+3. The statement, signed by a key that is not the identifier's: false.
+
+The sequence number is part of the question. [Chapter 4](/chapters/rotate-keys/) rotates the keys and asks again at two points in the log.
+
+### The log is signed the same way
+
+Every event after inception is checked against the key state before it. The sample writes an interaction event and signs it with a stranger's key. The log refuses it: `the signature of key 0 does not verify`. The same event with the controller's signature is accepted.
+
+## In the browser
+
+<Note tone="limit" title="What the JSON interface does today">
+The JSON interface signs text with `sign`. It has no operation that checks a signature on text against a key state: `signed_at` is Rust only today. The steps below do what the interface can do. They anchor a statement in the log, which is how KERI binds data to an identifier for the long term.
+</Note>
+
+An interaction event changes no keys. It carries data, and the usual data is a **seal**: a digest of something outside the log. Once the log holds the event, the identifier has committed to that digest at that point in its history.
+
+<Run sample="ch03-sign-and-verify" />
+
+The steps make one interaction event and sign it twice. With the stranger's signature, `verify` lists the event under `refused`, and the identifier stays at sequence number 0. With the controller's signature, the log holds two events.
+
+The statement's SAID is in the second event. Anyone who holds the statement can compute its SAID, find it in the log, and know that this identifier committed to it.
+
+## What you ran
+
+- Three signature checks against a key state, with the answers true, false and false.
+- A forged event refused with its reason, and the honest event accepted.
+- A statement anchored in a log by its digest, in the browser.
+
+Next, [rotate the keys](/chapters/rotate-keys/).

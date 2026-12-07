@@ -1,0 +1,7 @@
+---
+title: "Verify a chain of credentials through its edges"
+description: "Hang one credential from another, verify both with no keys, and see how a revocation breaks the chain."
+status: planned
+---
+
+This chapter will issue two credentials from two issuers, where the second names the first in an edge. One call will verify both and give a report that follows the edge. The chapter will then revoke the first credential, fork an issuer's log, and sign with a key that was rotated away, and read the report after each change. The steps use `verify`, and they can run in the browser through the `verify` operation. The edge operators and edge groups of the specification are shown as Rust.

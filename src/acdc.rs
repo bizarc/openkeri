@@ -38,6 +38,7 @@ use crate::cesr;
 use crate::digest;
 use crate::error::{err, Result};
 use crate::event::Format;
+use crate::merkle;
 use crate::native;
 use crate::said::{self, Kind, Sad, Version};
 
@@ -70,6 +71,10 @@ pub struct Terms {
     /// disclosed one block at a time. Each block is a map; its `d` is made here. With this, the
     /// credential has no attribute section, and `recipient`, `dt` and `data` are not written.
     pub aggregate: Option<Vec<Value>>,
+    /// Makes the identifier of the aggregate section the root of a Merkle tree
+    /// ([`crate::merkle`]) of its blocks' digests, in the place of the digest of their list. A
+    /// block is then shown to be in the section by a proof, without the other blocks' digests.
+    pub aggregate_tree: bool,
     /// The nonce of the attribute section, where it differs from the top-level one. Without it
     /// the attribute section holds `nonce`.
     pub attribute_nonce: Option<String>,
@@ -535,7 +540,8 @@ fn compact(kind: Kind, value: &Value, label: &str, check: bool) -> Result<(Value
     }
 }
 
-/// The identifier of an aggregate section: the digest of the list of its blocks' digests, with
+/// The identifier of an aggregate section, where it may also be the root of a Merkle tree of the
+/// blocks' digests ([`crate::merkle`]). Otherwise: the digest of the list of its blocks' digests, with
 /// the identifier's own place at the head of the list filled with `#`. The list is serialized in
 /// the kind of the credential that holds it.
 pub fn aggregate_id(kind: Kind, saids: &[String], code: &str) -> Result<String> {
@@ -579,7 +585,12 @@ fn aggregate_forms(kind: Kind, value: &Value, check: bool) -> Result<(Value, Val
         }
     }
     let code = digest::code_of(held).unwrap_or(cesr::DIGEST);
-    let id = aggregate_id(kind, &saids, code)?;
+    // An identifier that is the Merkle root of the blocks' digests stands as it is.
+    let rooted = !held.is_empty() && merkle::root(code, &saids).is_ok_and(|root| root == *held);
+    let id = match rooted {
+        true => held.clone(),
+        false => aggregate_id(kind, &saids, code)?,
+    };
     if check && *held != id {
         return err(format!(
             "the aggregate section holds the identifier {held}, and its blocks give {id}"
@@ -860,6 +871,16 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
                 }
                 list.push(Value::Object(ordered));
             }
+            if terms.aggregate_tree {
+                let saids = list[1..]
+                    .iter()
+                    .map(|block| {
+                        let (_, said) = compact(format.kind, block, "d", false)?;
+                        Ok(said.as_str().unwrap_or("").to_string())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                list[0] = text(&merkle::root(cesr::DIGEST, &saids)?);
+            }
             sad.insert("A".into(), Value::Array(list))
         }
     };
@@ -1111,6 +1132,60 @@ impl Credential {
             Some(Value::String(id)) if !id.is_empty() => Some(id),
             Some(Value::Array(items)) => items.first().and_then(Value::as_str),
             _ => None,
+        }
+    }
+
+    /// The digest of each entry of the aggregate section, in order.
+    fn aggregate_saids(&self) -> Result<Vec<String>> {
+        let Some(entries) = self.aggregate() else {
+            return err("the credential holds no list of an aggregate section");
+        };
+        Ok(entries
+            .iter()
+            .map(|entry| match entry {
+                Value::String(said) => said.clone(),
+                other => other["d"].as_str().unwrap_or("").to_string(),
+            })
+            .collect())
+    }
+
+    /// Whether the identifier of the aggregate section is the Merkle root of its entries'
+    /// digests. The credential must hold the section's list.
+    pub fn aggregate_is_tree(&self) -> bool {
+        match (self.aggregate_id(), self.aggregate_saids()) {
+            (Some(id), Ok(saids)) => digest::code_of(id)
+                .and_then(|code| merkle::root(code, &saids).ok())
+                .is_some_and(|root| root == id),
+            _ => false,
+        }
+    }
+
+    /// The proof that entry `j` of the aggregate section is under its identifier, for a section
+    /// whose identifier is a Merkle root. The credential must hold the section's list.
+    pub fn block_proof(&self, j: usize) -> Result<merkle::Proof> {
+        if !self.aggregate_is_tree() {
+            return err("the identifier of the aggregate section is not a Merkle root of its list");
+        }
+        let code = digest::code_of(self.aggregate_id().unwrap_or("")).unwrap_or(cesr::DIGEST);
+        merkle::proof(code, &self.aggregate_saids()?, j)
+    }
+
+    /// Checks that a block handed over apart is one of the aggregate section's, for a section
+    /// whose identifier is a Merkle root: the block's digest holds, and the proof shows that
+    /// digest under the identifier. The credential may be in its most compact form.
+    pub fn holds_block(&self, block: &Value, proof: &merkle::Proof) -> Result<()> {
+        let Some(id) = self.aggregate_id() else {
+            return err("the credential has no aggregate section");
+        };
+        if !block.is_object() || block.get("d").is_none() {
+            return err("a block of an aggregate section is a map with its digest 'd'");
+        }
+        let (_, said) = compact(self.version()?.kind, block, "d", true)?;
+        match proof.holds(id, said.as_str().unwrap_or("").as_bytes()) {
+            true => Ok(()),
+            false => {
+                err("the proof does not show the block under the aggregate section's identifier")
+            }
         }
     }
 

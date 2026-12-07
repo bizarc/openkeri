@@ -98,7 +98,7 @@ Columns: `binds` is the party the requirement falls on (`both` is controller and
 | Seals | In a JSON, CBOR or MessagePack message a seal is a field map | MUST | both | done | `src/event.rs` `seal`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
 | Seals | As an attachment, or inside a native CESR message, a seal is CESR under its seal count code (`-Q -R -S -T -U -V -W` and the big forms) | MUST | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: as attachments all seven kinds are written and read under their count codes of the version 2.00 table, and the couple and triple under `-G` and `-I` of version 1.00; inside a native key event, `k4.rs the_specifications_version_2_events_read_and_write_back_to_the_same_bytes` | - |
 | Digest seal | `d`: the digest of an external item, its SAID where it has one | definition | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::digest`, and `Kel::find_seal` finds the event that anchors it | - |
-| Merkle Tree root digest seal | `rd`: the root of a Merkle tree of digests | definition | both | partial | Carried in `a` as an opaque map; no tree and no inclusion proof | new |
+| Merkle Tree root digest seal | `rd`: the root of a Merkle tree of digests | definition | both | done | `src/merkle.rs`: the specification leaves the tree's construction to the seal's type and defines none, so the crate builds the tree of RFC 6962 and RFC 9162 with its own digests, with inclusion proofs, and names it in a typed seal (`merkle::TYPE`). `merkle.rs the_tree_gives_the_roots_of_certificate_transparency`, `a_proof_shows_one_leaf_and_nothing_else_passes`, `a_root_is_anchored_in_a_root_seal_or_a_typed_seal`. The construction is this crate's choice | - |
 | Source Event seal | Fields in the order `s`, `d`; the identifier comes from the context | MUST | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::source` as a map in `a`, held to the order `s`, `d`, and resolved in the log its context gives (`Log::resolve_for`); as an attachment on a delegated event and on a receipt (`k5.rs a_delegated_event_waits_for_its_delegators_seal`) | - |
 | Key Event seal | Fields in the order `i`, `s`, `d`: an event of another log | MUST | both | done | `src/event.rs` `seal`; `Kel::anchor_of`; `keripy_logs.rs a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it` | - |
 | Latest establishment event seal | `i` alone: the latest establishment event of that identifier | definition | both | done | `k5.rs every_kind_of_seal_is_built_read_anchored_and_found`: `Seal::last`, and `Log::resolve` gives the latest inception or rotation the log holds | - |
@@ -260,14 +260,14 @@ The keypair labeling convention (the indices `i`, `j`, `k` and `H(A)`) is notati
 
 | status | rows |
 |---|---|
-| done | 206 |
-| partial | 3 |
+| done | 207 |
+| partial | 2 |
 | missing | 1 |
 | out of scope | 0 |
 
 Nothing is out of scope: this specification does not define did:webs, did:keri, the KERIA/Signify agent interface or the Trust Spanning Protocol.
 
-By roadmap row, the 4 rows that are partial or missing: 2 need signing keys that are safe against a quantum computer, for which CESR has no code yet (K3); 1 is the Merkle tree behind a root seal, which the specification leaves to the seal's type (`new`); and 1 waits for the sibling crates after K10.
+By roadmap row, the 3 rows that are partial or missing: 2 need signing keys that are safe against a quantum computer, for which CESR has no code yet (K3); and 1 waits for the sibling crates after K10.
 
 ## What the roadmap missed or misordered
 

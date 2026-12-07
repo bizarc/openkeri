@@ -39,37 +39,71 @@ order here follow that read.
 
 ## Where the crate stands
 
-What the crate builds today is keripy's version 1 practice. The
-specifications' current text is version 2, which the crate does not yet
-read or write.
+Rows K0 to K11 are built. The crate reads and writes both the version 1
+practice of keripy and the version 2 formats of the specifications.
+`CONFORMANCE.md` holds the count, and this table repeats it as of row K11.
 
 | specification | requirements | done | partial | missing |
 |---|---|---|---|---|
-| KERI | 210 | 75 | 48 | 87 |
-| CESR | 113 | 16 | 28 | 69 |
-| ACDC | 167 | 18 | 43 | 104 |
+| KERI | 210 | 207 | 2 | 1 |
+| CESR | 113 | 104 | 8 | 1 |
+| ACDC | 167 | 153 | 8 | 4 |
 
 Two ACDC requirements are out of scope and are counted in none of the three
-columns.
+columns. At row K0 the count of done rows was 75, 16 and 18.
 
 ## Rows
 
 | row | builds | status |
 |---|---|---|
 | K0 | Read the three specifications clause by clause; write the conformance table; correct this roadmap | done |
-| K1 | Rules the crate breaks today. A witness must have a non-transferable key. An event that is read is held to the field set and field order. An edge is held to the default rule that the issuer of a credential is the recipient of the credential its edge names. An edge the crate cannot read is reported, not skipped. The credential an edge names is matched by its digest. Receipt messages (`rct`) are processed, not only written | built, with a test for each in `tests/k1.rs`; in no release yet |
-| K2 | CESR framing complete. The size of every primitive and indexed code, so any of them is carried whether or not its algorithm is built. Both count code tables, chosen by the genus and version code: version 1.00 from keripy, version 2.00 from the specification. Both forms of the version string. Large counts. The binary domain. A stream reader for JSON, CBOR, MessagePack and CESR in one stream. Groups for transport and the Trust Spanning Protocol are framed and carried, not acted on | built, with tests in `tests/k2.rs`; in no release yet |
-| K3 | Other algorithms behind the codes: keys, signatures and digests, and the encryption keys and ciphers. ECDSA on secp256k1 and secp256r1; the nine digest codes, in SAIDs, next-key commitments and identifiers; X25519 keys and sealed boxes. Ed448, X448 and the HPKE ciphers are carried and not computed | built, with tests in `tests/k3.rs`; in no release yet. Ed448 and X448 wait on a decision: the only crate that signs with Ed448 is a pre-release |
-| K4 | The version 2 formats. Key events with the version 2 fields. The ACDC 2.0 credential: the registry reference `rd`, the digest over the most compact form, the message type. The CESR-native serialization. The version 1 formats stay as a second reader and writer, for keripy's vectors and for existing logs | built, with tests in `tests/k4.rs` against the examples of the KERI and ACDC specifications; in no release yet. The routed messages take their version 2 and native forms in K7, and the section messages, the registry messages and a list aggregate in K6 |
-| K5 | The key event log complete. The first-seen number and replay. Every kind of seal. Nested weighted thresholds. Sequence numbers to 128 bits. Every configuration trait. Receipts from validators with rotating keys. The two escrows the specification asks for, and keripy's others. Recovery of a delegated identifier by its delegator. Local and remote events | built |
-| K6 | ACDC complete, on the version 2 shape. Compact and partly disclosed forms. Each section by its own digest. Schema validation. Edge operators and edge groups. Selective disclosure and blinded attributes. Issuance with no registry. The registry the specification defines (`rip`, `upd`, `bup`) with blindable state. Bulk issuance. Nonces derived from a salt | built, with tests in `tests/k6.rs` against the examples of the ACDC specification; in no release yet. The Merkle-root forms, which the specification makes optional, are not built |
-| K7 | Messages: query, reply, prod, bare, exchange and exchange transaction inception, with the acceptance rules for a reply. Endpoint and location records. Introductions by URL (OOBI) as data. Key state notices, from keripy | built, with tests in `tests/k7.rs` against the examples of the KERI specification; in no release yet. A message that cannot be checked yet is handed back to wait; the crate keeps no escrow for routed messages |
-| K8 | Protocols as state machines. The witness's part and witness agreement. The delegator's approval. Multi-signature group coordination, from keripy. The credential exchange protocol (IPEX), from keripy. Watchers, jurors and judges | built, with tests in `tests/k8.rs`; in no release yet. Each protocol takes messages in and says what follows; nothing is sent, and what to send is given as data. Receipts spread round-robin; gossip is not built. A witness receipts a delegated event that lacks only its delegator's seal, since the delegator asks for the witnesses' signatures first |
-| K9 | Backers. Registries with backers and registry rotation (`vcp` with backers, `vrt`, `bis`, `brv`), from keripy version 1 and the PTEL draft: the ACDC specification has neither. Ledger registrar backers for a key event log (`RB`, `NRB` and the registrar backer seal), from the KERI specification. **Built.** Registries: `tel` builds and reads `vcp` with backers, `vrt`, `bis`, `brv` and the four events that carry a digest in `vi`; the backers' signatures are held to the threshold of the management event in force, an event that lacks them waits, and the place of the anchoring event is checked where the message carries it. Key event logs: a registrar's anchoring on its ledger counts toward the backer threshold when the validator reports it (`Log::anchored_on_ledger`), and `registrar` holds the registrar's part, the seal that counts and the metadata in a `bar` message. The crate reads and writes no ledger: that is the caller's, or a sibling crate's | built |
-| K10 | Key keeping: salt-derived key sequences and encryption at rest. **Built.** `keep` stretches an identifier's keys from a salt as keripy's key manager does (checked against keripy's keys), makes the keys of each inception and rotation, and holds every salt and seed as a cipher to one key pair, which a passcode can give. The operating system's randomness comes in through `getrandom`, behind the feature `entropy`. The crate still stores nothing: the keeper gives the form to store | built |
+| K1 | Rules the crate breaks today. A witness must have a non-transferable key. An event that is read is held to the field set and field order. An edge is held to the default rule that the issuer of a credential is the recipient of the credential its edge names. An edge the crate cannot read is reported, not skipped. The credential an edge names is matched by its digest. Receipt messages (`rct`) are processed, not only written | built, with a test for each in `tests/k1.rs`; released in 0.2.0 |
+| K2 | CESR framing complete. The size of every primitive and indexed code, so any of them is carried whether or not its algorithm is built. Both count code tables, chosen by the genus and version code: version 1.00 from keripy, version 2.00 from the specification. Both forms of the version string. Large counts. The binary domain. A stream reader for JSON, CBOR, MessagePack and CESR in one stream. Groups for transport and the Trust Spanning Protocol are framed and carried, not acted on | built, with tests in `tests/k2.rs`; released in 0.2.0 |
+| K3 | Other algorithms behind the codes: keys, signatures and digests, and the encryption keys and ciphers. ECDSA on secp256k1 and secp256r1; the nine digest codes, in SAIDs, next-key commitments and identifiers; X25519 keys and sealed boxes. Ed448, X448 and the HPKE ciphers are carried and not computed | built, with tests in `tests/k3.rs`; released in 0.2.0. Ed448, X448 and the HPKE ciphers stay carried, by the owner's decision of 7 December 2026: see "Waiting on others" |
+| K4 | The version 2 formats. Key events with the version 2 fields. The ACDC 2.0 credential: the registry reference `rd`, the digest over the most compact form, the message type. The CESR-native serialization. The version 1 formats stay as a second reader and writer, for keripy's vectors and for existing logs | built, with tests in `tests/k4.rs` against the examples of the KERI and ACDC specifications; released in 0.2.0. The routed messages take their version 2 and native forms in K7, and the section messages, the registry messages and a list aggregate in K6 |
+| K5 | The key event log complete. The first-seen number and replay. Every kind of seal. Nested weighted thresholds. Sequence numbers to 128 bits. Every configuration trait. Receipts from validators with rotating keys. The two escrows the specification asks for, and keripy's others. Recovery of a delegated identifier by its delegator. Local and remote events | built; released in 0.2.0 |
+| K6 | ACDC complete, on the version 2 shape. Compact and partly disclosed forms. Each section by its own digest. Schema validation. Edge operators and edge groups. Selective disclosure and blinded attributes. Issuance with no registry. The registry the specification defines (`rip`, `upd`, `bup`) with blindable state. Bulk issuance. Nonces derived from a salt | built, with tests in `tests/k6.rs` against the examples of the ACDC specification; released in 0.2.0. The Merkle-root forms, which the specification makes optional, are not built |
+| K7 | Messages: query, reply, prod, bare, exchange and exchange transaction inception, with the acceptance rules for a reply. Endpoint and location records. Introductions by URL (OOBI) as data. Key state notices, from keripy | built, with tests in `tests/k7.rs` against the examples of the KERI specification; released in 0.2.0. A message that cannot be checked yet is handed back to wait; the crate keeps no escrow for routed messages |
+| K8 | Protocols as state machines. The witness's part and witness agreement. The delegator's approval. Multi-signature group coordination, from keripy. The credential exchange protocol (IPEX), from keripy. Watchers, jurors and judges | built, with tests in `tests/k8.rs`; released in 0.2.0. Each protocol takes messages in and says what follows; nothing is sent, and what to send is given as data. Receipts spread round-robin; gossip is not built. A witness receipts a delegated event that lacks only its delegator's seal, since the delegator asks for the witnesses' signatures first |
+| K9 | Backers. Registries with backers and registry rotation (`vcp` with backers, `vrt`, `bis`, `brv`), from keripy version 1 and the PTEL draft: the ACDC specification has neither. Ledger registrar backers for a key event log (`RB`, `NRB` and the registrar backer seal), from the KERI specification. **Built.** Registries: `tel` builds and reads `vcp` with backers, `vrt`, `bis`, `brv` and the four events that carry a digest in `vi`; the backers' signatures are held to the threshold of the management event in force, an event that lacks them waits, and the place of the anchoring event is checked where the message carries it. Key event logs: a registrar's anchoring on its ledger counts toward the backer threshold when the validator reports it (`Log::anchored_on_ledger`), and `registrar` holds the registrar's part, the seal that counts and the metadata in a `bar` message. The crate reads and writes no ledger: that is the caller's, or a sibling crate's | built; released in 0.2.0 |
+| K10 | Key keeping: salt-derived key sequences and encryption at rest. **Built.** `keep` stretches an identifier's keys from a salt as keripy's key manager does (checked against keripy's keys), makes the keys of each inception and rotation, and holds every salt and seed as a cipher to one key pair, which a passcode can give. The operating system's randomness comes in through `getrandom`, behind the feature `entropy`. The crate still stores nothing: the keeper gives the form to store | built; released in 0.2.0 |
+
+| K11 | The Merkle tree behind a Merkle tree root seal. The specifications leave the tree's construction to the seal's type and define none. **Built**, by the owner's decision of 7 December 2026: `merkle` holds the tree of RFC 6962 and RFC 9162 with the crate's digests, inclusion proofs, and a typed seal that names the construction (`YCTMTBAA`). A root stands in for a list in three places: the aggregate of a bulk-issued set, the aggregate section of a credential, and one seal for the events of many registries. A sparse tree is not built | built, with tests in `tests/merkle.rs` against the Certificate Transparency reference roots; in no release yet |
 
 After K10 come the sibling crates: storage, transport, and runnable witness,
 watcher, registrar and observer services.
+
+## What is not complete
+
+Everything the crate still owes, and everything it carries without
+computing. Each conformance row that is partial or missing is under one of
+the rows below, and so is each item of the README's "What is left out".
+K12, storage, is next, by the owner's decision of 7 December 2026. The
+order of K13 to K16 is a recommendation: the owner has not chosen it.
+
+| row | builds | closes | status |
+|---|---|---|---|
+| K12 | Storage. A storage trait in this crate, with the in-memory version behind it, for key event logs, registries, escrows and a keeper's records. A sibling crate with a database behind the same trait | The decision of 6 December 2026 that this crate holds storage behind a trait, which is not built: the log and the registries hold their state in memory with no trait. README: "Storing keys" | open; next, by the owner's decision of 7 December 2026 |
+| K13 | Transport. A sibling crate that sends and receives the messages the state machines give as data: events and receipts to witnesses, queries and replies, introductions by URL, the credential exchange. Gossip between witnesses, which K8 left | KERI: "Dead-Attacks", the controller spreads each event widely enough (partial) | open; follows K12 |
+| K14 | Runnable services, each a sibling crate or a binary of one: witness, watcher, a registrar for a ledger, and the registrar and observer of a credential registry | ACDC: "TEL Registrars and TEL Observers" (missing). README: "Registry services" | open; follows K13 |
+| K15 | The rows K2 to K8 left in the core crate. For each, the row's evidence is read against the source first, since some name work a later row built. ACDC: reserved labels among a caller's own attributes; a stream of credentials read by version string; a credential without `t`, with a test; `t` in every message type; `rd` inside `A`, with a test; a schema whose compact variant is not first in `oneOf`; a schema with no `version`; `AVG` and `WAVG` over edges; references into a far credential by JSON Pointer or SAD path; the empty primitive `1AAP` in a blinded block; credentials in CBOR and MessagePack. CESR: a signed credential in a stream with attachments of its own; the `-c` group for typed and blinded media types; codes added by a minor version of a table; the annotation format. KERI: an escrow for routed messages | ACDC: 8 partial and 3 missing. CESR: 3 partial and 1 missing. README: "CBOR and MessagePack credentials", "An escrow for routed messages", "Averages over edges" | open |
+| K16 | The JSON interface. `api` exposes the modules built since K6: `schema`, `registry`, `bulk`, `salt`, `routed`, `bada`, `endpoint`, `notice`, `witness`, `delegation`, `group`, `ipex`, `watch`, `registrar`, `keep`, `namespace`, `merkle`, and the registry events with backers | README: "The JSON interface" | open; built when a caller needs it |
+
+### Waiting on others
+
+These cannot be built from the specifications as they stand. Each stays
+carried, and is taken up when what it waits on arrives. Decided by the
+owner on 7 December 2026.
+
+| item | conformance rows | waits on |
+|---|---|---|
+| Post-quantum signing keys | KERI: "Surprise Quantum Attack Recovery" (missing) and "KERI Security Properties" (partial) | CESR assigns a code to a post-quantum signature. A code invented here would not interoperate |
+| Ed448 keys and signatures, X448 keys | CESR: 4 partial rows, the `K` seed, the `L` key, `1AAC`, `1AAD`, `1AAE` and the four indexed codes | A stable, vetted crate that signs with Ed448, and another implementation to test against. keripy does not compute them either |
+| HPKE ciphers | CESR: "Variable: HPKE base cipher" (partial) | The specification or keripy names the HPKE suite. A suite chosen here would make ciphers nobody else opens |
+| A sparse Merkle tree over every registry event of an issuer | none: the ACDC specification describes it and names no construction | A construction named by the specification |
+
+The X25519 derivation (CESR: "encryption keys and ciphers") is built and is
+not yet checked against another implementation; that check is part of K15.
 
 ## What the read changed
 
@@ -119,3 +153,20 @@ Decided by the owner on 6 December 2026.
 - **Full means the three specifications.** `did:webs` and `did:keri`, the
   agent interface of KERIA and Signify, and the Trust Spanning Protocol stay
   out. They are separate specifications built on KERI.
+
+Decided by the owner on 7 December 2026.
+
+- **Post-quantum signing keys stay open.** The two KERI rows that need
+  them are left open until CESR assigns a code to a post-quantum
+  signature. No code is invented here.
+- **The Merkle tree behind a root seal is built.** It is the tree of
+  RFC 6962 with the crate's digests, with inclusion proofs and a typed
+  seal. The README states it as this crate's choice, since the
+  specifications name no construction. Row K11.
+- **Ed448 and X448 stay carried.** Their codes are read and written, and
+  nothing is computed with them.
+- **The HPKE ciphers stay carried.** No suite is chosen here.
+- **Storage is first.** After the Merkle tree, the next row is K12: the
+  storage trait in this crate with the in-memory version behind it, then
+  the sibling database crate. The order of the rows after it is not
+  decided.

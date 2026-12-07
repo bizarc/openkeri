@@ -20,6 +20,7 @@ pub mod ipex;
 pub mod keep;
 pub mod kel;
 pub mod keys;
+pub mod merkle;
 pub mod namespace;
 pub mod native;
 pub mod notice;

@@ -761,3 +761,153 @@ fn typed_and_blinded_media_values_are_attached_and_read() {
     assert!(TypedMedia::new(nonce, "", "x").is_err());
     assert!(TypedMedia::attach(&[]).is_err());
 }
+
+mod waiting {
+    use openkeri::event::{incept, rotate, Format, Inception, Message, Rotation};
+    use openkeri::kel::{Log, Source};
+    use openkeri::keys::{key_digest, Signer};
+    use openkeri::routed::{self, Checked, Escrow, Heading, Released};
+    use openkeri::said::Sad;
+    use openkeri::store::{Memory, Stored};
+    use openkeri::threshold::Threshold;
+    use serde_json::{json, Value};
+
+    const DT: &str = "2026-12-07T00:00:00.000000+00:00";
+
+    struct Party {
+        keys: [Signer; 3],
+        pre: String,
+        icp: Message,
+        rot: Message,
+    }
+
+    fn party(n: u8) -> Party {
+        let keys = [n, n + 1, n + 2].map(|seed| Signer::from_seed(&[seed; 32], true));
+        let icp = incept(&Inception::single(
+            &keys[0].public_key(),
+            &key_digest(&keys[1].public_key()),
+        ))
+        .unwrap();
+        let rot = rotate(&Rotation {
+            pre: icp.pre().to_string(),
+            sn: 1,
+            prior: icp.said().to_string(),
+            keys: vec![keys[1].public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&keys[2].public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            config: vec![],
+            delegated: false,
+        })
+        .unwrap();
+        Party {
+            pre: icp.pre().to_string(),
+            icp: Message::new(icp.clone(), vec![keys[0].sign_indexed(&icp.raw, 0)]),
+            rot: Message::new(rot.clone(), vec![keys[1].sign_indexed(&rot.raw, 0)]),
+            keys,
+        }
+    }
+
+    /// A reply from the party at a route, signed by one of its keys under an event of its log.
+    fn reply(party: &Party, route: &str, key: usize, at: Option<u128>) -> Message {
+        let Value::Object(a): Value = json!({ "said": route }) else {
+            unreachable!()
+        };
+        let a: Sad = a;
+        let heading = Heading {
+            sender: &party.pre,
+            dt: DT,
+            route,
+        };
+        let event = routed::reply(heading, a, Format::V1).unwrap();
+        let mut message = Message::new(event.clone(), vec![]);
+        let at = at.map(|sn| {
+            let said = [&party.icp, &party.rot][sn as usize]
+                .event
+                .said()
+                .to_string();
+            (sn, said)
+        });
+        message.endorse(
+            party.pre.clone(),
+            at,
+            vec![party.keys[key].sign_indexed(&event.raw, 0)],
+        );
+        message
+    }
+
+    /// A message whose signer's log is not held waits, and is checked when the log arrives.
+    #[test]
+    fn a_routed_message_waits_for_its_signers_log() {
+        let (a, b) = (party(40), party(50));
+        let mut log = Log::new();
+        let mut escrow = Escrow::new();
+
+        // Nothing of either log is held: both replies wait, once each.
+        let first = reply(&a, "/one", 0, Some(0));
+        let after_rotation = reply(&a, "/two", 1, Some(1));
+        let forged = reply(&b, "/three", 2, Some(0));
+        for message in [&first, &after_rotation, &forged, &first] {
+            assert!(matches!(
+                escrow.offer(message.clone(), &log).unwrap(),
+                Checked::Waits(_)
+            ));
+        }
+        assert_eq!(escrow.len(), 3);
+        assert!(escrow.retry(&log).is_empty());
+
+        // The inception of the first log arrives: its first reply is checked, and the one
+        // signed under the rotation still waits.
+        log.receive(a.icp.clone(), Source::Remote).unwrap();
+        let released = escrow.retry(&log);
+        let [Released::Checked(message, authors)] = &released[..] else {
+            panic!("{released:?}")
+        };
+        assert_eq!((message, authors[0].pre.as_str()), (&first, a.pre.as_str()));
+        assert_eq!(escrow.len(), 2);
+
+        // The second log arrives: the reply signed by a key that is not its key is refused
+        // and dropped.
+        log.receive(b.icp.clone(), Source::Remote).unwrap();
+        let released = escrow.retry(&log);
+        assert!(matches!(&released[..], [Released::Refused(m, _)] if *m == forged));
+        assert_eq!(escrow.waiting().collect::<Vec<_>>(), [&after_rotation]);
+
+        // The escrow is written to a store and opened again, and the rotation releases what
+        // waited.
+        let mut stored = Stored::new(escrow, Memory::new()).unwrap();
+        let (_, store) = stored.into_parts();
+        let mut again = Stored::open(store, |s| Escrow::open(s)).unwrap();
+        assert_eq!(again.len(), 1);
+        log.receive(a.rot.clone(), Source::Remote).unwrap();
+        let released = again.update(|escrow| escrow.retry(&log)).unwrap();
+        assert!(matches!(&released[..], [Released::Checked(m, _)] if *m == after_rotation));
+        let (_, store) = again.into_parts();
+        assert!(Escrow::open(&store).unwrap().is_empty());
+
+        // A message that can be checked on arrival is not kept, whether it holds or not.
+        let mut escrow = Escrow::new();
+        assert!(matches!(
+            escrow.offer(reply(&a, "/four", 1, None), &log).unwrap(),
+            Checked::By(_)
+        ));
+        assert!(escrow.offer(reply(&a, "/five", 0, None), &log).is_err());
+        assert!(escrow.is_empty());
+
+        // At its limit the escrow drops the oldest.
+        let c = party(60);
+        escrow.limit = 2;
+        for route in ["/a", "/b", "/c"] {
+            escrow.offer(reply(&c, route, 0, Some(0)), &log).unwrap();
+        }
+        let routes: Vec<_> = escrow
+            .waiting()
+            .map(|m| m.event.ked["r"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(routes, ["/b", "/c"]);
+    }
+}

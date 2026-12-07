@@ -765,3 +765,125 @@ impl Exchanges {
         Ok(held)
     }
 }
+
+const ESCROW: &str = "routed.escrow";
+
+/// What became of a message that waited in an [`Escrow`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Released {
+    /// Its attachments now check out: the message, and who signed or sealed it.
+    Checked(Message, Vec<Author>),
+    /// It can now be checked, and does not hold. It is dropped, with the reason.
+    Refused(Message, String),
+}
+
+/// Messages that are not key events and cannot be checked yet: a reply, a query or an exchange
+/// whose signer's log is not held, or does not reach the event the message names. A message
+/// waits here, in the order it came, until the log catches up; then it is checked as it would
+/// have been on arrival. The escrow has a limit, so a party cannot fill it with messages that
+/// name logs that never come: at the limit the oldest message is dropped.
+#[derive(Debug, Clone)]
+pub struct Escrow {
+    held: Vec<(u128, Message)>,
+    next: u128,
+    /// The most messages held. The oldest is dropped to make room.
+    pub limit: usize,
+}
+
+impl Default for Escrow {
+    fn default() -> Self {
+        Self {
+            held: Vec::new(),
+            next: 0,
+            limit: 10_000,
+        }
+    }
+}
+
+impl Escrow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Checks a message's attachments, and keeps the message where they cannot be checked yet.
+    /// A message that is already waiting is not kept twice. A message that does not hold is
+    /// an error, and is not kept.
+    pub fn offer(&mut self, message: Message, log: &Log) -> Result<Checked> {
+        let checked = authenticate(&message, log)?;
+        if matches!(checked, Checked::Waits(_)) && !self.held.iter().any(|(_, m)| *m == message) {
+            if self.limit == 0 {
+                return Ok(checked);
+            }
+            while self.held.len() >= self.limit {
+                self.held.remove(0);
+            }
+            self.held.push((self.next, message));
+            self.next += 1;
+        }
+        Ok(checked)
+    }
+
+    /// Checks every waiting message again, and gives those that no longer wait, in the order
+    /// they came: checked, or refused. A message that still waits stays.
+    pub fn retry(&mut self, log: &Log) -> Vec<Released> {
+        let mut out = Vec::new();
+        let mut still = Vec::new();
+        for (place, message) in std::mem::take(&mut self.held) {
+            match authenticate(&message, log) {
+                Ok(Checked::Waits(_)) => still.push((place, message)),
+                Ok(Checked::By(authors)) => out.push(Released::Checked(message, authors)),
+                Err(e) => out.push(Released::Refused(message, e.0)),
+            }
+        }
+        self.held = still;
+        out
+    }
+
+    /// The messages that wait, in the order they came.
+    pub fn waiting(&self) -> impl Iterator<Item = &Message> {
+        self.held.iter().map(|(_, message)| message)
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// The escrow a store holds. Each message is read again, and nothing is believed: a
+    /// message is checked when it is retried.
+    pub fn open(store: &dyn Store) -> Result<Self> {
+        let mut escrow = Self::new();
+        for (key, value) in store.range(ESCROW, &[])? {
+            let parts = store::parts(&key)?;
+            let [place] = parts.as_slice() else {
+                return err("a stored waiting message is not under its place");
+            };
+            let place = store::number_of(place)?;
+            let [message] = <[Message; 1]>::try_from(Message::parse_bytes(&value)?)
+                .or_else(|_| err("a stored waiting message is not one message"))?;
+            escrow.next = escrow.next.max(place + 1);
+            escrow.held.push((place, message));
+        }
+        Ok(escrow)
+    }
+}
+
+impl Persist for Escrow {
+    /// Each waiting message is one record under its place in the order of arrival.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let records = self
+            .held
+            .iter()
+            .map(|(place, message)| {
+                Ok((
+                    store::key(&[&store::number(*place)]),
+                    message.encode_bytes()?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(saved.diff(ESCROW, records))
+    }
+}

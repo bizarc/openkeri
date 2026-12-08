@@ -57,6 +57,8 @@ use crate::registrar::{Registered, Registrar};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Kind, Sad};
 use crate::stream::{Frame, Reader};
+use crate::tel;
+use crate::tsn::{self, CredentialState, RegistryState};
 use crate::watch::{Evidence, Watcher};
 use crate::witness::{Answer, Visit, Witness, Witnessed};
 
@@ -471,6 +473,61 @@ pub fn key_state(response: &Response, from: &str, log: &Log) -> Result<Notice> {
     }
 }
 
+/// A query for the state of `registry`, a registry of keripy's kind, and of `credential` in it
+/// where one is named: a query message at the route `tsn`, asked of a party that holds the
+/// registry and signs, such as a witness of the issuer. It is signed and posted as
+/// [`state_query`] is.
+pub fn transaction_state_query(
+    registry: &str,
+    credential: Option<&str>,
+    dt: &str,
+) -> Result<Event> {
+    let Value::Object(q) = serde_json::json!({ "i": credential.unwrap_or(""), "ri": registry })
+    else {
+        unreachable!()
+    };
+    let heading = Heading {
+        sender: "",
+        dt,
+        route: "tsn",
+    };
+    routed::query(heading, "", q, Format::V1)
+}
+
+/// The transaction state notices in the answer to [`transaction_state_query`], once each
+/// reply's signature by `from` verifies and its route names `from`: the registry's state, then
+/// the credential's where it is issued. Check what they claim against the registries held with
+/// [`tsn::compare`].
+pub fn transaction_states(response: &Response, from: &str, log: &Log) -> Result<Vec<tsn::State>> {
+    let replies = messages(response)?;
+    if replies.is_empty() || replies.len() > 2 {
+        return err("the answer to a transaction state query is one reply or two");
+    }
+    let mut states = Vec::new();
+    for reply in &replies {
+        match routed::authenticate(reply, log)? {
+            Checked::By(authors) if authors.iter().any(|a| a.pre == from) => {}
+            Checked::By(_) => {
+                return err(format!(
+                    "the transaction state notice is not signed by {from}"
+                ))
+            }
+            Checked::Waits(reason) => {
+                return err(format!(
+                    "the transaction state notice cannot be checked: {reason}"
+                ))
+            }
+        }
+        if tsn::State::signer_in(&reply.event) != Some(from) {
+            return err(format!(
+                "the route of the transaction state notice does not name {from}"
+            ));
+        }
+        states.push(tsn::State::in_reply(&reply.event)?);
+    }
+    Ok(states)
+}
+
 /// What an introduction gave, once what came back was verified.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Introduced {
@@ -584,6 +641,10 @@ trait Party {
     fn registry(&self, _registry: &str, _credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         None
     }
+    /// The registries of keripy's kind it holds, with the logs that anchor them.
+    fn tel(&self) -> Option<(&tel::Registries, &Log)> {
+        None
+    }
 }
 
 impl Party for Observer {
@@ -614,6 +675,9 @@ impl Party for Observer {
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         Some(self.replay(registry, credential))
+    }
+    fn tel(&self) -> Option<(&tel::Registries, &Log)> {
+        Some((&self.tel, &self.log))
     }
 }
 
@@ -687,6 +751,9 @@ impl Party for Witness {
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         Some(self.registry_replay(registry, credential))
+    }
+    fn tel(&self) -> Option<(&tel::Registries, &Log)> {
+        Some((&self.tel, &self.log))
     }
 }
 
@@ -840,6 +907,64 @@ fn take<P: Party>(
                 out.extend(stream);
                 return Ok(());
             }
+            if route.trim_start_matches('/') == "tsn" {
+                // keripy's query for the state of a registry, `ri`, and of one credential of it,
+                // `i`, where `i` is not empty. Each state is a signed reply.
+                let Some(Value::String(registry)) = field("ri") else {
+                    return Err(Response::refused(400, "the query names no registry"));
+                };
+                let credential = field("i").and_then(Value::as_str).filter(|i| !i.is_empty());
+                let Some(own) = party.pre() else {
+                    return Err(Response::refused(
+                        400,
+                        "this party has no key to sign a transaction state notice with",
+                    ));
+                };
+                let Some((registries, log)) = party.tel() else {
+                    return Err(Response::refused(400, "no registries are held here"));
+                };
+                let Some(held) = registries.registry(registry, log) else {
+                    return Err(Response::refused(
+                        404,
+                        format!("no registry {registry} is held"),
+                    ));
+                };
+                let heading = Heading {
+                    sender: &own,
+                    dt: now,
+                    route: "",
+                };
+                let mut replies = vec![RegistryState::of(&held, now)
+                    .and_then(|state| state.reply(heading, event.format()))
+                    .map_err(bad)?];
+                // A credential the registry does not hold as issued has no state to give: the
+                // registry's state goes back alone.
+                if let Some(state) = credential.and_then(|c| CredentialState::of(&held, c, log)) {
+                    replies.push(
+                        state
+                            .and_then(|state| state.reply(heading, event.format()))
+                            .map_err(bad)?,
+                    );
+                }
+                let mut stream = Vec::new();
+                for reply in replies {
+                    let Some(signature) = party.sign(&reply.raw) else {
+                        return Err(Response::refused(
+                            400,
+                            "this party has no key to sign a transaction state notice with",
+                        ));
+                    };
+                    let mut reply = Message::new(reply, vec![]);
+                    reply.receipts.push((own.clone(), signature));
+                    let bytes = reply.encode_bytes().map_err(bad)?;
+                    for asker in &askers {
+                        mailbox.put_at(asker, "/reply", &bytes, now);
+                    }
+                    stream.extend(bytes);
+                }
+                out.extend(stream);
+                return Ok(());
+            }
             let Some(Value::String(pre)) = field("i") else {
                 return Err(Response::refused(400, "the query names no identifier"));
             };
@@ -903,7 +1028,12 @@ fn take<P: Party>(
                     let reply = Notice::of(&kel, now)
                         .and_then(|notice| notice.reply(heading, event.format()))
                         .map_err(bad)?;
-                    let signature = party.sign(&reply.raw).expect("the party has a key");
+                    let Some(signature) = party.sign(&reply.raw) else {
+                        return Err(Response::refused(
+                            400,
+                            "this party has no key to sign a key state notice with",
+                        ));
+                    };
                     let mut reply = Message::new(reply, vec![]);
                     reply.receipts.push((own, signature));
                     let bytes = reply.encode_bytes().map_err(bad)?;

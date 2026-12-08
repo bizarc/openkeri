@@ -40,6 +40,7 @@ pub mod store;
 pub mod stream;
 pub mod tel;
 pub mod threshold;
+pub mod tsn;
 pub mod verify;
 #[cfg(feature = "wasm")]
 pub mod wasm;

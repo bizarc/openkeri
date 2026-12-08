@@ -57,6 +57,7 @@ off.
 | `registry` | the registry of the ACDC specification: inception, update and blindable update (`rip`, `upd`, `bup`), each counted only when the issuer's log anchors it; blinded and bound blinded blocks and their attachments; typed and blinded media values |
 | `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list, or with a proof under a Merkle root |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
+| `tsn` | keripy's transaction state notices: the state of a registry of keripy's kind and of a credential in it, made from the registries held and compared with them |
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event, owe its ledger the entry, and write what is owed on any ledger), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator's log reads a registrar's ledger, and each registrar whose ledger holds an event for good counts toward the backer threshold |
 | `ledger` | what this crate asks of a ledger, and no ledger of its own choosing: the reading trait a validator uses and the writing trait a registrar uses, the rules an implementation keeps (an entry is final, pending or absent, and only a final one counts), a ledger in memory, and a check that runs any implementation against the rules |
@@ -112,10 +113,12 @@ waited too long: the crate reads no clock.
 
 ## What is left out
 
-The goal is a full implementation. The first list is work the crate owes,
-each item with its place in `ROADMAP.md`. The second list is limits of
-parts that are built; no row of the roadmap holds them yet. Neither list
-changes what is here.
+The goal is a full implementation. The first list is work the crate owes
+and cannot build until others decide something, each item under "Waiting
+on others" in `ROADMAP.md`. The second list says how the parts that are
+built behave: what is left to whoever deploys the crate, what keripy has
+no counterpart for, and what a specification leaves to another party.
+None of it is owed work. Neither list changes what is here.
 
 - **The Ed448 seed code, X448 and HPKE.** Their codes are carried. An
   Ed448 signer is made from the 57 bytes of RFC 8032, not from the seed
@@ -151,7 +154,10 @@ Limits of what is built:
   10,000 logs in memory unless its configuration says otherwise. Opening
   reads the whole store once and verifies it, one identifier at a time.
   The log of one identifier, or one registry, is held whole while it is in
-  use. A party behind the JSON interface holds its state in memory.
+  use. A party behind the JSON interface holds its state in memory, and
+  the host decides where its records go (`party.changes`,
+  `party.export`) and how much it opens at once: that is the host's
+  choice, not the crate's.
 - **Secrets in memory.** Seeds, salts, passcodes, the keys stretched from
   them, decrypted secrets and signing keys are wiped from memory when they
   are dropped, with the `zeroize` crate. The JSON interface wipes the
@@ -171,8 +177,8 @@ Limits of what is built:
   gets it by asking for a plain stream, which keripy does not do.
   `mailbox::reach` says where a message for a recipient goes, as keripy
   decides it, and the sender still makes the visits. A query for a log
-  that names a seal is held until the log anchors the seal, in memory
-  alone: a host that restarts forgets it.
+  that names a seal is held until the log anchors the seal, 1024 at most,
+  and is kept in the store: a host that starts again still answers it.
 - **Duplicity.** A watcher keeps evidence of each fork its own log
   shows, compares what it holds with the watchers it is told are its
   peers, and gives the evidence to whoever asks. It reports only on the
@@ -192,15 +198,25 @@ Limits of what is built:
   and keripy takes a credential this crate issued. A keripy issuer whose
   only witness is this crate's creates a registry and issues a
   credential, and the witness then serves the registry's events. Not
-  checked against keripy: the watcher, the registrar, the observer and
-  the ledger registrar, since keripy 1.3.6 ships no service of those
-  kinds to run them against.
+  checked against keripy: the answer to keripy's query for a registry's
+  state (`tsn`), which is checked against keripy's source; and the
+  watcher, the registrar, the observer and the ledger registrar, since
+  keripy 1.3.6 ships no service of those kinds to run them against.
+  Roadmap: "Waiting on others".
 - **Registry events at a witness.** A witness takes the registry events
   (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
   keripy's witness does, holds each once the issuer's log anchors it, and
   answers keripy's requests for a registry (`GET /query?typ=tel` and the
   query message at the route `tels`). It signs nothing for a registry
-  event. keripy's query for a registry's state (`tsn`) is not answered.
+  event. keripy's query for a registry's state (the route `tsn`) is
+  answered with a reply that carries the registry's state and, where the
+  query names a credential the registry holds, a second reply with the
+  credential's state, each signed with the witness's key at keripy's
+  routes `/tsn/registry/{signer}` and `/tsn/credential/{signer}`. An
+  observer holds no key and refuses the query. `http::transaction_states`
+  takes the replies in and `tsn::compare` checks them against the
+  registries held. For a credential the registry does not hold, the
+  registry's state goes back alone.
 - **Ledgers.** This crate chooses no ledger: that is for whoever deploys a
   registrar. `ledger` gives the two traits a ledger is reached through,
   the rules an implementation keeps, and a check that runs one against
@@ -217,7 +233,12 @@ Limits of what is built:
   its proof beside the stream, as JSON by sequence number, since CESR has
   no code for a proof: the form is this crate's. Proofs handed over ahead
   of their events are held in memory, 4096 at most. A blinded update's
-  block is not served: whoever was given it holds it.
+  block is not served by a registrar or an observer. That is the
+  specification's design: under "Blinded State Disclosure" only the
+  discloser the issuer names can unblind the state, from a salt the two
+  share or from the block attached to a message such as the credential.
+  This crate unblinds both ways (`registry::Registries::disclose` and
+  `disclose_with_salt`).
 
 ## Limits
 

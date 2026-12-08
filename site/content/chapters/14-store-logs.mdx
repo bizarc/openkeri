@@ -52,15 +52,15 @@ To use the file store, add both crates:
 
 ```toml
 [dependencies]
-openkeri = "0.6"
-openkeri-store = "0.4"
+openkeri = "0.7"
+openkeri-store = "0.5"
 ```
 
 ### What else is stored
 
 Registries, endpoint records, exchanges, a juror's evidence, a witness and a keeper are stored in the same way. Each writes what a change touched, and each opens again from a store. The keeper is one record, and under protection every secret in it is a cipher, as in chapter 13.
 
-The state stays in memory while the program runs. The store is its record. A log that is larger than memory is not served.
+A log opened with `Log::open` holds every log in memory while the program runs, and the store is its record. A log opened with `Log::open_through(&store, limit)` keeps at most `limit` logs in memory. Any other log is read back from the store when it is asked for, and verified again. The registries and a mailbox read through their store in the same way. The services of `openkeri-serve` read through their store, with 10,000 logs in memory unless the setting `cache` says otherwise.
 
 ## In the browser
 
@@ -84,7 +84,7 @@ Try a change. Run the steps, copy the records from the answer of "The records, w
 
 ## What is Rust only
 
-The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release 0.6.1 the JSON interface keeps a party's records behind the same trait and hands them over as JSON: whole with `party.export`, or write by write with `party.changes`.
+The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release 0.7.0 the JSON interface keeps a party's records behind the same trait and hands them over as JSON: whole with `party.export`, or write by write with `party.changes`.
 
 ## What you ran
 

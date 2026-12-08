@@ -19,6 +19,7 @@
 //! when the update was made.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -32,7 +33,7 @@ use crate::native;
 use crate::said::{self, Kind, Sad, Version};
 use crate::salt::{self, Tier};
 use crate::seal::Seal;
-use crate::store::{self, Change, Persist, Saved, Store};
+use crate::store::{self, Cache, Change, Persist, Reader, Saved, Store};
 
 /// The primitive that stands for an empty value.
 const EMPTY: &str = "1AAP";
@@ -622,7 +623,7 @@ pub const WAITING_PROOFS: usize = 4096;
 /// The registries a verifier holds, by digest of their inception.
 #[derive(Debug, Clone, Default)]
 pub struct Registries {
-    registries: BTreeMap<String, Registry>,
+    registries: Cache<Registry>,
     /// What changed since the store was last told: events by registry and sequence number, and
     /// disclosed blocks by registry and digest.
     touched: BTreeSet<(String, u128)>,
@@ -637,27 +638,53 @@ impl Registries {
         Self::default()
     }
 
-    /// The digest of the inception of each registry held.
+    /// The digest of the inception of each registry held, in memory or in the store.
     pub fn identifiers(&self) -> impl Iterator<Item = &String> {
-        self.registries.keys()
+        self.registries.names()
     }
 
-    pub fn registry(&self, rd: &str) -> Option<&Registry> {
-        self.registries.get(rd)
+    /// The registry `rd`. Where the registries read through their store and this one is not
+    /// in memory, it is read back and taken in again against `log`; a stored registry that
+    /// does not hold is not given.
+    pub fn registry(&self, rd: &str, log: &Log) -> Option<Arc<Registry>> {
+        self.registries.get(rd, |store| read_back(store, rd, log))
+    }
+
+    /// How many registries are in memory now.
+    pub fn in_memory(&self) -> usize {
+        self.registries.in_memory()
+    }
+
+    /// The registry `rd` in memory, to change.
+    fn held_mut(&mut self, rd: &str, log: &Log) -> Result<&mut Registry> {
+        self.registries
+            .bring(rd, |store| read_back(store, rd, log))?;
+        match self.registries.get_mut(rd) {
+            Some(registry) => Ok(registry),
+            None => err(format!("the registry {rd} is not held")),
+        }
+    }
+
+    /// Drops from memory the registries that owe their store nothing, past the limit.
+    fn trim(&mut self) {
+        let owed: BTreeSet<&str> = self
+            .touched
+            .iter()
+            .map(|(rd, _)| rd.as_str())
+            .chain(self.touched_blocks.iter().map(|(rd, _)| rd.as_str()))
+            .collect();
+        self.registries.trim(|rd| owed.contains(rd));
     }
 
     /// Holds the proofs of a registry's events for when the events come: a field map as
     /// [`Registry::proofs`] gives, each proof under its event's sequence number in hex. It
     /// gives how many it holds of them. A proof for an event already held is not kept, and a
     /// proof shows nothing until its event is taken in under it.
-    pub fn offer_proofs(&mut self, rd: &str, proofs: &Value) -> Result<usize> {
+    pub fn offer_proofs(&mut self, rd: &str, proofs: &Value, log: &Log) -> Result<usize> {
         let Some(map) = proofs.as_object() else {
             return err("the proofs of a registry are a map by sequence number");
         };
-        let held = self
-            .registries
-            .get(rd)
-            .map_or(0, |r| r.events.len() as u128);
+        let held = self.registry(rd, log).map_or(0, |r| r.events.len() as u128);
         let mut kept = 0;
         for (label, proof) in map {
             let sn = u128::from_str_radix(label, 16)
@@ -683,6 +710,7 @@ impl Registries {
     /// over for it ([`Registries::offer_proofs`]) gives. Events come in order; an event
     /// already held is accepted again, and another event at a number already held is refused.
     pub fn process(&mut self, event: Transaction, log: &Log) -> Result<()> {
+        self.trim();
         self.take(event, log, None)
     }
 
@@ -696,6 +724,7 @@ impl Registries {
         proof: &merkle::Proof,
         log: &Log,
     ) -> Result<()> {
+        self.trim();
         self.take(event, log, Some(proof))
     }
 
@@ -706,7 +735,7 @@ impl Registries {
             _ => event.sn(),
         };
         // An event already held was anchored when it was taken in.
-        if let Some(registry) = self.registries.get(&rd) {
+        if let Some(registry) = self.registry(&rd, log) {
             if let Some((held, _)) = usize::try_from(sn)
                 .ok()
                 .and_then(|n| registry.events.get(n))
@@ -729,7 +758,7 @@ impl Registries {
                 ));
             };
             let in_tree = |proof: &merkle::Proof| {
-                merkle::anchored(kel, &proof.root_of(event.said())?)
+                merkle::anchored(&kel, &proof.root_of(event.said())?)
                     .map(|at| (at, Some(proof.clone())))
                     .ok_or_else(|| {
                         crate::Error(
@@ -752,7 +781,7 @@ impl Registries {
             self.touched.insert((rd.clone(), 0));
             self.waiting.remove(&(rd.clone(), 0));
             self.registries.insert(
-                rd,
+                &rd,
                 Registry {
                     issuer,
                     events: vec![(event, at)],
@@ -762,7 +791,7 @@ impl Registries {
             );
             return Ok(());
         }
-        let Some(registry) = self.registries.get(&rd) else {
+        let Some(registry) = self.registry(&rd, log) else {
             return err(format!("the registry {rd} is not held"));
         };
         let (at, proof) = anchor(&registry.issuer)?;
@@ -773,7 +802,7 @@ impl Registries {
                 "a registry event follows the one before it: the next sequence number, and its digest as prior",
             );
         }
-        let registry = self.registries.get_mut(&rd).expect("held");
+        let registry = self.held_mut(&rd, log)?;
         if let Some(proof) = proof {
             registry.proofs.insert(sn, proof);
         }
@@ -785,10 +814,9 @@ impl Registries {
 
     /// Takes in a disclosed blinded block. Its digest must hold and be the `b` of a blinded event
     /// of the registry.
-    pub fn disclose(&mut self, rd: &str, block: Blinded) -> Result<()> {
-        let Some(registry) = self.registries.get_mut(rd) else {
-            return err(format!("the registry {rd} is not held"));
-        };
+    pub fn disclose(&mut self, rd: &str, block: Blinded, log: &Log) -> Result<()> {
+        self.trim();
+        let registry = self.held_mut(rd, log)?;
         if !block.holds() {
             return err("the digest of the blinded block is not the digest of the block");
         }
@@ -798,14 +826,15 @@ impl Registries {
         {
             return err("no blinded event of the registry holds the digest of this block");
         }
-        self.touched_blocks
-            .insert((rd.to_string(), block.d.clone()));
-        registry.disclosed.insert(block.d.clone(), block);
+        let d = block.d.clone();
+        registry.disclosed.insert(d.clone(), block);
+        self.touched_blocks.insert((rd.to_string(), d));
         Ok(())
     }
 
     /// Unblinds every blinded event of the registry that the salt opens, given the credentials
     /// and states it may name, and holds the blocks found. It returns how many it found.
+    #[allow(clippy::too_many_arguments)]
     pub fn disclose_with_salt(
         &mut self,
         rd: &str,
@@ -814,8 +843,9 @@ impl Registries {
         credentials: &[&str],
         states: &[&str],
         bound: Option<(u128, &str)>,
+        log: &Log,
     ) -> Result<usize> {
-        let Some(registry) = self.registries.get(rd) else {
+        let Some(registry) = self.registry(rd, log) else {
             return err(format!("the registry {rd} is not held"));
         };
         let mut found = Vec::new();
@@ -827,15 +857,15 @@ impl Registries {
         }
         let count = found.len();
         for block in found {
-            self.disclose(rd, block)?;
+            self.disclose(rd, block, log)?;
         }
         Ok(count)
     }
 
     /// What the registry says about the credential (or the aggregate of a bulk-issued set) with
     /// this digest.
-    pub fn state(&self, rd: &str, td: &str) -> State {
-        let Some(registry) = self.registries.get(rd) else {
+    pub fn state(&self, rd: &str, td: &str, log: &Log) -> State {
+        let Some(registry) = self.registry(rd, log) else {
             return State::Unstated;
         };
         let mut known: Option<Standing> = None;
@@ -886,7 +916,7 @@ impl Persist for Registries {
     fn changes(&mut self, _saved: &mut Saved) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         for (rd, sn) in std::mem::take(&mut self.touched) {
-            let Some(registry) = self.registries.get(&rd) else {
+            let Some(registry) = self.registries.resident(&rd) else {
                 continue;
             };
             let Some((event, _)) = usize::try_from(sn)
@@ -903,7 +933,11 @@ impl Persist for Registries {
             ));
         }
         for (rd, d) in std::mem::take(&mut self.touched_blocks) {
-            let Some(block) = self.registries.get(&rd).and_then(|r| r.disclosed.get(&d)) else {
+            let Some(block) = self
+                .registries
+                .resident(&rd)
+                .and_then(|r| r.disclosed.get(&d))
+            else {
                 continue;
             };
             changes.push(Change::put(
@@ -916,51 +950,95 @@ impl Persist for Registries {
     }
 }
 
+/// The stored events whose keys start with `prefix`, each with its key and its proof, and the
+/// disclosed blocks under the same prefix.
+fn take_stored(held: &mut Registries, store: &dyn Store, prefix: &[u8], log: &Log) -> Result<()> {
+    for (key, value) in store.range(EVENTS, prefix)? {
+        let (fields, body) = store::unpack(&value)?;
+        let kind = match body.first() {
+            Some(b'-') => Kind::Cesr,
+            _ => Kind::Json,
+        };
+        let event = Transaction::from_bytes(kind, body)?;
+        let proof = match &fields["proof"] {
+            Value::Null => None,
+            proof => Some(merkle::Proof::read(proof)?),
+        };
+        let said = event.said().to_string();
+        let parts = store::parts(&key)?;
+        let place = match parts.as_slice() {
+            [rd, sn] => (rd.clone(), store::number_of(sn)?),
+            _ => return err("a registry event of the store has a key of two parts"),
+        };
+        held.take(event, log, proof.as_ref()).map_err(|e| {
+            crate::Error(format!(
+                "the store holds the registry event {said}, which does not hold: {}",
+                e.0
+            ))
+        })?;
+        if !held.touched.contains(&place) {
+            return err(format!(
+                "the store holds the registry event {said} under a key that is not its place"
+            ));
+        }
+    }
+    for (key, value) in store.range(BLOCKS, prefix)? {
+        let rd = store::parts(&key)?.remove(0);
+        let text = String::from_utf8(value)
+            .map_err(|_| crate::Error("a stored blinded block is not text".into()))?;
+        for block in Blinded::read(&text)? {
+            held.disclose(&rd, block, log)?;
+        }
+    }
+    held.touched.clear();
+    held.touched_blocks.clear();
+    Ok(())
+}
+
+/// The registry `rd` as the store holds it, taken in again against `log`. Nothing where the
+/// store holds no event of it.
+fn read_back(store: &dyn Store, rd: &str, log: &Log) -> Result<Option<Registry>> {
+    let mut prefix = store::key(&[rd]);
+    prefix.push(0);
+    let mut alone = Registries::new();
+    take_stored(&mut alone, store, &prefix, log)?;
+    if alone.registries.in_memory() > 1 {
+        return err(format!(
+            "the store holds events of another registry under {rd}"
+        ));
+    }
+    Ok(alone.registries.get_mut(rd).map(|r| r.clone()))
+}
+
 impl Registries {
     /// The registries a store holds. Every stored event is taken in again as when it arrived,
     /// so the issuer's key event log in `log` must anchor each, and every disclosed block is
     /// held to its digest and its event again. A stored event that does not hold is an error.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
         let mut held = Self::new();
-        for (key, value) in store.range(EVENTS, &[])? {
-            let (fields, body) = store::unpack(&value)?;
-            let kind = match body.first() {
-                Some(b'-') => Kind::Cesr,
-                _ => Kind::Json,
+        take_stored(&mut held, store, &[], log)?;
+        Ok(held)
+    }
+
+    /// The same, read through the store: each registry is taken in again as
+    /// [`Registries::open`] does, one at a time, and at most `limit` of them stay in memory. A
+    /// registry not in memory is read back from the store and taken in again when it is asked
+    /// for.
+    pub fn open_through<S>(store: &S, log: &Log, limit: usize) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        let mut held = Self {
+            registries: Cache::through(Reader::of(store), limit),
+            ..Self::new()
+        };
+        for rd in store::names(store, EVENTS)? {
+            let Some(registry) = read_back(store, &rd, log)? else {
+                continue;
             };
-            let event = Transaction::from_bytes(kind, body)?;
-            let proof = match &fields["proof"] {
-                Value::Null => None,
-                proof => Some(merkle::Proof::read(proof)?),
-            };
-            let said = event.said().to_string();
-            let parts = store::parts(&key)?;
-            let place = match parts.as_slice() {
-                [rd, sn] => (rd.clone(), store::number_of(sn)?),
-                _ => return err("a registry event of the store has a key of two parts"),
-            };
-            held.take(event, log, proof.as_ref()).map_err(|e| {
-                crate::Error(format!(
-                    "the store holds the registry event {said}, which does not hold: {}",
-                    e.0
-                ))
-            })?;
-            if !held.touched.contains(&place) {
-                return err(format!(
-                    "the store holds the registry event {said} under a key that is not its place"
-                ));
-            }
+            held.registries.insert(&rd, registry);
+            held.registries.trim(|_| false);
         }
-        for (key, value) in store.range(BLOCKS, &[])? {
-            let rd = store::parts(&key)?.remove(0);
-            let text = String::from_utf8(value)
-                .map_err(|_| crate::Error("a stored blinded block is not text".into()))?;
-            for block in Blinded::read(&text)? {
-                held.disclose(&rd, block)?;
-            }
-        }
-        held.touched.clear();
-        held.touched_blocks.clear();
         Ok(held)
     }
 }

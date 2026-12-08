@@ -363,6 +363,13 @@ fn a_configuration_sets_the_mailbox_limits_and_a_watchers_peers() {
     assert_eq!(plain.mailbox_age, Some(Duration::from_secs(30 * 86_400)));
     assert_eq!(plain.mailbox_bytes, Some(10 * 1_048_576));
     assert!(plain.peers.is_empty());
+    // With nothing said, ten thousand logs are kept in memory; 0 keeps them all.
+    assert_eq!(plain.cache, Some(10_000));
+    let all = parse(r#"{"store": "s", "http": "h", "cache": 0}"#).unwrap();
+    assert_eq!(all.cache, None);
+    let some = parse(r#"{"store": "s", "http": "h", "cache": 50}"#).unwrap();
+    assert_eq!(some.cache, Some(50));
+    assert!(parse(r#"{"store": "s", "http": "h", "cache": "all"}"#).is_err());
 
     let set = parse(
         r#"{"store": "s", "http": "h", "peers": ["https://watcher.example/"],

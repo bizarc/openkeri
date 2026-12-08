@@ -52,11 +52,25 @@ impl Watcher {
     /// The watcher a store holds: its logs and its juror's evidence as stored, and its key,
     /// which a store does not hold.
     pub fn open(signer: Option<Signer>, store: &dyn Store) -> Result<Self> {
+        Self::opened(signer, store, Log::open(store)?)
+    }
+
+    /// The same, with its logs read through the store: at most `limit` of them in memory, and
+    /// each of the rest read back and verified again when it is asked for
+    /// ([`Log::open_through`]).
+    pub fn open_through<S>(signer: Option<Signer>, store: &S, limit: usize) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        Self::opened(signer, store, Log::open_through(store, limit)?)
+    }
+
+    fn opened(signer: Option<Signer>, store: &dyn Store, log: Log) -> Result<Self> {
         let mut watcher = match signer {
             Some(signer) => Self::with_key(signer)?,
             None => Self::new(),
         };
-        watcher.log = Log::open(store)?;
+        watcher.log = log;
         watcher.juror = Juror::open(store)?;
         Ok(watcher)
     }
@@ -87,7 +101,7 @@ impl Watcher {
         let Some(signer) = &self.signer else {
             return err("this watcher has no key to sign receipts with");
         };
-        let Some(event) = self.log.kel(pre).and_then(|kel| kel.event_at(sn)) else {
+        let Some(event) = self.log.kel(pre).and_then(|kel| kel.event_at(sn).cloned()) else {
             return err(format!(
                 "the watcher holds no event of {pre} at sequence number {sn}"
             ));
@@ -105,7 +119,7 @@ impl Watcher {
 
     /// What the watcher holds of an identifier, as a key state notice stamped `dt`.
     pub fn state(&self, pre: &str, dt: &str) -> Option<Notice> {
-        Notice::of(self.log.kel(pre)?, dt).ok()
+        Notice::of(&*self.log.kel(pre)?, dt).ok()
     }
 }
 
@@ -114,7 +128,7 @@ impl Watcher {
 /// ([`crate::witness::immune`]).
 pub fn tally(log: &Log, pre: &str, sn: u128, pool: &[String]) -> u64 {
     log.kel(pre)
-        .and_then(|kel| kel.message_at(sn))
+        .and_then(|kel| kel.message_at(sn).cloned())
         .map_or(0, |held| {
             pool.iter()
                 .filter(|w| held.receipts.iter().any(|(key, _)| key == *w))
@@ -250,7 +264,7 @@ impl Juror {
         };
         let witnesses = log
             .kel(&pre)
-            .and_then(|kel| kel.state_at(sn))
+            .and_then(|kel| kel.state_at(sn).cloned())
             .map(|s| s.witnesses.clone())
             .unwrap_or_default();
         let raw = evidence.other.event.raw.clone();

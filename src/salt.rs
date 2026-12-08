@@ -22,6 +22,7 @@
 
 use crate::cesr;
 use crate::error::{err, Result};
+use zeroize::Zeroizing;
 
 /// The code of a 256-bit salty nonce.
 pub const NONCE: &str = "a";
@@ -56,14 +57,14 @@ pub fn index(n: u128) -> String {
     format!("{n:x}")
 }
 
-/// The sixteen bytes of a salt given as a `0A` primitive.
-pub fn raw(salt: &str) -> Result<Vec<u8>> {
-    cesr::decode_as(SALT, salt)
+/// The sixteen bytes of a salt given as a `0A` primitive. They are wiped when dropped.
+pub fn raw(salt: &str) -> Result<Zeroizing<Vec<u8>>> {
+    cesr::decode_as(SALT, salt).map(Zeroizing::new)
 }
 
 /// `size` bytes stretched from the salt at the path.
 #[cfg(feature = "argon2")]
-pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Vec<u8>> {
+pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Zeroizing<Vec<u8>>> {
     use argon2::{Algorithm, Argon2, Params, Version};
     if salt.len() != 16 {
         return err("a salt is sixteen bytes");
@@ -71,7 +72,7 @@ pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Vec<u
     let (passes, memory) = tier.cost();
     let params = Params::new(memory, passes, 1, Some(size))
         .map_err(|e| crate::Error(format!("the derivation cannot run: {e}")))?;
-    let mut out = vec![0u8; size];
+    let mut out = Zeroizing::new(vec![0u8; size]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(path.as_bytes(), salt, &mut out)
         .map_err(|e| crate::Error(format!("the derivation failed: {e}")))?;
@@ -79,7 +80,7 @@ pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Vec<u
 }
 
 #[cfg(not(feature = "argon2"))]
-pub fn stretch(_salt: &[u8], _path: &str, _tier: Tier, _size: usize) -> Result<Vec<u8>> {
+pub fn stretch(_salt: &[u8], _path: &str, _tier: Tier, _size: usize) -> Result<Zeroizing<Vec<u8>>> {
     err("this build leaves out Argon2, so it derives nothing from a salt (feature 'argon2')")
 }
 

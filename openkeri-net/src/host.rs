@@ -163,6 +163,23 @@ impl<T: Service> Host<T> {
         })?))
     }
 
+    /// The same, read through the store: `load` reads the party from `store`, as
+    /// [`openkeri::witness::Witness::open_through`] does, and the mailbox keeps its messages
+    /// in the store and reads each back when it is sent. A clone of `store` must be the same
+    /// store, as a clone of a file is.
+    pub fn open_through<S>(store: S, load: impl FnOnce(&S) -> Result<T>) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        let party = load(&store)?;
+        let endpoints = Endpoints::open(&store, party.log())?;
+        let mailbox = Mailbox::open_through(&store)?;
+        let shelf: Shelf = Box::new(store);
+        Ok(Self::holding(Stored::open(shelf, |_| {
+            Ok((party, endpoints, mailbox))
+        })?))
+    }
+
     fn holding(state: Held<T>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -271,8 +288,21 @@ pub type ObserverHost = Host<Observer>;
 
 /// Opens a ledger registrar from a store: its logs as stored, under its identifier.
 pub fn open_registrar(pre: &str, store: &dyn Store) -> Result<Registrar> {
+    registrar_over(pre, Log::open(store)?)
+}
+
+/// The same, with its logs read through the store: at most `limit` of them in memory
+/// ([`Log::open_through`]).
+pub fn open_registrar_through<S>(pre: &str, store: &S, limit: usize) -> Result<Registrar>
+where
+    S: Store + Clone + Send + Sync + 'static,
+{
+    registrar_over(pre, Log::open_through(store, limit)?)
+}
+
+fn registrar_over(pre: &str, log: Log) -> Result<Registrar> {
     let mut registrar = Registrar::new(pre)?;
-    registrar.log = Log::open(store)?;
+    registrar.log = log;
     registrar.log.own(pre);
     Ok(registrar)
 }

@@ -434,7 +434,7 @@ fn a_proof_travels_beside_a_registry_and_its_events_are_taken_in_under_it() {
     let held = |o: &Observing| {
         o.observer
             .registries
-            .registry(&rd)
+            .registry(&rd, &o.observer.log)
             .unwrap()
             .events()
             .count()
@@ -461,7 +461,11 @@ fn a_proof_travels_beside_a_registry_and_its_events_are_taken_in_under_it() {
     assert_eq!(observer.put(&path, &served.body).status, 204);
     assert_eq!(observer.put("/registry", &stream.body).status, 204);
     assert_eq!(held(&observer), 3);
-    let registry::State::Stated(standing) = observer.observer.registries.state(&rd, credential)
+    let registry::State::Stated(standing) =
+        observer
+            .observer
+            .registries
+            .state(&rd, credential, &observer.observer.log)
     else {
         panic!("the registry states the credential");
     };
@@ -480,7 +484,7 @@ fn a_proof_travels_beside_a_registry_and_its_events_are_taken_in_under_it() {
     let kept = observer
         .observer
         .registries
-        .offer_proofs(&rd, &map)
+        .offer_proofs(&rd, &map, &observer.observer.log)
         .unwrap();
     assert_eq!(kept, 0);
 
@@ -496,7 +500,7 @@ fn a_proof_travels_beside_a_registry_and_its_events_are_taken_in_under_it() {
         .map(|n| (format!("{n:x}"), proofs[0].to_json()))
         .collect();
     let full = flooded
-        .offer_proofs("ENoSuchRegistry", &Value::Object(many))
+        .offer_proofs("ENoSuchRegistry", &Value::Object(many), &Log::new())
         .unwrap_err();
     assert!(full.0.contains("already wait"), "{full}");
 }
@@ -561,19 +565,27 @@ fn a_witness_takes_the_registry_events_its_issuer_sends() {
     assert!(host.post(&anchoring).status < 300);
     let taken = host.post(&vcp);
     assert_eq!(taken.status, 204, "{}", taken.reason());
-    assert!(host.witness.tel.registry(&registry).is_some());
+    assert!(host
+        .witness
+        .tel
+        .registry(&registry, &host.witness.log)
+        .is_some());
 
     // An issuance that arrives before the event that anchors it waits, and counts once the
     // witness holds that event.
     let (anchoring, iss) = publish(&mut issuer, tel::issue(credential, &registry, NOW).unwrap());
     assert_eq!(host.post(&iss).status, 204);
     assert_eq!(
-        host.witness.tel.status(&registry, credential),
+        host.witness
+            .tel
+            .status(&registry, credential, &host.witness.log),
         tel::Status::NotIssued
     );
     assert!(host.post(&anchoring).status < 300);
     assert_eq!(
-        host.witness.tel.status(&registry, credential),
+        host.witness
+            .tel
+            .status(&registry, credential, &host.witness.log),
         tel::Status::Issued { anchored_at: 2 }
     );
 
@@ -631,7 +643,9 @@ fn a_witness_takes_the_registry_events_its_issuer_sends() {
     assert!(host.post(&anchoring).status < 300);
     assert_eq!(host.post(&rev).status, 204);
     assert_eq!(
-        host.witness.tel.status(&registry, credential),
+        host.witness
+            .tel
+            .status(&registry, credential, &host.witness.log),
         tel::Status::Revoked {
             issued_at: 2,
             revoked_at: 3
@@ -644,7 +658,7 @@ fn a_witness_takes_the_registry_events_its_issuer_sends() {
     let opened = Witness::open(backer(0), &kept).unwrap();
     assert_eq!(opened.pre(), own);
     assert_eq!(
-        opened.tel.status(&registry, credential),
+        opened.tel.status(&registry, credential, &opened.log),
         tel::Status::Revoked {
             issued_at: 2,
             revoked_at: 3

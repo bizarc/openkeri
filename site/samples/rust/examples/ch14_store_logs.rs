@@ -66,7 +66,7 @@ fn main() -> openkeri::Result<()> {
     // The state is read through the wrapper, as from any log.
     println!(
         "the log is at sequence number    {}",
-        log.kel(&pre).and_then(|k| k.state()).map_or(0, |s| s.sn)
+        log.kel(&pre).and_then(|k| k.state().cloned()).map_or(0, |s| s.sn)
     );
 
     // ---- the store opens again as the same log ----
@@ -75,11 +75,11 @@ fn main() -> openkeri::Result<()> {
     let again = Log::open(&store)?;
     println!(
         "opened again, the same events    {}",
-        again.kel(&pre).map(|k| k.replay()) == was.kel(&pre).map(|k| k.replay())
+        again.kel(&pre).map(|k| k.replay_messages()) == was.kel(&pre).map(|k| k.replay_messages())
     );
     println!(
         "opened again, the same key state {}",
-        again.kel(&pre).and_then(|k| k.state()) == was.kel(&pre).and_then(|k| k.state())
+        again.kel(&pre).and_then(|k| k.state().cloned()) == was.kel(&pre).and_then(|k| k.state().cloned())
     );
 
     // ---- a store that was altered does not open ----
@@ -117,7 +117,7 @@ fn main() -> openkeri::Result<()> {
     let mut log = Stored::open(File::open(&path)?, |s| Log::open(s))?;
     println!(
         "the file, opened again, is at sequence number  {}",
-        log.kel(&pre).and_then(|k| k.state()).map_or(0, |s| s.sn)
+        log.kel(&pre).and_then(|k| k.state().cloned()).map_or(0, |s| s.sn)
     );
     let taken = log.update(|l| l.process(signed(&second, &signer(1))))??;
     println!("the next event: {taken:?}    {}", records(log.store())?);

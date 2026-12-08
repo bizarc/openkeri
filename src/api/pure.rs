@@ -148,12 +148,12 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             );
             let made = sequence.key(ridx, kidx, flag(args, "transferable", true))?;
             Ok(
-                json!({ "seed": made.seed, "key": made.signer.public_key(), "path": sequence.path(ridx, kidx) }),
+                json!({ "seed": made.seed.as_str(), "key": made.signer.public_key(), "path": sequence.path(ridx, kidx) }),
             )
         })(),
         "keep.passcode" => (|| {
             let (seed, key) = keep::passcode(&text(args, "passcode")?, tier(args)?)?;
-            Ok(json!({ "seed": seed, "key": key }))
+            Ok(json!({ "seed": seed.as_str(), "key": key }))
         })(),
         "schema.said" => (|| {
             let done = schema::saidify(&map(args, "schema")?)?;

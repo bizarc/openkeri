@@ -124,7 +124,8 @@ fn a_receipt_message_adds_its_receipts_to_the_event_it_names() {
     let mut log = Log::new();
     assert_eq!(log.process(first).unwrap(), Outcome::Accepted);
     let receipts = |log: &Log| {
-        let m = log.kel(icp.pre()).unwrap().messages().next().unwrap();
+        let kel = log.kel(icp.pre()).unwrap();
+        let m = kel.messages().next().unwrap();
         m.witness_signatures.len() + m.receipts.len()
     };
     assert_eq!(receipts(&log), 1);

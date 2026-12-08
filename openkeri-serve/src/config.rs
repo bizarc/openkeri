@@ -98,7 +98,14 @@ pub struct Config {
     pub mailbox_bytes: Option<usize>,
     /// Whether each request is written to standard error with its answer.
     pub log: bool,
+    /// How many key event logs the service keeps in memory. The rest stay in its store, and
+    /// each is read back and verified again when it is asked for. With none, every log is kept
+    /// in memory.
+    pub cache: Option<usize>,
 }
+
+/// How many key event logs a service keeps in memory, unless the configuration says.
+pub const CACHE: usize = 10_000;
 
 /// How many days a message stays in a mailbox, unless the configuration says another count.
 pub const MAILBOX_DAYS: f64 = 30.0;
@@ -165,9 +172,9 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 16] = [
+        const KNOWN: [&str; 17] = [
             "store", "key", "http", "tcp", "tls", "urls", "serves", "fanout", "hold", "watch",
-            "follow", "every", "ledger", "peers", "mailbox", "log",
+            "follow", "every", "ledger", "peers", "mailbox", "log", "cache",
         ];
         match &value["mailbox"] {
             Value::Null => {}
@@ -263,6 +270,14 @@ impl Config {
                 Value::Null => false,
                 Value::Bool(log) => *log,
                 _ => return Err(wrong("'log' is true or false")),
+            },
+            cache: match &value["cache"] {
+                Value::Null => Some(CACHE),
+                n => match n.as_u64() {
+                    Some(0) => None,
+                    Some(n) => Some(n as usize),
+                    None => return Err(wrong("'cache' is a count of logs, or 0 to keep them all")),
+                },
             },
         })
     }

@@ -131,11 +131,11 @@ fn status_of(
             }
         };
     };
-    if let Some(found) = held.registries.registry(id) {
+    if let Some(found) = held.registries.registry(id, held.log) {
         if found.issuer != issuer {
             problems.push("The registry belongs to another issuer.".to_string());
         }
-        let status = held.registries.status(id, credential.said());
+        let status = held.registries.status(id, credential.said(), held.log);
         match &status {
             Status::NotIssued => problems.push(unissued.to_string()),
             Status::Revoked { .. } => problems.push("The credential is revoked.".to_string()),
@@ -143,7 +143,7 @@ fn status_of(
         }
         return (status, None);
     }
-    let Some(found) = held.states.registry(id) else {
+    let Some(found) = held.states.registry(id, held.log) else {
         problems.push(format!("The registry {id} is not held."));
         problems.push(unissued.to_string());
         return (Status::NotIssued, None);
@@ -151,7 +151,7 @@ fn status_of(
     if found.issuer != issuer {
         problems.push("The registry belongs to another issuer.".to_string());
     }
-    let standing = match held.states.state(id, credential.said()) {
+    let standing = match held.states.state(id, credential.said(), held.log) {
         State::Stated(standing) => standing,
         State::Unstated => {
             problems.push(unissued.to_string());
@@ -244,7 +244,7 @@ fn check(credential: &Credential, held: &Held, trail: &mut Vec<String>) -> Repor
             "The key event log of the issuer {issuer} is not held."
         ));
     }
-    let issuer_duplicitous = kel.is_some_and(Kel::is_duplicitous);
+    let issuer_duplicitous = kel.as_ref().is_some_and(|k| k.is_duplicitous());
     if issuer_duplicitous {
         problems.push(
             "The issuer's key event log holds two different events at one sequence number."
@@ -258,13 +258,14 @@ fn check(credential: &Credential, held: &Held, trail: &mut Vec<String>) -> Repor
         Status::Revoked { issued_at, .. } => Some(*issued_at),
     };
     let keys_of = |sn: Option<u128>| {
-        sn.and_then(|sn| kel?.state_at(sn))
+        sn.and_then(|sn| kel.as_ref()?.state_at(sn).cloned())
             .map(|s| s.keys.clone())
             .unwrap_or_default()
     };
     let keys_at_issuance = keys_of(issued_at);
     let keys_now = kel
-        .and_then(Kel::state)
+        .as_ref()
+        .and_then(|k| k.state().cloned())
         .map(|s| s.keys.clone())
         .unwrap_or_default();
     problems.extend(against_schema(credential, credential.schema(), held));
@@ -489,7 +490,7 @@ fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option
         depth += 1;
         holder = log
             .kel(&id)
-            .and_then(Kel::state)
+            .and_then(|k| k.state().cloned())
             .and_then(|s| s.delegator.clone());
     }
     Some(format!(

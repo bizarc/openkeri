@@ -217,7 +217,7 @@ fn a_log_runs_on_ecdsa_keys_and_other_digests() {
         log.process(witnessed(&rot, &second)).unwrap(),
         Outcome::Accepted
     );
-    let state = log.kel(icp.pre()).unwrap().state().unwrap();
+    let state = log.kel(icp.pre()).unwrap().state().unwrap().clone();
     assert_eq!((state.sn, &state.keys[0][..4]), (1, "1AAJ"));
 
     // An identifier that is one ECDSA key that cannot rotate.
@@ -261,14 +261,14 @@ fn a_sealed_box_opens_only_with_the_private_key() {
     let sealed = cipher::encrypt_secret(&public, secret, &[5u8; 32]).unwrap();
     assert_eq!((&sealed[..1], sealed.len()), ("P", 124));
     assert_eq!(
-        cipher::decrypt(&sealed, &private).unwrap(),
+        cipher::decrypt(&sealed, &private).unwrap().as_slice(),
         secret.as_bytes()
     );
     let salt = "0AA2CGQNobs5jXCNoMATSody";
     let sealed_salt = cipher::encrypt_secret(&public, salt, &[6u8; 32]).unwrap();
     assert_eq!((&sealed_salt[..4], sealed_salt.len()), ("1AAH", 100));
     assert_eq!(
-        cipher::decrypt(&sealed_salt, &private).unwrap(),
+        cipher::decrypt(&sealed_salt, &private).unwrap().as_slice(),
         salt.as_bytes()
     );
 
@@ -280,7 +280,10 @@ fn a_sealed_box_opens_only_with_the_private_key() {
     ] {
         let sealed = cipher::encrypt(family, &public, plain, &[7u8; 32]).unwrap();
         assert!(sealed[1..].starts_with(family), "{sealed}");
-        assert_eq!(cipher::decrypt(&sealed, &private).unwrap(), plain);
+        assert_eq!(
+            cipher::decrypt(&sealed, &private).unwrap().as_slice(),
+            plain
+        );
     }
 
     // Another key does not open it; a changed cipher does not open; other codes are not ciphers.

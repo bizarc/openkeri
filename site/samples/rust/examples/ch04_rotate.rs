@@ -83,11 +83,11 @@ fn main() -> openkeri::Result<()> {
     let old = [first.sign_indexed(statement, 0)];
     println!(
         "old key, at event 0  {}",
-        signed_at(kel, 0, statement, &old)
+        signed_at(&kel, 0, statement, &old)
     );
     println!(
         "old key, at event 1  {}",
-        signed_at(kel, 1, statement, &old)
+        signed_at(&kel, 1, statement, &old)
     );
     Ok(())
 }

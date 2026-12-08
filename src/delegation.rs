@@ -51,7 +51,7 @@ pub fn approve(log: &Log, message: &Message, source: Source, policy: Policy) -> 
     if event.ilk() == "drt" && !policy.any_witness_change {
         let prior = log
             .kel(event.pre())
-            .and_then(|kel| kel.state_at(state.sn - 1))
+            .and_then(|kel| kel.state_at(state.sn - 1).cloned())
             .map(|s| s.witness_threshold)
             .unwrap_or(0);
         let change = said::texts(&event.ked, "br")?.len() + said::texts(&event.ked, "ba")?.len();

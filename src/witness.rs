@@ -92,8 +92,26 @@ impl Witness {
     /// The witness a store holds: its logs and the registries taken in again against them, and
     /// its key, which a store does not hold.
     pub fn open(signer: Signer, store: &dyn Store) -> Result<Self> {
+        Self::opened(signer, store, Log::open(store)?)
+    }
+
+    /// The same, read through the store: at most `limit` key event logs in memory, and at most
+    /// `limit` registries, and each of the rest read back and verified again when it is asked
+    /// for ([`Log::open_through`]).
+    pub fn open_through<S>(signer: Signer, store: &S, limit: usize) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
         let mut witness = Self::new(signer)?;
-        witness.log = Log::open(store)?;
+        witness.log = Log::open_through(store, limit)?;
+        witness.log.own(&witness.pre);
+        witness.tel = tel::Registries::open_through(store, &witness.log, limit)?;
+        Ok(witness)
+    }
+
+    fn opened(signer: Signer, store: &dyn Store, log: Log) -> Result<Self> {
+        let mut witness = Self::new(signer)?;
+        witness.log = log;
         witness.log.own(&witness.pre);
         witness.tel = tel::Registries::open(store, &witness.log)?;
         Ok(witness)
@@ -207,7 +225,7 @@ impl Witness {
         let held = self
             .log
             .kel(event.pre())
-            .and_then(|kel| kel.event_at(event.sn().ok()?));
+            .and_then(|kel| kel.event_at(event.sn().ok()?).cloned());
         if held.is_some_and(|held| held.said() != event.said()) {
             return err(
                 "the receipt is for another version of the event than the one first seen, and is discarded",
@@ -319,7 +337,8 @@ impl Witness {
 
 /// Every witness receipt a log holds for an event, as one `rct` message.
 pub fn receipts(log: &Log, pre: &str, sn: u128) -> Option<Message> {
-    let held = log.kel(pre)?.message_at(sn)?;
+    let kel = log.kel(pre)?;
+    let held = kel.message_at(sn)?;
     let event = &held.event;
     let mut out = Message::new(
         event::receipt_as(pre, sn, event.said(), event.format()).ok()?,
@@ -627,7 +646,7 @@ impl Promulgation {
         let sn = event.sn()?;
         let accepted = log
             .kel(pre)
-            .and_then(|kel| kel.event_at(sn))
+            .and_then(|kel| kel.event_at(sn).cloned())
             .is_some_and(|held| held.said() == event.said());
         let waiting = log
             .escrowed()

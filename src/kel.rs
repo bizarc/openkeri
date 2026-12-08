@@ -35,6 +35,7 @@
 //! which it has a part of its own ([`Log::own`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -347,10 +348,65 @@ impl Kel {
     }
 }
 
+/// The logs a [`Log`] holds, by identifier: all of them in memory, or, where the log reads
+/// through its store ([`Log::open_through`]), as many as its limit, and each of the rest read
+/// back from the store and verified again when it is asked for.
+#[derive(Default, Clone)]
+struct Kels {
+    held: BTreeMap<String, Arc<Kel>>,
+    /// Every identifier whose log is held, in memory or in the store.
+    known: BTreeSet<String>,
+    /// When each log in memory was last changed, for the choice of which to drop.
+    used: BTreeMap<String, u64>,
+    tick: u64,
+    through: Option<Through>,
+}
+
+/// The store a log reads through, and how many logs it keeps in memory.
+struct Through {
+    store: Arc<dyn Store + Send + Sync>,
+    limit: usize,
+    /// Logs read back for a call that only reads. They are dropped when the log next takes an
+    /// event.
+    read: Mutex<BTreeMap<String, Arc<Kel>>>,
+    /// How deep a log being read back is inside another being read back: the log of a
+    /// delegator is read back to verify its delegate's.
+    depth: usize,
+    /// The identifier a log read back inside another replays. Its log is built from the
+    /// records given, and never read from the store.
+    replays: Option<String>,
+}
+
+impl Clone for Through {
+    fn clone(&self) -> Self {
+        let read = self.read.lock().map(|r| r.clone()).unwrap_or_default();
+        Self {
+            store: Arc::clone(&self.store),
+            limit: self.limit,
+            read: Mutex::new(read),
+            depth: self.depth,
+            replays: self.replays.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Kels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kels")
+            .field("held", &self.held)
+            .field("known", &self.known.len())
+            .field("limit", &self.through.as_ref().map(|t| t.limit))
+            .finish()
+    }
+}
+
+/// The deepest a log is read back inside another being read back.
+const DEPTH: usize = 16;
+
 /// The logs a verifier holds, by identifier. A delegated event is checked against its delegator's log here.
 #[derive(Debug, Clone)]
 pub struct Log {
-    kels: BTreeMap<String, Kel>,
+    kels: Kels,
     escrows: Vec<Escrowed>,
     own: BTreeSet<String>,
     /// For each identifier of the validator's own: how many acceptances came before it was named.
@@ -376,7 +432,7 @@ pub struct Log {
 impl Default for Log {
     fn default() -> Self {
         Self {
-            kels: BTreeMap::new(),
+            kels: Kels::default(),
             escrows: Vec::new(),
             own: BTreeSet::new(),
             own_from: BTreeMap::new(),
@@ -397,12 +453,118 @@ impl Log {
         Self::default()
     }
 
-    pub fn kel(&self, pre: &str) -> Option<&Kel> {
-        self.kels.get(pre)
+    /// The log of `pre`. Where the log reads through its store and does not hold this one in
+    /// memory, it is read back from the store and verified again; a log the store holds that
+    /// does not verify is not given.
+    pub fn kel(&self, pre: &str) -> Option<Arc<Kel>> {
+        if let Some(held) = self.kels.held.get(pre) {
+            return Some(Arc::clone(held));
+        }
+        let through = self.kels.through.as_ref()?;
+        // A log that reads through its store knows every identifier the store holds. A log
+        // read back inside another knows none, and asks the store.
+        if through.depth == 0 && !self.kels.known.contains(pre) {
+            return None;
+        }
+        if through.replays.as_deref() == Some(pre) {
+            return None;
+        }
+        if let Some(read) = through.read.lock().ok()?.get(pre) {
+            return Some(Arc::clone(read));
+        }
+        let kel = Arc::new(self.read_back(pre).ok()??);
+        if let Ok(mut read) = through.read.lock() {
+            read.insert(pre.to_string(), Arc::clone(&kel));
+        }
+        Some(kel)
     }
 
+    /// Every identifier whose log the log holds, in memory or in its store.
     pub fn identifiers(&self) -> impl Iterator<Item = &String> {
-        self.kels.keys()
+        self.kels.known.iter()
+    }
+
+    /// How many logs are in memory now. A log that does not read through its store holds every
+    /// log in memory.
+    pub fn in_memory(&self) -> usize {
+        self.kels.held.len()
+    }
+
+    /// Brings the log of `pre` into memory to change it, reading it back from the store where it
+    /// is there; an error where the stored log does not verify.
+    fn bring(&mut self, pre: &str) -> Result<()> {
+        if self.kels.held.contains_key(pre) {
+            return Ok(());
+        }
+        let Some(through) = &self.kels.through else {
+            return Ok(());
+        };
+        // A log read back inside another changes only the log it replays, which it builds
+        // from the records it was given; and an identifier the store does not hold has no log
+        // to bring.
+        if through.depth > 0 || !self.kels.known.contains(pre) {
+            return Ok(());
+        }
+        let read = through.read.lock().ok().and_then(|mut r| r.remove(pre));
+        let kel = match read {
+            Some(kel) => Some(kel),
+            None => self.read_back(pre)?.map(Arc::new),
+        };
+        if let Some(kel) = kel {
+            self.kels.held.insert(pre.to_string(), kel);
+        }
+        Ok(())
+    }
+
+    /// The log of `pre` in memory, to change, where the log holds one.
+    fn kel_mut(&mut self, pre: &str) -> Option<&mut Kel> {
+        self.bring(pre).ok()?;
+        self.kels.tick += 1;
+        let held = self.kels.held.get_mut(pre)?;
+        self.kels.used.insert(pre.to_string(), self.kels.tick);
+        Some(Arc::make_mut(held))
+    }
+
+    /// The log of `pre` in memory, to change, made empty where the log holds none.
+    fn kel_entry(&mut self, pre: &str) -> &mut Kel {
+        let _ = self.bring(pre);
+        self.kels.tick += 1;
+        self.kels.used.insert(pre.to_string(), self.kels.tick);
+        self.kels.known.insert(pre.to_string());
+        Arc::make_mut(self.kels.held.entry(pre.to_string()).or_default())
+    }
+
+    /// Drops from memory the logs past the limit that owe the store nothing, the least recently
+    /// changed first, and the logs read back for calls that only read.
+    fn trim(&mut self) {
+        let Some(through) = &self.kels.through else {
+            return;
+        };
+        if let Ok(mut read) = through.read.lock() {
+            read.clear();
+        }
+        let excess = self.kels.held.len().saturating_sub(through.limit);
+        if excess == 0 {
+            return;
+        }
+        let owed: BTreeSet<&String> = self
+            .touched
+            .iter()
+            .map(|(pre, _)| pre)
+            .chain(self.touched_forks.iter().map(|(pre, _)| pre))
+            .collect();
+        let mut by_use: Vec<(u64, String)> = self
+            .kels
+            .held
+            .keys()
+            .filter(|pre| !owed.contains(pre))
+            .map(|pre| (self.kels.used.get(pre).copied().unwrap_or(0), pre.clone()))
+            .collect();
+        by_use.sort();
+        for (_, pre) in by_use.into_iter().take(excess) {
+            self.kels.held.remove(&pre);
+            self.kels.used.remove(&pre);
+        }
     }
 
     /// Names an identifier in which this validator has a part of its own: one it controls, one it
@@ -502,7 +664,7 @@ impl Log {
             "rot" | "drt" | "ixn" => {
                 let prior = sn
                     .checked_sub(1)
-                    .and_then(|at| self.kels.get(event.pre())?.state_at(at))
+                    .and_then(|at| self.kel(event.pre())?.state_at(at).cloned())
                     .ok_or_else(|| {
                         Error(format!(
                             "the log of {} has no event before sequence number {sn}",
@@ -515,7 +677,7 @@ impl Log {
                         said: event.said().to_string(),
                         ..prior.clone()
                     }),
-                    _ => Ok(rotation_state(prior, message)?.0),
+                    _ => Ok(rotation_state(&prior, message)?.0),
                 }
             }
             other => err(format!("'{other}' is not a key event")),
@@ -533,8 +695,8 @@ impl Log {
         let sn = event.sn()?;
         let prior = sn
             .checked_sub(1)
-            .and_then(|at| self.kels.get(event.pre())?.state_at(at));
-        match self.validate(prior, message, Source::Local) {
+            .and_then(|at| self.kel(event.pre())?.state_at(at).cloned());
+        match self.validate(prior.as_ref(), message, Source::Local) {
             Ok(_) => Ok(()),
             Err(Fail {
                 wait: Some(Escrow::Delegation),
@@ -565,7 +727,7 @@ impl Log {
     /// The event a seal names: for a key event seal, the event with that identifier, sequence
     /// number and digest; for a latest establishment event seal, the latest inception or rotation
     /// of its identifier as the log holds it now.
-    pub fn resolve(&self, seal: &Seal) -> Option<&Event> {
+    pub fn resolve(&self, seal: &Seal) -> Option<Event> {
         match seal {
             Seal::Event { i, s, d } => self.resolve_for(
                 i,
@@ -574,15 +736,19 @@ impl Log {
                     d: d.clone(),
                 },
             ),
-            Seal::Last { i } => self.kels.get(i)?.last_establishment(),
+            Seal::Last { i } => self.kel(i)?.last_establishment().cloned(),
             _ => None,
         }
     }
 
     /// The event a source event seal names in the log of `pre`, the identifier its context gives.
-    pub fn resolve_for(&self, pre: &str, seal: &Seal) -> Option<&Event> {
+    pub fn resolve_for(&self, pre: &str, seal: &Seal) -> Option<Event> {
         match seal {
-            Seal::Source { s, d } => self.kels.get(pre)?.event_at(*s).filter(|e| e.said() == d),
+            Seal::Source { s, d } => self
+                .kel(pre)?
+                .event_at(*s)
+                .filter(|e| e.said() == d)
+                .cloned(),
             other => self.resolve(other),
         }
     }
@@ -593,17 +759,15 @@ impl Log {
         let mut at = pre.to_string();
         loop {
             let delegator = self
-                .kels
-                .get(&at)
-                .and_then(Kel::state)
+                .kel(&at)
+                .and_then(|k| k.state().cloned())
                 .and_then(|s| s.delegator.clone());
             match delegator {
                 Some(d)
                     if d != at
                         && self
-                            .kels
-                            .get(&d)
-                            .and_then(Kel::state)
+                            .kel(&d)
+                            .and_then(|k| k.state().cloned())
                             .is_some_and(|s| s.has("DID")) =>
                 {
                     at = d
@@ -762,17 +926,18 @@ impl Log {
         }
         // The sender's first-seen number is the sender's; this log gives its own.
         message.first_seen = None;
+        // Where the log reads through its store, the logs that owe it nothing make room, and the
+        // log of this identifier is brought into memory: a stored log that no longer verifies
+        // refuses the event, which would otherwise start that log again.
+        self.trim();
+        self.bring(&pre)?;
         if source == Source::Remote && self.own.contains(&pre) {
             return wait(
                 Escrow::Misfit,
                 format!("the event is remote, and this validator controls {pre}: it takes that identifier's events from a local source"),
             );
         }
-        let held = self
-            .kels
-            .get(&pre)
-            .map(|k| k.entries.len() as u128)
-            .unwrap_or(0);
+        let held = self.kel(&pre).map(|k| k.entries.len() as u128).unwrap_or(0);
         if sn > held {
             return wait(
                 Escrow::OutOfOrder,
@@ -781,14 +946,10 @@ impl Log {
         }
         let prior = match sn {
             0 => None,
-            _ => self
-                .kels
-                .get(&pre)
-                .and_then(|k| k.state_at(sn - 1))
-                .cloned(),
+            _ => self.kel(&pre).and_then(|k| k.state_at(sn - 1).cloned()),
         };
         if sn < held {
-            let kel = &self.kels[&pre];
+            let kel = self.kel(&pre).expect("held events");
             let at = kel.entry(sn).expect("held events");
             if at.message.event.said() == message.event.said() {
                 // Signatures and receipts that arrive late join the event; any that do not hold are left out.
@@ -805,7 +966,7 @@ impl Log {
             }
             // A contradicting event counts only when it is itself valid: anyone can write an unsigned one.
             let valid = self.validate(prior.as_ref(), &message, source)?;
-            let kel = &self.kels[&pre];
+            let kel = self.kel(&pre).expect("held events");
             let at = kel.entry(sn).expect("held events");
             let rotation = matches!(ilk.as_str(), "rot" | "drt");
             let over = at.message.event.ilk();
@@ -826,20 +987,27 @@ impl Log {
                 && latest == sn
                 && match (&valid.delegation, &at.delegation, &valid.state.delegator) {
                     (Some(new), Some(old), Some(delegator)) => {
-                        self.kels.get(delegator).is_some_and(|d| later(d, new, old))
+                        self.kel(delegator).is_some_and(|d| later(&d, new, old))
                     }
                     _ => false,
                 };
-            let kel = self.kels.get_mut(&pre).expect("held events");
+            let order = self.order;
+            let kel = self
+                .kel_mut(&pre)
+                .ok_or_else(|| Error(format!("the log of {pre} is not in memory to change")))?;
             if over_interaction || over_delegated {
                 let from = usize::try_from(sn).expect("a held sequence number");
                 let replaced: Vec<Entry> = kel.entries.drain(from..).collect();
                 let count = replaced.len();
+                let mut seen = Vec::with_capacity(count);
                 for entry in replaced {
-                    self.touched.insert((pre.clone(), entry.first_seen));
+                    seen.push(entry.first_seen);
                     kel.superseded.push(entry.message);
                     kel.superseded_seen.push((entry.first_seen, entry.seen_at));
                     kel.superseded_from.push((entry.order, entry.source));
+                }
+                for first_seen in seen {
+                    self.touched.insert((pre.clone(), first_seen));
                 }
                 self.accept(message, valid, source);
                 return Ok(Outcome::Recovered(count));
@@ -849,10 +1017,10 @@ impl Log {
                 .iter()
                 .any(|f| f.event.said() == message.event.said())
             {
-                self.touched_forks
-                    .insert((pre.clone(), message.event.said().to_string()));
+                let said = message.event.said().to_string();
                 kel.forks.push(message);
-                kel.forks_from.push((self.order, source));
+                kel.forks_from.push((order, source));
+                self.touched_forks.insert((pre.clone(), said));
                 self.order += 1;
             }
             return Ok(Outcome::Duplicitous);
@@ -889,19 +1057,22 @@ impl Log {
                 });
             }
         }
-        let kel = self.kels.entry(state.pre.clone()).or_default();
+        let pre = state.pre.clone();
+        let seen_at = self.now.clone();
+        let order = self.order;
+        let kel = self.kel_entry(&pre);
         let first_seen = kel.seen;
         kel.seen += 1;
-        self.touched.insert((state.pre.clone(), first_seen));
         kel.entries.push(Entry {
             message,
             state,
             first_seen,
-            seen_at: self.now.clone(),
+            seen_at,
             delegation,
-            order: self.order,
+            order,
             source,
         });
+        self.touched.insert((pre, first_seen));
         self.order += 1;
     }
 
@@ -910,7 +1081,7 @@ impl Log {
     /// and waits when it does not verify there: the endorser may have rotated since.
     fn endorsed(&self, endorsement: &Endorsement, raw: &[u8]) -> Taken<Endorsement> {
         let pre = &endorsement.pre;
-        let Some(kel) = self.kels.get(pre) else {
+        let Some(kel) = self.kel(pre) else {
             return wait(
                 Escrow::Endorsement,
                 format!("the log of the endorser {pre} is not held"),
@@ -966,16 +1137,16 @@ impl Log {
     /// Whether the endorsements of the event at `sn` by `endorser` meet the signing threshold of
     /// the endorser's keys that signed.
     pub fn endorsed_by(&self, pre: &str, sn: u128, endorser: &str) -> bool {
-        let Some(kel) = self.kels.get(pre) else {
+        let Some(kel) = self.kel(pre) else {
             return false;
         };
         kel.endorsements_at(sn)
             .iter()
             .filter(|e| e.pre == endorser)
             .any(|e| {
-                let state = self.kels.get(endorser).and_then(|k| match &e.at {
-                    Some((at, _)) => k.state_at(*at),
-                    None => k.state(),
+                let state = self.kel(endorser).and_then(|k| match &e.at {
+                    Some((at, _)) => k.state_at(*at).cloned(),
+                    None => k.state().cloned(),
                 });
                 let signed: Vec<u32> = e.signatures.iter().map(|s| s.index).collect();
                 state.is_some_and(|s| s.threshold.satisfied_by(&signed))
@@ -985,7 +1156,7 @@ impl Log {
     /// The sealing event a receipt's attached seal points to, checked: the sealer's log holds that
     /// event and it anchors the receipted event.
     fn sealed(&self, sealer: &str, at: u128, said: &str, of: &Event) -> Taken<()> {
-        let held = self.kels.get(sealer).and_then(|k| k.event_at(at));
+        let held = self.kel(sealer).and_then(|k| k.event_at(at).cloned());
         let Some(event) = held else {
             return wait(
                 Escrow::Endorsement,
@@ -1021,9 +1192,8 @@ impl Log {
             message.event.said(),
         );
         let Some(entry) = self
-            .kels
-            .get(pre)
-            .and_then(|k| k.entry(sn))
+            .kel(pre)
+            .and_then(|k| k.entry(sn).cloned())
             .filter(|e| e.message.event.said() == said)
         else {
             return wait(
@@ -1117,13 +1287,13 @@ impl Log {
         }
         let witnesses = state.witnesses.clone();
         let entry = self
-            .kels
-            .get_mut(pre)
+            .kel_mut(pre)
             .and_then(|k| k.entries.get_mut(sn as usize))
-            .expect("found above");
+            .ok_or_else(|| Error(format!("the log of {pre} is not in memory to change")))?;
         let added = merge_witnessed(&mut entry.message, &verified, &witnesses);
+        let first_seen = entry.first_seen;
         if added > 0 {
-            self.touched.insert((pre.to_string(), entry.first_seen));
+            self.touched.insert((pre.to_string(), first_seen));
         }
         match waiting {
             // What verified is kept; the message waits for the rest.
@@ -1306,7 +1476,7 @@ impl Log {
                     "the event is remote, and this validator is its delegator: a delegator approves delegated events from a local source",
                 );
             }
-            let Some(kel) = self.kels.get(delegator) else {
+            let Some(kel) = self.kel(delegator) else {
                 return wait(
                     Escrow::Delegation,
                     format!("the log of the delegator {delegator} is not held"),
@@ -1713,7 +1883,7 @@ impl Persist for Log {
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         for (pre, first_seen) in std::mem::take(&mut self.touched) {
-            let Some(kel) = self.kels.get(&pre) else {
+            let Some(kel) = self.kels.held.get(&pre) else {
                 continue;
             };
             let held = kel
@@ -1752,7 +1922,7 @@ impl Persist for Log {
             ));
         }
         for (pre, said) in std::mem::take(&mut self.touched_forks) {
-            let Some(kel) = self.kels.get(&pre) else {
+            let Some(kel) = self.kels.held.get(&pre) else {
                 continue;
             };
             let Some(at) = kel.forks.iter().position(|f| f.event.said() == said) else {
@@ -1804,12 +1974,206 @@ impl Persist for Log {
     }
 }
 
+/// A stored event or fork, as [`Log::load`] and [`Log::read_back`] replay it.
+struct Record {
+    order: u64,
+    pre: String,
+    /// For an accepted event, its first-seen number and whether it was since superseded.
+    seen: Option<(u128, bool)>,
+    source: Source,
+    at: Option<String>,
+    message: Message,
+}
+
+/// The stored events and forks whose keys start with `prefix`, in the order the log took them.
+fn records(store: &dyn Store, prefix: &[u8]) -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    for (table, event) in [(EVENTS, true), (FORKS, false)] {
+        for (key, value) in store.range(table, prefix)? {
+            let parts = store::parts(&key)?;
+            let (fields, body) = store::unpack(&value)?;
+            let (Some(order), [pre, second]) = (fields["order"].as_u64(), parts.as_slice()) else {
+                return err(format!("a record of the table {table} is not in its form"));
+            };
+            let message = stored_message(body)?;
+            if message.event.pre() != pre {
+                return err(format!(
+                    "the store holds an event of {} among the records of {pre}",
+                    message.event.pre()
+                ));
+            }
+            let seen = match event {
+                true => Some((
+                    store::number_of(second)?,
+                    fields["superseded"].as_bool().unwrap_or(false),
+                )),
+                false => None,
+            };
+            records.push(Record {
+                order,
+                pre: pre.clone(),
+                seen,
+                source: source_of(&fields),
+                at: fields["at"].as_str().map(String::from),
+                message,
+            });
+        }
+    }
+    records.sort_by_key(|r| r.order);
+    Ok(records)
+}
+
+/// The identifiers of the validator's own, each with the place it was named at, in that order.
+fn owned(store: &dyn Store) -> Result<Vec<(u64, String)>> {
+    let mut own = Vec::new();
+    for (key, value) in store.range(OWN, &[])? {
+        let from = std::str::from_utf8(&value)
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(0);
+        own.push((from, store::parts(&key)?.remove(0)));
+    }
+    own.sort();
+    Ok(own)
+}
+
 impl Log {
     /// A log from what a store holds. See [`Log::load`].
     pub fn open(store: &dyn Store) -> Result<Self> {
         let mut log = Self::new();
         log.load(store)?;
         Ok(log)
+    }
+
+    /// A log that reads through a store: it holds at most `limit` logs in memory, and reads each
+    /// of the others back from the store when it is asked for. Every log the store holds is
+    /// verified as the log opens, identifier by identifier: each stored event goes through the
+    /// checks of an arriving event again, in the order its identifier's log took it, with the
+    /// logs of its delegator and its endorsers read back as they are needed. A log that is read
+    /// back later is verified again in the same way, so a store altered while the log runs is
+    /// found when it is next read. The escrowed messages are held in memory, as many as
+    /// [`Log::escrow_limit`].
+    ///
+    /// The store is another handle on the store the log's changes are written to: a clone of an
+    /// `openkeri_store::File`, or of a [`store::Shared`].
+    pub fn open_through<S>(store: &S, limit: usize) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        let mut log = Self::new();
+        log.kels.through = Some(Through {
+            store: Arc::new(store.clone()),
+            limit: limit.max(1),
+            read: Mutex::new(BTreeMap::new()),
+            depth: 0,
+            replays: None,
+        });
+        for (key, _) in store.range(LEDGER, &[])? {
+            let [pre, said, registrar]: [String; 3] = store::parts(&key)?
+                .try_into()
+                .map_err(|_| Error("a ledger record of the store has three parts".into()))?;
+            log.ledger.insert((pre, said, registrar));
+        }
+        for (from, pre) in owned(store)? {
+            log.own_from.insert(pre.clone(), from);
+            log.own.insert(pre);
+        }
+        // Each identifier the store holds a log of, a page at a time: its log is read back,
+        // which verifies it, and kept in memory while there is room.
+        let mut last = 0u64;
+        for table in [EVENTS, FORKS] {
+            let mut from: Vec<u8> = Vec::new();
+            loop {
+                let page = store.page(table, &from, 1)?;
+                let Some((key, _)) = page.first() else {
+                    break;
+                };
+                let pre = store::parts(key)?.remove(0);
+                if !log.kels.known.contains(&pre) {
+                    let Some((kel, order)) = log.read_back_with_order(&pre)? else {
+                        return err(format!("the store holds a record of {pre} and no log"));
+                    };
+                    last = last.max(order);
+                    log.kels.known.insert(pre.clone());
+                    log.kels.tick += 1;
+                    log.kels.used.insert(pre.clone(), log.kels.tick);
+                    log.kels.held.insert(pre.clone(), Arc::new(kel));
+                    log.trim();
+                }
+                // The next identifier's keys sort after every key of this one.
+                from = store::key(&[&pre]);
+                from.push(1);
+            }
+        }
+        log.order = if log.kels.known.is_empty() {
+            0
+        } else {
+            last + 1
+        };
+        for (_, value) in store.range(ESCROWS, &[])? {
+            let (fields, body) = store::unpack(&value)?;
+            // An escrowed message nothing can cure any longer is dropped, as a sweep drops it.
+            let _ = log.receive(stored_message(body)?, source_of(&fields));
+        }
+        log.touched.clear();
+        log.touched_forks.clear();
+        log.touched_own = false;
+        log.touched_ledger = false;
+        Ok(log)
+    }
+
+    /// The log of `pre` as the store holds it, verified again. Nothing where the store holds no
+    /// event of `pre`.
+    fn read_back(&self, pre: &str) -> Result<Option<Kel>> {
+        Ok(self.read_back_with_order(pre)?.map(|(kel, _)| kel))
+    }
+
+    /// The same, with the place of the last of its records among all the log's acceptances.
+    fn read_back_with_order(&self, pre: &str) -> Result<Option<(Kel, u64)>> {
+        let Some(through) = &self.kels.through else {
+            return Ok(None);
+        };
+        if through.depth >= DEPTH {
+            return err(format!(
+                "the log of {pre} is read back inside {DEPTH} others: its delegators go too deep"
+            ));
+        }
+        let mut prefix = store::key(&[pre]);
+        prefix.push(0);
+        let records = records(&*through.store, &prefix)?;
+        let Some(last) = records.last().map(|r| r.order) else {
+            return Ok(None);
+        };
+        // The log is replayed alone, in a log of its own that reads the others through the
+        // same store as it needs them.
+        let mut alone = Self {
+            kels: Kels {
+                through: Some(Through {
+                    store: Arc::clone(&through.store),
+                    limit: usize::MAX,
+                    read: Mutex::new(BTreeMap::new()),
+                    depth: through.depth + 1,
+                    replays: Some(pre.to_string()),
+                }),
+                ..Kels::default()
+            },
+            ledger: self.ledger.clone(),
+            escrow_limit: self.escrow_limit,
+            ..Self::default()
+        };
+        let own: Vec<(u64, String)> = self
+            .own_from
+            .iter()
+            .filter(|(owned, _)| self.own.contains(*owned))
+            .map(|(owned, from)| (*from, owned.clone()))
+            .collect();
+        alone.replay(&records, own)?;
+        let kel = alone
+            .kels
+            .held
+            .remove(pre)
+            .map(|kel| Arc::try_unwrap(kel).unwrap_or_else(|shared| (*shared).clone()));
+        Ok(kel.map(|kel| (kel, last)))
     }
 
     /// Takes in what a store holds, into a log that holds nothing yet. Every stored event goes
@@ -1819,65 +2183,47 @@ impl Log {
     /// the store says, is an error: the store was altered, or is not this log's. The escrowed
     /// messages are offered again last.
     pub fn load(&mut self, store: &dyn Store) -> Result<()> {
-        if !self.kels.is_empty() || !self.escrows.is_empty() {
+        if !self.kels.held.is_empty() || !self.escrows.is_empty() {
             return err("a log that holds events is not loaded from a store");
         }
-        // An identifier of the validator's own counts from the place it was named at: events
-        // taken before that came as they came.
-        let mut own: Vec<(u64, String)> = Vec::new();
-        for (key, value) in store.range(OWN, &[])? {
-            let from = std::str::from_utf8(&value)
-                .ok()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(0);
-            own.push((from, store::parts(&key)?.remove(0)));
-        }
-        own.sort();
-        let mut own = own.into_iter().peekable();
         for (key, _) in store.range(LEDGER, &[])? {
             let [pre, said, registrar]: [String; 3] = store::parts(&key)?
                 .try_into()
                 .map_err(|_| Error("a ledger record of the store has three parts".into()))?;
             self.ledger.insert((pre, said, registrar));
         }
-        // (order, identifier, first-seen number and whether superseded, source, time, message)
-        struct Stored {
-            order: u64,
-            pre: String,
-            seen: Option<(u128, bool)>,
-            source: Source,
-            at: Option<String>,
-            message: Message,
+        let records = records(store, &[])?;
+        let own = owned(store)?;
+        let left = self.replay(&records, own)?;
+        self.order = records.last().map_or(0, |r| r.order + 1);
+        for (from, pre) in left {
+            self.own_from.insert(pre.clone(), from);
+            self.own.insert(pre);
         }
-        let mut records = Vec::new();
-        for (table, event) in [(EVENTS, true), (FORKS, false)] {
-            for (key, value) in store.range(table, &[])? {
-                let parts = store::parts(&key)?;
-                let (fields, body) = store::unpack(&value)?;
-                let (Some(order), [pre, second]) = (fields["order"].as_u64(), parts.as_slice())
-                else {
-                    return err(format!("a record of the table {table} is not in its form"));
-                };
-                let seen = match event {
-                    true => Some((
-                        store::number_of(second)?,
-                        fields["superseded"].as_bool().unwrap_or(false),
-                    )),
-                    false => None,
-                };
-                records.push(Stored {
-                    order,
-                    pre: pre.clone(),
-                    seen,
-                    source: source_of(&fields),
-                    at: fields["at"].as_str().map(String::from),
-                    message: stored_message(body)?,
-                });
-            }
+        for (_, value) in store.range(ESCROWS, &[])? {
+            let (fields, body) = store::unpack(&value)?;
+            // An escrowed message nothing can cure any longer is dropped, as a sweep drops it.
+            let _ = self.receive(stored_message(body)?, source_of(&fields));
         }
-        records.sort_by_key(|r| r.order);
+        self.touched.clear();
+        self.touched_forks.clear();
+        self.touched_own = false;
+        self.touched_ledger = false;
+        Ok(())
+    }
+
+    /// Replays stored records, each checked as when it arrived and held to the first-seen
+    /// number the store gives it. An identifier of the validator's own counts from the place it
+    /// was named at: events taken before that came as they came. Gives the identifiers of the
+    /// validator's own named after the last record.
+    fn replay(
+        &mut self,
+        records: &[Record],
+        own: Vec<(u64, String)>,
+    ) -> Result<Vec<(u64, String)>> {
+        let mut own = own.into_iter().peekable();
         let now = self.now.take();
-        for record in &records {
+        for record in records {
             while let Some((_, pre)) = own.next_if(|(from, _)| *from <= record.order) {
                 self.own_from.insert(pre.clone(), record.order);
                 self.own.insert(pre);
@@ -1904,12 +2250,12 @@ impl Log {
                 )));
             }
         }
-        for record in &records {
+        for record in records {
             let Some((first_seen, superseded)) = record.seen else {
                 continue;
             };
             let said = record.message.event.said();
-            let kel = self.kels.get(&record.pre);
+            let kel = self.kels.held.get(&record.pre);
             let placed = match superseded {
                 false => kel.is_some_and(|k| {
                     k.entries
@@ -1930,21 +2276,7 @@ impl Log {
                 ));
             }
         }
-        self.order = records.last().map_or(0, |r| r.order + 1);
-        for (from, pre) in own {
-            self.own_from.insert(pre.clone(), from);
-            self.own.insert(pre);
-        }
         self.now = now;
-        for (_, value) in store.range(ESCROWS, &[])? {
-            let (fields, body) = store::unpack(&value)?;
-            // An escrowed message nothing can cure any longer is dropped, as a sweep drops it.
-            let _ = self.receive(stored_message(body)?, source_of(&fields));
-        }
-        self.touched.clear();
-        self.touched_forks.clear();
-        self.touched_own = false;
-        self.touched_ledger = false;
-        Ok(())
+        Ok(own.collect())
     }
 }

@@ -191,6 +191,7 @@
 //! Nothing here opens a connection.
 
 use serde_json::{json, Map, Value};
+use zeroize::Zeroize;
 
 use crate::acdc::{self, Credential};
 use crate::cesr::IndexedSignature;
@@ -459,7 +460,10 @@ pub(crate) fn outcome(o: &Outcome) -> &'static str {
 
 /// What a log holds of one identifier.
 pub(crate) fn identifier(log: &Log, pre: &str) -> Value {
-    let Some((kel, state)) = log.kel(pre).and_then(|kel| Some((kel, kel.state()?))) else {
+    let Some(kel) = log.kel(pre) else {
+        return Value::Null;
+    };
+    let Some(state) = kel.state() else {
         return Value::Null;
     };
     let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
@@ -725,12 +729,33 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
     }
 }
 
-/// One operation over JSON: see the module's table.
+/// The names under which an argument or an answer holds a secret: a seed, a salt or a
+/// passcode.
+const SECRETS: [&str; 5] = ["seed", "salt", "keeper_seed", "key_salt", "passcode"];
+
+/// Wipes every secret a map holds under one of [`SECRETS`].
+fn wipe(map: &mut Args) {
+    for name in SECRETS {
+        if let Some(Value::String(secret)) = map.get_mut(name) {
+            secret.zeroize();
+        }
+    }
+}
+
+/// One operation over JSON: see the module's table. The secrets the arguments and the answer
+/// hold as values in this crate are wiped before it returns; the text handed in and the text
+/// handed back are the caller's.
 pub fn call(operation: &str, arguments: &str) -> String {
-    let answer = serde_json::from_str::<Args>(arguments)
-        .or_else(|e| err(format!("the arguments are not a JSON map: {e}")))
-        .and_then(|args| run(operation, &args));
-    let value = match answer {
+    let mut args = serde_json::from_str::<Args>(arguments)
+        .or_else(|e| err(format!("the arguments are not a JSON map: {e}")));
+    let answer = args
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|args| run(operation, args));
+    if let Ok(args) = args.as_mut() {
+        wipe(args);
+    }
+    let mut value = match answer {
         Ok(Value::Object(mut map)) => {
             map.insert("ok".into(), Value::Bool(true));
             Value::Object(map)
@@ -738,5 +763,9 @@ pub fn call(operation: &str, arguments: &str) -> String {
         Ok(other) => json!({ "ok": true, "value": other }),
         Err(e) => json!({ "ok": false, "error": e.0 }),
     };
-    value.to_string()
+    let text = value.to_string();
+    if let Value::Object(map) = &mut value {
+        wipe(map);
+    }
+    text
 }

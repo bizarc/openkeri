@@ -134,7 +134,7 @@ fn main() -> openkeri::Result<()> {
     );
     let state = validator
         .kel(&pre)
-        .and_then(|kel| kel.state())
+        .and_then(|kel| kel.state().cloned())
         .expect("the log holds the identifier");
     println!(
         "the fourth witness is in force       {}",

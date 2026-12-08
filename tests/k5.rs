@@ -871,7 +871,7 @@ fn receipts_wait_for_their_event_and_an_event_waits_for_its_receipts() {
         log.receive(receipt_by(3), Source::Remote).unwrap(),
         Outcome::Receipted(1)
     );
-    let held = log.kel(icp.pre()).unwrap().message_at(0).unwrap();
+    let held = log.kel(icp.pre()).unwrap().message_at(0).unwrap().clone();
     assert_eq!(held.witness_signatures.len(), 3);
     // A second copy of the event brings a signature the log already has: nothing is added.
     assert_eq!(
@@ -911,7 +911,7 @@ fn a_delegated_event_waits_for_its_delegators_seal() {
     let text = sealed.encode().unwrap();
     assert!(text.contains("-GAB"));
     assert_eq!(log.process_stream(&text).unwrap(), [Outcome::Receipted(1)]);
-    let held = log.kel(&child.pre).unwrap().message_at(0).unwrap();
+    let held = log.kel(&child.pre).unwrap().message_at(0).unwrap().clone();
     assert_eq!(held.seal_source, Some((1, anchoring.said().to_string())));
     // One that points at an event that does not seal it is refused; so is a couple on a receipt
     // of an event that has no delegator.
@@ -975,7 +975,7 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
     let text = latest.encode().unwrap();
     assert!(text.contains(&format!("-HAB{}", validator.pre)));
     assert_eq!(log.process_stream(&text).unwrap(), [Outcome::Receipted(1)]);
-    let held = log.kel(&party.pre).unwrap().endorsements_at(0);
+    let held = log.kel(&party.pre).unwrap().endorsements_at(0).to_vec();
     assert_eq!(held.len(), 2);
     assert_eq!(held[1].at, Some((1, rot.said().to_string())));
     // The same signature under the rotation's name is the one the log has.

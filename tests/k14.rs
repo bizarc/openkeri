@@ -287,7 +287,7 @@ fn the_answer_to_a_query_also_goes_to_the_mailbox_of_an_asker_who_is_known() {
     assert_eq!(host.post(&endorsed(logs, &pre, &signer(1))).status, 200);
     let replay = host.mailbox.from(&pre, "/replay", 0);
     assert_eq!(replay.len(), 1);
-    let replayed = Message::parse_bytes(replay[0].1).unwrap().remove(0);
+    let replayed = Message::parse_bytes(&replay[0].1).unwrap().remove(0);
     assert_eq!(replayed.event.said(), icp.event.said());
 
     // An asker whose key does not rotate has no log here and no mailbox.
@@ -370,7 +370,7 @@ fn a_mailbox_is_written_to_a_store_and_opens_from_it() {
 
     let opened = Mailbox::open(&store).unwrap();
     let held = opened.from("EAbc", "/receipt", 0);
-    assert_eq!(held, vec![(0, &b"one"[..]), (1, &b"two"[..])]);
+    assert_eq!(held, vec![(0, b"one".to_vec()), (1, b"two".to_vec())]);
     assert_eq!(opened.from("EAbc", "/receipt", 1).len(), 1);
     assert_eq!(opened.from("EAbc", "/receipt", 2).len(), 0);
     assert_eq!(opened.count("EXyz", "/receipt"), 1);
@@ -500,7 +500,10 @@ mod registries {
         assert_eq!(registrar.post(&vcp).status, 204);
         assert_eq!(registrar.post(&iss).status, 204);
         assert_eq!(
-            registrar.observer.tel.status(&registry, CREDENTIAL),
+            registrar
+                .observer
+                .tel
+                .status(&registry, CREDENTIAL, &registrar.observer.log),
             Status::NotIssued
         );
         let asks = Request::get(&format!("/query?typ=tel&reg={registry}&vcid={CREDENTIAL}"));
@@ -510,7 +513,10 @@ mod registries {
             assert_eq!(registrar.post(message).status, 204);
         }
         assert!(matches!(
-            registrar.observer.tel.status(&registry, CREDENTIAL),
+            registrar
+                .observer
+                .tel
+                .status(&registry, CREDENTIAL, &registrar.observer.log),
             Status::Issued { .. }
         ));
 
@@ -525,7 +531,10 @@ mod registries {
         assert_eq!(Message::parse_bytes(&events.body).unwrap().len(), 2);
         assert_eq!(observer.answer(&http::put(&events.body, "/")).status, 204);
         assert!(matches!(
-            observer.observer.tel.status(&registry, CREDENTIAL),
+            observer
+                .observer
+                .tel
+                .status(&registry, CREDENTIAL, &observer.observer.log),
             Status::Issued { .. }
         ));
         // It serves what it holds in turn, byte for byte.
@@ -543,7 +552,10 @@ mod registries {
         let events = registrar.answer(&asks);
         observer.answer(&http::put(&events.body, "/"));
         assert!(matches!(
-            observer.observer.tel.status(&registry, CREDENTIAL),
+            observer
+                .observer
+                .tel
+                .status(&registry, CREDENTIAL, &observer.observer.log),
             Status::Revoked { .. }
         ));
 
@@ -570,7 +582,7 @@ mod registries {
         let (_, store) = stored.into_parts();
         let opened = Observer::open(&store).unwrap();
         assert!(matches!(
-            opened.tel.status(&registry, CREDENTIAL),
+            opened.tel.status(&registry, CREDENTIAL, &opened.log),
             Status::Revoked { .. }
         ));
     }
@@ -600,7 +612,7 @@ mod registries {
         }
         assert_eq!(registrar.answer(&hand(&stream)).status, 204);
         assert!(matches!(
-            registrar.observer.registries.state(&rd, CREDENTIAL),
+            registrar.observer.registries.state(&rd, CREDENTIAL, &registrar.observer.log),
             registry::State::Stated(standing) if standing.state == "issued"
         ));
 
@@ -612,8 +624,14 @@ mod registries {
         observer.answer(&http::put(&log.body, "/"));
         assert_eq!(observer.answer(&hand(&served.body)).status, 204);
         assert_eq!(
-            observer.observer.registries.state(&rd, CREDENTIAL),
-            registrar.observer.registries.state(&rd, CREDENTIAL)
+            observer
+                .observer
+                .registries
+                .state(&rd, CREDENTIAL, &observer.observer.log),
+            registrar
+                .observer
+                .registries
+                .state(&rd, CREDENTIAL, &registrar.observer.log)
         );
         assert_eq!(
             observer.answer(&Request::get("/registry/ENone")).status,

@@ -69,7 +69,7 @@ fn a_log_with_weighted_thresholds_is_accepted_through_three_rotations() {
     let outcomes = log.process_stream(&messages("weighted").concat()).unwrap();
     assert_eq!(outcomes, vec![Outcome::Accepted; 5]);
     let pre = log.identifiers().next().unwrap().clone();
-    let state = log.kel(&pre).unwrap().state().unwrap();
+    let state = log.kel(&pre).unwrap().state().unwrap().clone();
     assert_eq!(state.sn, 4);
     assert_eq!(state.keys.len(), 5);
     assert!(matches!(&state.threshold, Threshold::Weighted(clauses) if clauses.len() == 2));
@@ -104,7 +104,7 @@ fn a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it() {
     );
     let delegate = one(&texts[2]).event.pre().to_string();
     let delegator = one(&texts[0]).event.pre().to_string();
-    let state = log.kel(&delegate).unwrap().state().unwrap();
+    let state = log.kel(&delegate).unwrap().state().unwrap().clone();
     assert_eq!(
         (state.sn, state.delegator.as_deref()),
         (1, Some(delegator.as_str()))
@@ -115,6 +115,31 @@ fn a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it() {
             .anchor_of(&delegate, 0, one(&texts[2]).event.said()),
         Some(1)
     );
+}
+
+#[test]
+fn a_delegated_log_read_back_from_a_store_checks_its_delegator_read_back_too() {
+    use openkeri::store::{Memory, Shared, Stored};
+    let texts = messages("delegation");
+    let shared = Shared::new(Memory::new());
+    let mut stored = Stored::new(Log::new(), shared.clone()).unwrap();
+    let outcomes = stored
+        .update(|log| log.process_stream(&texts.concat()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcomes, vec![Outcome::Accepted; 5]);
+    let delegate = one(&texts[2]).event.pre().to_string();
+    let delegator = one(&texts[0]).event.pre().to_string();
+
+    // With room for one log in memory, the delegate's log is verified against its delegator's,
+    // which is read back from the store for it.
+    let log = Log::open_through(&shared, 1).unwrap();
+    assert_eq!(log.in_memory(), 1);
+    for pre in [&delegate, &delegator] {
+        let state = log.kel(pre).unwrap().state().unwrap().clone();
+        let whole = stored.held_mut().kel(pre).unwrap().state().unwrap().clone();
+        assert_eq!(state, whole);
+    }
 }
 
 #[test]

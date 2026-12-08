@@ -63,6 +63,7 @@ an error.
 | `ledger` | ledger | the ledger file |
 | `peers` | watcher | the URLs of the other watchers it compares what it holds with, on each round |
 | `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
+| `cache` | all | how many key event logs, and how many registries of each kind, the service keeps in memory. The rest stay in its store, and each is read back and verified again when it is asked for. A mailbox's messages stay in the store too. 10,000 unless set; 0 keeps everything in memory |
 | `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
 
 ## What a service answers

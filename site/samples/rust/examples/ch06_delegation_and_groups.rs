@@ -70,7 +70,7 @@ fn main() -> openkeri::Result<()> {
     );
     let state = validator
         .kel(dip.pre())
-        .and_then(|kel| kel.state())
+        .and_then(|kel| kel.state().cloned())
         .expect("the delegated event was accepted");
     println!(
         "the delegate's delegator        {}",

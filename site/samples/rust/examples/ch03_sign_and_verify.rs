@@ -27,16 +27,16 @@ fn main() -> openkeri::Result<()> {
 
     println!(
         "by the keys in force       {}",
-        signed_at(kel, 0, statement, std::slice::from_ref(&signature))
+        signed_at(&kel, 0, statement, std::slice::from_ref(&signature))
     );
     println!(
         "a changed statement        {}",
-        signed_at(kel, 0, b"The meeting is on 16 March.", &[signature])
+        signed_at(&kel, 0, b"The meeting is on 16 March.", &[signature])
     );
     let stranger = Signer::from_seed(&[9; 32], true);
     println!(
         "another key                {}",
-        signed_at(kel, 0, statement, &[stranger.sign_indexed(statement, 0)])
+        signed_at(&kel, 0, statement, &[stranger.sign_indexed(statement, 0)])
     );
 
     // The log itself is signed the same way. An interaction event signed by a key

@@ -197,6 +197,7 @@ impl Signer {
     /// (`K...`) makes none: its 56 bytes are not the 57 of an Ed448 private key.
     pub fn from_qb64(seed: &str, transferable: bool) -> Result<Self> {
         let (code, raw) = cesr::decode(seed)?;
+        let raw = zeroize::Zeroizing::new(raw);
         if code == Algorithm::Ed448.seed_code() {
             return err("an Ed448 seed primitive is carried and makes no signer");
         }

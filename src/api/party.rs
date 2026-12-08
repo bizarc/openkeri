@@ -506,13 +506,13 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
         let Some(by_registry) = proofs.as_object() else {
             return err("'proofs' is a map by registry");
         };
-        let states = match &mut party.kind {
-            Kind::Controller(c) => &mut c.states,
-            Kind::Observer(o) => &mut o.registries,
+        let (states, log) = match &mut party.kind {
+            Kind::Controller(c) => (&mut c.states, &c.log),
+            Kind::Observer(o) => (&mut o.registries, &o.log),
             _ => return err("this party holds no registries of the specification"),
         };
         for (rd, proofs) in by_registry {
-            states.offer_proofs(rd, proofs)?;
+            states.offer_proofs(rd, proofs, log)?;
         }
     }
     match &mut party.kind {
@@ -743,7 +743,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
         }
         "registry" => {
             let (rd, credential) = (text(args, "registry")?, text(args, "credential")?);
-            let stated = match c.states.state(&rd, &credential) {
+            let stated = match c.states.state(&rd, &credential, &c.log) {
                 registry::State::Unstated => json!({ "known": true, "state": null }),
                 registry::State::Stated(s) => {
                     json!({ "known": true, "state": s.state, "at": count(s.at), "anchored_at": count(s.anchored_at) })
@@ -753,7 +753,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 }
             };
             Ok(
-                json!({ "status": status(&c.registries.status(&rd, &credential)), "stated": stated }),
+                json!({ "status": status(&c.registries.status(&rd, &credential, &c.log)), "stated": stated }),
             )
         }
         "disclose" => {
@@ -761,7 +761,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             let blocks = registry::Blinded::read(&text(args, "attachment")?)?;
             let n = blocks.len();
             for block in blocks {
-                c.states.disclose(&rd, block)?;
+                c.states.disclose(&rd, block, &c.log)?;
             }
             Ok(json!({ "disclosed": n }))
         }
@@ -913,7 +913,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 let keys = c
                     .log
                     .kel(&member)
-                    .and_then(|kel| kel.state())
+                    .and_then(|kel| kel.state().cloned())
                     .map(|s| s.keys.clone());
                 let held = c.keeper.as_ref().and_then(|keeper| {
                     keys.iter()
@@ -1206,7 +1206,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let Some(kel) = party.log().kel(&pre) else {
                 return err(format!("the party holds no log of {pre}"));
             };
-            Ok(json!({ "notice": Notice::of(kel, &text(args, "dt")?)?.to_sad()? }))
+            Ok(json!({ "notice": Notice::of(&kel, &text(args, "dt")?)?.to_sad()? }))
         }),
         "tally" => with(args, |party| {
             let (pre, sn) = (text(args, "pre")?, number(args, "sn", None)?.into());
@@ -1229,12 +1229,12 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         }),
         "proofs" => with(args, |party| {
             let rd = text(args, "registry")?;
-            let states = match &party.kind {
-                Kind::Controller(c) => &c.states,
-                Kind::Observer(o) => &o.registries,
+            let (states, log) = match &party.kind {
+                Kind::Controller(c) => (&c.states, &c.log),
+                Kind::Observer(o) => (&o.registries, &o.log),
                 _ => return err("this party holds no registries of the specification"),
             };
-            match states.registry(&rd) {
+            match states.registry(&rd, log) {
                 Some(held) => Ok(json!({ "held": true, "proofs": held.proofs() })),
                 None => Ok(json!({ "held": false })),
             }

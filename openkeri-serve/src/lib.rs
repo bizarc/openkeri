@@ -21,6 +21,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 use openkeri::cesr::Primitive;
 use openkeri::endpoint::{Endpoints, Oobi};
@@ -35,7 +36,8 @@ use openkeri::{keep, Error, Result};
 use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use openkeri_net::rustls::ServerConfig;
 use openkeri_net::{
-    open_registrar, Client, Follow, Handler, Host, RegistrarHost, Shelf, WitnessHost,
+    open_registrar, open_registrar_through, Client, Follow, Handler, Host, RegistrarHost, Shelf,
+    WitnessHost,
 };
 use openkeri_store::File;
 use tokio::net::TcpListener;
@@ -58,9 +60,10 @@ fn failed(what: &str, error: impl std::fmt::Display) -> Error {
 /// of a key that cannot rotate, which is the identifier of a witness or a ledger registrar
 /// that signs with it. A file already there is left as it is, and that is an error.
 pub fn new_key(path: impl AsRef<Path>) -> Result<String> {
-    let mut seed = [0u8; 32];
-    keep::entropy(&mut seed)?;
-    let text = Primitive::new("A", &seed).text()?;
+    // The seed and its text are wiped when dropped: the file is where the seed is kept.
+    let mut seed = Zeroizing::new([0u8; 32]);
+    keep::entropy(&mut seed[..])?;
+    let text = Zeroizing::new(Primitive::new("A", &seed[..]).text()?);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -71,15 +74,18 @@ pub fn new_key(path: impl AsRef<Path>) -> Result<String> {
     let mut file = options
         .open(path.as_ref())
         .map_err(|e| failed("the key file could not be made", e))?;
-    std::io::Write::write_all(&mut file, format!("{text}\n").as_bytes())
+    let line = Zeroizing::new(format!("{}\n", text.as_str()));
+    std::io::Write::write_all(&mut file, line.as_bytes())
         .map_err(|e| failed("the key file could not be written", e))?;
     Ok(Signer::from_qb64(&text, false)?.public_key())
 }
 
 /// The signer a key file holds, for a key that cannot rotate.
 pub fn read_key(path: impl AsRef<Path>) -> Result<Signer> {
-    let text = std::fs::read_to_string(path.as_ref())
-        .map_err(|e| failed("the key file could not be read", e))?;
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path.as_ref())
+            .map_err(|e| failed("the key file could not be read", e))?,
+    );
     Signer::from_qb64(text.trim(), false)
 }
 
@@ -406,7 +412,13 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
         Kind::Witness => {
             let signer = read_key(needs(kind, "key", &config.key)?)?;
-            let host = Host::open(store(), |store| Witness::open(signer, store))?.hold(config.hold);
+            let host = match config.cache {
+                Some(limit) => Host::open_through(file.clone(), |store| {
+                    Witness::open_through(signer, store, limit)
+                })?,
+                None => Host::open(store(), |store| Witness::open(signer, store))?,
+            }
+            .hold(config.hold);
             let pre = host.with(|witness, _| witness.pre().to_string());
             let replies = host.with(|witness, _| {
                 witness.serve_only(config.serves.clone());
@@ -430,7 +442,13 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         }
         Kind::Watcher => {
             let signer = config.key.as_ref().map(read_key).transpose()?;
-            let host = Host::open(store(), |store| Watcher::open(signer, store))?.hold(config.hold);
+            let host = match config.cache {
+                Some(limit) => Host::open_through(file.clone(), |store| {
+                    Watcher::open_through(signer, store, limit)
+                })?,
+                None => Host::open(store(), |store| Watcher::open(signer, store))?,
+            }
+            .hold(config.hold);
             let pre = host.with(|watcher, _| watcher.pre());
             if let Some(pre) = &pre {
                 let replies = host.with(|watcher, _| {
@@ -470,7 +488,13 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             (handler, pre)
         }
         Kind::Registrar | Kind::Observer => {
-            let host = Host::open(store(), |store| Observer::open(store))?.hold(config.hold);
+            let host = match config.cache {
+                Some(limit) => {
+                    Host::open_through(file.clone(), |store| Observer::open_through(store, limit))?
+                }
+                None => Host::open(store(), |store| Observer::open(store))?,
+            }
+            .hold(config.hold);
             trims.push(Box::new({
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
@@ -496,7 +520,13 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             let signer = read_key(needs(kind, "key", &config.key)?)?;
             let pre = signer.public_key();
             let ledger = FileLedger::open(needs(kind, "ledger", &config.ledger)?)?;
-            let host = Host::open(store(), |store| open_registrar(&pre, store))?.hold(config.hold);
+            let host = match config.cache {
+                Some(limit) => Host::open_through(file.clone(), |store| {
+                    open_registrar_through(&pre, store, limit)
+                })?,
+                None => Host::open(store(), |store| open_registrar(&pre, store))?,
+            }
+            .hold(config.hold);
             // Its introduction gives the URLs its ledger is asked at.
             let replies = own_replies(&pre, &config.urls, |bytes| signer.sign(bytes))?;
             host.with(|registrar, endpoints| {

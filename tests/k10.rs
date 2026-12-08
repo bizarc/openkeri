@@ -45,7 +45,10 @@ fn keys_stretched_from_a_salt_are_keripys() {
     let quick = Sequence::new(SALT, "", Tier::Test).unwrap();
     assert_eq!(quick.path(0, 1), "01");
     let made = quick.key(0, 1, true).unwrap();
-    assert_eq!(made.seed, "AMPsqBZxWdtYpBhrWnKYitwFa77s902Q-nX3sPTzqs0R");
+    assert_eq!(
+        made.seed.as_str(),
+        "AMPsqBZxWdtYpBhrWnKYitwFa77s902Q-nX3sPTzqs0R"
+    );
     assert_eq!(
         made.signer.public_key(),
         "DFYFwZJOMNy3FknECL8tUaQZRBUyQ9xCv6F8ckG-UCrC"
@@ -54,7 +57,10 @@ fn keys_stretched_from_a_salt_are_keripys() {
         .unwrap()
         .key(0, 1, true)
         .unwrap();
-    assert_eq!(low.seed, "AEkqQiNTexWB9fTLpgJp_lXW63tFlT-Y0_mgQww4o-dC");
+    assert_eq!(
+        low.seed.as_str(),
+        "AEkqQiNTexWB9fTLpgJp_lXW63tFlT-Y0_mgQww4o-dC"
+    );
     assert_eq!(
         low.signer.public_key(),
         "DPJGyH9H1M_SUSf18RzX8OqdyhxEyZJpKm5Em0PnpsWd"
@@ -67,6 +73,7 @@ fn keys_stretched_from_a_salt_are_keripys() {
             keep::at_path(raw, &format!("{i:x}"), Tier::Low, Algorithm::Ed25519, true)
                 .unwrap()
                 .seed
+                .to_string()
         })
         .collect();
     assert_eq!(
@@ -99,7 +106,7 @@ fn a_keeper_makes_the_keys_of_an_inception_and_each_rotation_as_keripy_does() {
     // keripy tests/app/test_keeping.py test_manager.
     let mut keeper = keeper();
     assert_eq!((keeper.pidx(), keeper.aeid()), (0, ""));
-    assert_eq!(keeper.salt().unwrap(), SALT);
+    assert_eq!(keeper.salt().unwrap().as_str(), SALT);
     let made = keeper.incept(&Terms::default()).unwrap();
     assert_eq!(made.keys, ["DFRtyHAjSuJaRX6TDPva35GN11VHAruaOXMc79ZYDKsT"]);
     assert_eq!(made.next, ["EBhBRqVbqhhP7Ciah5pMIOdsY5Mm1ITm2Fjqb028tylu"]);
@@ -283,7 +290,7 @@ fn every_secret_is_a_cipher_at_rest() {
         .unwrap()
         .starts_with("1AAH"));
     // The keeper still works: it has the seed in memory.
-    assert_eq!(keeper.salt().unwrap(), SALT);
+    assert_eq!(keeper.salt().unwrap().as_str(), SALT);
     assert!(verify(&pre, b"m", &keeper.sign(&pre, b"m").unwrap()[0].raw).unwrap());
     // A key made under protection is stored as a cipher too.
     let later = keeper
@@ -308,7 +315,7 @@ fn every_secret_is_a_cipher_at_rest() {
         "not the seed of the keeper's aeid",
     );
     let mut back = Keeper::import_with(&stored, Some(&seed), counting()).unwrap();
-    assert_eq!(back.salt().unwrap(), SALT);
+    assert_eq!(back.salt().unwrap().as_str(), SALT);
     assert_eq!(back.record(&pre), keeper.record(&pre));
     assert_eq!(back.pidx(), 2);
     // It carries on where the first left off.
@@ -346,7 +353,8 @@ fn every_secret_is_a_cipher_at_rest() {
         Keeper::import_with(&open, None, counting())
             .unwrap()
             .salt()
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         SALT
     );
     refused(

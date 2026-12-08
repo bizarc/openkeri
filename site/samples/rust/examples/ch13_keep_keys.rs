@@ -140,7 +140,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "the passcode's seed is stored            {}",
-        text.contains(&seed)
+        text.contains(seed.as_str())
     );
     println!(
         "the stored salt begins                   {}",

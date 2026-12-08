@@ -88,7 +88,7 @@ fn main() -> openkeri::Result<()> {
     })?;
     println!(
         "made, not issued      {:?}",
-        registries.status(vcp.pre(), made.said())
+        registries.status(vcp.pre(), made.said(), &issuer.log)
     );
 
     // Issue: a registry event, and a seal of it in the issuer's log.
@@ -97,7 +97,7 @@ fn main() -> openkeri::Result<()> {
     registries.process(iss.clone(), &issuer.log)?;
     println!(
         "issued                {:?}",
-        registries.status(vcp.pre(), made.said())
+        registries.status(vcp.pre(), made.said(), &issuer.log)
     );
 
     // Revoke: the next event of the credential's log in the registry.
@@ -106,7 +106,7 @@ fn main() -> openkeri::Result<()> {
     registries.process(rev, &issuer.log)?;
     println!(
         "revoked               {:?}",
-        registries.status(vcp.pre(), made.said())
+        registries.status(vcp.pre(), made.said(), &issuer.log)
     );
 
     // ---- the registry of the ACDC specification ----
@@ -135,7 +135,7 @@ fn main() -> openkeri::Result<()> {
     )?;
     println!(
         "before an update      {:?}",
-        states.state(rip.said(), second.said())
+        states.state(rip.said(), second.said(), &issuer.log)
     );
 
     // One kind of event states the credential's state, in the registry's own words.
@@ -152,7 +152,7 @@ fn main() -> openkeri::Result<()> {
     states.process(upd.clone(), &issuer.log)?;
     println!(
         "after the first       {:?}",
-        states.state(rip.said(), second.said())
+        states.state(rip.said(), second.said(), &issuer.log)
     );
     let again = registry::update(
         rip.said(),
@@ -167,7 +167,7 @@ fn main() -> openkeri::Result<()> {
     states.process(again, &issuer.log)?;
     println!(
         "after the second      {:?}",
-        states.state(rip.said(), second.said())
+        states.state(rip.said(), second.said(), &issuer.log)
     );
 
     // Many registry events under one seal: the issuer anchors the root of a Merkle tree
@@ -200,16 +200,16 @@ fn main() -> openkeri::Result<()> {
     });
     println!(
         "proofs handed over    {}",
-        reader.offer_proofs(third.said(), &proofs)?
+        reader.offer_proofs(third.said(), &proofs, &issuer.log)?
     );
     reader.process(third.clone(), &issuer.log)?;
     reader.process(first, &issuer.log)?;
     println!(
         "with its proof        {:?}",
-        reader.state(third.said(), second.said())
+        reader.state(third.said(), second.said(), &issuer.log)
     );
     // The reader keeps the proofs with the events, and gives them to the next reader.
-    let held = reader.registry(third.said()).expect("the registry is held");
+    let held = reader.registry(third.said(), &issuer.log).expect("the registry is held");
     println!("proofs to send on     {}", held.proofs() == proofs);
     Ok(())
 }

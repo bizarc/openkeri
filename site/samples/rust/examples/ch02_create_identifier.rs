@@ -36,7 +36,7 @@ fn main() -> openkeri::Result<()> {
 
     let state = log
         .kel(icp.pre())
-        .and_then(|kel| kel.state())
+        .and_then(|kel| kel.state().cloned())
         .expect("the log holds the identifier");
     println!("sn       {}", state.sn);
     println!("keys     {:?}", state.keys);

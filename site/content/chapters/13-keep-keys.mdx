@@ -44,7 +44,7 @@ Anyone with the salt has every key of every identifier the keeper made, so the s
 A passcode has at least 21 characters. `keep::passcode` stretches it into a key pair. `protect` then encrypts the salt and every seed to the public key of that pair. In the stored form:
 
 - The salt does not appear.
-- The private key of the pair does not appear. It stays in memory only.
+- The private key of the pair does not appear. It stays in memory only, and it is wiped from memory when it is dropped.
 - The stored salt begins `1AAH`, the code for a cipher of a salt.
 
 The stored form opens with the passcode and with nothing else. With no passcode it is refused. With another passcode it is refused. With the right one, the keeper signs as before.
@@ -73,7 +73,7 @@ Try a change. In the step "A key pair from a passcode", change one character of 
 
 ## What is Rust only
 
-In release 0.6.1 the JSON interface does not put a keeper that already holds keys under protection: that is `Keeper::protect`. It also has no call that asks whether a retired key is still held.
+In release 0.7.0 the JSON interface does not put a keeper that already holds keys under protection: that is `Keeper::protect`. It also has no call that asks whether a retired key is still held.
 
 ## What you ran
 

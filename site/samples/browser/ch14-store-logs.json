@@ -233,6 +233,103 @@
         "refused.length": 0,
         "identifiers.0.sn": 2
       }
+    },
+    {
+      "id": "follow",
+      "title": "A party that gives its writes",
+      "note": "Opened with changes, it keeps each write until it is asked for it.",
+      "operation": "party.open",
+      "arguments": {
+        "changes": true
+      }
+    },
+    {
+      "id": "followTake",
+      "title": "It takes the inception",
+      "note": "Accepted, and written.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${follow.party}",
+        "stream": "${icpMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
+    },
+    {
+      "id": "written",
+      "title": "The writes of that call",
+      "note": "One record of the table of events, its key and value in Base64.",
+      "operation": "party.changes",
+      "arguments": {
+        "party": "${follow.party}"
+      },
+      "expect": {
+        "changes.length": 1,
+        "changes.0.table": "log/kel.event"
+      }
+    },
+    {
+      "id": "nothingNew",
+      "title": "Nothing new",
+      "note": "Each write is given once.",
+      "operation": "party.changes",
+      "arguments": {
+        "party": "${follow.party}"
+      },
+      "expect": {
+        "changes.length": 0
+      }
+    },
+    {
+      "id": "cborIcp",
+      "title": "An inception in CBOR",
+      "note": "Its bytes are not text, so the interface gives them in Base64 under bytes.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${first.key}"
+        ],
+        "next": [
+          "${second.digest}"
+        ],
+        "kind": "cbor"
+      }
+    },
+    {
+      "id": "cborSignature",
+      "title": "Sign the CBOR inception",
+      "note": "The signature is over its bytes.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${cborIcp.event}"
+      }
+    },
+    {
+      "id": "cborMessage",
+      "title": "The CBOR inception, signed",
+      "note": "A message that is bytes too.",
+      "operation": "message",
+      "arguments": {
+        "event": "${cborIcp.event}",
+        "signatures": [
+          "${cborSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "cborTake",
+      "title": "The party takes it",
+      "note": "Accepted as any other event.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${follow.party}",
+        "stream": "${cborMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "accepted"
+      }
     }
   ]
 }

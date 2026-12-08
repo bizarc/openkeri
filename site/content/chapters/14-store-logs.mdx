@@ -52,8 +52,8 @@ To use the file store, add both crates:
 
 ```toml
 [dependencies]
-openkeri = "0.5"
-openkeri-store = "0.3"
+openkeri = "0.6"
+openkeri-store = "0.4"
 ```
 
 ### What else is stored
@@ -76,11 +76,15 @@ A page has no file to write to. The JSON interface gives a party's records as JS
 
 "The second party takes event 1" accepts it, and the next step shows the log at sequence number 2: the event that waited came with the records.
 
+"A party that gives its writes" is opened with `changes`. It keeps each write its calls make until `party.changes` gives it. "The writes of that call" is one record of the table `log/kel.event`, with its key and value in Base64, and "Nothing new" is an empty list: each write is given once. A page that applies the writes to its own copy holds what `party.export` gives, and does not copy the whole records after every call.
+
+"An inception in CBOR" is not text. The interface gives it as `{"bytes": "..."}`, the bytes in Base64, and takes it back in the same form: it is signed, made into a message and taken by the party as any other event.
+
 Try a change. Run the steps, copy the records from the answer of "The records, with an event waiting" into the `records` argument of "A second party from those records", change one character inside a value of the table `log/kel.event`, and run that step. The party does not open: the answer names the event whose signature no longer verifies.
 
 ## What is Rust only
 
-The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release 0.6.0 the JSON interface keeps a party's records behind the same trait and hands them over only as JSON, with `party.export`.
+The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release 0.6.1 the JSON interface keeps a party's records behind the same trait and hands them over as JSON: whole with `party.export`, or write by write with `party.changes`.
 
 ## What you ran
 
@@ -89,5 +93,6 @@ The trait `Store`, the store in memory and the file store `openkeri-store` are R
 - A store opened again as the same log, and two altered stores that do not open.
 - The same log in a file, closed and opened again.
 - A party's records exported in the browser, and a second party opened from them.
+- A party that gives each write as it happens, and an event in CBOR passed as bytes.
 
 Next: [Read a CESR stream by hand](/chapters/read-a-cesr-stream/).

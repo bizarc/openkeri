@@ -1,7 +1,8 @@
 //! Parties behind handles. `party.open` makes a party inside this module and gives back a
 //! number; later calls name it. A party's records go to a store in memory after every call,
 //! and `party.export` gives that store as JSON for the host to keep; `party.open` takes it
-//! back under `records`. Handles belong to the thread that opened them.
+//! back under `records`. A party opened with `changes` also keeps each write until
+//! `party.changes` gives it. Handles belong to the thread that opened them.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -9,8 +10,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::{
-    count, err, flag, identifier, number, optional_text, outcome, report, status, text, texts,
-    tier, Args,
+    bytes, bytes_list, count, encoded, err, event_arg, flag, given, identifier, number,
+    optional_bytes, optional_text, outcome, report, status, text, texts, tier, Args,
 };
 use crate::acdc::{self, Credential};
 use crate::cesr::{self, IndexedSignature};
@@ -30,7 +31,7 @@ use crate::routed::{self, Checked, Exchanges, Released};
 use crate::store::{Change, Memory, Persist, Saved, Store};
 use crate::verify::{self, Held};
 use crate::watch::{self, Evidence, Juror, Watcher};
-use crate::witness::{self, Promulgation, Witness};
+use crate::witness::{self, Witness};
 use crate::{bulk, delegation, keep, merkle, registry, said, tel};
 
 /// A party with keys of its own or none: a controller, a holder, a verifier.
@@ -48,9 +49,9 @@ struct Controller {
     credentials: BTreeMap<String, Credential>,
     schemas: BTreeMap<String, Value>,
     gatherings: BTreeMap<String, Gathering>,
-    /// The spreading of an event to its witnesses, by the event's digest. Not stored: a host
-    /// that opens the party again starts the visits again.
-    promulgations: BTreeMap<String, Promulgation>,
+    /// The spreading of an event to its witnesses, by the event's digest. A host that opens the
+    /// party again goes on with the visits.
+    promulgations: witness::Promulgations,
 }
 
 /// What a handle names.
@@ -69,6 +70,9 @@ struct Party {
     mailbox: Mailbox,
     store: Memory,
     saved: BTreeMap<&'static str, Saved>,
+    /// The writes not yet given to the host by `party.changes`, where the party was opened to
+    /// give them; otherwise none are kept.
+    pending: Option<Vec<Change>>,
 }
 
 thread_local! {
@@ -96,8 +100,24 @@ fn scoped(store: &Memory, scope: &str) -> Result<Memory> {
     Ok(sub)
 }
 
+/// The tables a store keeps of a party, and the writes owed to the host.
+struct Sink<'a> {
+    store: &'a mut Memory,
+    pending: &'a mut Option<Vec<Change>>,
+}
+
+impl Sink<'_> {
+    fn apply(&mut self, changes: Vec<Change>) -> Result<()> {
+        self.store.apply(&changes)?;
+        if let Some(pending) = self.pending.as_mut() {
+            pending.extend(changes);
+        }
+        Ok(())
+    }
+}
+
 fn write(
-    store: &mut Memory,
+    sink: &mut Sink,
     saved: &mut BTreeMap<&'static str, Saved>,
     scope: &'static str,
     machine: &mut dyn Persist,
@@ -117,67 +137,74 @@ fn write(
             },
         })
         .collect();
-    store.apply(&scoped)
+    sink.apply(scoped)
 }
 
 impl Party {
     /// Writes what the last call changed.
     fn save(&mut self) -> Result<()> {
-        let (store, saved) = (&mut self.store, &mut self.saved);
+        let saved = &mut self.saved;
+        let mut sink = Sink {
+            store: &mut self.store,
+            pending: &mut self.pending,
+        };
+        let sink = &mut sink;
         match &mut self.kind {
             Kind::Controller(c) => {
-                write(store, saved, "log", &mut c.log)?;
-                write(store, saved, "tel", &mut c.registries)?;
-                write(store, saved, "registry", &mut c.states)?;
-                write(store, saved, "endpoint", &mut c.endpoints)?;
-                write(store, saved, "ipex", &mut c.ipex)?;
-                write(store, saved, "exchange", &mut c.exchanges)?;
-                write(store, saved, "escrow", &mut c.escrow)?;
-                write(store, saved, "juror", &mut c.juror)?;
+                write(sink, saved, "log", &mut c.log)?;
+                write(sink, saved, "tel", &mut c.registries)?;
+                write(sink, saved, "registry", &mut c.states)?;
+                write(sink, saved, "endpoint", &mut c.endpoints)?;
+                write(sink, saved, "ipex", &mut c.ipex)?;
+                write(sink, saved, "exchange", &mut c.exchanges)?;
+                write(sink, saved, "escrow", &mut c.escrow)?;
+                write(sink, saved, "juror", &mut c.juror)?;
+                write(sink, saved, "promulgation", &mut c.promulgations)?;
                 if let Some(keeper) = &mut c.keeper {
-                    write(store, saved, "keeper", keeper)?;
+                    write(sink, saved, "keeper", keeper)?;
                 }
                 for gathering in c.gatherings.values_mut() {
-                    write(store, saved, "gathering", gathering)?;
+                    write(sink, saved, "gathering", gathering)?;
                 }
-                let mut held = Vec::new();
-                for (said, credential) in &c.credentials {
-                    held.push(Change::put(
-                        CREDENTIALS,
-                        said.as_bytes().to_vec(),
-                        credential.raw.clone(),
-                    ));
-                }
-                for (said, schema) in &c.schemas {
-                    held.push(Change::put(
+                // The interface's own tables are given whole and written where they differ.
+                let own = saved.entry("api").or_default();
+                let mut changes = own.diff(
+                    CREDENTIALS,
+                    c.credentials
+                        .iter()
+                        .map(|(said, held)| (said.as_bytes().to_vec(), held.raw.clone()))
+                        .collect(),
+                );
+                changes.extend(
+                    own.diff(
                         SCHEMAS,
-                        said.as_bytes().to_vec(),
-                        schema.to_string().into_bytes(),
-                    ));
-                }
-                for said in c.gatherings.keys() {
-                    held.push(Change::put(GATHERINGS, said.as_bytes().to_vec(), vec![]));
-                }
-                store.apply(&held)
+                        c.schemas
+                            .iter()
+                            .map(|(said, schema)| {
+                                (said.as_bytes().to_vec(), schema.to_string().into_bytes())
+                            })
+                            .collect(),
+                    ),
+                );
+                changes.extend(
+                    own.diff(
+                        GATHERINGS,
+                        c.gatherings
+                            .keys()
+                            .map(|said| (said.as_bytes().to_vec(), vec![]))
+                            .collect(),
+                    ),
+                );
+                sink.apply(changes)
             }
-            Kind::Witness(w) => write(store, saved, "log", w.as_mut()),
-            Kind::Watcher(w) => write(store, saved, "log", w.as_mut()),
-            Kind::Registrar(r) => write(store, saved, "log", r.as_mut()),
-            Kind::Observer(o) => write(store, saved, "log", o.as_mut()),
+            Kind::Witness(w) => write(sink, saved, "log", w.as_mut()),
+            Kind::Watcher(w) => write(sink, saved, "log", w.as_mut()),
+            Kind::Registrar(r) => write(sink, saved, "log", r.as_mut()),
+            Kind::Observer(o) => write(sink, saved, "log", o.as_mut()),
         }?;
         if !matches!(self.kind, Kind::Controller(_)) {
-            write(
-                &mut self.store,
-                &mut self.saved,
-                "endpoint",
-                &mut self.endpoints,
-            )?;
-            write(
-                &mut self.store,
-                &mut self.saved,
-                "mailbox",
-                &mut self.mailbox,
-            )?;
+            write(sink, saved, "endpoint", &mut self.endpoints)?;
+            write(sink, saved, "mailbox", &mut self.mailbox)?;
         }
         Ok(())
     }
@@ -246,6 +273,17 @@ fn exported(store: &Memory) -> Result<Value> {
     Ok(Value::Object(tables))
 }
 
+/// One write as `party.changes` gives it: the table, the key and the value in Base64, and no
+/// value where the key was removed.
+fn change(change: &Change) -> Value {
+    match change {
+        Change::Put { table, key, value } => {
+            json!({ "table": table, "key": cesr::b64_encode(key), "value": cesr::b64_encode(value) })
+        }
+        Change::Delete { table, key } => json!({ "table": table, "key": cesr::b64_encode(key) }),
+    }
+}
+
 fn signer(args: &Args, transferable: bool) -> Result<Signer> {
     Signer::from_qb64(&text(args, "seed")?, transferable)
 }
@@ -290,6 +328,7 @@ fn open(args: &Args) -> Result<Value> {
                     c.gatherings.insert(said, gathering);
                 }
             }
+            c.promulgations = witness::Promulgations::open(&scoped(&store, "promulgation")?, &log)?;
             c.log = log;
             for own in texts(args, "own")? {
                 c.log.own(&own);
@@ -347,10 +386,15 @@ fn open(args: &Args) -> Result<Value> {
         kind,
         store,
         saved: BTreeMap::new(),
+        pending: flag(args, "changes", false).then(Vec::new),
     };
     // The party goes on in the store the host kept. A state machine that was just read owes
-    // it nothing; one that gives its tables whole writes what the store already holds.
+    // it nothing; one that gives its tables whole writes what the store already holds, and the
+    // host, which gave those records, is owed none of it.
     party.save()?;
+    if let Some(pending) = party.pending.as_mut() {
+        pending.clear();
+    }
     let handle = PARTIES.with(|parties| {
         let mut parties = parties.borrow_mut();
         parties.0 += 1;
@@ -450,12 +494,12 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
 }
 
 fn take(party: &mut Party, args: &Args) -> Result<Value> {
-    let stream = text(args, "stream")?;
+    let stream = bytes(args, "stream")?;
     let source = match flag(args, "local", false) {
         true => Source::Local,
         false => Source::Remote,
     };
-    let messages = Message::parse_bytes(stream.as_bytes())?;
+    let messages = Message::parse_bytes(&stream)?;
     let (mut taken, mut refused) = (Vec::new(), Vec::new());
     // The Merkle proofs of registry events in the stream, by registry, come with it.
     if let Some(proofs) = args.get("proofs") {
@@ -554,7 +598,7 @@ fn response(response: Response) -> Value {
     json!({
         "status": response.status,
         "headers": headers,
-        "body": String::from_utf8_lossy(&response.body),
+        "body": given(&response.body),
     })
 }
 
@@ -570,9 +614,7 @@ fn request_of(args: &Args) -> Result<Request> {
         method: optional_text(args, "method")?.unwrap_or_else(|| "GET".into()),
         path: text(args, "path")?,
         headers,
-        body: optional_text(args, "body")?
-            .unwrap_or_default()
-            .into_bytes(),
+        body: optional_bytes(args, "body")?.unwrap_or_default(),
     })
 }
 
@@ -581,24 +623,18 @@ fn serve(party: &mut Party, args: &Args, direct: bool) -> Result<Value> {
     let now = text(args, "now")?;
     let (endpoints, mailbox) = (&mut party.endpoints, &mut party.mailbox);
     if direct {
-        let stream = text(args, "stream")?;
+        let stream = bytes(args, "stream")?;
         let back = match &mut party.kind {
-            Kind::Witness(w) => {
-                http::witness_stream(w, endpoints, mailbox, stream.as_bytes(), &now)
-            }
-            Kind::Watcher(w) => {
-                http::watcher_stream(w, endpoints, mailbox, stream.as_bytes(), &now)
-            }
-            Kind::Observer(o) => {
-                http::observer_stream(o, endpoints, mailbox, stream.as_bytes(), &now)
-            }
+            Kind::Witness(w) => http::witness_stream(w, endpoints, mailbox, &stream, &now),
+            Kind::Watcher(w) => http::watcher_stream(w, endpoints, mailbox, &stream, &now),
+            Kind::Observer(o) => http::observer_stream(o, endpoints, mailbox, &stream, &now),
             _ => {
                 return err(
                     "a direct connection is answered by a witness, a watcher or an observer",
                 )
             }
         };
-        return Ok(json!({ "stream": String::from_utf8_lossy(&back) }));
+        return Ok(json!({ "stream": given(&back) }));
     }
     let request = request_of(args)?;
     Ok(response(match &mut party.kind {
@@ -611,11 +647,21 @@ fn serve(party: &mut Party, args: &Args, direct: bool) -> Result<Value> {
 }
 
 fn credential_named(c: &Controller, args: &Args) -> Result<Credential> {
-    let given = text(args, "credential")?;
-    match c.credentials.get(&given) {
-        Some(held) => Ok(held.clone()),
-        None if given.starts_with('{') => Credential::parse(&given),
-        None => err(format!("the party holds no credential {given}")),
+    let raw = bytes(args, "credential")?;
+    if let Some(held) = std::str::from_utf8(&raw)
+        .ok()
+        .and_then(|said| c.credentials.get(said))
+    {
+        return Ok(held.clone());
+    }
+    match raw.first() {
+        // A credential's own bytes open with a map head or, in the CESR-native form, a count code.
+        Some(b'{' | b'-') | None => Credential::from_bytes(&raw),
+        Some(_) if std::str::from_utf8(&raw).is_err() => Credential::from_bytes(&raw),
+        Some(_) => err(format!(
+            "the party holds no credential {}",
+            String::from_utf8_lossy(&raw)
+        )),
     }
 }
 
@@ -633,12 +679,12 @@ fn held(
 
 fn evidence(e: &Evidence) -> Result<Value> {
     Ok(
-        json!({ "pre": e.pre, "sn": count(e.sn), "held": e.held.encode()?, "other": e.other.encode()? }),
+        json!({ "pre": e.pre, "sn": count(e.sn), "held": encoded(&e.held)?, "other": encoded(&e.other)? }),
     )
 }
 
-fn one(stream: &str) -> Result<Message> {
-    let mut messages = Message::parse_stream(stream)?;
+fn one(stream: &[u8]) -> Result<Message> {
+    let mut messages = Message::parse_bytes(stream)?;
     match messages.len() {
         1 => Ok(messages.remove(0)),
         n => err(format!("one message was expected, and the text holds {n}")),
@@ -660,8 +706,8 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             Ok(json!({}))
         }
         "hold" => {
-            for raw in texts(args, "credentials")? {
-                let credential = Credential::parse(&raw)?;
+            for raw in bytes_list(args, "credentials")? {
+                let credential = Credential::from_bytes(&raw)?;
                 c.credentials
                     .insert(credential.said().to_string(), credential);
             }
@@ -803,7 +849,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             Ok(json!({ "standing": standing }))
         }
         "approve" => {
-            let message = one(&text(args, "message")?)?;
+            let message = one(&bytes(args, "message")?)?;
             let policy = delegation::Policy {
                 any_witness_change: flag(args, "any_witness_change", false),
             };
@@ -814,17 +860,15 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             Ok(json!({ "seal": delegation::approve(&c.log, &message, source, policy)? }))
         }
         "approval" => {
-            let delegated = Event::parse(&text(args, "event")?)?;
+            let delegated = event_arg(args, "event")?;
             match delegation::approval(&c.log, &text(args, "delegator")?, &delegated) {
-                Some(message) => Ok(json!({ "approved": true, "message": message.encode()? })),
+                Some(message) => Ok(json!({ "approved": true, "message": encoded(&message)? })),
                 None => Ok(json!({ "approved": false })),
             }
         }
         "promulgate" => {
-            let message = one(&text(args, "message")?)?;
-            let said = message.event.said().to_string();
-            let started = Promulgation::start(&mut c.log, message, Source::Local)?;
-            c.promulgations.insert(said.clone(), started);
+            let message = one(&bytes(args, "message")?)?;
+            let said = c.promulgations.start(&mut c.log, message, Source::Local)?;
             visit(c, &said)
         }
         "visited" => {
@@ -844,9 +888,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                         a
                     })?
                     .headers;
-                    response.body = optional_text(args, "body")?
-                        .unwrap_or_default()
-                        .into_bytes();
+                    response.body = optional_bytes(args, "body")?.unwrap_or_default();
                     http::answer(&due, &response)
                 }
                 None => witness::Answer::Silent,
@@ -855,7 +897,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             visit(c, &said)
         }
         "gather" => {
-            let event = Event::parse(&text(args, "event")?)?;
+            let event = event_arg(args, "event")?;
             let said = event.said().to_string();
             if !c.gatherings.contains_key(&said) {
                 c.gatherings
@@ -889,18 +931,18 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 gathering.add(indexed(&signature)?)?;
             }
             let mut message = None;
-            if let Some(exn) = optional_text(args, "proposal")? {
-                let exn = Event::parse(&exn)?;
+            if let Some(exn) = optional_bytes(args, "proposal")? {
+                let exn = Event::from_bytes(crate::acdc::kind_at(&exn)?, &exn)?;
                 let made = gathering.message(
                     exn,
                     indexed(&text(args, "member_signature")?)?,
                     indexed(signed.as_deref().ok_or_else(|| crate::Error("a proposal goes out with the member's signature on the group event: give 'seed'".into()))?)?,
                 )?;
-                message = Some(made.encode()?);
+                message = Some(encoded(&made)?);
             }
             let ready = gathering.ready();
             let complete = match ready {
-                true => Some(gathering.complete().encode()?),
+                true => Some(encoded(&gathering.complete())?),
                 false => None,
             };
             Ok(
@@ -959,7 +1001,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             Ok(json!({ "found": found, "evidence": listed }))
         }
         "judge" => {
-            let (held, other) = (one(&text(args, "held")?)?, one(&text(args, "other")?)?);
+            let (held, other) = (one(&bytes(args, "held")?)?, one(&bytes(args, "other")?)?);
             let evidence = Evidence {
                 pre: held.event.pre().to_string(),
                 sn: held.event.sn()?,
@@ -981,9 +1023,12 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
     }
 }
 
-/// The next visit of an event's spreading, as the request to send, or that it is done.
-fn visit(c: &Controller, said: &str) -> Result<Value> {
-    let spreading = &c.promulgations[said];
+/// The next visit of an event's spreading, as the request to send, or that it is done. A
+/// spreading with no visit left is no longer kept.
+fn visit(c: &mut Controller, said: &str) -> Result<Value> {
+    let Some(spreading) = c.promulgations.get(said) else {
+        return err(format!("no event {said} is being spread to its witnesses"));
+    };
     let next = match spreading.next() {
         Some(visit) => {
             let request = http::visit(&visit)?;
@@ -992,13 +1037,16 @@ fn visit(c: &Controller, said: &str) -> Result<Value> {
                 .iter()
                 .map(|(n, v)| (n.clone(), json!(v)))
                 .collect();
-            json!({ "witness": visit.witness, "method": request.method, "path": request.path, "headers": headers, "body": String::from_utf8_lossy(&request.body) })
+            json!({ "witness": visit.witness, "method": request.method, "path": request.path, "headers": headers, "body": given(&request.body) })
         }
         None => Value::Null,
     };
-    Ok(
-        json!({ "said": said, "visit": next, "witnessed": spreading.witnessed(), "message": spreading.message().encode()? }),
-    )
+    let done = next.is_null();
+    let answer = json!({ "said": said, "visit": next, "witnessed": spreading.witnessed(), "message": encoded(spreading.message())? });
+    if done {
+        c.promulgations.remove(said);
+    }
+    Ok(answer)
 }
 
 fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> {
@@ -1047,7 +1095,7 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
             Ok(json!({ "keys": keys.keys, "next": keys.next }))
         }
         "keeper.sign" => {
-            let signatures = keeper.sign(&text(args, "pre")?, text(args, "text")?.as_bytes())?;
+            let signatures = keeper.sign(&text(args, "pre")?, &bytes(args, "text")?)?;
             let signatures: Vec<String> = signatures
                 .iter()
                 .map(IndexedSignature::encode)
@@ -1124,6 +1172,12 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "export" => with(args, |party| {
             Ok(json!({ "records": exported(&party.store)? }))
         }),
+        "changes" => with(args, |party| match party.pending.as_mut() {
+            Some(pending) => Ok(
+                json!({ "changes": std::mem::take(pending).iter().map(change).collect::<Vec<_>>() }),
+            ),
+            None => err("the party was opened without 'changes', so it keeps none to give"),
+        }),
         "take" => with(args, |party| take(party, args)),
         "request" => with(args, |party| serve(party, args, false)),
         "stream" => with(args, |party| serve(party, args, true)),
@@ -1141,11 +1195,11 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let Some(kel) = party.log().kel(&pre) else {
                 return err(format!("the party holds no log of {pre}"));
             };
-            let mut stream = String::new();
+            let mut stream = Vec::new();
             for message in kel.replay_messages() {
-                stream.push_str(&message.encode()?);
+                stream.extend(message.encode_bytes()?);
             }
-            Ok(json!({ "stream": stream }))
+            Ok(json!({ "stream": given(&stream) }))
         }),
         "notice" => with(args, |party| {
             let pre = text(args, "pre")?;

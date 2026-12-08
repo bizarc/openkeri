@@ -29,7 +29,18 @@
 //! `source_said`. `registry` takes `backers` and `threshold`; `issue` and
 //! `revoke` take `management` with `management_sn` for a registry with
 //! backers, and `digest` for a credential named by another identifier.
-//! `credential` takes `version` and `kind`.
+//! `credential`, `incept`, `rotate` and `interact` take `version` and `kind`, as
+//! the operations below do.
+//!
+//! # Bytes that are not text
+//!
+//! An argument or an answer that carries a message, a stream, an event, a
+//! credential or the body of a request is text where its bytes are UTF-8: a
+//! message in JSON, or in the CESR text domain. Other bytes, such as an event
+//! in CBOR or MessagePack or a stream in the binary domain, are a map with
+//! one entry, `{"bytes": "..."}`, the bytes in URL-safe Base64 without padding,
+//! as in the records. An argument takes either form. Text given back as UTF-8
+//! is the same bytes, so neither form loses anything.
 //!
 //! # Operations that need no party
 //!
@@ -84,22 +95,31 @@
 //! or a service: `witness`, `watcher`, `registrar` or `observer`.
 //!
 //! What a call changes is written to the party's records before the call
-//! answers. `party.export` gives the records as JSON, each table as a list of
-//! keys and values in Base64, for the host to keep; `party.open` takes them
-//! back in `records`, and verifies what they hold as when it arrived. A
-//! witness's or a watcher's seed is not in its records: the host gives it
-//! again. A keeper under protection needs its `keeper_seed` again. The
-//! spreading of an event to its witnesses is not in the records: a host that
-//! opens the party again starts the visits again.
+//! answers, whether or not the call is refused. `party.export` gives the
+//! records as JSON, each table as a list of keys and values in Base64, for the
+//! host to keep; `party.open` takes them back in `records`, and verifies what
+//! they hold as when it arrived. A witness's or a watcher's seed is not in its
+//! records: the host gives it again. A keeper under protection needs its
+//! `keeper_seed` again. The spreading of an event to its witnesses is in the
+//! records until no visit is left: a host that opens the party again goes on
+//! with the visits where they were.
+//!
+//! A party opened with `changes` keeps the writes its calls make, in order,
+//! and `party.changes` gives those not yet given: each with its `table` and
+//! `key`, and its `value` where it was written, none where it was removed, in
+//! Base64 as the records are. A host that applies them to its copy of the
+//! records holds what `party.export` would give, and asks after each call or
+//! now and then. A party opened without `changes` keeps none.
 //!
 //! Handles belong to the thread that opened them. The WebAssembly build has
 //! one thread.
 //!
 //! | operation | arguments | answer |
 //! |---|---|---|
-//! | `party.open` | optionally `kind`, `records`, `own` (identifiers the party controls), `seed` (a witness or a watcher), `serves` (a witness), `pre` (a registrar), `keeper_seed` | `party`, `pre` |
+//! | `party.open` | optionally `kind`, `records`, `own` (identifiers the party controls), `seed` (a witness or a watcher), `serves` (a witness), `pre` (a registrar), `keeper_seed`, `changes` (true to keep the writes for `party.changes`) | `party`, `pre` |
 //! | `party.close` | `party` | `closed` |
 //! | `party.export` | `party` | `records` |
+//! | `party.changes` | `party` | `changes`: the writes since the last ask, each a `table`, a `key` and, unless it was removed, a `value` |
 //! | `party.take` | `stream`, and optionally `local`, `proofs` (Merkle proofs of registry events in the stream: by registry, then by sequence number in hex) | `taken`, `refused`, `released` |
 //! | `party.state` | optionally `pre` | `identifier`, or `identifiers` |
 //! | `party.log` | `pre` | `stream` |
@@ -283,6 +303,68 @@ pub(crate) fn texts(args: &Args, name: &str) -> Result<Vec<String>> {
     }
 }
 
+/// Bytes as the interface gives them: text where they are UTF-8, and otherwise a map with the
+/// bytes in URL-safe Base64 without padding under `bytes`. Text is given back unchanged when the
+/// host writes it as UTF-8, so either form loses nothing.
+pub(crate) fn given(bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Value::String(text.to_string()),
+        Err(_) => json!({ "bytes": crate::cesr::b64_encode(bytes) }),
+    }
+}
+
+/// Bytes from a value in either form [`given`] writes.
+fn bytes_of(value: &Value, name: &str) -> Result<Vec<u8>> {
+    match value {
+        Value::String(text) => Ok(text.clone().into_bytes()),
+        Value::Object(map) if map.len() == 1 => match map.get("bytes") {
+            Some(Value::String(b64)) => crate::cesr::b64_decode(b64),
+            _ => err(format!(
+                "the argument '{name}' is a map, and holds no 'bytes' in Base64"
+            )),
+        },
+        _ => err(format!(
+            "the argument '{name}' is neither text nor a map with 'bytes'"
+        )),
+    }
+}
+
+/// An argument that carries a message, a stream, a credential or a body: text, or
+/// `{"bytes": ...}` for bytes that are not text.
+pub(crate) fn bytes(args: &Args, name: &str) -> Result<Vec<u8>> {
+    match args.get(name) {
+        Some(value) => bytes_of(value, name),
+        None => err(format!("the argument '{name}' is missing")),
+    }
+}
+
+pub(crate) fn optional_bytes(args: &Args, name: &str) -> Result<Option<Vec<u8>>> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => bytes_of(value, name).map(Some),
+    }
+}
+
+/// A list of arguments each in either form.
+pub(crate) fn bytes_list(args: &Args, name: &str) -> Result<Vec<Vec<u8>>> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::Array(items)) => items.iter().map(|v| bytes_of(v, name)).collect(),
+        _ => err(format!("the argument '{name}' is not a list")),
+    }
+}
+
+/// An event given as text or bytes, in whichever kind its version string names.
+pub(crate) fn event_arg(args: &Args, name: &str) -> Result<Event> {
+    let raw = bytes(args, name)?;
+    Event::from_bytes(acdc::kind_at(&raw)?, &raw)
+}
+
+/// A message written whole, as text or as bytes.
+pub(crate) fn encoded(message: &Message) -> Result<Value> {
+    Ok(given(&message.encode_bytes()?))
+}
+
 pub(crate) fn number(args: &Args, name: &str, default: Option<u64>) -> Result<u64> {
     match (args.get(name).and_then(Value::as_u64), default) {
         (Some(n), _) => Ok(n),
@@ -327,7 +409,7 @@ pub(crate) fn signatures(args: &Args, name: &str) -> Result<Vec<IndexedSignature
 }
 
 pub(crate) fn made(event: Event) -> Value {
-    json!({ "event": event.text(), "pre": event.pre(), "said": event.said() })
+    json!({ "event": given(&event.raw), "pre": event.pre(), "said": event.said() })
 }
 
 pub(crate) fn status(status: &Status) -> Value {
@@ -423,7 +505,7 @@ fn verify_all(args: &Args) -> Result<Value> {
     let mut log = Log::new();
     let mut refused = Vec::new();
     let mut outcomes = Vec::new();
-    for message in Message::parse_stream(&text(args, "messages")?)? {
+    for message in Message::parse_bytes(&bytes(args, "messages")?)? {
         let name = json!({ "pre": message.event.pre(), "sn": count(message.event.sn()?), "said": message.event.said(), "type": message.event.ilk() });
         match log.process(message) {
             Ok(o) => outcomes.push(json!({ "event": name, "outcome": outcome(&o) })),
@@ -432,8 +514,8 @@ fn verify_all(args: &Args) -> Result<Value> {
     }
     let mut registries = Registries::new();
     // A registry event may carry the place of its anchoring event and its backers' signatures.
-    for raw in texts(args, "registry_events")? {
-        for message in Message::parse_stream(&raw)? {
+    for raw in bytes_list(args, "registry_events")? {
+        for message in Message::parse_bytes(&raw)? {
             let event = &message.event;
             let name = json!({ "pre": event.pre(), "sn": count(event.sn()?), "said": event.said(), "type": event.ilk() });
             if let Err(e) = registries.process_message(&message, &log) {
@@ -441,9 +523,9 @@ fn verify_all(args: &Args) -> Result<Value> {
             }
         }
     }
-    let credentials: Vec<Credential> = texts(args, "credentials")?
+    let credentials: Vec<Credential> = bytes_list(args, "credentials")?
         .iter()
-        .map(|raw| Credential::parse(raw))
+        .map(|raw| Credential::from_bytes(raw))
         .collect::<Result<_>>()?;
     let resolve = |said: &str| credentials.iter().find(|c| c.said() == said).cloned();
     let asked = texts(args, "check")?;
@@ -480,7 +562,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                 keys,
                 next,
             };
-            event::incept(&terms).map(made)
+            event::incept_as(&terms, format(args)?).map(made)
         }
         "rotate" => {
             let keys = texts(args, "keys")?;
@@ -500,13 +582,14 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                 keys,
                 next,
             };
-            event::rotate(&terms).map(made)
+            event::rotate_as(&terms, format(args)?).map(made)
         }
-        "interact" => event::interact(
+        "interact" => event::interact_as(
             &text(args, "pre")?,
             number(args, "sn", None)?.into(),
             &text(args, "prior")?,
             list(args, "data"),
+            format(args)?,
         )
         .map(made),
         "seal" => Ok(
@@ -514,16 +597,15 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
         ),
         "sign" => {
             let signer = Signer::from_qb64(&text(args, "seed")?, true)?;
-            let signed = text(args, "text")?;
+            let signed = bytes(args, "text")?;
             if !flag(args, "indexed", true) {
-                return Ok(json!({ "signature": signer.sign_qb64(signed.as_bytes()) }));
+                return Ok(json!({ "signature": signer.sign_qb64(&signed) }));
             }
-            let signature =
-                signer.sign_indexed(signed.as_bytes(), number(args, "index", Some(0))? as u32);
+            let signature = signer.sign_indexed(&signed, number(args, "index", Some(0))? as u32);
             Ok(json!({ "signature": signature.encode()? }))
         }
         "message" => {
-            let event = Event::parse(&text(args, "event")?)?;
+            let event = event_arg(args, "event")?;
             let signed = signatures(args, "signatures")?;
             let mut message = match optional_text(args, "signer")? {
                 // Signatures that name their signer: an identifier whose keys rotate, at the
@@ -555,7 +637,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             if let Some(said) = optional_text(args, "source_said")? {
                 message.seal_source = Some((number(args, "source_sn", None)?.into(), said));
             }
-            Ok(json!({ "message": message.encode()? }))
+            Ok(json!({ "message": encoded(&message)? }))
         }
         "registry" => match args.contains_key("backers") {
             true => tel::registry_incept_backed(
@@ -620,7 +702,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
                 true => acdc::credential_as(&terms(args)?, format(args)?)?,
                 false => acdc::credential(&terms(args)?)?,
             };
-            Ok(json!({ "credential": String::from_utf8_lossy(&made.raw), "said": made.said() }))
+            Ok(json!({ "credential": given(&made.raw), "said": made.said() }))
         }
         "said" => {
             let label = optional_text(args, "label")?.unwrap_or_else(|| "d".into());

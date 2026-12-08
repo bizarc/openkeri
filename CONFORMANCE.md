@@ -15,6 +15,10 @@ builds what is lacking.
 
 Two ACDC requirements are out of scope.
 
+Row K19 built limits of the JSON interface, which no specification
+defines: records given as they change, and messages that are not text. It
+moved no row of the tables.
+
 ## Reading the tables
 
 - **The `row` column names the roadmap's rows as they are now.** Since row

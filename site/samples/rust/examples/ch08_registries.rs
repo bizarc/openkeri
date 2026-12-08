@@ -209,7 +209,9 @@ fn main() -> openkeri::Result<()> {
         reader.state(third.said(), second.said(), &issuer.log)
     );
     // The reader keeps the proofs with the events, and gives them to the next reader.
-    let held = reader.registry(third.said(), &issuer.log).expect("the registry is held");
+    let held = reader
+        .registry(third.said(), &issuer.log)
+        .expect("the registry is held");
     println!("proofs to send on     {}", held.proofs() == proofs);
     Ok(())
 }

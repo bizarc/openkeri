@@ -61,6 +61,9 @@ an error.
 | `follow` | observer | the registrars to fetch from: `{"url", "issuers", "registries", "specification"}`, with the issuers' identifiers, the registries of keripy's kind, and the registries of the ACDC specification |
 | `every` | watcher, observer | seconds between rounds of fetching. 60 unless set |
 | `ledger` | ledger | the ledger file |
+| `peers` | watcher | the URLs of the other watchers it compares what it holds with, on each round |
+| `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
+| `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
 
 ## What a service answers
 
@@ -71,6 +74,9 @@ In short:
   gives a log, `GET /oobi/...` an introduction, and a signed `mbx` query
   reads a mailbox;
 - a witness: `POST /receipts` and `GET /receipts` for receipts;
+- a watcher: `GET /duplicity?pre=` gives the evidence it holds that an
+  identifier's controller showed two versions of an event, as a stream of
+  pairs, and `204` where it holds none;
 - a registrar and an observer: `GET /query?typ=tel&reg=&vcid=` for a
   registry of keripy's kind, `GET /registry/{rd}` and `PUT /registry` for
   one of the ACDC specification;
@@ -91,13 +97,26 @@ In short:
   it, or for its list. A registrar takes a registry from anyone, and
   keeps only what the issuer's own log anchors. Anything more, such as
   accounts or a charge, is for a proxy in front of the service.
-- **A watcher reports nothing.** It keeps the first version it sees and
-  answers for it. It does not gather or publish evidence of duplicity:
-  `openkeri::watch::Juror` does that, and no service runs it yet.
+- **A watcher reports what it finds, when asked.** It keeps the first
+  version it sees, fetches its peers' copies of the logs it follows, and
+  holds each fork as evidence. It tells no one by itself: a validator
+  asks `/duplicity` and judges the evidence against logs of its own.
 - **State is in memory.** The file is the record. A service holds
-  everything it serves in memory, and a mailbox is never trimmed.
-- **Logging.** A service prints where it listens and nothing after.
+  everything it serves in memory.
+- **A mailbox forgets.** A message older than the limit, or beyond a
+  recipient's share, is removed from the mailbox and from the file. A
+  place in a topic is never given twice, so a reader that comes back is
+  sent what is still held from its place on.
+- **A query that waits.** A `logs` query that names a seal is held until
+  the log anchors the seal, and its answer goes to the asker's mailbox.
+  Up to 1,024 such queries are held, in memory alone: a restart forgets
+  them, and the asker asks again.
+- **Logging.** A service prints where it listens. With `log` set it also
+  prints one line for each request; it has no other log.
 - **keripy.** CI runs keripy 1.3.6's command line against the witness:
   an introduction, an inception, a rotation and an interaction, with the
-  receipts read from the mailbox. The other services are tested against
-  this crate's own client.
+  receipts read from the mailbox; a delegated inception approved by its
+  delegator from the mailbox; and the inception of a group of two. A
+  witness refuses registry events, so an issuer of keripy's is not
+  served by one. keripy ships no watcher, registrar or observer service,
+  and those are tested against this crate's own client.

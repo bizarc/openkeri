@@ -45,7 +45,14 @@ assert!(round.witnessed());
   holds, and its connection is kept open and sent what arrives, for
   thirty seconds unless the host is told another time. `Client::mailbox`
   reads one, and `Client::key_state_by_mailbox` reads a key state the way
-  a keripy witness gives it.
+  a keripy witness gives it. `Client::mailbox_stream` asks for the
+  messages as a plain stream, which carries those that are not text.
+  `Host::trim` removes what the host no longer keeps, from the mailbox and
+  from its store. `Client::deliver` sends a message to a recipient the way
+  its records say it is reached: to its own endpoints, to its mailbox, or
+  wrapped for one of its witnesses.
+- **Duplicity.** `Client::duplicity` asks a watcher for the evidence it
+  holds against an identifier.
 - **keripy's requests.** An event is posted as the body with its
   attachments in the `CESR-ATTACHMENT` header; `/receipts`, `/query` and
   `/oobi` are keripy's routes. `openkeri::http` lists them, with the three
@@ -59,8 +66,10 @@ assert!(round.witnessed());
   keripy 1.3.6: its introduction, receipts for an inception, an
   interaction and a rotation over HTTP and for an inception over TCP, the
   log it replays, its receipt query, and a key state read from the
-  mailbox. keripy's command line is run against this crate's witness in
-  the same job.
+  mailbox, and a message forwarded to a mailbox and read back. In the
+  same job a credential goes each way between this crate and keripy's
+  command line, and keripy's command line is run against this crate's
+  witness.
 - **Connections that stay open.** Each request opens a connection and
   closes it, a mailbox query's aside. HTTP/2 is not spoken.
 - **TLS for TCP.** The `tcp` scheme is a plain stream, as keripy's is.

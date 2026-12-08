@@ -427,12 +427,38 @@ pub fn sender(event: &Event) -> &str {
 /// threshold of that event; those that name only their signer, to its latest establishment
 /// event; those with no reference at all are the sender's. A signature by a key that cannot
 /// rotate stands alone. A seal source couple names the event of the sender's log that seals the
-/// message's digest. A message that names a sender must be signed or sealed by it.
+/// message's digest, and so does a seal source triple that names the sender's log. The event
+/// seals the message where it anchors its digest, or an event of a log the digest names, as
+/// the issuance of a credential in a registry of keripy's is. A message that names a sender
+/// must be signed or sealed by it.
 pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
     let event = &message.event;
     let from = sender(event);
     let mut sealed = None;
-    if let Some((sn, said)) = &message.seal_source {
+    // The place may come as a couple, or, as keripy attaches it to a credential, as a triple
+    // that also names the log, which is then the sender's.
+    // With a registry, keripy's triple names the registry's record of the credential instead:
+    // an event whose `i` is the message's digest. The place is then the event of the sender's
+    // log that seals that record.
+    let triple = message.seals.iter().find_map(|seal| match seal {
+        Seal::Event { i, s, d } if !from.is_empty() && i == from => Some((*s, d.clone())),
+        Seal::Event { i, .. } if !from.is_empty() && i == event.said() => {
+            let kel = log.kel(from)?;
+            let sn = kel.find_seal(seal)?;
+            Some((sn, kel.event_at(sn)?.said().to_string()))
+        }
+        _ => None,
+    });
+    let names_record = |seal: &Seal| matches!(seal, Seal::Event { i, .. } if i == event.said());
+    if triple.is_none() && message.seal_source.is_none() && !from.is_empty() {
+        if let Some(Seal::Event { d, .. }) = message.seals.iter().find(|s| names_record(s)) {
+            return Ok(Checked::Waits(format!(
+                "the log of {from} does not seal the record {d} of the message yet"
+            )));
+        }
+    }
+    if let Some((sn, said)) = message.seal_source.clone().or(triple) {
+        let (sn, said) = (&sn, &said);
         if from.is_empty() {
             return err(
                 "a seal names an event of the sender's log, and this message names no sender",
@@ -443,10 +469,13 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
                 "the log of {from} does not reach sequence number {sn}"
             )));
         };
-        let place = sealing
-            .anchors()
-            .iter()
-            .position(|a| Seal::of(a) == Seal::digest(event.said()).ok());
+        // The event seals the message where it anchors the message's digest, or an event of
+        // a log that the digest names: a registry's record of a credential is such a log.
+        let digest = Seal::digest(event.said()).ok();
+        let place = sealing.anchors().iter().position(|a| {
+            let seal = Seal::of(a);
+            seal == digest || matches!(&seal, Some(Seal::Event { i, .. }) if i == event.said())
+        });
         match place {
             Some(place) if sealing.said() == said => {
                 let state = log.kel(from).and_then(|kel| kel.state_at(*sn));

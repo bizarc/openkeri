@@ -145,21 +145,41 @@ Limits of what is built:
   message as a request and says what a witness or a watcher answers. The
   sibling crates `openkeri-net` and `openkeri-serve` carry the messages
   and run the services.
-- **The mailbox.** A mailbox grows without limit: nothing is removed once
-  read. A message that is not text, such as an event in CBOR, cannot
-  travel in the answer, which is server-sent events. Any host keeps a
-  mailbox; the `mailbox` role in a signed reply is recorded like any role,
-  and a sender picks the host itself.
-- **Checks against keripy.** CI runs this crate's client against one
-  witness of keripy 1.3.6: its introduction, receipts for an inception, an
-  interaction and a rotation over HTTP and for an inception over TCP, the
-  log it replays, its receipt query, and a key state read from the
-  mailbox. It runs the other direction too: keripy's command line as a
-  controller whose only witness is this crate's, for an introduction, an
+- **The mailbox.** A host removes a message once it is older than the
+  host keeps, and the oldest messages of a recipient that holds more than
+  the host allows: thirty days and ten megabytes in `openkeri-serve`
+  unless its configuration says otherwise. A reader that was away longer
+  misses what was removed. A message that is not one line of text, such
+  as an event in CBOR, does not travel as a server-sent event: a reader
+  gets it by asking for a plain stream, which keripy does not do.
+  `mailbox::reach` says where a message for a recipient goes, as keripy
+  decides it, and the sender still makes the visits. A query for a log
+  that names a seal is held until the log anchors the seal, in memory
+  alone: a host that restarts forgets it.
+- **Duplicity.** A watcher keeps evidence of each fork its own log
+  shows, compares what it holds with the watchers it is told are its
+  peers, and gives the evidence to whoever asks. It reports only on the
+  identifiers it follows, and it publishes nothing by itself: a
+  validator asks, and judges the evidence against logs of its own.
+- **Checks against keripy.** CI runs this crate against keripy 1.3.6 in
+  both directions. This crate's client against a keripy witness: its
+  introduction, receipts for an inception, an interaction and a rotation
+  over HTTP and for an inception over TCP, the log it replays, its
+  receipt query, a key state read from the mailbox, and a message
+  forwarded (`/fwd`) to a recipient's mailbox and read back. keripy's
+  command line against this crate's witness: an introduction, an
   inception, a rotation and an interaction with receipts read from the
-  mailbox. Not checked against keripy: forwarding (`/fwd`), delegation
-  and group messages through a mailbox, credentials, and the watcher,
-  registrar and observer services.
+  mailbox; a delegated inception that its delegator approves from the
+  mailbox; and the inception of a group of two. Credentials: this crate
+  verifies a credential keripy issued, from the stream keripy exports,
+  and keripy takes a credential this crate issued. Not checked against
+  keripy: the watcher, the registrar and the observer, since keripy
+  1.3.6 ships no service of those kinds to run them against.
+- **Registry events at a witness.** A witness of this crate takes key
+  events, and refuses the registry events (`vcp`, `iss`, `rev`) that
+  keripy also sends to an issuer's witnesses. An issuer of keripy's
+  whose only witnesses are this crate's is not served: its registry goes
+  to a registrar or an observer of this crate.
 - **Ledgers.** A registrar backer anchors events on a ledger. The
   registrar service writes to a ledger behind a trait and ships with one
   in a file, which is a chain of lines and not a public ledger. A

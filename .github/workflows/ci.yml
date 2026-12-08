@@ -43,10 +43,14 @@ jobs:
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
 
-  # This crate's client against keripy itself: one witness of keripy 1.3.6, from PyPI, and the
-  # tests of openkeri-net that need one.
+  # This crate against keripy itself, version 1.3.6 from PyPI: its client against one keripy
+  # witness, credentials exchanged with keripy's command line, and keripy's command line as
+  # controllers whose witness and mailbox are this crate's.
   keripy:
     runs-on: ubuntu-latest
+    env:
+      # What keripy prints in the background reaches the log as it is printed.
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -99,7 +103,70 @@ jobs:
         env:
           KERIPY_WITNESS_HTTP: http://127.0.0.1:5642/
           KERIPY_WITNESS_TCP: tcp://127.0.0.1:5632
-        run: cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture
+        # The witness's receipts over HTTP and TCP, and a message forwarded to a mailbox.
+        run: cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture a_keripy_witness
+
+      # Credentials, both ways, as one stream of key events, registry events and the
+      # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer
+      # on each side has keripy's witness as its witness.
+      - name: This crate verifies a credential keripy issues
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          mkdir -p "$home"
+          # The witness's identifier follows from the salt it was started with.
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          kli init --name issuer --nopasscode --salt 0AAopenkeri-ci-salt-0001
+          timeout 60 kli oobi resolve --name issuer --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name issuer --alias issuer --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          kli vc schema import --name issuer --schema "$schema"
+          timeout 120 kli vc registry incept --name issuer --alias issuer --registry-name checks
+          # keripy takes the recipient as an identifier it holds a log of, or as a contact.
+          issuer="$(kli aid --name issuer --alias issuer)"
+          test -n "$issuer"
+          timeout 120 kli vc create --name issuer --alias issuer --registry-name checks \
+            --schema "$schema_said" --recipient "$issuer" --data '{"LEI": "5493001KJTIIGC8Y1R17"}'
+          kli vc list --name issuer --alias issuer --issued --said --schema "$schema_said" \
+            | tee "$home/issued"
+          said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issued" | tail -n 1)"
+          test -n "$said"
+          kli vc export --name issuer --alias issuer --said "$said" --full > "$home/keripy.cesr"
+          KERIPY_EXPORT="$home/keripy.cesr" KERIPY_CREDENTIAL="$said" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture this_crate_verifies
+
+      - name: keripy takes a credential this crate issues
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          mkdir -p "$home"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          kli init --name holder --nopasscode --salt 0AAopenkeri-ci-salt-0002
+          timeout 60 kli oobi resolve --name holder --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name holder --alias holder --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          holder="$(kli aid --name holder --alias holder)"
+          test -n "$holder"
+          kli vc schema import --name holder --schema "$schema"
+          # This crate issues to the holder and writes the stream; the credential's digest is
+          # the last line it prints that is a digest and nothing else.
+          KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_HOLDER="$holder" \
+            OPENKERI_EXPORT="$home/openkeri.cesr" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture this_crate_issues \
+            | tee "$home/issuing"
+          said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issuing" | tail -n 1)"
+          test -n "$said"
+          timeout 60 kli vc import --name holder --file "$home/openkeri.cesr" || true
+          # keripy lists a credential it holds only once it has verified it.
+          kli vc list --name holder --alias holder --said | tee "$home/held"
+          grep -q "$said" "$home/held"
+          kli vc list --name holder --alias holder | tee "$home/listed"
+          grep -q "Issued" "$home/listed"
 
       - name: The witness's log
         if: always()
@@ -122,7 +189,8 @@ jobs:
             "store": "witness.redb",
             "key": "witness.key",
             "http": "127.0.0.1:5652",
-            "urls": ["http://127.0.0.1:5652/"]
+            "urls": ["http://127.0.0.1:5652/"],
+            "log": true
           }
           JSON
           nohup ./target/debug/openkeri-serve witness "$home/witness.json" \
@@ -160,6 +228,95 @@ jobs:
           events="$(curl -sf "$at/query?typ=kel&pre=$pre" | grep -o '"t":"' | wc -l)"
           test "$events" -eq 3
           curl -sf "$at/receipts?pre=$pre&sn=2" | grep -q '"t":"rct"'
+
+      # Messages that travel through the mailbox this crate's witness keeps, between two
+      # keripy controllers: a request to a delegator, and the parts of a group's inception.
+      - name: A keripy delegator approves a delegate through this crate's witness
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          single() {
+            timeout 180 kli incept --name "$1" --alias "$2" --transferable \
+              --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit" "${@:3}"
+          }
+          kli init --name delegator --nopasscode --salt 0AAopenkeri-ci-salt-0003
+          kli init --name delegate --nopasscode --salt 0AAopenkeri-ci-salt-0004
+          for name in delegator delegate; do
+            timeout 60 kli oobi resolve --name "$name" --oobi-alias witness \
+              --oobi "$at/oobi/$wit/controller"
+          done
+          single delegator delegator
+          delegator="$(kli aid --name delegator --alias delegator)"
+          test -n "$delegator"
+          timeout 60 kli oobi resolve --name delegate --oobi-alias delegator \
+            --oobi "$at/oobi/$delegator/witness/$wit"
+          # The delegate's request goes out in the name of another identifier of its own.
+          single delegate proxy
+          # The delegate waits for the approval, which the delegator gives from its mailbox.
+          single delegate delegate --proxy proxy --delpre "$delegator" &
+          asking=$!
+          timeout 180 kli delegate confirm --name delegator --alias delegator --interact -Y &
+          approving=$!
+          wait "$asking"
+          wait "$approving"
+          kli status --name delegate --alias delegate | tee "$home/delegate"
+          grep -q "Anchored" "$home/delegate"
+          if grep -q "Not Anchored" "$home/delegate"; then exit 1; fi
+          delegate="$(kli aid --name delegate --alias delegate)"
+          # The witness holds the delegated inception, and the delegator's approval of it.
+          curl -sf "$at/query?typ=kel&pre=$delegate" | grep -q '"t":"dip"'
+          events="$(curl -sf "$at/query?typ=kel&pre=$delegator" | grep -o '"t":"' | wc -l)"
+          test "$events" -eq 2
+
+      - name: Two keripy controllers form a group through this crate's witness
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          for n in 1 2; do
+            kli init --name "member$n" --nopasscode --salt "0AAopenkeri-ci-salt-001$n"
+            timeout 60 kli oobi resolve --name "member$n" --oobi-alias witness \
+              --oobi "$at/oobi/$wit/controller"
+            timeout 120 kli incept --name "member$n" --alias "member$n" --transferable \
+              --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit"
+          done
+          one="$(kli aid --name member1 --alias member1)"
+          two="$(kli aid --name member2 --alias member2)"
+          test -n "$one" && test -n "$two"
+          timeout 60 kli oobi resolve --name member1 --oobi-alias member2 \
+            --oobi "$at/oobi/$two/witness/$wit"
+          timeout 60 kli oobi resolve --name member2 --oobi-alias member1 \
+            --oobi "$at/oobi/$one/witness/$wit"
+          cat > "$home/group.json" <<JSON
+          {
+            "aids": ["$one", "$two"],
+            "transferable": true,
+            "wits": ["$wit"],
+            "toad": 1,
+            "isith": "2",
+            "nsith": "2"
+          }
+          JSON
+          # Each member proposes the same inception; each reads the other's part from its
+          # mailbox at the witness.
+          timeout 180 kli multisig incept --name member1 --alias member1 --group group \
+            --file "$home/group.json" &
+          first=$!
+          timeout 180 kli multisig incept --name member2 --alias member2 --group group \
+            --file "$home/group.json" &
+          second=$!
+          wait "$first"
+          wait "$second"
+          kli status --name member1 --alias group | tee "$home/group"
+          group="$(kli aid --name member1 --alias group)"
+          test -n "$group"
+          # The witness holds the group's inception, signed by both, and gave its receipt.
+          curl -sf "$at/query?typ=kel&pre=$group" | grep -q '"t":"icp"'
+          curl -sf "$at/receipts?pre=$group&sn=0" | grep -q '"t":"rct"'
+          grep -Eq 'Receipts:[[:space:]]+1' "$home/group"
 
       - name: This crate's witness's log
         if: always()

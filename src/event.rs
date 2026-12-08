@@ -565,6 +565,9 @@ pub struct Pathed {
     pub seal_source: Option<(u128, String)>,
     pub seals: Vec<Seal>,
     pub first_seen: Option<(u128, String)>,
+    /// What the part itself carries on its own parts, as a forwarded message that holds
+    /// another does. Each path here starts at the part, not at the message that holds it.
+    pub pathed: Vec<Pathed>,
 }
 
 impl Pathed {
@@ -578,6 +581,7 @@ impl Pathed {
             seal_source: None,
             seals: vec![],
             first_seen: None,
+            pathed: vec![],
         }
     }
 
@@ -592,6 +596,7 @@ impl Pathed {
             seal_source: message.seal_source.clone(),
             seals: message.seals.clone(),
             first_seen: message.first_seen.clone(),
+            pathed: message.pathed.clone(),
         }
     }
 
@@ -613,6 +618,7 @@ impl Pathed {
         message.seal_source = self.seal_source.clone();
         message.seals = self.seals.clone();
         message.first_seen = self.first_seen.clone();
+        message.pathed = self.pathed.clone();
     }
 
     /// The same signatures for a message that holds the signed one at `root`: only the path
@@ -1017,7 +1023,14 @@ impl Message {
                 let Some(Element::Primitive(path)) = elements.next() else {
                     return err("pathed material starts with its path");
                 };
-                let mut inner = Message::new(self.event.clone(), vec![]);
+                let path = path.as_base64_text()?;
+                crate::path::resolve(&Value::Object(self.event.ked.clone()), &path)?;
+                // A part that is a message of its own may bring pathed material for its own
+                // parts; those paths start at the part.
+                let part = Pathed::new(&path).message(&self.event).ok();
+                let whole = part.is_some();
+                let mut inner =
+                    Message::new(part.map_or_else(|| self.event.clone(), |m| m.event), vec![]);
                 for element in elements {
                     match element {
                         Element::Group(held) => inner.attach(&held)?,
@@ -1026,11 +1039,11 @@ impl Message {
                         }
                     }
                 }
-                if !inner.pathed.is_empty() {
-                    return err("pathed material does not hold pathed material");
+                if !whole && !inner.pathed.is_empty() {
+                    return err(
+                        "pathed material holds pathed material only for a part that is a message",
+                    );
                 }
-                let path = path.as_base64_text()?;
-                crate::path::resolve(&Value::Object(self.event.ked.clone()), &path)?;
                 self.pathed.push(Pathed {
                     path,
                     signatures: inner.signatures,
@@ -1040,6 +1053,7 @@ impl Message {
                     seal_source: inner.seal_source,
                     seals: inner.seals,
                     first_seen: inner.first_seen,
+                    pathed: inner.pathed,
                 });
             }
             (Table::V1, 'V') | (Table::V2, 'C') => {

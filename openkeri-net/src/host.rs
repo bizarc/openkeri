@@ -200,6 +200,15 @@ impl<T: Service> Host<T> {
         self.change(|party, endpoints, _| f(party, endpoints))
     }
 
+    /// Removes from the mailbox what the host no longer keeps ([`Mailbox::trim`]): messages
+    /// that came longer ago than `age`, and the oldest messages of a recipient that holds more
+    /// than `bytes`. Gives how many went. What was removed is removed from the store too.
+    pub fn trim(&self, age: Option<Duration>, bytes: Option<usize>) -> usize {
+        let now = crate::now();
+        let before = age.map(crate::clock::ago);
+        self.change(|_, _, mailbox| mailbox.trim(&now, before.as_deref(), bytes))
+    }
+
     fn refusal(&self) -> Option<Response> {
         self.stopped().map(|why| {
             Response::refused(

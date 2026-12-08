@@ -11,17 +11,32 @@
 //! `keripy` in `.github/workflows/ci.yml`). What they show is what works
 //! against keripy as it is, a key state query included: keripy answers it
 //! through the asker's mailbox, which is read.
+//!
+//! Two of them exchange a credential with keripy's command line, and each
+//! needs more from the job that runs it. One reads the stream `kli vc
+//! export --full` wrote (`KERIPY_EXPORT` names the file). The other issues a
+//! credential to an identifier of keripy's (`KERIPY_HOLDER`) and writes the
+//! stream `kli vc import` takes (`OPENKERI_EXPORT` names the file).
 
 use std::time::Duration;
 
+use openkeri::acdc::{credential, Signed, Terms};
 use openkeri::endpoint::{Endpoints, Oobi};
-use openkeri::event::{incept, interact, rotate, Event, Inception, Message, Rotation};
+use openkeri::event::{incept, interact, rotate, seal, Event, Inception, Message, Rotation};
 use openkeri::http::Introduced;
 use openkeri::kel::{Log, Source};
 use openkeri::keys::{key_digest, Signer};
+use openkeri::mailbox::{self, Reach};
+use openkeri::routed::Checked;
+use openkeri::said::Sad;
+use openkeri::schema;
+use openkeri::seal::Seal;
+use openkeri::tel::{self, Registries};
 use openkeri::threshold::Threshold;
+use openkeri::verify::{credential_with, Held};
 use openkeri::witness::{self, Answer, Promulgation, Visit};
 use openkeri_net::Client;
+use serde_json::{json, Value};
 
 fn signer(n: u8) -> Signer {
     Signer::from_seed(&[n; 32], true)
@@ -232,4 +247,251 @@ async fn a_keripy_witness_receipts_this_crates_events_over_tcp() {
     round.visited(&mut log, answer).unwrap();
     assert!(round.witnessed());
     assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 1);
+}
+
+/// Sends an event to the witness and has it receipted.
+async fn witnessed(client: &Client, log: &mut Log, endpoints: &Endpoints, event: Event, by: u8) {
+    let ilk = event.ilk().to_string();
+    let mut round = Promulgation::start(log, signed(event, &signer(by)), Source::Local).unwrap();
+    client.promulgate(&mut round, log, endpoints).await.unwrap();
+    assert!(round.witnessed(), "the witness did not receipt the {ilk}");
+}
+
+/// A message signed as keripy endorses an exchange message: by the identifier, under its
+/// latest establishment event.
+fn endorsed_at(message: &mut Message, pre: &str, at: (u128, String), by: &Signer) {
+    let signatures = vec![by.sign_indexed(&message.event.raw, 0)];
+    message.endorse(pre.to_string(), Some(at), signatures);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a running keripy witness"]
+async fn a_keripy_witness_keeps_what_this_crate_forwards() {
+    let client = Client::new().timeout(Duration::from_secs(20));
+    let http_url = url("KERIPY_WITNESS_HTTP");
+    let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
+    let wit = introduced(&client, &mut log, &mut endpoints).await;
+
+    // A sender and a recipient, each with the keripy witness as its only witness.
+    let sender = incept(&inception(41, &wit)).unwrap();
+    let recipient = incept(&inception(51, &wit)).unwrap();
+    let (from, to) = (sender.pre().to_string(), recipient.pre().to_string());
+    log.own(&from);
+    log.own(&to);
+    witnessed(&client, &mut log, &endpoints, sender.clone(), 41).await;
+    witnessed(&client, &mut log, &endpoints, recipient.clone(), 51).await;
+
+    // The recipient has named no endpoint of its own and no mailbox, so a message for it
+    // goes to its witness.
+    assert_eq!(
+        mailbox::reach(&endpoints, &log, &to),
+        Reach::OneOf(vec![wit.clone()])
+    );
+
+    // The message: an interaction event of the sender, signed. It goes wrapped in a
+    // forwarding message that the sender signs under its inception.
+    let note = interact(&from, 1, sender.said(), vec![]).unwrap();
+    let note = signed(note, &signer(41));
+    let at = (0, sender.said().to_string());
+    let took = client
+        .deliver(
+            &endpoints,
+            &log,
+            &from,
+            &to,
+            "challenge",
+            &note,
+            |mut forward| {
+                endorsed_at(&mut forward, &from, at.clone(), &signer(41));
+                forward
+            },
+        )
+        .await
+        .expect("the keripy witness takes the forwarding message");
+    assert_eq!(took, vec![wit.clone()]);
+
+    // The recipient reads its mailbox at the witness, and finds the message as it was sent.
+    let mut places: std::collections::BTreeMap<String, u64> =
+        [("/challenge".to_string(), 0)].into_iter().collect();
+    let mut arrived = Vec::new();
+    for _ in 0..10 {
+        let now = openkeri_net::now();
+        let mut reads = Message::new(
+            mailbox::query(&to, &now, &to, &wit, &places).unwrap(),
+            vec![],
+        );
+        let signatures = vec![signer(51).sign_indexed(&reads.event.raw, 0)];
+        reads.endorse(to.clone(), None, signatures);
+        arrived = client
+            .mailbox(&http_url, &reads, Duration::from_secs(1))
+            .await
+            .unwrap();
+        if !arrived.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(arrived.len(), 1, "the witness holds the forwarded message");
+    assert_eq!(arrived[0].topic, "/challenge");
+    let held = Message::parse_bytes(&arrived[0].message).unwrap().remove(0);
+    assert_eq!(held.event.said(), note.event.said());
+    assert_eq!(held.signatures, note.signatures);
+    mailbox::read(&mut places, &arrived);
+    assert_eq!(places["/challenge"], 1);
+    eprintln!("a message for {to} was forwarded by keripy's witness and read from its mailbox");
+}
+
+fn schema_file() -> (Sad, String) {
+    let path = std::env::var("KERIPY_SCHEMA")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/schema.json").into());
+    let text = std::fs::read_to_string(&path).expect("the schema file is read");
+    let held: Value = serde_json::from_str(&text).expect("the schema is JSON");
+    let held = held.as_object().expect("a schema is a map").clone();
+    let said = schema::said(&held).unwrap().to_string();
+    (held, said)
+}
+
+/// Reads a stream as `kli vc export --full` writes it: the issuer's key events, the registry's
+/// events, the credential's events, and the credential with the place of its anchor. Gives
+/// the digest of the credential, which is verified against all of it and against the schema.
+fn read_export(stream: &[u8], course: &Sad) -> String {
+    let mut log = Log::new();
+    let mut registries = Registries::new();
+    let mut credentials = Vec::new();
+    for message in Message::parse_bytes(stream).expect("the export parses as one stream") {
+        let ilk = message.event.ilk().to_string();
+        match ilk.as_str() {
+            "icp" | "rot" | "ixn" | "dip" | "drt" => {
+                log.receive(message, Source::Remote).unwrap();
+            }
+            "vcp" | "vrt" | "iss" | "rev" | "bis" | "brv" => {
+                let taken = registries.receive(message, &log).unwrap();
+                assert_eq!(
+                    taken,
+                    openkeri::tel::Outcome::Accepted,
+                    "a {ilk} is anchored"
+                );
+            }
+            _ => credentials.push(
+                Signed::of(message)
+                    .unwrap()
+                    .expect("what is not an event is the credential"),
+            ),
+        }
+    }
+    assert_eq!(credentials.len(), 1, "the export holds one credential");
+    let signed = &credentials[0];
+    // The place the credential names in its issuer's log seals it.
+    match signed.authenticate(&log).unwrap() {
+        Checked::Waits(why) => panic!("the credential's anchor is not found: {why}"),
+        Checked::By(_) => {}
+    }
+    let said = signed.credential.said().to_string();
+    let schema_said = schema::said(course).unwrap().to_string();
+    assert_eq!(signed.credential.schema(), schema_said);
+    let schemas = |named: &str| (named == schema_said).then(|| Value::Object(course.clone()));
+    let report = credential_with(
+        &signed.credential,
+        &Held {
+            log: &log,
+            registries: &registries,
+            states: &openkeri::registry::Registries::new(),
+            credentials: &|_| None,
+            schemas: Some(&schemas),
+        },
+    );
+    assert!(report.ok, "the credential verifies: {:?}", report.problems);
+    let registry = signed.credential.registry().expect("it names a registry");
+    assert!(matches!(
+        registries.status(registry, &said),
+        openkeri::tel::Status::Issued { .. }
+    ));
+    said
+}
+
+#[test]
+fn the_schema_of_the_credential_checks_holds_its_own_digest() {
+    let (held, said) = schema_file();
+    schema::check(&held).unwrap();
+    assert_eq!(said, "EAJUzx2s17wuQMiOi1M-9bRXYp8ZJqWMc-S8k_p7GH4Q");
+}
+
+#[test]
+#[ignore = "needs a credential exported by keripy"]
+fn this_crate_verifies_a_credential_keripy_issued() {
+    let path = std::env::var("KERIPY_EXPORT").expect("KERIPY_EXPORT names the exported stream");
+    let bytes = std::fs::read(&path).expect("the export is read");
+    // The stream starts at its first message, whatever the command printed before it.
+    let start = bytes.iter().position(|b| *b == b'{').expect("a message");
+    let (course, _) = schema_file();
+    let said = read_export(&bytes[start..], &course);
+    if let Ok(expected) = std::env::var("KERIPY_CREDENTIAL") {
+        assert_eq!(said, expected.trim());
+    }
+    eprintln!("credential {said}, issued by keripy, verifies with its logs and its schema");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a running keripy witness"]
+async fn this_crate_issues_a_credential_keripy_takes() {
+    let client = Client::new().timeout(Duration::from_secs(20));
+    let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
+    let wit = introduced(&client, &mut log, &mut endpoints).await;
+    let holder = std::env::var("KERIPY_HOLDER").expect("KERIPY_HOLDER names who it is issued to");
+    let out = std::env::var("OPENKERI_EXPORT").expect("OPENKERI_EXPORT names the file to write");
+    let (course, schema_said) = schema_file();
+    let now = openkeri_net::now();
+
+    // The issuer, witnessed by keripy's witness; a registry with no backers, anchored in its
+    // log; the credential; and its issuance, anchored too.
+    let icp = incept(&inception(61, &wit)).unwrap();
+    let pre = icp.pre().to_string();
+    log.own(&pre);
+    witnessed(&client, &mut log, &endpoints, icp.clone(), 61).await;
+    let mut registries = Registries::new();
+    let nonce = openkeri::keys::Signer::from_seed(&[62; 32], false).public_key();
+    let nonce = format!("0A{}", &nonce[2..24]);
+    let vcp = tel::registry_incept(&pre, &nonce).unwrap();
+    let anchor = interact(&pre, 1, icp.said(), vec![seal(vcp.pre(), 0, vcp.said())]).unwrap();
+    witnessed(&client, &mut log, &endpoints, anchor.clone(), 61).await;
+    registries.process(vcp.clone(), &log).unwrap();
+
+    let data = json!({ "LEI": "5493001KJTIIGC8Y1R17" });
+    let made = credential(&Terms {
+        issuer: pre.clone(),
+        schema: schema_said.clone(),
+        registry: Some(vcp.pre().to_string()),
+        recipient: Some(holder.trim().to_string()),
+        dt: now.clone(),
+        data: data.as_object().unwrap().clone(),
+        ..Terms::default()
+    })
+    .unwrap();
+    let iss = tel::issue(made.said(), vcp.pre(), &now).unwrap();
+    let sealing = interact(&pre, 2, anchor.said(), vec![seal(iss.pre(), 0, iss.said())]).unwrap();
+    witnessed(&client, &mut log, &endpoints, sealing.clone(), 61).await;
+    registries.process(iss.clone(), &log).unwrap();
+
+    // One stream, in the order keripy exports: the key events with the witness's receipts,
+    // the registry's events, the credential's, and the credential with the place of the
+    // event that seals its issuance.
+    let mut stream = Vec::new();
+    for message in log.kel(&pre).unwrap().replay_messages() {
+        stream.extend(message.encode_bytes().unwrap());
+    }
+    for message in registries.replay(vcp.pre(), None, &log) {
+        stream.extend(message.encode_bytes().unwrap());
+    }
+    let mut signed = Signed::new(made.clone());
+    signed.message.seals.push(Seal::Event {
+        i: pre.clone(),
+        s: 2,
+        d: sealing.said().to_string(),
+    });
+    stream.extend(signed.encode().unwrap());
+
+    // What is written is what this crate itself verifies.
+    assert_eq!(read_export(&stream, &course), made.said());
+    std::fs::write(&out, &stream).expect("the export is written");
+    // The digest goes out alone on the last line, for the script that hands it to keripy.
+    println!("{}", made.said());
 }

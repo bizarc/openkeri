@@ -22,7 +22,7 @@ use crate::http::{self, Request, Response};
 use crate::ipex::Ipex;
 use crate::kel::{Log, Source};
 use crate::keys::Signer;
-use crate::mailbox::Mailbox;
+use crate::mailbox::{self, Mailbox, Reach, Way};
 use crate::notice::{self, Notice};
 use crate::observer::{self, Observer};
 use crate::registrar::Registrar;
@@ -308,11 +308,11 @@ fn open(args: &Args) -> Result<Value> {
             Kind::Witness(Box::new(witness))
         }
         "watcher" => {
-            let mut watcher = match args.contains_key("seed") {
-                true => Watcher::with_key(signer(args, false)?)?,
-                false => Watcher::new(),
+            let key = match args.contains_key("seed") {
+                true => Some(signer(args, false)?),
+                false => None,
             };
-            watcher.log = Log::open(&logs)?;
+            let watcher = Watcher::open(key, &logs)?;
             pre = watcher.pre();
             Kind::Watcher(Box::new(watcher))
         }
@@ -744,6 +744,30 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 json!({ "endpoints": found, "authorized": c.endpoints.authorized(&cid, &role, &c.log) }),
             )
         }
+        "reach" => {
+            let pre = text(args, "pre")?;
+            let named = |way: Way, eid: String| {
+                let urls: Vec<String> = c
+                    .endpoints
+                    .locations(&eid)
+                    .into_iter()
+                    .map(|e| e.url)
+                    .collect();
+                json!({ "eid": eid, "forward": way == Way::Forward, "urls": urls })
+            };
+            Ok(match mailbox::reach(&c.endpoints, &c.log, &pre) {
+                Reach::Each(each) => json!({
+                    "each": each.into_iter().map(|(way, eid)| named(way, eid)).collect::<Vec<_>>(),
+                }),
+                Reach::OneOf(witnesses) => json!({
+                    "one_of": witnesses
+                        .into_iter()
+                        .map(|eid| named(Way::Forward, eid))
+                        .collect::<Vec<_>>(),
+                }),
+                Reach::Unknown => json!({}),
+            })
+        }
         "compare" => {
             let Some(Value::Object(sad)) = args.get("notice") else {
                 return err("the argument 'notice' is missing or is not a map");
@@ -1117,6 +1141,15 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 }
                 None => json!({ "held": false }),
             })
+        }),
+        "trim" => with(args, |party| {
+            let (now, before) = (text(args, "now")?, optional_text(args, "before")?);
+            let bytes = match args.contains_key("bytes") {
+                true => Some(number(args, "bytes", None)? as usize),
+                false => None,
+            };
+            let removed = party.mailbox.trim(&now, before.as_deref(), bytes);
+            Ok(json!({ "removed": removed }))
         }),
         "due" => with(args, |party| match &mut party.kind {
             Kind::Registrar(r) => {

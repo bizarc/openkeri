@@ -57,7 +57,7 @@ use crate::registrar::{Registered, Registrar};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Kind, Sad};
 use crate::stream::{Frame, Reader};
-use crate::watch::Watcher;
+use crate::watch::{Evidence, Watcher};
 use crate::witness::{Answer, Visit, Witness, Witnessed};
 
 /// The content type of a posted event in JSON.
@@ -680,6 +680,9 @@ impl Party for Watcher {
     fn direct(&mut self, message: Message) -> Result<Option<Message>> {
         self.see(message).map(|_| None)
     }
+    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+        self.see(message).map(|_| None)
+    }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
         self.see(receipt).map(|_| ())
     }
@@ -739,17 +742,22 @@ fn take<P: Party>(
             // either way, where a controller that posted the event looks for it.
             if let Some(receipt) = receipt.map_err(bad)? {
                 let bytes = receipt.encode_bytes().map_err(bad)?;
-                mailbox.put(&pre, "/receipt", &bytes);
+                mailbox.put_at(&pre, "/receipt", &bytes, now);
                 if direct {
                     out.extend(bytes);
                 }
             }
+            // A query that waited for this log to anchor a seal is answered now.
+            mailbox.answer(party.log(), &pre, now).map_err(bad)?;
         }
         "rpy" => {
             endpoints.process(&message, party.log()).map_err(bad)?;
         }
         "exn" if said::text(&message.event.ked, "r").ok() == Some(mailbox::FORWARD) => {
-            match mailbox.forward(&message, party.log()).map_err(bad)? {
+            match mailbox
+                .forward_at(&message, party.log(), now)
+                .map_err(bad)?
+            {
                 Checked::By(_) => {}
                 Checked::Waits(why) => {
                     return Err(Response::refused(
@@ -763,9 +771,7 @@ fn take<P: Party>(
             // On a direct connection the messages go back as they are; over HTTP the query is
             // answered before it reaches here.
             let (pre, mut topics) = reading(party.log(), &message)?;
-            for delivery in mailbox::deliveries(&mailbox.events(&pre, &mut topics)) {
-                out.extend(delivery.message);
-            }
+            out.extend(mailbox.stream(&pre, &mut topics));
         }
         "qry" => {
             // A query is signed, as keripy asks, and a signature that fails is refused. What is
@@ -791,13 +797,34 @@ fn take<P: Party>(
             let route = said::text(&event.ked, "r").map_err(bad)?;
             match route.trim_start_matches('/') {
                 "logs" => {
+                    // A query that names a seal is for the log once it anchors the seal. Until
+                    // then it is held, and the answer goes to the asker's mailbox.
+                    if let Some(seal) = field("a").filter(|a| a.is_object()) {
+                        let anchored = party.log().kel(pre).is_some_and(|kel| {
+                            kel.replay_messages()
+                                .iter()
+                                .any(|m| m.event.anchors().contains(seal))
+                        });
+                        if !anchored {
+                            if askers.is_empty() {
+                                return Err(Response::refused(
+                                    404,
+                                    format!("no event of {pre} anchors the seal yet, and the asker has no mailbox here"),
+                                ));
+                            }
+                            for asker in &askers {
+                                mailbox.wait(asker, pre, seal);
+                            }
+                            return Ok(());
+                        }
+                    }
                     let sn = number(field("s")).unwrap_or(0);
                     match replayed(party.log(), pre, sn).map_err(bad)? {
                         Some(stream) => {
                             for asker in &askers {
                                 for one in Message::parse_bytes(&stream).map_err(bad)? {
                                     let bytes = one.encode_bytes().map_err(bad)?;
-                                    mailbox.put(asker, "/replay", &bytes);
+                                    mailbox.put_at(asker, "/replay", &bytes, now);
                                 }
                             }
                             out.extend(stream)
@@ -833,7 +860,7 @@ fn take<P: Party>(
                     reply.receipts.push((own, signature));
                     let bytes = reply.encode_bytes().map_err(bad)?;
                     for asker in &askers {
-                        mailbox.put(asker, "/reply", &bytes);
+                        mailbox.put_at(asker, "/reply", &bytes, now);
                     }
                     out.extend(bytes);
                 }
@@ -979,8 +1006,20 @@ fn serve<P: Party>(
                 Err(refusal) => return refusal,
             };
             if messages.len() == 1 && mailbox::asked(&messages[0].event).is_some() {
-                // A mailbox query is answered with what is held now, as server-sent events.
+                // A mailbox query is answered with what is held now: as server-sent events, or,
+                // for a reader that asks for it, as a plain stream of the messages.
+                let plain = request
+                    .header(mailbox::ACCEPT)
+                    .is_some_and(|accept| accept.contains("cesr"));
                 return match reading(party.log(), &messages[0]) {
+                    Ok((pre, mut topics)) if plain => {
+                        let body = mailbox.stream(&pre, &mut topics);
+                        let mut response = Response::stream(body);
+                        response
+                            .headers
+                            .push((mailbox::NEXT.into(), mailbox::places(&topics)));
+                        response
+                    }
                     Ok((pre, mut topics)) => {
                         let mut body = mailbox::opening();
                         body.extend(mailbox.events(&pre, &mut topics));
@@ -1136,6 +1175,11 @@ pub fn witness(
 
 /// A watcher's answer to a request. It takes what it is sent as any validator does, keeps the
 /// first version it sees, and answers queries and introduction requests from what it holds.
+///
+/// `GET /duplicity?pre={identifier}` is answered with the evidence its juror holds against
+/// the identifier ([`evidence_stream`]), and with `204` where it holds none. Evidence is given
+/// to a watcher as any stream is, with `PUT /`: it takes the two versions in as it would from
+/// anyone, and keeps as evidence only what its own logs then show as a fork.
 pub fn watcher(
     watcher: &mut Watcher,
     endpoints: &mut Endpoints,
@@ -1143,7 +1187,61 @@ pub fn watcher(
     request: &Request,
     now: &str,
 ) -> Response {
-    serve(watcher, endpoints, mailbox, request, now)
+    match (request.method.as_str(), request.route()) {
+        ("GET", "/duplicity") => {
+            let Some(pre) = request.param("pre") else {
+                return Response::refused(400, "'pre' query param is required");
+            };
+            match evidence_stream(&watcher.juror.evidence(&pre)) {
+                Ok(stream) if stream.is_empty() => Response::status(204),
+                Ok(stream) => Response::stream(stream),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        _ => serve(watcher, endpoints, mailbox, request, now),
+    }
+}
+
+/// The request for the evidence of duplicity a watcher holds against an identifier.
+pub fn duplicity_query(pre: &str) -> Request {
+    Request::get(&format!("/duplicity?pre={pre}"))
+}
+
+/// Evidence as a stream: for each piece, the version first seen and then the other, each
+/// with its signatures and receipts.
+pub fn evidence_stream(evidence: &[&Evidence]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for one in evidence {
+        out.extend(one.held.encode_bytes()?);
+        out.extend(one.other.encode_bytes()?);
+    }
+    Ok(out)
+}
+
+/// The evidence in a watcher's answer to [`duplicity_query`]: none for `204`. Each piece is
+/// two versions of one event; nothing in it is checked here, since a judge weighs evidence
+/// against logs of its own ([`crate::watch::judge`]).
+pub fn evidence(response: &Response) -> Result<Vec<Evidence>> {
+    if response.status == 204 {
+        return Ok(Vec::new());
+    }
+    let mut messages = messages(response)?.into_iter();
+    let mut out = Vec::new();
+    while let Some(held) = messages.next() {
+        let Some(other) = messages.next() else {
+            return err("a piece of evidence is two versions of one event, and one is missing");
+        };
+        if held.event.pre() != other.event.pre() || held.event.sn()? != other.event.sn()? {
+            return err("the two events of a piece of evidence are not at one place in one log");
+        }
+        out.push(Evidence {
+            pre: held.event.pre().to_string(),
+            sn: held.event.sn()?,
+            held,
+            other,
+        });
+    }
+    Ok(out)
 }
 
 /// The answer of a registrar or an observer of credential registries. It takes key events and

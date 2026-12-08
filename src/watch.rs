@@ -27,6 +27,8 @@ use crate::store::{self, Change, Persist, Saved, Store};
 #[derive(Default)]
 pub struct Watcher {
     pub log: Log,
+    /// The watcher's juror: the forks its log has shown, kept as evidence to give to others.
+    pub juror: Juror,
     signer: Option<Signer>,
 }
 
@@ -42,8 +44,21 @@ impl Watcher {
         }
         Ok(Self {
             log: Log::new(),
+            juror: Juror::new(),
             signer: Some(signer),
         })
+    }
+
+    /// The watcher a store holds: its logs and its juror's evidence as stored, and its key,
+    /// which a store does not hold.
+    pub fn open(signer: Option<Signer>, store: &dyn Store) -> Result<Self> {
+        let mut watcher = match signer {
+            Some(signer) => Self::with_key(signer)?,
+            None => Self::new(),
+        };
+        watcher.log = Log::open(store)?;
+        watcher.juror = Juror::open(store)?;
+        Ok(watcher)
     }
 
     /// The watcher's identifier: its public key, where it has one.
@@ -60,7 +75,10 @@ impl Watcher {
     /// held; a later one is a fork, kept as evidence. Receipts by other watchers of the version
     /// held are kept with it.
     pub fn see(&mut self, message: Message) -> Result<Outcome> {
-        self.log.receive(message, Source::Remote)
+        let pre = message.event.pre().to_string();
+        let outcome = self.log.receive(message, Source::Remote)?;
+        self.juror.examine_one(&self.log, &pre);
+        Ok(outcome)
     }
 
     /// The watcher's own receipt of the event it holds at a place: the version it saw first.
@@ -186,25 +204,31 @@ impl Juror {
     /// Records every fork a log holds. Gives how many were new. A juror beside a witness or a
     /// watcher runs this on that party's log.
     pub fn examine(&mut self, log: &Log) -> usize {
-        let mut added = 0;
         let identifiers: Vec<String> = log.identifiers().cloned().collect();
-        for pre in identifiers {
-            let Some(kel) = log.kel(&pre) else { continue };
-            for other in kel.forks() {
-                let Ok(sn) = other.event.sn() else { continue };
-                let Some(held) = kel.message_at(sn) else {
-                    continue;
-                };
-                let key = (pre.clone(), sn, other.event.said().to_string());
-                if let std::collections::btree_map::Entry::Vacant(slot) = self.found.entry(key) {
-                    slot.insert(Evidence {
-                        pre: pre.clone(),
-                        sn,
-                        held: held.clone(),
-                        other: other.clone(),
-                    });
-                    added += 1;
-                }
+        identifiers
+            .iter()
+            .map(|pre| self.examine_one(log, pre))
+            .sum()
+    }
+
+    /// Records every fork a log holds of one identifier. Gives how many were new.
+    pub fn examine_one(&mut self, log: &Log, pre: &str) -> usize {
+        let Some(kel) = log.kel(pre) else { return 0 };
+        let mut added = 0;
+        for other in kel.forks() {
+            let Ok(sn) = other.event.sn() else { continue };
+            let Some(held) = kel.message_at(sn) else {
+                continue;
+            };
+            let key = (pre.to_string(), sn, other.event.said().to_string());
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.found.entry(key) {
+                slot.insert(Evidence {
+                    pre: pre.to_string(),
+                    sn,
+                    held: held.clone(),
+                    other: other.clone(),
+                });
+                added += 1;
             }
         }
         added
@@ -341,9 +365,11 @@ pub fn judge(log: &Log, evidence: &Evidence) -> Verdict {
 const EVIDENCE: &str = "juror.evidence";
 
 impl Persist for Watcher {
-    /// A watcher's records are its log's.
+    /// A watcher's records are its log's and its juror's.
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
-        self.log.changes(saved)
+        let mut changes = self.log.changes(saved)?;
+        changes.extend(self.juror.changes(saved)?);
+        Ok(changes)
     }
 }
 

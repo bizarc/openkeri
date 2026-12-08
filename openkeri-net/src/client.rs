@@ -9,8 +9,9 @@ use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Event, Message};
 use openkeri::http::{self, Introduced, Request, Response, Url};
 use openkeri::kel::Log;
-use openkeri::mailbox::{self, Delivery};
+use openkeri::mailbox::{self, Delivery, Reach, Way};
 use openkeri::notice::Notice;
+use openkeri::watch::Evidence;
 use openkeri::witness::{Answer, Promulgation, Visit};
 use openkeri::Result;
 use tokio::net::TcpStream;
@@ -148,6 +149,109 @@ impl Client {
                 "the mailbox query was refused",
                 format!("{status} {}", response.reason()),
             ),
+        }
+    }
+
+    /// Reads a mailbox as a plain stream: sends the signed query with a request for the
+    /// messages as they are, and gives them, text or not, one after the other. `places` is
+    /// moved to where the host says the reader now is in each topic. A host of keripy, which
+    /// answers only with server-sent events, is read with [`Client::mailbox`].
+    pub async fn mailbox_stream(
+        &self,
+        url: &str,
+        query: &Message,
+        places: &mut BTreeMap<String, u64>,
+    ) -> Result<Vec<u8>> {
+        let mut request = http::post(query, None, "/")?;
+        request
+            .headers
+            .push((mailbox::ACCEPT.into(), http::CESR_STREAM.into()));
+        let response = self.send(url, &request).await?;
+        match (response.status, response.header(mailbox::NEXT)) {
+            (200, Some(next)) => {
+                mailbox::placed(places, next);
+                Ok(response.body)
+            }
+            (200, None) => failed(
+                "the host did not answer with a plain stream",
+                response.header("Content-Type").unwrap_or("no content type"),
+            ),
+            (status, _) => failed(
+                "the mailbox query was refused",
+                format!("{status} {}", response.reason()),
+            ),
+        }
+    }
+
+    /// The evidence of duplicity a watcher holds against an identifier: none where it holds
+    /// none. A judge weighs each piece against logs of its own ([`openkeri::watch::judge`]).
+    pub async fn duplicity(&self, url: &str, pre: &str) -> Result<Vec<Evidence>> {
+        let response = self.send(url, &http::duplicity_query(pre)).await?;
+        match response.status {
+            200 | 204 => http::evidence(&response),
+            status => failed(
+                "the duplicity query was refused",
+                format!("{status} {}", response.reason()),
+            ),
+        }
+    }
+
+    /// Sends a message to `recipient` the way its records say it is reached
+    /// ([`openkeri::mailbox::reach`]): as it is to each endpoint of its own, and wrapped in a
+    /// forwarding message for each host that keeps its mailbox; or, where it has neither,
+    /// wrapped for one of its witnesses, tried in turn until one takes it. `sign` signs the
+    /// forwarding message as `sender`; a message sent as it is carries its own signatures.
+    /// Gives the identifiers of the hosts that took it, and fails where none did.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn deliver(
+        &self,
+        endpoints: &Endpoints,
+        log: &Log,
+        sender: &str,
+        recipient: &str,
+        topic: &str,
+        message: &Message,
+        sign: impl Fn(Message) -> Message,
+    ) -> Result<Vec<String>> {
+        let (hosts, all) = match mailbox::reach(endpoints, log, recipient) {
+            Reach::Each(each) => (each, true),
+            Reach::OneOf(witnesses) => (
+                witnesses.into_iter().map(|w| (Way::Forward, w)).collect(),
+                false,
+            ),
+            Reach::Unknown => {
+                return failed("no endpoint, mailbox or witness is known for", recipient)
+            }
+        };
+        let now = crate::now();
+        let forward = sign(mailbox::forwarding(
+            sender, &now, recipient, topic, message,
+        )?);
+        let (mut took, mut last) = (Vec::new(), None);
+        for (way, host) in hosts {
+            let Some(url) = Self::place(endpoints, &host).filter(|u| !u.starts_with("tcp://"))
+            else {
+                continue;
+            };
+            let sent = match way {
+                Way::Direct => message,
+                Way::Forward => &forward,
+            };
+            match self.post(&url, sent, Some(&host)).await {
+                Ok(response) if response.status < 300 => {
+                    took.push(host);
+                    if !all {
+                        break;
+                    }
+                }
+                Ok(response) => last = Some(format!("{} {}", response.status, response.reason())),
+                Err(e) => last = Some(e.0),
+            }
+        }
+        match (took.is_empty(), last) {
+            (false, _) => Ok(took),
+            (true, Some(why)) => failed("no host took the message", why),
+            (true, None) => failed("no URL over http is known for the hosts of", recipient),
         }
     }
 

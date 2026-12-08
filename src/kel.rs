@@ -43,6 +43,7 @@ use crate::digest;
 use crate::error::{err, Error, Result};
 use crate::event::{self, Endorsement, Event, Message};
 use crate::keys::{self, verify};
+use crate::ledger;
 use crate::said;
 use crate::seal::Seal;
 use crate::store::{self, Change, Persist, Saved, Store};
@@ -414,18 +415,70 @@ impl Log {
         }
     }
 
-    /// Records that the registrar backer `registrar` anchored on its ledger the event of `pre`
-    /// with the digest `said`. That is the registrar's support for the event, and it counts
-    /// toward the backer threshold as a witness's receipt does, while the event's key state
-    /// names its backers as registrars and `registrar` is one of them. The validator reads the
-    /// ledger itself, or through an oracle it trusts: nothing here checks the claim. Escrowed
-    /// events are tried again.
+    /// Records that the ledger of the registrar backer `registrar` holds, for good, the entry
+    /// for the event of `pre` with the digest `said`. That is the registrar's support for the
+    /// event, and it counts toward the backer threshold as a witness's receipt does, while the
+    /// event's key state names its backers as registrars and `registrar` is one of them.
+    ///
+    /// [`Log::read_ledger`] finds this out from a ledger and records it. This is for a caller
+    /// that read the ledger in its own way, over a network for one: it asks [`Log::wanted`]
+    /// what to read, and records here only what the ledger answered as final. Nothing here
+    /// checks what the caller says. Escrowed events are tried again.
     pub fn anchored_on_ledger(&mut self, pre: &str, said: &str, registrar: &str) {
         let entry = (pre.to_string(), said.to_string(), registrar.to_string());
         if self.ledger.insert(entry) {
             self.touched_ledger = true;
             self.sweep();
         }
+    }
+
+    /// The ledger entries the log waits on: for each event held back for its backers' support
+    /// whose backers are registrars, each registrar not yet recorded as holding it, with the
+    /// entry to look for on that registrar's ledger.
+    pub fn wanted(&self) -> Vec<(String, ledger::Entry)> {
+        let mut wanted = Vec::new();
+        for held in &self.escrows {
+            if held.reason != Escrow::PartlyWitnessed {
+                continue;
+            }
+            let (event, Ok(state)) = (&held.message.event, self.state_after(&held.message)) else {
+                continue;
+            };
+            let Ok(sn) = event.sn() else {
+                continue;
+            };
+            if !state.registrar_backers {
+                continue;
+            }
+            for registrar in &state.witnesses {
+                if !self.on_ledger(event.pre(), event.said(), registrar) {
+                    let entry = ledger::Entry {
+                        pre: event.pre().to_string(),
+                        sn,
+                        said: event.said().to_string(),
+                    };
+                    wanted.push((registrar.clone(), entry));
+                }
+            }
+        }
+        wanted.sort();
+        wanted.dedup();
+        wanted
+    }
+
+    /// Reads the ledger of `registrar` for every entry the log waits on from it
+    /// ([`Log::wanted`]), records each the ledger holds for good, and gives their count. A
+    /// pending entry is not counted: the caller reads again later. Where the ledger cannot be
+    /// read, what was found before the error stays recorded.
+    pub fn read_ledger(&mut self, registrar: &str, ledger: &dyn ledger::Read) -> Result<usize> {
+        let mut found = 0;
+        for (named, entry) in self.wanted() {
+            if named == registrar && ledger.find(&entry)?.is_final() {
+                self.anchored_on_ledger(&entry.pre, &entry.said, registrar);
+                found += 1;
+            }
+        }
+        Ok(found)
     }
 
     /// Whether the validator recorded that `registrar` anchored this event on its ledger.

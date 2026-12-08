@@ -579,6 +579,11 @@ trait Party {
     fn other(&mut self, _message: &Message) -> Option<Result<()>> {
         None
     }
+    /// The events of a registry of keripy's kind as a stream, where the party holds
+    /// registries.
+    fn registry(&self, _registry: &str, _credential: Option<&str>) -> Option<Result<Vec<u8>>> {
+        None
+    }
 }
 
 impl Party for Observer {
@@ -606,6 +611,9 @@ impl Party for Observer {
     fn other(&mut self, message: &Message) -> Option<Result<()>> {
         observer::is_registry_event(message.event.ilk())
             .then(|| self.take(message.clone()).map(|_| ()))
+    }
+    fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
+        Some(self.replay(registry, credential))
     }
 }
 
@@ -646,8 +654,11 @@ impl Party for Witness {
     fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
         Some(Witness::sign(self, bytes))
     }
+    /// A key event may anchor registry events that wait for it.
     fn direct(&mut self, message: Message) -> Result<Option<Message>> {
-        Ok(match self.witness(message, Source::Local)? {
+        let witnessed = self.witness(message, Source::Local);
+        self.retry_registries();
+        Ok(match witnessed? {
             Witnessed::Receipt(receipt) => Some(*receipt),
             _ => None,
         })
@@ -659,11 +670,23 @@ impl Party for Witness {
         if named.is_ok_and(|state| state.witnesses.iter().any(|w| w == Witness::pre(self))) {
             self.direct(message)
         } else {
-            self.log.receive(message, Source::Remote).map(|_| None)
+            let taken = self.log.receive(message, Source::Remote).map(|_| None);
+            self.retry_registries();
+            taken
         }
     }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
-        Witness::receipt(self, receipt).map(|_| ())
+        let taken = Witness::receipt(self, receipt).map(|_| ());
+        self.retry_registries();
+        taken
+    }
+    /// An issuer sends its registry events to its witnesses, as keripy does.
+    fn other(&mut self, message: &Message) -> Option<Result<()>> {
+        observer::is_registry_event(message.event.ilk())
+            .then(|| self.take_registry(message.clone()).map(|_| ()))
+    }
+    fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
+        Some(self.registry_replay(registry, credential))
     }
 }
 
@@ -791,10 +814,35 @@ fn take<P: Party>(
             let event = &message.event;
             let q = event.ked.get("q");
             let field = |label: &str| q.and_then(|q| q.get(label));
+            let route = said::text(&event.ked, "r").map_err(bad)?;
+            if route.trim_start_matches('/') == "tels" {
+                // keripy's query for a registry: `ri` names it, and `i` one credential of it.
+                let Some(Value::String(registry)) = field("ri") else {
+                    return Err(Response::refused(400, "the query names no registry"));
+                };
+                let credential = field("i").and_then(Value::as_str).filter(|i| !i.is_empty());
+                let Some(replay) = party.registry(registry, credential) else {
+                    return Err(Response::refused(400, "no registries are held here"));
+                };
+                let stream = replay.map_err(bad)?;
+                if stream.is_empty() {
+                    return Err(Response::refused(
+                        404,
+                        format!("no registry {registry} is held"),
+                    ));
+                }
+                for asker in &askers {
+                    for one in Message::parse_bytes(&stream).map_err(bad)? {
+                        let bytes = one.encode_bytes().map_err(bad)?;
+                        mailbox.put_at(asker, "/replay", &bytes, now);
+                    }
+                }
+                out.extend(stream);
+                return Ok(());
+            }
             let Some(Value::String(pre)) = field("i") else {
                 return Err(Response::refused(400, "the query names no identifier"));
             };
-            let route = said::text(&event.ked, "r").map_err(bad)?;
             match route.trim_start_matches('/') {
                 "logs" => {
                     // A query that names a seal is for the log once it anchors the seal. Until
@@ -1169,6 +1217,11 @@ pub fn witness(
                 _ => Response::refused(404, format!("event for {pre} not found")),
             }
         }
+        ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
+            registry_query(request, |registry, credential| {
+                witness.registry_replay(registry, credential)
+            })
+        }
         _ => serve(witness, endpoints, mailbox, request, now),
     }
 }
@@ -1244,6 +1297,22 @@ pub fn evidence(response: &Response) -> Result<Vec<Evidence>> {
     Ok(out)
 }
 
+/// The answer to keripy's request for a registry, `GET /query?typ=tel&reg={registry}`, with
+/// `vcid={credential}` for one credential's events.
+fn registry_query(
+    request: &Request,
+    replay: impl FnOnce(&str, Option<&str>) -> Result<Vec<u8>>,
+) -> Response {
+    let Some(registry) = request.param("reg") else {
+        return Response::refused(400, "'reg' query param is required");
+    };
+    match replay(&registry, request.param("vcid").as_deref()) {
+        Ok(stream) if !stream.is_empty() => Response::stream(stream),
+        Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
+        Err(e) => Response::refused(400, e),
+    }
+}
+
 /// The answer of a registrar or an observer of credential registries. It takes key events and
 /// registry events as any validator does and answers for what it holds:
 ///
@@ -1251,7 +1320,10 @@ pub fn evidence(response: &Response) -> Result<Vec<Evidence>> {
 ///   registry's events as a stream of messages: those of one credential, or of all where
 ///   `vcid` is left out;
 /// - `GET /registry/{rd}`, with the events of a registry of the ACDC specification as a stream
-///   of their bodies, and `PUT /registry` to hand it such a stream.
+///   of their bodies, and `PUT /registry` to hand it such a stream;
+/// - `GET /registry/{rd}/proofs`, with the Merkle proofs of the events that were anchored
+///   under a root, as JSON by sequence number in hex, and `PUT /registry/{rd}/proofs` to hand
+///   it such proofs ahead of the stream they belong to.
 ///
 /// Who may send it events is the operator's to settle: an observer takes them from the
 /// registrars it follows, and a registrar from its issuers.
@@ -1265,19 +1337,36 @@ pub fn observer(
     let route = request.route();
     match (request.method.as_str(), route) {
         ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
-            let Some(registry) = request.param("reg") else {
-                return Response::refused(400, "'reg' query param is required");
-            };
-            match observer.replay(&registry, request.param("vcid").as_deref()) {
-                Ok(stream) if !stream.is_empty() => Response::stream(stream),
-                Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
-                Err(e) => Response::refused(400, e),
-            }
+            registry_query(request, |registry, credential| {
+                observer.replay(registry, credential)
+            })
         }
         ("PUT", "/registry") => match observer.take_stream(&request.body) {
             Ok(_) => Response::status(204),
             Err(e) => Response::refused(400, e),
         },
+        ("PUT", route) if route.starts_with("/registry/") && route.ends_with("/proofs") => {
+            let rd = route
+                .trim_start_matches("/registry/")
+                .trim_end_matches("/proofs");
+            match observer.take_proofs(rd, &request.body) {
+                Ok(_) => Response::status(204),
+                Err(e) => Response::refused(400, e),
+            }
+        }
+        ("GET", route) if route.starts_with("/registry/") && route.ends_with("/proofs") => {
+            let rd = route
+                .trim_start_matches("/registry/")
+                .trim_end_matches("/proofs");
+            match observer.proofs(rd) {
+                Some(body) => Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body,
+                },
+                None => Response::refused(404, format!("no registry {rd} is held")),
+            }
+        }
         ("GET", route) if route.starts_with("/registry/") => {
             let rd = route.trim_start_matches("/registry/");
             match observer.stream(rd) {

@@ -297,10 +297,8 @@ fn open(args: &Args) -> Result<Value> {
             Kind::Controller(Box::new(c))
         }
         "witness" => {
-            let mut witness = Witness::new(signer(args, false)?)?;
+            let mut witness = Witness::open(signer(args, false)?, &logs)?;
             let own = witness.pre().to_string();
-            witness.log = Log::open(&logs)?;
-            witness.log.own(&own);
             if args.contains_key("serves") {
                 witness.serve_only(Some(texts(args, "serves")?));
             }
@@ -459,6 +457,20 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
     };
     let messages = Message::parse_bytes(stream.as_bytes())?;
     let (mut taken, mut refused) = (Vec::new(), Vec::new());
+    // The Merkle proofs of registry events in the stream, by registry, come with it.
+    if let Some(proofs) = args.get("proofs") {
+        let Some(by_registry) = proofs.as_object() else {
+            return err("'proofs' is a map by registry");
+        };
+        let states = match &mut party.kind {
+            Kind::Controller(c) => &mut c.states,
+            Kind::Observer(o) => &mut o.registries,
+            _ => return err("this party holds no registries of the specification"),
+        };
+        for (rd, proofs) in by_registry {
+            states.offer_proofs(rd, proofs)?;
+        }
+    }
     match &mut party.kind {
         Kind::Controller(c) => {
             for message in messages {
@@ -497,7 +509,17 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
             for message in messages {
                 let name = named(&message.event);
                 let done = match kind {
-                    Kind::Witness(w) => w.log.receive(message, source).map(|o| outcome(&o)),
+                    Kind::Witness(w) if observer::is_registry_event(message.event.ilk()) => {
+                        w.take_registry(message).map(|taken| match taken {
+                            tel::Outcome::Accepted => "accepted",
+                            tel::Outcome::Waits(_) => "escrowed",
+                        })
+                    }
+                    Kind::Witness(w) => {
+                        let taken = w.log.receive(message, source).map(|o| outcome(&o));
+                        w.retry_registries();
+                        taken
+                    }
                     Kind::Watcher(w) => w.see(message).map(|o| outcome(&o)),
                     Kind::Registrar(r) => r.log.receive(message, source).map(|o| outcome(&o)),
                     Kind::Observer(o) if observer::is_registry_event(message.event.ilk()) => {
@@ -1150,6 +1172,40 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             };
             let removed = party.mailbox.trim(&now, before.as_deref(), bytes);
             Ok(json!({ "removed": removed }))
+        }),
+        "proofs" => with(args, |party| {
+            let rd = text(args, "registry")?;
+            let states = match &party.kind {
+                Kind::Controller(c) => &c.states,
+                Kind::Observer(o) => &o.registries,
+                _ => return err("this party holds no registries of the specification"),
+            };
+            match states.registry(&rd) {
+                Some(held) => Ok(json!({ "held": true, "proofs": held.proofs() })),
+                None => Ok(json!({ "held": false })),
+            }
+        }),
+        "wanted" => with(args, |party| {
+            let wanted: Vec<Value> = party
+                .log()
+                .wanted()
+                .iter()
+                .map(|(registrar, e)| json!({ "registrar": registrar, "pre": e.pre, "sn": count(e.sn), "said": e.said }))
+                .collect();
+            Ok(json!({ "wanted": wanted }))
+        }),
+        "anchored" => with(args, |party| {
+            let (pre, said) = (text(args, "pre")?, text(args, "said")?);
+            let registrar = text(args, "registrar")?;
+            let log = match &mut party.kind {
+                Kind::Controller(c) => &mut c.log,
+                Kind::Witness(w) => &mut w.log,
+                Kind::Watcher(w) => &mut w.log,
+                Kind::Registrar(r) => &mut r.log,
+                Kind::Observer(o) => &mut o.log,
+            };
+            log.anchored_on_ledger(&pre, &said, &registrar);
+            Ok(json!({ "wanted": log.wanted().len() }))
         }),
         "due" => with(args, |party| match &mut party.kind {
             Kind::Registrar(r) => {

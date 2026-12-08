@@ -53,8 +53,9 @@ impl Observer {
     }
 
     /// Takes a stream of events of the specification's registry, in order, and gives their
-    /// count. Each must be anchored by its issuer's log as held; the first that is not stops
-    /// the stream, and those before it stay.
+    /// count. Each must be anchored by its issuer's log as held, by a seal of its own or under
+    /// a Merkle root that a proof handed over before ([`Observer::take_proofs`]) gives; the
+    /// first that is not stops the stream, and those before it stay.
     pub fn take_stream(&mut self, bytes: &[u8]) -> Result<usize> {
         let mut taken = 0;
         for frame in stream::frames(bytes)? {
@@ -80,11 +81,26 @@ impl Observer {
     }
 
     /// The events of a registry of the specification as a stream to send. An event taken in
-    /// under a Merkle root is sent like any other, without its proof, so a reader that holds
-    /// no proof for it stops there.
+    /// under a Merkle root is sent like any other; its proof travels beside the stream
+    /// ([`Observer::proofs`]), and a reader takes the proofs in first.
     pub fn stream(&self, rd: &str) -> Option<Vec<u8>> {
         let held = self.registries.registry(rd)?;
         Some(held.events().flat_map(|event| event.raw.clone()).collect())
+    }
+
+    /// The proofs of a registry's events that were taken in under a Merkle root, as JSON to
+    /// send beside the stream: each under its event's sequence number in hex.
+    pub fn proofs(&self, rd: &str) -> Option<Vec<u8>> {
+        let held = self.registries.registry(rd)?;
+        Some(held.proofs().to_string().into_bytes())
+    }
+
+    /// Takes the proofs of a registry's events, as [`Observer::proofs`] gives them, ahead of
+    /// the stream of the events, and gives how many it holds of them.
+    pub fn take_proofs(&mut self, rd: &str, bytes: &[u8]) -> Result<usize> {
+        let proofs = serde_json::from_slice(bytes)
+            .map_err(|e| crate::Error(format!("the proofs are not JSON: {e}")))?;
+        self.registries.offer_proofs(rd, &proofs)
     }
 
     /// What a store holds: the logs, and the registries taken in again against them.

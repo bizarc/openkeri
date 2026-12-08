@@ -6,9 +6,10 @@ use openkeri::endpoint::Endpoints;
 use openkeri::http::{self, Request, Response};
 use openkeri::kel::Log;
 use openkeri::keys::Signer;
+use openkeri::ledger::{Entry, Found, Ledger};
 use openkeri::mailbox::{self, Mailbox};
 use openkeri::observer::Observer;
-use openkeri::registrar::{Entry, Registrar};
+use openkeri::registrar::Registrar;
 use openkeri::store::{Memory, Persist, Store, Stored};
 use openkeri::watch::Watcher;
 use openkeri::witness::{Answer, Visit, Witness};
@@ -268,15 +269,6 @@ pub type WatcherHost = Host<Watcher>;
 /// request as [`openkeri::http::observer`] does.
 pub type ObserverHost = Host<Observer>;
 
-/// Opens a witness from a store: its logs as stored, and its key, which a store does not hold.
-pub fn open_witness(signer: Signer, store: &dyn Store) -> Result<Witness> {
-    let mut witness = Witness::new(signer)?;
-    let own = witness.pre().to_string();
-    witness.log = Log::open(store)?;
-    witness.log.own(&own);
-    Ok(witness)
-}
-
 /// Opens a ledger registrar from a store: its logs as stored, under its identifier.
 pub fn open_registrar(pre: &str, store: &dyn Store) -> Result<Registrar> {
     let mut registrar = Registrar::new(pre)?;
@@ -403,34 +395,64 @@ impl Handler for WitnessHost {
     }
 }
 
-/// Where a ledger registrar writes: an append-only record that others can read.
-pub trait Ledger: Send + 'static {
-    /// Writes an entry, and gives the reference by which it is found on the ledger.
-    fn anchor(&mut self, entry: &Entry) -> Result<String>;
+/// The header that carries a registrar's signature over its answer to `GET /ledger`.
+pub const LEDGER_SIGNATURE: &str = "Openkeri-Signature";
 
-    /// The reference of the entry for an event, where the ledger holds one.
-    fn find(&self, pre: &str, sn: u128, said: &str) -> Result<Option<String>>;
+/// The answer a registrar signs for one entry of its ledger: the registrar `r`, the event's
+/// identifier `i`, sequence number `s` in hex and digest `d`, the ledger's reference `ref`,
+/// and whether the ledger holds the entry for good, `final`.
+pub fn ledger_answer(registrar: &str, entry: &Entry, found: &Found) -> Option<Vec<u8>> {
+    let body = serde_json::json!({
+        "r": registrar,
+        "i": entry.pre,
+        "s": format!("{:x}", entry.sn),
+        "d": entry.said,
+        "ref": found.reference()?,
+        "final": found.is_final(),
+    });
+    Some(body.to_string().into_bytes())
 }
 
 /// A ledger registrar behind a server. It answers each request as
 /// [`openkeri::http::registrar`] does; after each request it writes the entries the registrar
-/// owes on its ledger and records them as anchored. It also answers
-/// `GET /ledger?pre={identifier}&sn={number}&said={digest}` with the ledger's reference for
-/// that event, as JSON.
+/// owes on its ledger and records the ones the ledger holds for good.
 ///
-/// An entry the ledger refuses stays owed, and is tried again after the next request.
+/// It also answers `GET /ledger?pre={identifier}&sn={number}&said={digest}` with what its
+/// ledger holds for that event ([`ledger_answer`]), signed with the registrar's key in the
+/// header [`LEDGER_SIGNATURE`], or `404` where the ledger holds no such entry. The signature
+/// makes the answer the registrar's own word, whoever passes it on;
+/// [`Client::ledger`](crate::Client::ledger) checks it. A validator that can read the ledger
+/// itself needs no such answer.
+///
+/// An entry the ledger refuses or holds as pending stays owed, and is anchored again after
+/// the next request.
 #[derive(Clone)]
 pub struct RegistrarHost {
     host: Host<Registrar>,
-    ledger: Arc<Mutex<Box<dyn Ledger>>>,
+    signer: Arc<Signer>,
+    ledger: Arc<Mutex<Box<dyn Ledger + Send>>>,
 }
 
 impl RegistrarHost {
-    pub fn new(host: Host<Registrar>, ledger: Box<dyn Ledger>) -> Self {
-        Self {
-            host,
-            ledger: Arc::new(Mutex::new(ledger)),
+    /// A host for a registrar that signs its ledger answers with `signer`, which must be the
+    /// key the registrar is named by.
+    pub fn new(
+        host: Host<Registrar>,
+        signer: Signer,
+        ledger: Box<dyn Ledger + Send>,
+    ) -> Result<Self> {
+        let pre = host.with(|registrar, _| registrar.pre().to_string());
+        if signer.public_key() != pre {
+            return Err(openkeri::Error(format!(
+                "the key signs as {}, and the registrar is {pre}",
+                signer.public_key()
+            )));
         }
+        Ok(Self {
+            host,
+            signer: Arc::new(signer),
+            ledger: Arc::new(Mutex::new(ledger)),
+        })
     }
 
     /// The host behind: its state and its store.
@@ -438,14 +460,15 @@ impl RegistrarHost {
         &self.host
     }
 
-    /// Writes every entry owed on the ledger, and gives the count written.
+    /// Writes every entry owed on the ledger, and gives the count the ledger holds for good.
     pub fn settle(&self) -> usize {
         let due: Vec<Entry> = self.host.with(|registrar, _| registrar.due().to_vec());
         let mut written = 0;
         for entry in due {
-            // The ledger is written first: an entry recorded as anchored is on the ledger.
+            // The ledger is written first: an entry recorded as anchored is on the ledger. It
+            // is written outside the host's lock, since a ledger may take its time.
             let anchored = locked(&self.ledger).anchor(&entry);
-            if anchored.is_ok() {
+            if anchored.is_ok_and(|found| found.is_final()) {
                 self.host.with(|registrar, _| registrar.anchored(&entry));
                 written += 1;
             }
@@ -461,12 +484,21 @@ impl Handler for RegistrarHost {
                 return Response::refused(400, "'pre' and 'said' query params are required");
             };
             let sn = request.param("sn").and_then(|sn| sn.parse::<u128>().ok());
-            let found = locked(&self.ledger).find(&pre, sn.unwrap_or(0), &said);
-            return match found {
-                Ok(Some(reference)) => Response {
+            let entry = Entry {
+                pre,
+                sn: sn.unwrap_or(0),
+                said,
+            };
+            let found = locked(&self.ledger).find(&entry);
+            let own = self.signer.public_key();
+            return match found.map(|found| ledger_answer(&own, &entry, &found)) {
+                Ok(Some(body)) => Response {
                     status: 200,
-                    headers: vec![("Content-Type".into(), "application/json".into())],
-                    body: format!("{{\"reference\":{}}}", quoted(&reference)).into_bytes(),
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        (LEDGER_SIGNATURE.into(), self.signer.sign_qb64(&body)),
+                    ],
+                    body,
                 },
                 Ok(None) => Response::refused(404, "the ledger holds no entry for that event"),
                 Err(e) => Response::refused(503, e),
@@ -480,19 +512,4 @@ impl Handler for RegistrarHost {
     fn follow(&self, request: &Request, first: &Response) -> Option<Follow> {
         self.host.follow(request, first)
     }
-}
-
-/// Text as a JSON string.
-fn quoted(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

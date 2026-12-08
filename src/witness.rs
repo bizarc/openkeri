@@ -30,7 +30,8 @@ use crate::error::{err, Result};
 use crate::event::{self, Event, Message};
 use crate::kel::{Escrow, Log, Outcome, Source};
 use crate::keys::{self, Signer};
-use crate::store::{Change, Persist, Saved};
+use crate::store::{Change, Persist, Saved, Store};
+use crate::tel;
 
 /// What a witness did with an event.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +55,8 @@ pub struct Witness {
     signer: Signer,
     pre: String,
     pub log: Log,
+    /// The credential registries of keripy's kind it holds for the issuers that send them.
+    pub tel: tel::Registries,
     /// The events that gained a receipt since the last gossip, by identifier and sequence number.
     news: BTreeSet<(String, u128)>,
     /// What each other witness was told or is known to hold: by the event's digest, then by the
@@ -78,11 +81,46 @@ impl Witness {
             signer,
             pre,
             log,
+            tel: tel::Registries::new(),
             news: BTreeSet::new(),
             told: BTreeMap::new(),
             rounds: 0,
             served: None,
         })
+    }
+
+    /// The witness a store holds: its logs and the registries taken in again against them, and
+    /// its key, which a store does not hold.
+    pub fn open(signer: Signer, store: &dyn Store) -> Result<Self> {
+        let mut witness = Self::new(signer)?;
+        witness.log = Log::open(store)?;
+        witness.log.own(&witness.pre);
+        witness.tel = tel::Registries::open(store, &witness.log)?;
+        Ok(witness)
+    }
+
+    /// Takes an event of keripy's credential registry (`vcp`, `vrt`, `iss`, `rev`, `bis`,
+    /// `brv`), which an issuer sends to each of its witnesses after the key event that
+    /// anchors it. The witness holds it as any validator does: it counts once the issuer's
+    /// log, as the witness holds it, anchors it, and waits until then. The witness signs
+    /// nothing for it; a registry event has no receipt.
+    pub fn take_registry(&mut self, message: Message) -> Result<tel::Outcome> {
+        self.tel.receive(message, &self.log)
+    }
+
+    /// Tries the registry events that wait, after the logs grew.
+    pub fn retry_registries(&mut self) {
+        self.tel.retry(&self.log);
+    }
+
+    /// The events of a registry as a stream to send: its management events, then one
+    /// credential's, or every credential's where none is named.
+    pub fn registry_replay(&self, registry: &str, credential: Option<&str>) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        for message in self.tel.replay(registry, credential, &self.log) {
+            out.extend(message.encode_bytes()?);
+        }
+        Ok(out)
     }
 
     /// Limits the witness to the events of these identifiers: a local event of any other is
@@ -587,8 +625,11 @@ fn own_signature(
 // ---- the store ----
 
 impl Persist for Witness {
-    /// A witness's records are its log's. Its key is not stored here: `keep` holds keys.
+    /// A witness's records are its log's and its registries'. Its key is not stored here:
+    /// `keep` holds keys.
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
-        self.log.changes(saved)
+        let mut changes = self.log.changes(saved)?;
+        changes.extend(self.tel.changes(saved)?);
+        Ok(changes)
     }
 }

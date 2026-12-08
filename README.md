@@ -34,7 +34,7 @@ off.
 | `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again. A database behind the same trait is the sibling crate `openkeri-store` |
 | `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness, a watcher, a registrar or observer of credential registries and a ledger registrar answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
 | `mailbox` | messages kept for a party that has no server of its own: the forwarding message, the signed query that reads a mailbox, and its answer as server-sent events, in keripy's form |
-| `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams |
+| `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams, with the Merkle proofs of the events that were anchored under a root served beside them |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1, ECDSA secp256r1 and Ed448; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
@@ -58,7 +58,8 @@ off.
 | `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list, or with a proof under a Merkle root |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits |
-| `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event and give the entry to anchor), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator tells its log which registrars anchored an event, and each counts toward the backer threshold |
+| `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event, owe its ledger the entry, and write what is owed on any ledger), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator's log reads a registrar's ledger, and each registrar whose ledger holds an event for good counts toward the backer threshold |
+| `ledger` | what this crate asks of a ledger, and no ledger of its own choosing: the reading trait a validator uses and the writing trait a registrar uses, the rules an implementation keeps (an entry is final, pending or absent, and only a final one counts), a ledger in memory, and a check that runs any implementation against the rules |
 | `verify` | a report on a credential and every credential its edges name: its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
 | `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported and opened again |
 
@@ -172,24 +173,35 @@ Limits of what is built:
   mailbox; a delegated inception that its delegator approves from the
   mailbox; and the inception of a group of two. Credentials: this crate
   verifies a credential keripy issued, from the stream keripy exports,
-  and keripy takes a credential this crate issued. Not checked against
-  keripy: the watcher, the registrar and the observer, since keripy
-  1.3.6 ships no service of those kinds to run them against.
-- **Registry events at a witness.** A witness of this crate takes key
-  events, and refuses the registry events (`vcp`, `iss`, `rev`) that
-  keripy also sends to an issuer's witnesses. An issuer of keripy's
-  whose only witnesses are this crate's is not served: its registry goes
-  to a registrar or an observer of this crate.
-- **Ledgers.** A registrar backer anchors events on a ledger. The
-  registrar service writes to a ledger behind a trait and ships with one
-  in a file, which is a chain of lines and not a public ledger. A
-  validator still reads the ledger itself and reports what it found:
-  `kel::Log` trusts that report.
-- **Registries with proofs.** An observer fetches a registry of the ACDC
-  specification as a stream of its events. An event the issuer anchored
-  under a Merkle root travels without its proof, so an observer stops at
-  it. A blinded update's block is not served: whoever was given it holds
-  it.
+  and keripy takes a credential this crate issued. A keripy issuer whose
+  only witness is this crate's creates a registry and issues a
+  credential, and the witness then serves the registry's events. Not
+  checked against keripy: the watcher, the registrar, the observer and
+  the ledger registrar, since keripy 1.3.6 ships no service of those
+  kinds to run them against.
+- **Registry events at a witness.** A witness takes the registry events
+  (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
+  keripy's witness does, holds each once the issuer's log anchors it, and
+  answers keripy's requests for a registry (`GET /query?typ=tel` and the
+  query message at the route `tels`). It signs nothing for a registry
+  event. keripy's query for a registry's state (`tsn`) is not answered.
+- **Ledgers.** This crate chooses no ledger: that is for whoever deploys a
+  registrar. `ledger` gives the two traits a ledger is reached through,
+  the rules an implementation keeps, and a check that runs one against
+  them. A registrar writes what it owes on any ledger behind the traits,
+  and a log counts a registrar only when its ledger holds the event for
+  good. `openkeri-serve` ships one ledger, in a file, as the reference
+  implementation; it has one writer and is not a public ledger. How a
+  ledger's writers contend and what makes an entry final are the
+  ledger's own. A ledger that only its registrar can read is asked
+  through the registrar, whose answer is signed with the registrar's key:
+  that is the registrar's word and no more.
+- **Registries with proofs.** An event of a registry of the ACDC
+  specification that the issuer anchored under a Merkle root travels with
+  its proof beside the stream, as JSON by sequence number, since CESR has
+  no code for a proof: the form is this crate's. Proofs handed over ahead
+  of their events are held in memory, 4096 at most. A blinded update's
+  block is not served: whoever was given it holds it.
 
 ## Limits
 

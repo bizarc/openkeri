@@ -7,3 +7,7 @@ specification, type   rip
 before an update      Unstated
 after the first       Stated(Standing { state: "issued", at: 1, anchored_at: 5, first_anchored_at: 5, bound: None })
 after the second      Stated(Standing { state: "revoked", at: 2, anchored_at: 6, first_anchored_at: 5, bound: None })
+under a root, alone   the issuer's key event log does not anchor this registry event
+proofs handed over    2
+with its proof        Stated(Standing { state: "issued", at: 1, anchored_at: 7, first_anchored_at: 7, bound: None })
+proofs to send on     true

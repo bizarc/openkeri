@@ -1,12 +1,18 @@
 // Chapter 5: witnesses and receipts. An identifier names three witnesses and
 // asks for two receipts. A validator holds an event until two receipts are
-// there. A rotation then replaces one witness.
+// there. A rotation then replaces one witness. Last, an identifier whose
+// backer is a ledger registrar: a validator counts the registrar once its
+// ledger holds the event for good.
 
 use openkeri::event::{incept, rotate, Event, Inception, Message, Rotation};
 use openkeri::kel::{Log, Source};
 use openkeri::keys::{key_digest, Signer};
+use openkeri::ledger::{self, Memory};
+use openkeri::registrar::{self, Registrar};
+use openkeri::seal::Seal;
 use openkeri::threshold::Threshold;
 use openkeri::witness::{self, Answer, Promulgation, Witness, Witnessed};
+use serde_json::json;
 
 /// A witness's key: one that cannot rotate.
 fn witness_key(n: u8) -> Signer {
@@ -143,6 +149,67 @@ fn main() -> openkeri::Result<()> {
     println!(
         "tallies for 4 witnesses, 1 faulty    {:?}",
         witness::immune(4, 1)
+    );
+
+    // A backer may be a ledger registrar in place of a witness. It supports an event by
+    // anchoring it on its ledger. The identifier says so with the trait `RB`, and seals the
+    // digest of a block that describes the registrar.
+    let registrar_key = witness_key(9).public_key();
+    let block = registrar::describe(vec![("ledger", json!("memory"))])?;
+    let digest = block["d"].as_str().expect("the block has its digest");
+    let fourth = Signer::from_seed(&[4; 32], true);
+    let fifth = Signer::from_seed(&[5; 32], true);
+    let backed = incept(&Inception {
+        data: vec![Seal::backer(&registrar_key, digest)?.to_json()],
+        witnesses: vec![registrar_key.clone()],
+        witness_threshold: 1,
+        config: vec!["RB".into()],
+        ..Inception::single(&fourth.public_key(), &key_digest(&fifth.public_key()))
+    })?;
+
+    // A validator holds the event back, and says which ledger entry it waits on.
+    let mut reader = Log::new();
+    println!(
+        "validator, a ledger for a backer     {:?}",
+        reader.receive(signed(&backed, &fourth), Source::Remote)?
+    );
+    println!(
+        "ledger entries it waits on           {}",
+        reader.wanted().len()
+    );
+
+    // The registrar owes its ledger the entry. This ledger confirms what it takes later, so
+    // the entry is pending at first, and a pending entry counts for nothing.
+    let mut registrar = Registrar::new(&registrar_key)?;
+    registrar.register(signed(&backed, &fourth), Source::Local)?;
+    let mut book = Memory::held();
+    println!(
+        "written, held for good               {}",
+        registrar.settle(&mut book)?
+    );
+    println!(
+        "validator reads a pending entry      {}",
+        reader.read_ledger(&registrar_key, &book)?
+    );
+    book.settle();
+    println!(
+        "the ledger confirms, held for good   {}",
+        registrar.settle(&mut book)?
+    );
+    println!(
+        "validator reads a final entry        {}",
+        reader.read_ledger(&registrar_key, &book)?
+    );
+    println!(
+        "validator holds the event            {}",
+        reader.kel(backed.pre()).is_some()
+    );
+
+    // The crate chooses no ledger. Any ledger behind its two traits is run against the rules.
+    let checked = ledger::check(&mut Memory::new(), "chapter 5")?;
+    println!(
+        "a ledger checked against the rules   {} final, {} pending",
+        checked.finals, checked.pending
     );
     Ok(())
 }

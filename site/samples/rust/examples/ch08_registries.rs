@@ -6,6 +6,7 @@ use openkeri::acdc::{credential, credential_as, Terms};
 use openkeri::event::{incept, interact, seal, Event, Format, Inception, Message};
 use openkeri::kel::Log;
 use openkeri::keys::{key_digest, Signer};
+use openkeri::merkle;
 use openkeri::registry;
 use openkeri::said::Kind;
 use openkeri::tel::{self, Registries};
@@ -168,5 +169,47 @@ fn main() -> openkeri::Result<()> {
         "after the second      {:?}",
         states.state(rip.said(), second.said())
     );
+
+    // Many registry events under one seal: the issuer anchors the root of a Merkle tree
+    // whose leaves are the events' digests. Here they are the inception of a third registry
+    // and its first update.
+    let third = registry::incept(&issuer.pre, "0ABrZXJpc3BlY3dvcmtyYXcx", ISSUED, format)?;
+    let first = registry::update(
+        third.said(),
+        1,
+        third.said(),
+        ISSUED,
+        second.said(),
+        "issued",
+        format,
+    )?;
+    let leaves = vec![third.said().to_string(), first.said().to_string()];
+    let root = merkle::root("E", &leaves)?;
+    issuer.anchor(merkle::seal(&root)?.to_json())?;
+
+    // The issuer's log has no seal of either event, so each needs the proof that its digest
+    // is in the tree. The proofs travel beside the events, by sequence number in hex.
+    let mut reader = registry::Registries::new();
+    println!(
+        "under a root, alone   {}",
+        reader.process(third.clone(), &issuer.log).unwrap_err()
+    );
+    let proofs = json!({
+        "0": merkle::proof("E", &leaves, 0)?.to_json(),
+        "1": merkle::proof("E", &leaves, 1)?.to_json(),
+    });
+    println!(
+        "proofs handed over    {}",
+        reader.offer_proofs(third.said(), &proofs)?
+    );
+    reader.process(third.clone(), &issuer.log)?;
+    reader.process(first, &issuer.log)?;
+    println!(
+        "with its proof        {:?}",
+        reader.state(third.said(), second.said())
+    );
+    // The reader keeps the proofs with the events, and gives them to the next reader.
+    let held = reader.registry(third.said()).expect("the registry is held");
+    println!("proofs to send on     {}", held.proofs() == proofs);
     Ok(())
 }

@@ -539,6 +539,159 @@
         "refused.length": 0,
         "outcomes.0.outcome": "accepted"
       }
+    },
+    {
+      "id": "registrarKey",
+      "title": "A ledger registrar's key",
+      "note": "A backer of another kind: it anchors events on a ledger where a witness signs them. Its identifier is its key, which cannot rotate.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AG1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1t",
+        "transferable": false
+      }
+    },
+    {
+      "id": "fourth",
+      "title": "A key for a second identifier",
+      "note": "It signs the inception below.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+      }
+    },
+    {
+      "id": "fifth",
+      "title": "Its next key",
+      "note": "The inception commits to its digest.",
+      "operation": "key",
+      "arguments": {
+        "seed": "AAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF"
+      }
+    },
+    {
+      "id": "described",
+      "title": "A block that describes the registrar",
+      "note": "Such as which ledger it writes. The identifier seals the block's digest, `metadata.d`.",
+      "operation": "registrar.announce",
+      "arguments": {
+        "sender": "${registrarKey.key}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "route": "/registrar",
+        "metadata": {
+          "ledger": "memory"
+        }
+      }
+    },
+    {
+      "id": "backedIcp",
+      "title": "Inception with a registrar for a backer",
+      "note": "The trait `RB` says the backers are ledger registrars. The event carries a seal for the registrar: `bi` and the digest `d`.",
+      "operation": "incept",
+      "arguments": {
+        "keys": [
+          "${fourth.key}"
+        ],
+        "next": [
+          "${fifth.digest}"
+        ],
+        "witnesses": [
+          "${registrarKey.key}"
+        ],
+        "witness_threshold": 1,
+        "config": [
+          "RB"
+        ],
+        "data": [
+          {
+            "bi": "${registrarKey.key}",
+            "d": "${described.metadata.d}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "backedSignature",
+      "title": "The controller signs it",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        "text": "${backedIcp.event}"
+      }
+    },
+    {
+      "id": "backedMessage",
+      "title": "The signed inception",
+      "note": "It has no receipt, and it never will: a registrar signs nothing.",
+      "operation": "message",
+      "arguments": {
+        "event": "${backedIcp.event}",
+        "signatures": [
+          "${backedSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "reader",
+      "title": "A validator as a party",
+      "note": "It keeps its log between calls.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "readerTakes",
+      "title": "The validator is given the inception",
+      "note": "It holds the event back: no ledger of its backer is known to hold it.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${reader.party}",
+        "stream": "${backedMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "escrowed"
+      }
+    },
+    {
+      "id": "wanted",
+      "title": "What the validator waits on",
+      "note": "One entry on the registrar's ledger: the event's identifier, sequence number and digest.",
+      "operation": "party.wanted",
+      "arguments": {
+        "party": "${reader.party}"
+      },
+      "expect": {
+        "wanted.length": 1,
+        "wanted.0.registrar": "${registrarKey.key}",
+        "wanted.0.said": "${backedIcp.said}"
+      }
+    },
+    {
+      "id": "anchored",
+      "title": "The validator read the ledger",
+      "note": "The interface reads no ledger. The caller reads the registrar's ledger and reports an entry only when the ledger holds it for good.",
+      "operation": "party.anchored",
+      "arguments": {
+        "party": "${reader.party}",
+        "registrar": "${registrarKey.key}",
+        "pre": "${backedIcp.pre}",
+        "said": "${backedIcp.said}"
+      },
+      "expect": {
+        "wanted": 0
+      }
+    },
+    {
+      "id": "backedState",
+      "title": "The validator holds the event",
+      "note": "The registrar's entry counted as a receipt would.",
+      "operation": "party.state",
+      "arguments": {
+        "party": "${reader.party}",
+        "pre": "${backedIcp.pre}"
+      },
+      "expect": {
+        "identifier.events.0.said": "${backedIcp.said}"
+      }
     }
   ]
 }

@@ -47,6 +47,14 @@ There is one kind of update, `upd`. It names a credential's digest and gives its
 
 The module also has a blinded update, which gives the state to the parties that hold a shared secret and to no others. The [modules page](/reference/modules/) describes it.
 
+### Many events under one root
+
+An issuer with many registry events can anchor them with one seal. It builds a Merkle tree whose leaves are the events' digests, and it anchors the root. Each event then needs a proof: the path from its digest to the root.
+
+The last part of the sample makes a third registry and its first update, and anchors the root of the two digests at event 7 of the issuer's log. Alone, the inception is refused, because the log has no seal of it. The proofs do not travel in the stream. `offer_proofs` hands them over beside it, by sequence number, and the registry then accepts both events. `state` answers `issued`, anchored at event 7.
+
+A party that holds a proof gives it to the next reader. `proofs` answers with the proofs of a registry, and the last line shows that this one has them.
+
 ## In the browser
 
 The steps start with the registry of version 1: the operations `registry`, `issue` and `revoke`. Each registry event is followed by four steps that anchor it: the seal, the interaction event, the signature and the signed message.
@@ -73,6 +81,14 @@ The steps from "A nonce for the second registry" on run the second half of the R
 
 The verifier here is a party. It is given the issuer's log and the registry events with `party.take`, and `party.registry` reads the state of the credential. Read `stated` in the answer: `issued` after the first update, at event 5 of the issuer's log, and `revoked` after the second, at event 6. The field `status` in the same answer is for a registry of version 1, and this credential is in none.
 
+### Proofs beside the stream
+
+The steps from "A nonce for a third registry" on anchor two registry events under one Merkle root. `merkle.root` gives the root of the two digests, `merkle.seal` gives its seal, and `merkle.proof` gives the proof for each leaf.
+
+A new verifier is given the issuer's log, then the two events. Without the proofs it refuses both. The second `party.take` has the argument `proofs`: the proofs by registry, then by sequence number in hex. Both events are then accepted, and `party.registry` reads `issued`. `party.proofs` answers with the proofs that the verifier now holds.
+
+A witness also takes the registry events of version 1 that an issuer sends it. It holds each one once the issuer's log anchors it, and it answers a request for the registry.
+
 The JSON interface also writes registries with backers (`registry` with `backers`, and `registry.rotate`) and blinded updates (`registry.blind`, `registry.block`, `registry.unblind`). The steps do not use them.
 
 ## What you ran
@@ -81,5 +97,6 @@ The JSON interface also writes registries with backers (`registry` with `backers
 - A credential that is made, then issued, then revoked, with the state read at each point.
 - The same life of a credential in the registry of the specification.
 - The registry of the specification in the browser, read by a verifier that is a party.
+- Two registry events under one Merkle root, accepted with their proofs.
 
 Next: [Verify a chain of credentials through its edges](/chapters/verify-a-chain/).

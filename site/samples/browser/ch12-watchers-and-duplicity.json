@@ -415,6 +415,61 @@
       }
     },
     {
+      "id": "watcher0B",
+      "title": "Watcher 0 is shown version B",
+      "note": "The watcher keeps version A, which it saw first. Its own juror keeps the pair as evidence.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${watcher0.party}",
+        "stream": "${bMessage.message}"
+      },
+      "expect": {
+        "taken.0.outcome": "fork"
+      }
+    },
+    {
+      "id": "report",
+      "title": "Ask watcher 0 for its evidence",
+      "note": "The request a validator sends to a watcher in service. The body is the two versions, each a signed message.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${watcher0.party}",
+        "method": "GET",
+        "path": "/duplicity?pre=${icp.pre}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "id": "noReport",
+      "title": "Ask watcher 2 the same",
+      "note": "Watcher 2 has seen no second version, so it has nothing to give.",
+      "operation": "party.request",
+      "arguments": {
+        "party": "${watcher2.party}",
+        "method": "GET",
+        "path": "/duplicity?pre=${icp.pre}",
+        "now": "2027-03-15T00:00:00.000000+00:00"
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "id": "reportRead",
+      "title": "A verifier reads the evidence",
+      "note": "The verifier holds the inception and is handed the watcher's answer. It finds the fork without trusting the watcher.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${icpMessage.message}${report.body}"
+      },
+      "expect": {
+        "identifiers.0.duplicitous": true
+      }
+    },
+    {
       "id": "juror",
       "title": "A juror",
       "note": "A party that is shown both versions.",

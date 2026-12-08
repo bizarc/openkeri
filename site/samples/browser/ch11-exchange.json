@@ -446,6 +446,20 @@
       }
     },
     {
+      "id": "reach",
+      "title": "Where a message for the holder goes",
+      "note": "The employer reads its endpoint records. The holder has an agent with an address, so a message for the holder goes there.",
+      "operation": "party.reach",
+      "arguments": {
+        "party": "${employer.party}",
+        "pre": "${holderIcp.pre}"
+      },
+      "expect": {
+        "each.0.eid": "${agentIcp.pre}",
+        "each.0.urls.0": "https://new.example.com/agent"
+      }
+    },
+    {
       "id": "reply",
       "title": "The holder writes a reply",
       "note": "A reply has a route and a body.",

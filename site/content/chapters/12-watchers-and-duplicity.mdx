@@ -13,7 +13,7 @@ Chapter 5 gave witnesses the job of making this hard. A high tally means the con
 
 Three roles catch it:
 
-- A watcher keeps a copy of the logs it sees, and keeps the first version of each event.
+- A watcher keeps a copy of the logs it sees, and keeps the first version of each event. It holds a juror of its own.
 - A juror reads a watcher's log and keeps the evidence of a fork.
 - A judge is given evidence and checks it for itself.
 
@@ -42,6 +42,8 @@ At the moment of the conflict, each watcher holds a log with no fault in it. The
 Watcher 0 is then shown version B. It keeps version A, which it saw first, and gives the outcome `Duplicitous`.
 
 The juror reads the watcher's log before and after. It finds nothing, then one case. Its evidence is the pair: the event that was held, the other event, and the signatures and receipts of both.
+
+The watcher's own juror, `watcher.juror`, kept the same pair when the watcher saw version B. A watcher in service gives that evidence to whoever asks for it.
 
 ### The judge
 
@@ -78,6 +80,10 @@ The steps from "Watcher 0" on run the Rust sample's parts with the same names.
 
 Three watchers are opened with `party.open` and the kind `watcher`. `party.poll` compares them. Its answers follow the Rust sample: `agreed`, then `short` for one watcher where two are needed, then `lagging`, then `conflict` at sequence number 1.
 
+Watcher 0 is then shown version B, and the outcome is `fork`. The next two steps send the request that a validator sends to a watcher in service: `GET /duplicity?pre=` with the identifier. Watcher 0 answers with the status 200 and the two versions as signed messages. Watcher 2 answers 204, since it holds no evidence. A verifier that holds the inception reads watcher 0's answer and reports the fork. The watcher is not trusted: both events carry the controller's signature.
+
+The sibling crate `openkeri-serve` runs a watcher that answers this request over HTTP. It is told which watchers are its peers and compares its logs with theirs on each round, so a controller that shows two watchers two versions is found by both.
+
 The juror is a party that is shown both versions. `party.examine` gives its evidence: the event it holds and the other event, each as a signed message.
 
 The judge is a party that holds only the inception. `party.judge` is given the two messages and answers `duplicitous: true`. Given one message twice, it answers `false`, with the reason `the two events are one event`. The last step reads the judge's own log, which is still at the inception.
@@ -89,5 +95,6 @@ The judge is a party that holds only the inception. `party.judge` is given the t
 - A juror's evidence, and a judge that confirms it without trusting the juror.
 - Two kinds of evidence that prove nothing.
 - The same poll, evidence and verdict in the browser, with each role a party.
+- A watcher's answer to a request for its evidence.
 
 Next: [Keep keys: the keeper, a passcode, encryption at rest](/chapters/keep-keys/).

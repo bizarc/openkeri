@@ -83,7 +83,7 @@ The last two steps let the crate do the reading. `stream.annotate` puts each gro
 
 ## What is Rust only
 
-In release 0.6.0 the JSON interface reads a stream through `verify`, `party.take` and `stream.annotate`. It does not give the frames as data (`stream::frames`), the code tables of `cesr`, the binary form or `stream::cut`.
+In release 0.6.1 the JSON interface reads a stream through `verify`, `party.take` and `stream.annotate`. A stream in the binary domain, or an event in CBOR, passes through them as `{"bytes": "..."}`, the bytes in Base64. The interface does not give the frames as data (`stream::frames`), the code tables of `cesr`, or `stream::cut`, and it does not turn a stream from one domain into the other.
 
 ## What you ran
 

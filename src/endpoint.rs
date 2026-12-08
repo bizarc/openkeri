@@ -433,7 +433,7 @@ impl Endpoints {
             .filter(|(_, record)| record.value.is_some())
             .filter_map(|(name, _)| name.split('/').nth(1).map(String::from))
             .collect();
-        if let Some(state) = log.kel(cid).and_then(|kel| kel.state()) {
+        if let Some(state) = log.kel(cid).and_then(|kel| kel.state().cloned()) {
             if !state.witnesses.is_empty() {
                 roles.push(
                     if state.registrar_backers {
@@ -460,7 +460,7 @@ impl Endpoints {
             .filter(|(_, record)| record.value.is_some())
             .map(|(name, _)| name[prefix.len()..].to_string())
             .collect();
-        if let Some(state) = log.kel(cid).and_then(|kel| kel.state()) {
+        if let Some(state) = log.kel(cid).and_then(|kel| kel.state().cloned()) {
             let named = match (role, state.registrar_backers) {
                 ("witness", false) | ("registrar", true) => state.witnesses.clone(),
                 _ => vec![],

@@ -17,7 +17,8 @@ Two ACDC requirements are out of scope.
 
 Row K19 built limits of the JSON interface, which no specification
 defines: records given as they change, and messages that are not text. It
-moved no row of the tables.
+moved no row of the tables. Row K20 read a store through and wiped secrets
+from memory, which no specification requires either, and moved no row.
 
 ## Reading the tables
 

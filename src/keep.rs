@@ -29,6 +29,7 @@
 //! a source the caller gives ([`Keeper::with_source`]).
 
 use std::collections::BTreeMap;
+use zeroize::{Zeroize, Zeroizing};
 
 use serde_json::{json, Value};
 
@@ -82,21 +83,22 @@ fn tier_of(name: &str) -> Result<Tier> {
 /// A key pair with the primitive of its seed.
 pub struct Made {
     pub signer: Signer,
-    /// The seed as a primitive (`A...` for Ed25519). It is the private key: keep it secret.
-    pub seed: String,
+    /// The seed as a primitive (`A...` for Ed25519). It is the private key: keep it secret. It
+    /// is wiped when dropped.
+    pub seed: Zeroizing<String>,
 }
 
 fn made(algorithm: Algorithm, raw: &[u8], transferable: bool) -> Result<Made> {
     Ok(Made {
         signer: Signer::new(algorithm, raw, transferable)?,
-        seed: cesr::encode(algorithm.seed_code(), raw)?,
+        seed: Zeroizing::new(cesr::encode(algorithm.seed_code(), raw)?),
     })
 }
 
 /// The keys of one identifier, stretched from a salt.
 #[derive(Clone)]
 pub struct Sequence {
-    salt: Vec<u8>,
+    salt: Zeroizing<Vec<u8>>,
     stem: String,
     tier: Tier,
     algorithm: Algorithm,
@@ -170,7 +172,7 @@ pub fn at_path(
 /// passcode, which are Base64 URL-safe characters, make a salt, and the salt is stretched at the
 /// empty path. Gives the seed and the public key, a key that cannot rotate: the pair that
 /// [`Keeper::protect`] and [`Keeper::import`] take.
-pub fn passcode(passcode: &str, tier: Tier) -> Result<(String, String)> {
+pub fn passcode(passcode: &str, tier: Tier) -> Result<(Zeroizing<String>, String)> {
     if passcode.len() < 21 || !passcode.is_char_boundary(21) {
         return err("a passcode has at least 21 characters");
     }
@@ -250,10 +252,11 @@ impl Default for Terms<'_> {
     }
 }
 
-/// The keys of a controller's identifiers.
+/// The keys of a controller's identifiers. Every secret it holds in the clear (its seed, and
+/// its salts and seeds where it is not under protection) is wiped when it is dropped.
 pub struct Keeper {
     aeid: String,
-    seed: Option<String>,
+    seed: Option<Zeroizing<String>>,
     pidx: u128,
     salt: String,
     tier: Tier,
@@ -275,9 +278,12 @@ fn seal(aeid: &str, secret: &str, source: &mut Source) -> Result<String> {
 }
 
 #[cfg(feature = "x25519")]
-fn open(seed: &str, cipher: &str) -> Result<String> {
+fn open(seed: &str, cipher: &str) -> Result<Zeroizing<String>> {
     let plain = crate::cipher::decrypt(cipher, &crate::cipher::private_from_seed(seed)?)?;
-    String::from_utf8(plain).or_else(|_| err("the cipher does not hold a primitive"))
+    match std::str::from_utf8(&plain) {
+        Ok(text) => Ok(Zeroizing::new(text.to_string())),
+        Err(_) => err("the cipher does not hold a primitive"),
+    }
 }
 
 #[cfg(not(feature = "x25519"))]
@@ -286,13 +292,25 @@ fn seal(_aeid: &str, _secret: &str, _source: &mut Source) -> Result<String> {
 }
 
 #[cfg(not(feature = "x25519"))]
-fn open(_seed: &str, _cipher: &str) -> Result<String> {
+fn open(_seed: &str, _cipher: &str) -> Result<Zeroizing<String>> {
     err("this build leaves out X25519, so it decrypts nothing (feature 'x25519')")
 }
 
 /// Whether `seed` is the seed of the key `aeid`.
 fn seed_of(aeid: &str, seed: &str) -> bool {
     Signer::from_qb64(seed, false).is_ok_and(|s| s.public_key() == aeid)
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.salt.zeroize();
+        for held in self.secrets.values_mut() {
+            held.zeroize();
+        }
+        for record in self.records.values_mut() {
+            record.salt.zeroize();
+        }
+    }
 }
 
 impl Keeper {
@@ -356,9 +374,9 @@ impl Keeper {
         seal(&self.aeid, secret, &mut self.source)
     }
 
-    fn reveal(&self, held: &str) -> Result<String> {
+    fn reveal(&self, held: &str) -> Result<Zeroizing<String>> {
         if self.aeid.is_empty() {
-            return Ok(held.to_string());
+            return Ok(Zeroizing::new(held.to_string()));
         }
         match &self.seed {
             Some(seed) => open(seed, held),
@@ -366,8 +384,8 @@ impl Keeper {
         }
     }
 
-    /// The keeper's own salt.
-    pub fn salt(&self) -> Result<String> {
+    /// The keeper's own salt. It is wiped when dropped.
+    pub fn salt(&self) -> Result<Zeroizing<String>> {
         self.reveal(&self.salt)
     }
 
@@ -376,7 +394,7 @@ impl Keeper {
     /// pair. The seed stays in memory only.
     pub fn protect(&mut self, seed: &str) -> Result<()> {
         let aeid = Signer::from_qb64(seed, false)?.public_key();
-        self.recrypt(aeid, Some(seed.to_string()))
+        self.recrypt(aeid, Some(Zeroizing::new(seed.to_string())))
     }
 
     /// Decrypts every secret: the keeper holds them in the clear again.
@@ -384,15 +402,15 @@ impl Keeper {
         self.recrypt(String::new(), None)
     }
 
-    fn recrypt(&mut self, aeid: String, seed: Option<String>) -> Result<()> {
+    fn recrypt(&mut self, aeid: String, seed: Option<Zeroizing<String>>) -> Result<()> {
         let salt = self.salt()?;
-        let salts: Vec<(String, String)> = self
+        let salts: Vec<(String, Zeroizing<String>)> = self
             .records
             .iter()
             .filter(|(_, r)| !r.salt.is_empty())
             .map(|(pre, r)| Ok((pre.clone(), self.reveal(&r.salt)?)))
             .collect::<Result<_>>()?;
-        let seeds: Vec<(String, String)> = self
+        let seeds: Vec<(String, Zeroizing<String>)> = self
             .secrets
             .iter()
             .map(|(key, held)| Ok((key.clone(), self.reveal(held)?)))
@@ -430,9 +448,9 @@ impl Keeper {
     ) -> Result<Vec<Made>> {
         (0..count)
             .map(|_| {
-                let mut raw = [0u8; 32];
-                (self.source)(&mut raw)?;
-                made(algorithm, &raw, transferable)
+                let mut raw = Zeroizing::new([0u8; 32]);
+                (self.source)(&mut raw[..])?;
+                made(algorithm, &raw[..], transferable)
             })
             .collect()
     }
@@ -451,7 +469,7 @@ impl Keeper {
         let (now, next, salt) = match terms.algo {
             Algo::Salty => {
                 let salt = match terms.salt {
-                    Some(salt) => salt.to_string(),
+                    Some(salt) => Zeroizing::new(salt.to_string()),
                     None => self.salt()?,
                 };
                 let sequence = Sequence::new(&salt, &stem, self.tier)?.of(terms.algorithm);
@@ -464,7 +482,7 @@ impl Keeper {
             Algo::Randy => (
                 self.random(terms.count, terms.algorithm, terms.transferable)?,
                 self.random(terms.next_count, terms.algorithm, terms.transferable)?,
-                String::new(),
+                Zeroizing::new(String::new()),
             ),
         };
         let pre = now[0].signer.public_key();
@@ -472,7 +490,7 @@ impl Keeper {
             return err(format!("the keeper already holds the identifier {pre}"));
         }
         let salt = if salt.is_empty() {
-            salt
+            String::new()
         } else {
             self.hold(&salt)?
         };
@@ -722,7 +740,7 @@ impl Keeper {
             .collect::<Result<_>>()?;
         let keeper = Self {
             aeid,
-            seed,
+            seed: seed.map(Zeroizing::new),
             pidx: number(stored, "pidx")?,
             salt: text(stored, "salt")?,
             tier: tier_of(&text(stored, "tier")?)?,

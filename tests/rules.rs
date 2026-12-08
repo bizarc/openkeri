@@ -98,7 +98,7 @@ fn after_a_rotation_the_old_key_signs_nothing() {
     );
 
     // A signature is judged by the keys current at a point in the log.
-    let kel = log.kel(icp.pre()).unwrap();
+    let kel = &*log.kel(icp.pre()).unwrap();
     let old = [signer(1).sign_indexed(b"a statement", 0)];
     assert!(verify::signed_at(kel, 0, b"a statement", &old));
     assert!(!verify::signed_at(kel, 1, b"a statement", &old));

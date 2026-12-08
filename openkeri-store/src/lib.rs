@@ -118,6 +118,28 @@ impl Store for File {
         Ok(out)
     }
 
+    fn page(&self, name: &str, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let read = self
+            .database
+            .begin_read()
+            .map_err(|e| failed("begin a read", e))?;
+        let held = match read.open_table(table(name)) {
+            Ok(held) => held,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(failed("open a table", e)),
+        };
+        let mut out = Vec::new();
+        for entry in held
+            .range(from..)
+            .map_err(|e| failed("read a range", e))?
+            .take(limit)
+        {
+            let (key, value) = entry.map_err(|e| failed("read a range", e))?;
+            out.push((key.value().to_vec(), value.value().to_vec()));
+        }
+        Ok(out)
+    }
+
     fn apply(&mut self, changes: &[Change]) -> Result<()> {
         let write = self
             .database

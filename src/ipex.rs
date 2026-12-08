@@ -355,7 +355,7 @@ fn committed_digest(said: &str, by: &str, how: Commitment, log: &Log) -> Result<
             .ok_or_else(|| crate::Error(format!("the log of {by} holds no seal of {said}"))),
         Commitment::Signed(signatures) => {
             let at = kel.state().map(|s| s.last_establishment).unwrap_or(0);
-            match verify::signed_at(kel, at, said.as_bytes(), signatures) {
+            match verify::signed_at(&kel, at, said.as_bytes(), signatures) {
                 true => Ok(at),
                 false => err(format!(
                     "the signatures on {said} do not verify against the keys of {by}, or do not meet their threshold"

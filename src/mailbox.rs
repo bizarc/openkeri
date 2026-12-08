@@ -34,7 +34,7 @@ use crate::event::{Event, Format, Message, Pathed};
 use crate::kel::Log;
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
-use crate::store::{self, Change, Persist, Saved, Store};
+use crate::store::{self, Change, Persist, Reader, Saved, Store};
 
 /// The route of the message that forwards another.
 pub const FORWARD: &str = "/fwd";
@@ -52,6 +52,9 @@ const TABLE: &str = "mailbox.message";
 const ARRIVED: &str = "mailbox.arrived";
 const FIRST: &str = "mailbox.first";
 
+/// How many stored messages a mailbox reads at once when it opens.
+const PAGE: usize = 256;
+
 /// A topic as it is kept and queried: with its leading slash.
 fn topic_name(topic: &str) -> String {
     format!("/{}", topic.trim_start_matches('/'))
@@ -65,10 +68,13 @@ pub const ACCEPT: &str = "Accept";
 /// sent: `/receipt=3,/reply=1`.
 pub const NEXT: &str = "Keri-Mailbox-Next";
 
-/// One message held, and when it came by the host's clock, where that is known.
+/// One message held, and when it came by the host's clock, where that is known. Where the
+/// mailbox reads through its store, a message written to the store is not kept in memory: its
+/// length is, and its bytes are read back when it is sent.
 #[derive(Debug, Clone)]
 struct Kept {
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
+    len: usize,
     arrived: String,
 }
 
@@ -102,6 +108,8 @@ pub struct Mailbox {
     /// Queries for a log that wait for an event of it to anchor a seal: who asked, whose log,
     /// and the seal. They are held in memory alone, the oldest going first past [`WAITING`].
     waiting: VecDeque<(String, String, Value)>,
+    /// The store the messages are read back from, where the mailbox reads through it.
+    through: Option<Reader>,
 }
 
 /// How many queries a mailbox holds that wait for a seal to be anchored.
@@ -165,27 +173,42 @@ impl Mailbox {
             .or_default();
         let place = shelf.next();
         shelf.messages.push_back(Kept {
-            bytes: message.to_vec(),
+            bytes: Some(message.to_vec()),
+            len: message.len(),
             arrived: now.to_string(),
         });
         self.fresh.push((pre.to_string(), topic, place));
         place
     }
 
-    /// The messages held for `pre` under a topic from a place on, each with its place.
-    pub fn from(&self, pre: &str, topic: &str, from: u64) -> Vec<(u64, &[u8])> {
-        let shelf = self.held.get(&(pre.to_string(), topic_name(topic)));
+    /// The messages held for `pre` under a topic from a place on, each with its place. A
+    /// message the store no longer gives back is passed over.
+    pub fn from(&self, pre: &str, topic: &str, from: u64) -> Vec<(u64, Vec<u8>)> {
+        let topic = topic_name(topic);
+        let Some(shelf) = self.held.get(&(pre.to_string(), topic.clone())) else {
+            return Vec::new();
+        };
+        let skip = usize::try_from(from.saturating_sub(shelf.first)).unwrap_or(usize::MAX);
         shelf
-            .into_iter()
-            .flat_map(|shelf| {
-                shelf
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .map(|(at, kept)| (shelf.first + at as u64, kept.bytes.as_slice()))
+            .messages
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .filter_map(|(at, kept)| {
+                let place = shelf.first + at as u64;
+                let bytes = match &kept.bytes {
+                    Some(bytes) => bytes.clone(),
+                    None => self.read_back(pre, &topic, place)?,
+                };
+                Some((place, bytes))
             })
-            .filter(|(place, _)| *place >= from)
             .collect()
+    }
+
+    /// A message the store holds, where the mailbox reads through it.
+    fn read_back(&self, pre: &str, topic: &str, place: u64) -> Option<Vec<u8>> {
+        let key = store::key(&[pre, topic, &store::number(u128::from(place))]);
+        self.through.as_ref()?.get(TABLE, &key).ok()?
     }
 
     /// How many messages are held for `pre` under a topic.
@@ -207,7 +230,7 @@ impl Mailbox {
             .iter()
             .filter(|((held, _), _)| held == pre)
             .flat_map(|(_, shelf)| shelf.messages.iter())
-            .map(|kept| kept.bytes.len())
+            .map(|kept| kept.len)
             .sum()
     }
 
@@ -220,7 +243,7 @@ impl Mailbox {
         let mut out = Vec::new();
         for (topic, next) in topics.iter_mut() {
             for (place, message) in self.from(pre, topic, *next) {
-                if is_text(message) {
+                if is_text(&message) {
                     out.extend(
                         format!("id: {place}\nevent: {topic}\nretry: {RETRY}\ndata: ").bytes(),
                     );
@@ -282,7 +305,7 @@ impl Mailbox {
         self.gone.push((key.0.clone(), key.1.clone(), shelf.first));
         shelf.first += 1;
         self.moved.insert(key.clone());
-        kept.bytes.len()
+        kept.len
     }
 
     /// Removes what the host no longer keeps, oldest first, and gives how many messages went:
@@ -343,6 +366,20 @@ impl Mailbox {
 
     /// The mailbox a store holds.
     pub fn open(store: &dyn Store) -> Result<Self> {
+        Self::opened(store, None)
+    }
+
+    /// The mailbox a store holds, read through the store: each message's place, length and
+    /// time of arrival are held in memory, and its bytes are read back from the store when it
+    /// is sent.
+    pub fn open_through<S>(store: &S) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        Self::opened(store, Some(Reader::of(store)))
+    }
+
+    fn opened(store: &dyn Store, through: Option<Reader>) -> Result<Self> {
         let mut mailbox = Self::new();
         for (key, value) in store.range(FIRST, &[])? {
             let parts = store::parts(&key)?;
@@ -371,21 +408,33 @@ impl Mailbox {
             };
             Ok((pre.clone(), topic.clone(), store::number_of(place)?))
         };
-        for (key, value) in store.range(TABLE, &[])? {
-            let (pre, topic, place) = placed(&key)?;
-            let shelf = mailbox
-                .held
-                .entry((pre.clone(), topic.clone()))
-                .or_default();
-            if place != u128::from(shelf.next()) {
-                return err(format!(
-                    "the store's mailbox for {pre} under {topic} skips a place"
-                ));
+        // The messages a page at a time, so that a mailbox that reads through its store never
+        // holds more than a page of their bytes.
+        let mut from: Vec<u8> = Vec::new();
+        loop {
+            let page = store.page(TABLE, &from, PAGE)?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            from = last.clone();
+            from.push(0);
+            for (key, value) in page {
+                let (pre, topic, place) = placed(&key)?;
+                let shelf = mailbox
+                    .held
+                    .entry((pre.clone(), topic.clone()))
+                    .or_default();
+                if place != u128::from(shelf.next()) {
+                    return err(format!(
+                        "the store's mailbox for {pre} under {topic} skips a place"
+                    ));
+                }
+                shelf.messages.push_back(Kept {
+                    len: value.len(),
+                    bytes: through.is_none().then_some(value),
+                    arrived: String::new(),
+                });
             }
-            shelf.messages.push_back(Kept {
-                bytes: value,
-                arrived: String::new(),
-            });
         }
         for (key, value) in store.range(ARRIVED, &[])? {
             let (pre, topic, place) = placed(&key)?;
@@ -397,6 +446,7 @@ impl Mailbox {
                 kept.arrived = String::from_utf8_lossy(&value).into_owned();
             }
         }
+        mailbox.through = through;
         Ok(mailbox)
     }
 }
@@ -416,13 +466,15 @@ impl Persist for Mailbox {
             let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
             shelf.messages.get(at)
         };
-        for place in std::mem::take(&mut self.fresh) {
+        let fresh = std::mem::take(&mut self.fresh);
+        for place in &fresh {
             // A message removed before it was written leaves nothing to write.
-            if let Some(kept) = kept(&place) {
-                changes.push(Change::put(TABLE, key_of(&place), kept.bytes.clone()));
+            if let Some(kept) = kept(place) {
+                let Some(bytes) = &kept.bytes else { continue };
+                changes.push(Change::put(TABLE, key_of(place), bytes.clone()));
                 if !kept.arrived.is_empty() {
                     let arrived = kept.arrived.clone().into_bytes();
-                    changes.push(Change::put(ARRIVED, key_of(&place), arrived));
+                    changes.push(Change::put(ARRIVED, key_of(place), arrived));
                 }
             }
         }
@@ -440,6 +492,19 @@ impl Persist for Mailbox {
             let first = self.held[&(pre.clone(), topic.clone())].first;
             let value = store::number(u128::from(first)).into_bytes();
             changes.push(Change::put(FIRST, store::key(&[&pre, &topic]), value));
+        }
+        // Where the mailbox reads through its store, a message written there leaves memory.
+        if self.through.is_some() {
+            for (pre, topic, place) in &fresh {
+                let shelf = self.held.get_mut(&(pre.clone(), topic.clone()));
+                let kept = shelf.and_then(|shelf| {
+                    let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
+                    shelf.messages.get_mut(at)
+                });
+                if let Some(kept) = kept {
+                    kept.bytes = None;
+                }
+            }
         }
         Ok(changes)
     }
@@ -624,7 +689,7 @@ pub fn may_read(checked: &Checked, pre: &str, log: &Log) -> bool {
     };
     let keys = |of: &str| {
         log.kel(of)
-            .and_then(|kel| kel.state())
+            .and_then(|kel| kel.state().cloned())
             .map(|s| s.keys.clone())
     };
     let own = keys(pre).unwrap_or_default();

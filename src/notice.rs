@@ -243,7 +243,7 @@ pub fn compare(notice: &Notice, log: &Log) -> Standing {
     if notice.sn < state.sn {
         return Standing::Behind;
     }
-    match Notice::of(kel, &notice.dt) {
+    match Notice::of(&kel, &notice.dt) {
         Ok(own) => {
             let same = Notice {
                 first_seen: notice.first_seen,

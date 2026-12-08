@@ -31,7 +31,7 @@ off.
 | `native` | CESR-native messages: key events and receipts with fixed fields, the routed messages, credentials as field maps or with fixed fields, section messages, registry events, and the maps, lists and seals inside them |
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
-| `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again. A database behind the same trait is the sibling crate `openkeri-store` |
+| `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again, a store shared between handles, and reading in pages. A database behind the same trait is the sibling crate `openkeri-store` |
 | `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness, a watcher, a registrar or observer of credential registries and a ledger registrar answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
 | `mailbox` | messages kept for a party that has no server of its own: the forwarding message, the signed query that reads a mailbox, and its answer as server-sent events, in keripy's form |
 | `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams, with the Merkle proofs of the events that were anchored under a root served beside them |
@@ -140,10 +140,24 @@ Limits of what is built:
 - **The seed of a keeper.** `keep::Keeper` is stored as one record, with
   every secret a cipher once it is under protection. Keeping the seed that
   opens it on another device is the caller's.
-- **A store that is read through.** With a store behind it, a state
-  machine still holds its whole state in memory, and the store is its
-  record. A log larger than memory is not served.
-  Secrets in memory are not wiped when they are dropped.
+- **A store that is read through.** `Log::open_through` reads a store
+  through: at most a set number of key event logs stay in memory, the
+  least recently changed leaving first, and each of the others is read
+  back from the store and verified again when it is asked for. A log that
+  no longer verifies is not given, and an event of it is refused. The
+  registries of both kinds read through their store the same way, and a
+  mailbox keeps its messages in the store and holds their places, lengths
+  and times in memory. `openkeri-serve` reads through its store, with
+  10,000 logs in memory unless its configuration says otherwise. Opening
+  reads the whole store once and verifies it, one identifier at a time.
+  The log of one identifier, or one registry, is held whole while it is in
+  use. A party behind the JSON interface holds its state in memory.
+- **Secrets in memory.** Seeds, salts, passcodes, the keys stretched from
+  them, decrypted secrets and signing keys are wiped from memory when they
+  are dropped, with the `zeroize` crate. The JSON interface wipes the
+  seed, salt and passcode arguments it read, and those in its answer,
+  once a call is done. A copy the host keeps, such as a JavaScript string,
+  is outside the crate.
 - **Connections.** This crate opens no connection: `http` gives each
   message as a request and says what a witness or a watcher answers. The
   sibling crates `openkeri-net` and `openkeri-serve` carry the messages

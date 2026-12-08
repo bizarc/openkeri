@@ -113,8 +113,8 @@ fn reopens(log: &Log, registries: &Registries) {
     );
     for id in registries.identifiers() {
         assert_eq!(
-            format!("{:?}", again.registry(id)),
-            format!("{:?}", registries.registry(id))
+            format!("{:?}", again.registry(id, &log)),
+            format!("{:?}", registries.registry(id, &log))
         );
     }
     assert_eq!(again.escrowed().count(), registries.escrowed().count());
@@ -262,7 +262,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         tel::Outcome::Accepted
     );
     assert_eq!(registries.escrowed().count(), 0);
-    let held = registries.registry(&registry).unwrap();
+    let held = registries.registry(&registry, &log).unwrap();
     assert!(!held.no_backers());
     assert_eq!(
         (held.backers(), held.threshold()),
@@ -307,7 +307,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     );
     rotation.seal_source = Some(place.clone());
     registries.process_message(&rotation, &log).unwrap();
-    let held = registries.registry(&registry).unwrap();
+    let held = registries.registry(&registry, &log).unwrap();
     assert_eq!(held.backers(), [b0.clone(), b1.clone()]);
     assert_eq!(held.management().len(), 2);
     assert_eq!(held.management()[1].anchored_at, place.0);
@@ -335,14 +335,14 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     let issued = issuer.anchor(&bis, &mut log);
     registries.retry(&log);
     assert_eq!(
-        registries.status(&registry, CREDENTIAL),
+        registries.status(&registry, CREDENTIAL, &log),
         Status::Issued {
             anchored_at: issued.0
         }
     );
     assert_eq!(
         registries
-            .registry(&registry)
+            .registry(&registry, &log)
             .unwrap()
             .signatures(CREDENTIAL)[0]
             .len(),
@@ -366,7 +366,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         .process_message(&backed(&cut, &[(1, 0)]), &log)
         .unwrap();
     assert_eq!(
-        registries.registry(&registry).unwrap().backers(),
+        registries.registry(&registry, &log).unwrap().backers(),
         std::slice::from_ref(&b1)
     );
     let brv = tel::backed_revoke(CREDENTIAL, &registry, 2, cut.said(), bis.said(), DT).unwrap();
@@ -379,7 +379,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         .process_message(&backed(&brv, &[(1, 0)]), &log)
         .unwrap();
     assert_eq!(
-        registries.status(&registry, CREDENTIAL),
+        registries.status(&registry, CREDENTIAL, &log),
         Status::Revoked {
             issued_at: issued.0,
             revoked_at: revoked.0
@@ -393,7 +393,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     message.receipts = vec![(b1.clone(), backer(1).sign(&second.raw))];
     registries.process_message(&message, &log).unwrap();
     assert!(matches!(
-        registries.status(&registry, other),
+        registries.status(&registry, other, &log),
         Status::Issued { .. }
     ));
     reopens(&log, &registries);
@@ -409,7 +409,7 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
     let plain = tel::registry_incept(&issuer.pre, NONCE).unwrap();
     issuer.anchor(&plain, &mut log);
     registries.process(plain.clone(), &log).unwrap();
-    assert!(registries.registry(plain.pre()).unwrap().no_backers());
+    assert!(registries.registry(plain.pre(), &log).unwrap().no_backers());
     let vrt = tel::registry_rotate(
         plain.pre(),
         plain.said(),
@@ -488,7 +488,11 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
     // The one that was ahead named another prior and is dropped when its turn comes.
     assert_eq!(registries.escrowed().count(), 0);
     assert_eq!(
-        registries.registry(&registry).unwrap().management().len(),
+        registries
+            .registry(&registry, &log)
+            .unwrap()
+            .management()
+            .len(),
         2
     );
     // An event already held is accepted again; another at its place is refused.
@@ -549,7 +553,7 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
         tel::Outcome::Accepted
     );
     assert!(matches!(
-        registries.status(&registry, bis.pre()),
+        registries.status(&registry, bis.pre(), &log),
         Status::Revoked { .. }
     ));
     // An issuance that names one registry in `ii` and another in `ra` is refused.
@@ -581,7 +585,10 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
     assert_eq!(Event::parse(&iis.text()).unwrap(), iis);
     issuer.anchor(&iis, &mut log);
     registries.process(iis.clone(), &log).unwrap();
-    assert_eq!(registries.digest_of(plain.pre(), name), Some(CREDENTIAL));
+    assert_eq!(
+        registries.digest_of(plain.pre(), name, &log).as_deref(),
+        Some(CREDENTIAL)
+    );
     // The revocation is of the same kind and holds the same digest.
     let rev = tel::revoke(name, plain.pre(), iis.said(), DT).unwrap();
     issuer.anchor(&rev, &mut log);
@@ -593,7 +600,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
     issuer.anchor(&irv, &mut log);
     registries.process(irv, &log).unwrap();
     assert!(matches!(
-        registries.status(plain.pre(), name),
+        registries.status(plain.pre(), name, &log),
         Status::Revoked { .. }
     ));
 
@@ -633,7 +640,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
         .process_message(&backed(&ibr, &[(0, 0)]), &log)
         .unwrap();
     assert!(matches!(
-        registries.status(vcp.pre(), name),
+        registries.status(vcp.pre(), name, &log),
         Status::Revoked { .. }
     ));
     refused(
@@ -660,7 +667,7 @@ fn registry_events_travel_with_their_attachments() {
     let read = Message::parse_stream(&stream).unwrap();
     assert_eq!(read, [message]);
     registries.process_message(&read[0], &log).unwrap();
-    assert!(registries.registry(vcp.pre()).is_some());
+    assert!(registries.registry(vcp.pre(), &log).is_some());
     reopens(&log, &registries);
 }
 

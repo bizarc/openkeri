@@ -84,14 +84,14 @@ impl Observer {
     /// under a Merkle root is sent like any other; its proof travels beside the stream
     /// ([`Observer::proofs`]), and a reader takes the proofs in first.
     pub fn stream(&self, rd: &str) -> Option<Vec<u8>> {
-        let held = self.registries.registry(rd)?;
+        let held = self.registries.registry(rd, &self.log)?;
         Some(held.events().flat_map(|event| event.raw.clone()).collect())
     }
 
     /// The proofs of a registry's events that were taken in under a Merkle root, as JSON to
     /// send beside the stream: each under its event's sequence number in hex.
     pub fn proofs(&self, rd: &str) -> Option<Vec<u8>> {
-        let held = self.registries.registry(rd)?;
+        let held = self.registries.registry(rd, &self.log)?;
         Some(held.proofs().to_string().into_bytes())
     }
 
@@ -100,12 +100,32 @@ impl Observer {
     pub fn take_proofs(&mut self, rd: &str, bytes: &[u8]) -> Result<usize> {
         let proofs = serde_json::from_slice(bytes)
             .map_err(|e| crate::Error(format!("the proofs are not JSON: {e}")))?;
-        self.registries.offer_proofs(rd, &proofs)
+        self.registries.offer_proofs(rd, &proofs, &self.log)
     }
 
     /// What a store holds: the logs, and the registries taken in again against them.
     pub fn open(store: &dyn Store) -> Result<Self> {
-        let log = Log::open(store)?;
+        Self::opened(store, Log::open(store)?)
+    }
+
+    /// The same, read through the store: at most `limit` key event logs in memory, and at most
+    /// `limit` registries of each kind, and each of the rest read back and verified again when
+    /// it is asked for ([`Log::open_through`]).
+    pub fn open_through<S>(store: &S, limit: usize) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        let log = Log::open_through(store, limit)?;
+        let tel = tel::Registries::open_through(store, &log, limit)?;
+        let registries = registry::Registries::open_through(store, &log, limit)?;
+        Ok(Self {
+            log,
+            tel,
+            registries,
+        })
+    }
+
+    fn opened(store: &dyn Store, log: Log) -> Result<Self> {
         let tel = tel::Registries::open(store, &log)?;
         let registries = registry::Registries::open(store, &log)?;
         Ok(Self {

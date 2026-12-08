@@ -81,7 +81,7 @@ fn a_mailbox_removes_what_is_older_than_it_keeps_and_never_gives_a_place_again()
     // The places of what is left are what they were, and the next is one past the last.
     assert_eq!(
         mailbox.from("EAbc", "/receipt", 0),
-        vec![(1, &b"two"[..]), (2, &b"three"[..])]
+        vec![(1, b"two".to_vec()), (2, b"three".to_vec())]
     );
     assert_eq!(mailbox.from("EAbc", "/receipt", 2).len(), 1);
     assert_eq!(mailbox.next("EAbc", "/receipt"), 3);
@@ -145,7 +145,10 @@ fn what_a_mailbox_removes_is_removed_from_its_store_and_its_places_survive() {
     assert_eq!(stored.store().len(), 5);
     let (_, store) = stored.into_parts();
     let opened = Mailbox::open(&store).unwrap();
-    assert_eq!(opened.from("EAbc", "/receipt", 0), vec![(1, &b"two"[..])]);
+    assert_eq!(
+        opened.from("EAbc", "/receipt", 0),
+        vec![(1, b"two".to_vec())]
+    );
     assert_eq!(opened.count("EAbc", "/reply"), 1);
 
     // The reply came at T1 by the store's record, so a later removal takes it by its age.
@@ -174,7 +177,7 @@ fn what_a_mailbox_removes_is_removed_from_its_store_and_its_places_survive() {
     let (_, store) = stored.into_parts();
     assert_eq!(
         Mailbox::open(&store).unwrap().from("EAbc", "/receipt", 0),
-        vec![(1, &b"kept"[..])]
+        vec![(1, b"kept".to_vec())]
     );
 }
 
@@ -573,7 +576,7 @@ fn a_credential_travels_with_its_logs_in_one_stream_as_keripy_exports_it() {
     );
     assert!(report.ok, "{:?}", report.problems);
     assert!(matches!(
-        held.status(vcp.pre(), made.said()),
+        held.status(vcp.pre(), made.said(), &theirs),
         Status::Issued { .. }
     ));
 }

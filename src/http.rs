@@ -900,7 +900,7 @@ fn take<P: Party>(
                         dt: now,
                         route: "",
                     };
-                    let reply = Notice::of(kel, now)
+                    let reply = Notice::of(&kel, now)
                         .and_then(|notice| notice.reply(heading, event.format()))
                         .map_err(bad)?;
                     let signature = party.sign(&reply.raw).expect("the party has a key");

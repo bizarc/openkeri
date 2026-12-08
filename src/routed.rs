@@ -296,11 +296,11 @@ pub enum Checked {
     Waits(String),
 }
 
-fn at_establishment<'a>(
-    log: &'a Log,
+fn at_establishment(
+    log: &Log,
     pre: &str,
     at: &Option<(u128, String)>,
-) -> Result<std::result::Result<&'a KeyState, String>> {
+) -> Result<std::result::Result<KeyState, String>> {
     let Some(kel) = log.kel(pre) else {
         return Ok(Err(format!("the log of {pre} is not held")));
     };
@@ -308,6 +308,7 @@ fn at_establishment<'a>(
         None => Ok(kel
             .state()
             .and_then(|s| kel.state_at(s.last_establishment))
+            .cloned()
             .ok_or_else(|| format!("the log of {pre} is empty"))),
         Some((sn, said)) => match kel.state_at(*sn) {
             None => Ok(Err(format!(
@@ -316,7 +317,7 @@ fn at_establishment<'a>(
             Some(state) if state.said != *said || state.last_establishment != *sn => err(format!(
                 "the signatures name an event of {pre} that is not the establishment event its log holds at sequence number {sn}"
             )),
-            Some(state) => Ok(Ok(state)),
+            Some(state) => Ok(Ok(state.clone())),
         },
     }
 }
@@ -464,7 +465,7 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
                 "a seal names an event of the sender's log, and this message names no sender",
             );
         }
-        let Some(sealing) = log.kel(from).and_then(|kel| kel.event_at(*sn)) else {
+        let Some(sealing) = log.kel(from).and_then(|kel| kel.event_at(*sn).cloned()) else {
             return Ok(Checked::Waits(format!(
                 "the log of {from} does not reach sequence number {sn}"
             )));
@@ -478,11 +479,11 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
         });
         match place {
             Some(place) if sealing.said() == said => {
-                let state = log.kel(from).and_then(|kel| kel.state_at(*sn));
+                let state = log.kel(from).and_then(|kel| kel.state_at(*sn).cloned());
                 let est = state.map(|s| s.last_establishment).unwrap_or(0);
                 let est_said = log
                     .kel(from)
-                    .and_then(|kel| kel.event_at(est))
+                    .and_then(|kel| kel.event_at(est).cloned())
                     .map(|e| e.said().to_string())
                     .unwrap_or_default();
                 sealed = Some(Author {

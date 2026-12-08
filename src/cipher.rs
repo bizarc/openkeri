@@ -19,6 +19,7 @@
 use crypto_box::aead::rand_core::{CryptoRng, RngCore};
 use crypto_box::{PublicKey, SecretKey};
 use sha2::Digest as _;
+use zeroize::Zeroizing;
 
 use crate::cesr::{self, Primitive};
 use crate::error::{err, Result};
@@ -28,6 +29,13 @@ pub const PRIVATE: &str = "O";
 
 /// The bytes the caller supplied, handed out once as the sealed box's ephemeral key.
 struct Once([u8; 32]);
+
+/// The ephemeral secret of a sealed box is wiped once the box is made.
+impl Drop for Once {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
 
 impl RngCore for Once {
     fn next_u32(&mut self) -> u32 {
@@ -69,14 +77,15 @@ pub fn public_from_signing_key(key: &str) -> Result<String> {
 }
 
 /// The X25519 private key that goes with an Ed25519 seed (`A...`), as an `O` primitive.
-pub fn private_from_seed(seed: &str) -> Result<String> {
-    let raw = cesr::decode_as(cesr::SEED, seed)?;
-    let hash = sha2::Sha512::digest(&raw);
-    let mut scalar: [u8; 32] = hash[..32].try_into().expect("32 bytes");
+/// It is wiped when dropped, as are the bytes it is made from.
+pub fn private_from_seed(seed: &str) -> Result<Zeroizing<String>> {
+    let raw = Zeroizing::new(cesr::decode_as(cesr::SEED, seed)?);
+    let mut hash: Zeroizing<[u8; 64]> = Zeroizing::new(sha2::Sha512::digest(&*raw).into());
+    let scalar = &mut hash[..32];
     scalar[0] &= 248;
     scalar[31] &= 127;
     scalar[31] |= 64;
-    cesr::encode(PRIVATE, &scalar)
+    cesr::encode(PRIVATE, scalar).map(Zeroizing::new)
 }
 
 fn seal(public: &str, plain: &[u8], once: &[u8; 32]) -> Result<Vec<u8>> {
@@ -110,7 +119,8 @@ pub fn encrypt(family: char, public: &str, plain: &[u8], once: &[u8; 32]) -> Res
 }
 
 /// The plaintext of a cipher primitive, opened with an X25519 private key (`O...`).
-pub fn decrypt(cipher: &str, private: &str) -> Result<Vec<u8>> {
+/// The plaintext is wiped when dropped, since what a sealed box holds is most often a secret.
+pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
     let (primitive, used) = Primitive::parse_text(cipher)?;
     let code = primitive.code.as_str();
     let sealed = matches!(code, "P" | "1AAH")
@@ -119,10 +129,10 @@ pub fn decrypt(cipher: &str, private: &str) -> Result<Vec<u8>> {
     if !sealed || used != cipher.len() {
         return err(format!("'{code}' is not a sealed box cipher code"));
     }
-    let key: [u8; 32] = cesr::decode_as(PRIVATE, private)?
-        .try_into()
-        .expect("32 bytes");
-    SecretKey::from(key)
+    let raw = Zeroizing::new(cesr::decode_as(PRIVATE, private)?);
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(raw[..].try_into().expect("32 bytes"));
+    SecretKey::from(*key)
         .unseal(&primitive.raw)
+        .map(Zeroizing::new)
         .or_else(|_| err("the cipher does not open with this key"))
 }

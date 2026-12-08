@@ -402,7 +402,7 @@ fn read_export(stream: &[u8], course: &Sad) -> String {
     assert!(report.ok, "the credential verifies: {:?}", report.problems);
     let registry = signed.credential.registry().expect("it names a registry");
     assert!(matches!(
-        registries.status(registry, &said),
+        registries.status(registry, &said, &log),
         openkeri::tel::Status::Issued { .. }
     ));
     said

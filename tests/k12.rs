@@ -453,7 +453,7 @@ fn a_keeper_is_one_record_and_every_secret_in_it_is_a_cipher() {
     // One record, rewritten at each change; the salt and the seeds are not in it in the clear.
     assert_eq!(store.len(), 1);
     let text = String::from_utf8(store.get("keep.keeper", b"keeper").unwrap().unwrap()).unwrap();
-    assert!(!text.contains(SALT) && !text.contains(&seed));
+    assert!(!text.contains(SALT) && !text.contains(seed.as_str()));
     // Opened with the seed, it signs as before; without the seed it does not open.
     let again = Keeper::open(&store, Some(&seed)).unwrap().unwrap();
     assert_eq!(again.export(), was.export());

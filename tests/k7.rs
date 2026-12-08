@@ -1383,7 +1383,7 @@ fn a_key_state_notice_matches_keripy_and_is_checked_against_a_log() {
     let mut a = Party::new(10, &mut log);
     a.rotate(&mut log);
     a.anchor(vec![], &mut log);
-    let made = Notice::of(log.kel(&a.pre).unwrap(), T0).unwrap();
+    let made = Notice::of(&log.kel(&a.pre).unwrap(), T0).unwrap();
     assert_eq!(
         (made.sn, made.ilk.as_str(), made.establishment.0),
         (2, "ixn", 1)
@@ -1414,7 +1414,7 @@ fn a_key_state_notice_matches_keripy_and_is_checked_against_a_log() {
         ..made.clone()
     };
     assert_eq!(notice::compare(&other, &log), Standing::Conflicts);
-    let latest = Notice::of(log.kel(&a.pre).unwrap(), T0).unwrap();
+    let latest = Notice::of(&log.kel(&a.pre).unwrap(), T0).unwrap();
     let lying = Notice {
         keys: vec![b.key().public_key()],
         ..latest

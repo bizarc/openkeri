@@ -568,6 +568,210 @@
         "stated.known": true,
         "stated.state": "revoked"
       }
+    },
+    {
+      "id": "treeNonce",
+      "title": "A nonce for a third registry",
+      "note": "From the same salt, at another path.",
+      "operation": "salt.nonce",
+      "arguments": {
+        "salt": "0AAwMTIzNDU2Nzg5YWJjZGVm",
+        "path": "registry/third",
+        "tier": "test"
+      }
+    },
+    {
+      "id": "treeRip",
+      "title": "A third registry",
+      "note": "Its inception gets no seal of its own.",
+      "operation": "registry.incept",
+      "arguments": {
+        "issuer": "${issuerIcp.pre}",
+        "nonce": "${treeNonce.nonce}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "version": 2
+      }
+    },
+    {
+      "id": "treeUpd",
+      "title": "Its first update",
+      "note": "It says the credential is issued. It gets no seal of its own either.",
+      "operation": "registry.update",
+      "arguments": {
+        "registry": "${treeRip.registry}",
+        "sn": 1,
+        "prior": "${treeRip.said}",
+        "dt": "2027-03-15T00:00:00.000000+00:00",
+        "credential": "${specCredential.said}",
+        "state": "issued",
+        "version": 2
+      }
+    },
+    {
+      "id": "root",
+      "title": "One root for both events",
+      "note": "The root of a Merkle tree whose leaves are the two events' digests.",
+      "operation": "merkle.root",
+      "arguments": {
+        "leaves": [
+          "${treeRip.said}",
+          "${treeUpd.said}"
+        ]
+      }
+    },
+    {
+      "id": "rootSeal",
+      "title": "A seal of the root",
+      "note": "One seal stands for every event under the root.",
+      "operation": "merkle.seal",
+      "arguments": {
+        "root": "${root.root}",
+        "typed": false
+      }
+    },
+    {
+      "id": "rootIxn",
+      "title": "Anchor the root",
+      "note": "An interaction event at sequence number 7 of the issuer's log.",
+      "operation": "interact",
+      "arguments": {
+        "pre": "${issuerIcp.pre}",
+        "sn": 7,
+        "prior": "${upd2Ixn.said}",
+        "data": [
+          "${rootSeal.seal}"
+        ]
+      }
+    },
+    {
+      "id": "rootIxnSignature",
+      "title": "The issuer signs the anchoring event",
+      "note": "With its key.",
+      "operation": "sign",
+      "arguments": {
+        "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "text": "${rootIxn.event}"
+      }
+    },
+    {
+      "id": "rootIxnMessage",
+      "title": "The signed anchoring event",
+      "note": "It goes into the issuer's log.",
+      "operation": "message",
+      "arguments": {
+        "event": "${rootIxn.event}",
+        "signatures": [
+          "${rootIxnSignature.signature}"
+        ]
+      }
+    },
+    {
+      "id": "proofOfRip",
+      "title": "The proof for the inception",
+      "note": "It shows the inception's digest in the tree without the other leaf.",
+      "operation": "merkle.proof",
+      "arguments": {
+        "leaves": [
+          "${treeRip.said}",
+          "${treeUpd.said}"
+        ],
+        "index": 0
+      }
+    },
+    {
+      "id": "proofOfUpd",
+      "title": "The proof for the update",
+      "note": "The same, for the second leaf.",
+      "operation": "merkle.proof",
+      "arguments": {
+        "leaves": [
+          "${treeRip.said}",
+          "${treeUpd.said}"
+        ],
+        "index": 1
+      }
+    },
+    {
+      "id": "treeReader",
+      "title": "Another verifier as a party",
+      "note": "It is given the issuer's log first.",
+      "operation": "party.open",
+      "arguments": {}
+    },
+    {
+      "id": "treeReaderLog",
+      "title": "The verifier is given the issuer's log",
+      "note": "All eight events.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${treeReader.party}",
+        "stream": "${issuerIcpMessage.message}${registryIxnMessage.message}${issueIxnMessage.message}${revokeIxnMessage.message}${ripIxnMessage.message}${updIxnMessage.message}${upd2IxnMessage.message}${rootIxnMessage.message}"
+      },
+      "expect": {
+        "refused.length": 0
+      }
+    },
+    {
+      "id": "withoutProofs",
+      "title": "The two events without their proofs",
+      "note": "The log has no seal of either event, so both are refused.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${treeReader.party}",
+        "stream": "${treeRip.event}${treeUpd.event}"
+      },
+      "expect": {
+        "refused.length": 2,
+        "refused.0.reason": "the issuer's key event log does not anchor this registry event"
+      }
+    },
+    {
+      "id": "withProofs",
+      "title": "The two events with their proofs",
+      "note": "The proofs come beside the events: by registry, then by sequence number in hex.",
+      "operation": "party.take",
+      "arguments": {
+        "party": "${treeReader.party}",
+        "stream": "${treeRip.event}${treeUpd.event}",
+        "proofs": {
+          "${treeRip.registry}": {
+            "0": "${proofOfRip.proof}",
+            "1": "${proofOfUpd.proof}"
+          }
+        }
+      },
+      "expect": {
+        "refused.length": 0
+      }
+    },
+    {
+      "id": "statedUnderRoot",
+      "title": "The state of the credential in the third registry",
+      "note": "The registry says `issued`.",
+      "operation": "party.registry",
+      "arguments": {
+        "party": "${treeReader.party}",
+        "registry": "${treeRip.registry}",
+        "credential": "${specCredential.said}"
+      },
+      "expect": {
+        "stated.known": true,
+        "stated.state": "issued"
+      }
+    },
+    {
+      "id": "proofsHeld",
+      "title": "The proofs the verifier holds",
+      "note": "It kept each proof with its event, to give to the next reader.",
+      "operation": "party.proofs",
+      "arguments": {
+        "party": "${treeReader.party}",
+        "registry": "${treeRip.registry}"
+      },
+      "expect": {
+        "held": true,
+        "proofs.1": "${proofOfUpd.proof}"
+      }
     }
   ]
 }

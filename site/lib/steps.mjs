@@ -43,7 +43,10 @@ export function resolve(value, answers) {
   }
   if (Array.isArray(value)) return value.map((v) => resolve(v, answers));
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, answers)]));
+    // A key may name an answer too, as where a map is keyed by an identifier a step made.
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [String(resolve(k, answers)), resolve(v, answers)]),
+    );
   }
   return value;
 }
@@ -55,7 +58,10 @@ export function needs(value, found = new Set()) {
   } else if (Array.isArray(value)) {
     value.forEach((v) => needs(v, found));
   } else if (value && typeof value === "object") {
-    Object.values(value).forEach((v) => needs(v, found));
+    Object.entries(value).forEach(([k, v]) => {
+      needs(k, found);
+      needs(v, found);
+    });
   }
   return found;
 }

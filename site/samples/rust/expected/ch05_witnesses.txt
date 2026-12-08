@@ -9,3 +9,11 @@ validator, the rotation              Accepted
 the fourth witness is in force       true
 the third witness is in force        false
 tallies for 4 witnesses, 1 faulty    Some(3..=3)
+validator, a ledger for a backer     Escrowed(PartlyWitnessed)
+ledger entries it waits on           1
+written, held for good               0
+validator reads a pending entry      0
+the ledger confirms, held for good   1
+validator reads a final entry        1
+validator holds the event            true
+a ledger checked against the rules   3 final, 0 pending

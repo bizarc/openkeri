@@ -49,6 +49,18 @@ The last line asks which tallies keep agreement safe for four witnesses when one
 
 With that tally, two versions of one event cannot both gather enough receipts, and one version still can when the faulty witness does not answer. The sample above uses three witnesses and a tally of two, which is safe only while every witness is honest. The [modules page](/reference/modules/) describes `witness`, which holds this arithmetic.
 
+### A backer on a ledger
+
+An identifier can name ledger registrars as its backers. A registrar signs no receipt. It writes an entry on a ledger for each event: the event's identifier, sequence number and digest.
+
+The crate chooses no ledger. The module `ledger` has two traits, `Read` for a validator and `Ledger` for a registrar, and the rules that an implementation keeps. An entry is final, pending or absent, and a validator counts only a final entry.
+
+The last part of the sample incepts an identifier whose one backer is a registrar. The validator answers `Escrowed(PartlyWitnessed)`, and `wanted` lists the one entry it waits on.
+
+The ledger here is `Memory::held()`, a ledger in memory whose entries are pending until it confirms them. `settle` writes what the registrar owes and gives how many entries the ledger holds for good: none yet. The validator reads the ledger with `read_ledger` and counts nothing. After the ledger confirms, the registrar's entry is final, the validator counts it, and it holds the event.
+
+The last line runs `ledger::check` on a new ledger. The check writes three entries and reads them back against each rule. Run it on your own implementation of the traits.
+
 ## In the browser
 
 The JSON interface takes witnesses, a tally and witness signatures. A receipt here is made with `sign`: the witness's seed, the event, and the witness's place in the list as `index`.
@@ -75,9 +87,17 @@ The round takes five visits for three witnesses, as in the Rust sample. The firs
 
 After the round, `party.tally` gives three receipts at the controller and three at witness 2.
 
+### A registrar as a backer
+
+The steps from "A ledger registrar's key" on incept an identifier with the trait `RB` and one registrar for its backer. The event seals the registrar: its identifier, and the digest of a block that describes it.
+
+The validator holds the event back, and `party.wanted` lists the entry it waits on. The interface reads no ledger. The page plays the part of a host that read the registrar's ledger and found the entry final, and it reports that with `party.anchored`. The answer gives `wanted` as 0, and `party.state` then has the event.
+
 ## A witness in service
 
 A witness in service is a server. The sibling crate `openkeri-serve` runs one from a configuration file, with its store in one file, and it answers the same requests that the witness parties on this page answer.
+
+The same crate runs a registrar. It keeps its ledger in a file, which is the reference implementation of the two traits, and it signs each answer about its ledger with its own key.
 
 ## What you ran
 
@@ -86,5 +106,6 @@ A witness in service is a server. The sibling crate `openkeri-serve` runs one fr
 - The controller's round, in five visits.
 - A rotation that replaces one witness.
 - The same round in the browser, with each witness a party that answers requests.
+- An identifier with a ledger registrar for its backer, which waits until the ledger holds its entry for good.
 
 Next: [Delegate an identifier, and form a multi-signature group](/chapters/delegation-and-groups/).

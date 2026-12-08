@@ -377,6 +377,15 @@ impl Registry {
             .expect("a registry has its inception")
     }
 
+    /// A credential's events as held, its issuance and then its revocation, each with the
+    /// sequence number of the issuer's key event that anchors it. Empty where it is not issued.
+    pub fn history(&self, credential: &str) -> Vec<(&Event, u128)> {
+        self.credentials
+            .get(credential)
+            .map(|h| h.iter().map(|c| (&c.event, c.anchored_at)).collect())
+            .unwrap_or_default()
+    }
+
     /// The backers' signatures held for a credential's issuance and, where it is revoked, its
     /// revocation.
     pub fn signatures(&self, credential: &str) -> Vec<&[IndexedSignature]> {

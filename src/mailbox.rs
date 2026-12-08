@@ -51,6 +51,7 @@ pub const RETRY: u64 = 5000;
 const TABLE: &str = "mailbox.message";
 const ARRIVED: &str = "mailbox.arrived";
 const FIRST: &str = "mailbox.first";
+const WAITED: &str = "mailbox.waiting";
 
 /// How many stored messages a mailbox reads at once when it opens.
 const PAGE: usize = 256;
@@ -105,9 +106,12 @@ pub struct Mailbox {
     gone: Vec<Place>,
     /// Shelves whose first place moved since the last write.
     moved: BTreeSet<(String, String)>,
-    /// Queries for a log that wait for an event of it to anchor a seal: who asked, whose log,
-    /// and the seal. They are held in memory alone, the oldest going first past [`WAITING`].
-    waiting: VecDeque<(String, String, Value)>,
+    /// Queries for a log that wait for an event of it to anchor a seal: the place each came
+    /// in, who asked, whose log, and the seal. The oldest goes first past [`WAITING`]. Each is
+    /// a record in the store, so that a host that starts again still answers it.
+    waiting: VecDeque<(u64, String, String, Value)>,
+    /// The place the next query that waits gets.
+    next_wait: u64,
     /// The store the messages are read back from, where the mailbox reads through it.
     through: Option<Reader>,
 }
@@ -128,9 +132,18 @@ impl Mailbox {
     /// Holds a query by `asker` for the log of `pre` until an event of that log anchors
     /// `seal`, as keripy's witness holds a `logs` query that names an anchor.
     pub fn wait(&mut self, asker: &str, pre: &str, seal: &Value) {
-        let one = (asker.to_string(), pre.to_string(), seal.clone());
-        if !self.waiting.contains(&one) {
-            self.waiting.push_back(one);
+        let held = self
+            .waiting
+            .iter()
+            .any(|(_, a, p, s)| a == asker && p == pre && s == seal);
+        if !held {
+            self.waiting.push_back((
+                self.next_wait,
+                asker.to_string(),
+                pre.to_string(),
+                seal.clone(),
+            ));
+            self.next_wait += 1;
         }
         while self.waiting.len() > WAITING {
             self.waiting.pop_front();
@@ -147,9 +160,9 @@ impl Mailbox {
         let anchors = |seal: &Value| messages.iter().any(|m| m.event.anchors().contains(seal));
         let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|(_, of, seal)| of == pre && anchors(seal));
+            .partition(|(_, _, of, seal)| of == pre && anchors(seal));
         self.waiting = rest.into();
-        for (asker, _, _) in &ready {
+        for (_, asker, _, _) in &ready {
             for message in &messages {
                 self.put_at(asker, "/replay", &message.encode_bytes()?, now);
             }
@@ -446,6 +459,25 @@ impl Mailbox {
                 kept.arrived = String::from_utf8_lossy(&value).into_owned();
             }
         }
+        for (key, value) in store.range(WAITED, &[])? {
+            let place = std::str::from_utf8(&key)
+                .ok()
+                .and_then(|text| store::number_of(text).ok())
+                .and_then(|n| u64::try_from(n).ok());
+            let Some(place) = place else {
+                return err("a stored query that waits is not under its place");
+            };
+            let Ok(Value::Array(fields)) = serde_json::from_slice::<Value>(&value) else {
+                return err("a stored query that waits is not a list");
+            };
+            let [Value::String(asker), Value::String(pre), seal] = fields.as_slice() else {
+                return err("a stored query that waits is its asker, a log and a seal");
+            };
+            mailbox
+                .waiting
+                .push_back((place, asker.clone(), pre.clone(), seal.clone()));
+            mailbox.next_wait = place + 1;
+        }
         mailbox.through = through;
         Ok(mailbox)
     }
@@ -454,9 +486,21 @@ impl Mailbox {
 impl Persist for Mailbox {
     /// Each message is one record under its recipient, its topic and its place, with the time
     /// it came as a second record where that is known. A shelf that lost its oldest messages
-    /// has its first place as a record too, so that a place is not given again.
-    fn changes(&mut self, _saved: &mut Saved) -> Result<Vec<Change>> {
-        let mut changes = Vec::new();
+    /// has its first place as a record too, so that a place is not given again. A query that
+    /// waits for a seal is a record under its place: its asker, the log and the seal.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|(place, asker, pre, seal)| {
+                let key = store::number(u128::from(*place)).into_bytes();
+                let value = serde_json::json!([asker, pre, seal])
+                    .to_string()
+                    .into_bytes();
+                (key, value)
+            })
+            .collect();
+        let mut changes = saved.diff(WAITED, waiting);
         let key_of = |(pre, topic, place): &Place| {
             store::key(&[pre, topic, &store::number(u128::from(*place))])
         };

@@ -19,6 +19,11 @@ Row K19 built limits of the JSON interface, which no specification
 defines: records given as they change, and messages that are not text. It
 moved no row of the tables. Row K20 read a store through and wiped secrets
 from memory, which no specification requires either, and moved no row.
+Row K21 answered keripy's transaction state query, which is keripy's and
+in no specification, and kept a mailbox's waiting queries in its store. It
+moved no row. The ACDC rows on blinded state stay done: the specification
+has the discloser unblind the state, and no registry service serve the
+block ("Blinded State Disclosure").
 
 ## Reading the tables
 

@@ -44,7 +44,7 @@ const GROUPS: { title: string; summary: string; names: string[] }[] = [
   {
     title: "Credentials",
     summary: "ACDC credentials, schemas, registries of both kinds and what their registrars and observers hold, bulk issuance, and a report on a whole chain.",
-    names: ["acdc", "schema", "registry", "tel", "observer", "bulk", "merkle", "verify"],
+    names: ["acdc", "schema", "registry", "tel", "tsn", "observer", "bulk", "merkle", "verify"],
   },
   {
     title: "Hosts and storage",

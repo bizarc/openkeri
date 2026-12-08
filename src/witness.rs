@@ -30,7 +30,7 @@ use crate::error::{err, Result};
 use crate::event::{self, Event, Message};
 use crate::kel::{Escrow, Log, Outcome, Source};
 use crate::keys::{self, Signer};
-use crate::store::{Change, Persist, Saved, Store};
+use crate::store::{self, Change, Persist, Saved, Store};
 use crate::tel;
 
 /// What a witness did with an event.
@@ -588,6 +588,169 @@ impl Promulgation {
             ));
         }
         Ok(self.message.clone())
+    }
+}
+
+impl Promulgation {
+    /// The spreading as one stored value: where each witness stands, and the event with the
+    /// controller's signatures and every receipt gathered.
+    pub fn record(&self) -> Result<Vec<u8>> {
+        let holds: Vec<Vec<u32>> = self
+            .holds
+            .iter()
+            .map(|held| held.iter().copied().collect())
+            .collect();
+        Ok(store::pack(
+            &serde_json::json!({ "holds": holds, "made": self.made }),
+            &self.message.encode_bytes()?,
+        ))
+    }
+
+    /// A spreading again from its record, checked as it was when it ran: the event must be the
+    /// log's, accepted or waiting there, of an identifier the log's holder controls, and every
+    /// receipt gathered must verify against the witness at its place. Nothing is owed for an
+    /// event the log no longer holds, such as one a recovery superseded, and that gives `None`.
+    pub fn resume(log: &Log, record: &[u8]) -> Result<Option<Self>> {
+        let (fields, body) = store::unpack(record)?;
+        let mut messages = Message::parse_bytes(body)?;
+        if messages.len() != 1 {
+            return err("a stored spreading holds one event");
+        }
+        let message = messages.remove(0);
+        let event = &message.event;
+        let pre = event.pre();
+        if !log.owns(pre) {
+            return err(format!(
+                "a stored spreading is of {pre}, which this log's holder does not control"
+            ));
+        }
+        let sn = event.sn()?;
+        let accepted = log
+            .kel(pre)
+            .and_then(|kel| kel.event_at(sn))
+            .is_some_and(|held| held.said() == event.said());
+        let waiting = log
+            .escrowed()
+            .iter()
+            .any(|held| held.message.event.said() == event.said());
+        if !accepted && !waiting {
+            return Ok(None);
+        }
+        let state = log.state_after(&message)?;
+        let n = state.witnesses.len();
+        for signature in &message.witness_signatures {
+            let Some(witness) = state.witnesses.get(signature.index as usize) else {
+                return err("a stored receipt names no witness of the event");
+            };
+            if !keys::verify(witness, &event.raw, &signature.raw)? {
+                return err(format!(
+                    "the stored receipt of the witness {witness} does not verify"
+                ));
+            }
+        }
+        let holds: Vec<BTreeSet<u32>> = match fields.get("holds") {
+            Some(serde_json::Value::Array(each)) if each.len() == n => each
+                .iter()
+                .map(|held| {
+                    held.as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|at| match at.as_u64() {
+                            Some(at) if (at as usize) < n => Ok(at as u32),
+                            _ => err("a stored spreading names a witness place out of range"),
+                        })
+                        .collect()
+                })
+                .collect::<Result<_>>()?,
+            _ => return err("a stored spreading gives what each witness holds"),
+        };
+        let made = match fields.get("made").and_then(serde_json::Value::as_u64) {
+            Some(made) if made as usize <= 2 * n => made as usize,
+            _ => return err("a stored spreading counts more visits than two passes"),
+        };
+        Ok(Some(Self {
+            delegated: matches!(event.ilk(), "dip" | "drt"),
+            threshold: state.witness_threshold,
+            witnesses: state.witnesses,
+            holds,
+            made,
+            message,
+        }))
+    }
+}
+
+/// A controller's spreadings of its events, by the event's digest, with a store behind them:
+/// a program that stops and opens again goes on with the visits where they were.
+#[derive(Debug, Clone, Default)]
+pub struct Promulgations {
+    held: BTreeMap<String, Promulgation>,
+}
+
+const PROMULGATIONS: &str = "promulgation";
+
+impl Promulgations {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The spreadings a store holds, each checked against the log as
+    /// [`Promulgation::resume`] says.
+    pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
+        let mut held = BTreeMap::new();
+        for (key, value) in store.range(PROMULGATIONS, &[])? {
+            if let Some(spreading) = Promulgation::resume(log, &value)? {
+                if key != spreading.message.event.said().as_bytes() {
+                    return err("a stored spreading is kept under another event's digest");
+                }
+                held.insert(spreading.message.event.said().to_string(), spreading);
+            }
+        }
+        Ok(Self { held })
+    }
+
+    /// Starts spreading an event, as [`Promulgation::start`] does, and keeps it under its digest.
+    pub fn start(&mut self, log: &mut Log, message: Message, source: Source) -> Result<String> {
+        let said = message.event.said().to_string();
+        let started = Promulgation::start(log, message, source)?;
+        self.held.insert(said.clone(), started);
+        Ok(said)
+    }
+
+    pub fn get(&self, said: &str) -> Option<&Promulgation> {
+        self.held.get(said)
+    }
+
+    pub fn get_mut(&mut self, said: &str) -> Option<&mut Promulgation> {
+        self.held.get_mut(said)
+    }
+
+    /// Stops keeping a spreading: one that is done, or that the caller gives up.
+    pub fn remove(&mut self, said: &str) -> Option<Promulgation> {
+        self.held.remove(said)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Promulgation)> {
+        self.held.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
+impl Persist for Promulgations {
+    /// Every spreading is one record, given whole; only those that changed are written.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let records = self
+            .held
+            .iter()
+            .map(|(said, spreading)| Ok((said.as_bytes().to_vec(), spreading.record()?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(saved.diff(PROMULGATIONS, records))
     }
 }
 

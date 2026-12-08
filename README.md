@@ -47,7 +47,7 @@ off.
 | `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
 | `notice` | keripy's key state notice, made from a log and compared with one |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
-| `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, and a witness's gossip of its receipts to the other witnesses, both as data; the tallies that make agreement immune, and a validator's own tally |
+| `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, kept in a store and taken up again where it was, and a witness's gossip of its receipts to the other witnesses, both as data; the tallies that make agreement immune, and a validator's own tally |
 | `delegation` | the delegator's approval: the delegate's and its witnesses' signatures verified, a remote event or a wholesale change of witnesses refused, the seal to anchor and the receipt that gives its place |
 | `group` | coordination of a multi-signature group, after keripy: the `/multisig` exchange messages, and members' signatures on one event gathered until they meet its threshold |
 | `ipex` | the credential exchange protocol, after keripy: `apply`, `offer`, `agree`, `grant`, `admit` and `spurn`, each held to its place and its sender; commitments through a digest; the rules of chain-link confidentiality and contingent disclosure |
@@ -61,7 +61,7 @@ off.
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event, owe its ledger the entry, and write what is owed on any ledger), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator's log reads a registrar's ledger, and each registrar whose ledger holds an event for good counts toward the backer threshold |
 | `ledger` | what this crate asks of a ledger, and no ledger of its own choosing: the reading trait a validator uses and the writing trait a registrar uses, the rules an implementation keeps (an entry is final, pending or absent, and only a final one counts), a ledger in memory, and a check that runs any implementation against the rules |
 | `verify` | a report on a credential and every credential its edges name: its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
-| `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported and opened again |
+| `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported whole or write by write and opened again. A message that is not text travels in Base64 |
 
 The rules a log enforces:
 
@@ -131,9 +131,11 @@ changes what is here.
 Limits of what is built:
 
 - **The JSON interface.** A handle lasts as long as the process, and the
-  host keeps the records. The spreading of an event to its witnesses is
-  not in the records. A body or a stream that is not text, such as CBOR,
-  does not pass through the interface, which takes and gives text.
+  host keeps the records: whole, from `party.export`, or write by write,
+  from `party.changes`. The records hold the spreading of an event to its
+  witnesses until no visit is left. Bytes that are not text, such as an
+  event in CBOR, pass as `{"bytes": ...}` in Base64 inside the JSON; the
+  WebAssembly build exports one function, over text.
 
 - **The seed of a keeper.** `keep::Keeper` is stored as one record, with
   every secret a cipher once it is under protection. Keeping the seed that

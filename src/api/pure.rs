@@ -2,7 +2,10 @@
 
 use serde_json::{json, Value};
 
-use super::{err, flag, format, map, number, optional_text, sad, terms, text, texts, tier, Args};
+use super::{
+    bytes, err, event_arg, flag, format, given, map, number, optional_bytes, optional_text, sad,
+    terms, text, texts, tier, Args,
+};
 use crate::acdc::Credential;
 use crate::cesr;
 use crate::endpoint::{Endpoints, Oobi};
@@ -20,12 +23,12 @@ fn heading<'a>(sender: &'a str, dt: &'a str, route: &'a str) -> Heading<'a> {
 }
 
 fn written(event: Event) -> Value {
-    json!({ "message": String::from_utf8_lossy(&event.raw), "said": event.said() })
+    json!({ "message": given(&event.raw), "said": event.said() })
 }
 
 fn transaction(made: registry::Transaction) -> Result<Value> {
     Ok(json!({
-        "event": String::from_utf8_lossy(&made.raw),
+        "event": given(&made.raw),
         "said": made.said(),
         "registry": made.registry(),
         "seal": made.anchor()?,
@@ -73,8 +76,8 @@ fn envelope_of<'a>(
 }
 
 fn prior(args: &Args, name: &str) -> Result<Option<Event>> {
-    optional_text(args, name)?
-        .map(|raw| Event::parse(&raw))
+    optional_bytes(args, name)?
+        .map(|raw| Event::from_bytes(crate::acdc::kind_at(&raw)?, &raw))
         .transpose()
 }
 
@@ -83,7 +86,7 @@ fn exchange_step(step: &str, args: &Args) -> Result<Value> {
     let note = optional_text(args, "note")?.unwrap_or_default();
     let nonce = optional_text(args, "nonce")?.unwrap_or_default();
     let envelope = envelope_of(&from, &to, &dt, &note, &nonce, args)?;
-    let credential = || Credential::parse(&text(args, "credential")?);
+    let credential = || Credential::from_bytes(&bytes(args, "credential")?);
     let answered = prior(args, "answers")?;
     let needed = || {
         answered
@@ -185,9 +188,9 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                     .find(|s| s.get("$id").and_then(Value::as_str) == Some(said))
                     .cloned()
             };
-            let errors = match optional_text(args, "credential")? {
+            let errors = match optional_bytes(args, "credential")? {
                 Some(raw) => {
-                    let credential = Credential::parse(&raw)?;
+                    let credential = Credential::from_bytes(&raw)?;
                     match flag(args, "full", false) {
                         true => schema::validate_full(&held, &credential, &resolve)?,
                         false => schema::validate(&held, &credential, &resolve)?,
@@ -247,7 +250,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 .map(|(k, credential)| {
                     let tree = set.tree_proof(k)?;
                     Ok(json!({
-                        "credential": String::from_utf8_lossy(&credential.raw),
+                        "credential": given(&credential.raw),
                         "said": credential.said(),
                         "factor": set.factors[k],
                         "inclusion": tree.inclusion.to_json(),
@@ -470,7 +473,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "group.propose" => (|| {
             let (member, dt) = (text(args, "member")?, text(args, "dt")?);
             let (signing, rotating) = (texts(args, "signing")?, texts(args, "rotating")?);
-            let event = Event::parse(&text(args, "event")?)?;
+            let event = event_arg(args, "event")?;
             let proposal = Proposal {
                 member: &member,
                 dt: &dt,
@@ -499,18 +502,11 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let metadata = registrar::describe(fields)?;
             let bare =
                 registrar::announce(heading(&sender, &dt, &route), &metadata, format(args)?)?;
-            Ok(
-                json!({ "message": String::from_utf8_lossy(&bare.raw), "said": bare.said(), "metadata": metadata }),
-            )
+            Ok(json!({ "message": given(&bare.raw), "said": bare.said(), "metadata": metadata }))
         })(),
-        "stream.annotate" => stream::annotate(
-            match text(args, "stream") {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            }
-            .as_bytes(),
-        )
-        .map(|text| json!({ "text": text })),
+        "stream.annotate" => bytes(args, "stream")
+            .and_then(|raw| stream::annotate(&raw))
+            .map(|text| json!({ "text": text })),
         "stream.deannotate" => {
             text(args, "text").map(|t| json!({ "stream": stream::deannotate(&t) }))
         }

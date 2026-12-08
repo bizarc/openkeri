@@ -906,7 +906,7 @@ fn as_bytes(kind: Kind, sad: &Sad) -> Result<Vec<u8>> {
 
 /// The kind of the message at the head of `bytes`: CESR-native where it starts with a count
 /// code, and otherwise the kind its version string states.
-fn kind_at(bytes: &[u8]) -> Result<Kind> {
+pub(crate) fn kind_at(bytes: &[u8]) -> Result<Kind> {
     if bytes.first() == Some(&b'-') {
         return Ok(Kind::Cesr);
     }

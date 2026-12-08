@@ -77,22 +77,34 @@ In short:
 - a watcher: `GET /duplicity?pre=` gives the evidence it holds that an
   identifier's controller showed two versions of an event, as a stream of
   pairs, and `204` where it holds none;
+- a witness also takes the registry events its issuers send, and answers
+  `GET /query?typ=tel&reg=&vcid=` and keripy's `tels` query for them;
 - a registrar and an observer: `GET /query?typ=tel&reg=&vcid=` for a
   registry of keripy's kind, `GET /registry/{rd}` and `PUT /registry` for
-  one of the ACDC specification;
+  one of the ACDC specification, and `GET` and `PUT` of
+  `/registry/{rd}/proofs` for the Merkle proofs of its events, which an
+  observer fetches before the events;
 - a ledger registrar: `POST /receipts` registers an event, and
-  `GET /ledger?pre=&sn=&said=` gives its reference on the ledger.
+  `GET /ledger?pre=&sn=&said=` gives what its ledger holds for the event
+  (the reference, and whether the entry is final), signed with the
+  registrar's key in the header `Openkeri-Signature`. Its introduction
+  gives the URLs in `urls`;
+- a watcher that follows an identifier whose backers are ledger
+  registrars asks each registrar it has a URL for, on each round, and
+  holds an event once enough of their ledgers hold it for good.
 
 ## Limits
 
 - **The key file is plain.** The seed is in a file only its owner can
   read. It is not under a passcode: `openkeri::keep` encrypts keys at
   rest, and this binary does not use it yet.
-- **The ledger in a file is not a public ledger.** It is a chain of lines,
-  each with the digest of the line before. Whoever holds the file can
-  rewrite it from any line on; the chain shows that only to someone who
-  kept an earlier reference. A ledger with many writers is another
-  implementation of `openkeri_net::Ledger`.
+- **The ledger in a file is the reference, not a choice of ledger.** It
+  is a chain of lines, each with the digest of the line before, with one
+  writer. Whoever holds the file can rewrite it from any line on; the
+  chain shows that only to someone who kept an earlier reference
+  (`FileLedger::holds`). Another ledger is another implementation of
+  `openkeri::ledger::Ledger`, tried with `openkeri::ledger::check`, behind
+  `openkeri_net::RegistrarHost`; this binary runs the file ledger only.
 - **Who may send events.** A witness signs for the identifiers that name
   it, or for its list. A registrar takes a registry from anyone, and
   keeps only what the issuer's own log anchors. Anything more, such as

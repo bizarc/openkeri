@@ -7,15 +7,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use openkeri::endpoint::{Endpoints, Oobi};
-use openkeri::event::{incept, interact, Endorsement, Event, Inception, Message};
+use openkeri::event::{incept, interact, Endorsement, Event, Format, Inception, Message};
 use openkeri::http::{self, Introduced, Request};
-use openkeri::kel::Log;
+use openkeri::kel::{Escrow, Log, Outcome};
 use openkeri::keys::{key_digest, Signer};
+use openkeri::ledger::{self, Entry, Found, Ledger, Read};
 use openkeri::mailbox;
+use openkeri::merkle;
 use openkeri::registrar;
+use openkeri::registry;
+use openkeri::said::Kind as Serialization;
 use openkeri::seal::Seal;
 use openkeri::tel;
-use openkeri_net::{Client, Ledger};
+use openkeri_net::{Client, LEDGER_SIGNATURE};
 use openkeri_serve::{new_key, read_key, run, Config, FileLedger, Kind, Running, Source};
 use serde_json::{json, Value};
 
@@ -493,6 +497,13 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
     assert_eq!(registered.status, 202);
 
     // The entry is on the ledger by the time the answer is back, and anyone can ask for it.
+    // The answer is the registrar's own word: it names the registrar and the entry, and the
+    // registrar's key signed it.
+    let entry = Entry {
+        pre: controller.pre.clone(),
+        sn: 0,
+        said: icp.event.said().to_string(),
+    };
     let find = Request::get(&format!(
         "/ledger?pre={}&sn=0&said={}",
         controller.pre,
@@ -500,16 +511,33 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
     ));
     let found = client.send(&at, &find).await.unwrap();
     assert_eq!(found.status, 200);
-    let reference = serde_json::from_slice::<Value>(&found.body).unwrap()["reference"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert!(found.header(LEDGER_SIGNATURE).is_some());
+    let answer = serde_json::from_slice::<Value>(&found.body).unwrap();
+    assert_eq!(answer["r"], own.as_str());
+    assert_eq!(answer["final"], true);
+    let reference = answer["ref"].as_str().unwrap().to_string();
     assert!(reference.starts_with("0:E"), "{reference}");
-    let missing = Request::get(&format!(
-        "/ledger?pre={}&sn=1&said=ENothing",
-        controller.pre
-    ));
-    assert_eq!(client.send(&at, &missing).await.unwrap().status, 404);
+    assert_eq!(
+        client.ledger(&at, &own, &entry).await.unwrap(),
+        Found::Final(reference.clone())
+    );
+    // Asked in the name of another registrar, the same answer is refused: that one did not
+    // sign it.
+    let other = Signer::from_seed(&[40; 32], false).public_key();
+    let refused = client.ledger(&at, &other, &entry).await.err().unwrap();
+    assert!(
+        refused.0.contains("not signed by the registrar"),
+        "{refused}"
+    );
+    let absent = Entry {
+        sn: 1,
+        said: "ENothing".into(),
+        ..entry.clone()
+    };
+    assert_eq!(
+        client.ledger(&at, &own, &absent).await.unwrap(),
+        Found::Absent
+    );
     assert_eq!(
         client
             .send(&at, &Request::get("/ledger"))
@@ -518,6 +546,29 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
             .status,
         400
     );
+
+    // A validator holds the event back until a ledger of its backer holds it. It asks the
+    // registrar what its log waits on, and counts the entry the answer gives as final.
+    let mut validator = Log::new();
+    assert_eq!(
+        validator
+            .receive(icp.clone(), openkeri::kel::Source::Remote)
+            .unwrap(),
+        Outcome::Escrowed(Escrow::PartlyWitnessed)
+    );
+    assert_eq!(validator.wanted(), vec![(own.clone(), entry.clone())]);
+    for (registrar, wanted) in validator.wanted() {
+        if client
+            .ledger(&at, &registrar, &wanted)
+            .await
+            .unwrap()
+            .is_final()
+        {
+            validator.anchored_on_ledger(&wanted.pre, &wanted.said, &registrar);
+        }
+    }
+    assert!(validator.kel(&controller.pre).is_some());
+    assert!(validator.wanted().is_empty());
 
     // The same event again writes nothing more. After a restart the entry is still found.
     client
@@ -528,9 +579,16 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
     let ledger = FileLedger::open(dir.join("ledger.jsonl")).unwrap();
     assert_eq!(ledger.len(), 1);
     assert_eq!(
-        ledger.find(&controller.pre, 0, icp.event.said()).unwrap(),
-        Some(reference.clone())
+        ledger.find(&entry).unwrap(),
+        Found::Final(reference.clone())
     );
+    // A validator that can read the file reads it itself.
+    let mut reader = Log::new();
+    reader
+        .receive(icp.clone(), openkeri::kel::Source::Remote)
+        .unwrap();
+    assert_eq!(reader.read_ledger(&own, &ledger).unwrap(), 1);
+    assert!(reader.kel(&controller.pre).is_some());
     drop(ledger);
     let running = run(Kind::Ledger, &settings).await.unwrap();
     let found = client.send(&url(&running), &find).await.unwrap();
@@ -544,11 +602,159 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
     assert!(ledgerless.err().unwrap().0.contains("needs 'ledger'"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_reads_a_registrars_ledger_before_it_holds_an_event_the_registrar_backs() {
+    let dir = scratch("backer");
+    let own = new_key(dir.join("registrar.key")).unwrap();
+    let port = free_port();
+    let settings = config(
+        &dir,
+        json!({
+            "key": "registrar.key",
+            "ledger": "ledger.jsonl",
+            "http": format!("127.0.0.1:{port}"),
+            "urls": [format!("http://127.0.0.1:{port}/")],
+        }),
+    );
+    let registrar = run(Kind::Ledger, &settings).await.unwrap();
+    let (client, at) = (client(), url(&registrar));
+
+    // The watcher learns where the registrar is from the registrar's own introduction.
+    let watcher = run(
+        Kind::Watcher,
+        &config(
+            &scratch("reader"),
+            json!({ "watch": [format!("{at}oobi/{own}/controller")], "every": 0.2 }),
+        ),
+    )
+    .await
+    .unwrap();
+    let watching = url(&watcher);
+
+    // It is sent an event the registrar backs before the registrar has seen it: the event
+    // waits, since no ledger holds it.
+    let block = registrar::describe(vec![("ledger", json!("file"))]).unwrap();
+    let controller = Controller::new(
+        1,
+        Inception {
+            data: vec![Seal::backer(&own, block["d"].as_str().unwrap())
+                .unwrap()
+                .to_json()],
+            witnesses: vec![own.clone()],
+            witness_threshold: 1,
+            config: vec!["RB".into()],
+            ..Controller::terms(1)
+        },
+    );
+    let icp = &controller.sent[0];
+    client.post(&watching, icp, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let held = client.log(&watching, &controller.pre, None).await;
+    assert!(held.is_err() || held.unwrap().is_empty());
+
+    // The registrar anchors it, and the watcher's next round reads the ledger and holds it.
+    let registered = client
+        .send(&at, &http::post(icp, None, "/receipts").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(registered.status, 202);
+    let mut held = false;
+    for _ in 0..50 {
+        let log = client.log(&watching, &controller.pre, None).await;
+        if log.is_ok_and(|log| !log.is_empty()) {
+            held = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(held);
+    watcher.stop().await;
+    registrar.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_follows_a_registry_whose_events_are_anchored_under_merkle_roots() {
+    let registrar = run(Kind::Registrar, &config(&scratch("proving"), json!({})))
+        .await
+        .unwrap();
+    let (client, at) = (client(), url(&registrar));
+    let format = Format::v2(Serialization::Json);
+
+    // A registry whose inception and first update the issuer anchors under one root.
+    let mut issuer = Controller::new(1, Controller::terms(1));
+    let rip = registry::incept(&issuer.pre, "0ABhY2Rjc3BlY3dvcmtyYXcw", NOW, format).unwrap();
+    let rd = rip.said().to_string();
+    let credential = "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B";
+    let upd = registry::update(&rd, 1, &rd, NOW, credential, "issued", format).unwrap();
+    let leaves = vec![rd.clone(), upd.said().to_string()];
+    let root = merkle::root("E", &leaves).unwrap();
+    issuer.interact(vec![merkle::seal(&root).unwrap().to_json()]);
+    for message in &issuer.sent {
+        assert_eq!(client.post(&at, message, None).await.unwrap().status, 204);
+    }
+    let proofs = json!({
+        "0": merkle::proof("E", &leaves, 0).unwrap().to_json(),
+        "1": merkle::proof("E", &leaves, 1).unwrap().to_json(),
+    });
+    let stream = [rip.raw.clone(), upd.raw.clone()].concat();
+    let handed = client
+        .send(
+            &at,
+            &http::put(
+                proofs.to_string().as_bytes(),
+                &format!("/registry/{rd}/proofs"),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(handed.status, 204);
+    let published = client
+        .send(&at, &http::put(&stream, "/registry"))
+        .await
+        .unwrap();
+    assert_eq!(published.status, 204, "{}", published.reason());
+
+    // The observer follows the registrar: it fetches the proofs with the events and takes
+    // the events in under them, then serves both itself.
+    let mut settings = config(&scratch("following"), json!({"every": 0.2}));
+    settings.follow = vec![Source {
+        url: at.clone(),
+        issuers: vec![issuer.pre.clone()],
+        registries: vec![],
+        specification: vec![rd.clone()],
+    }];
+    let observer = run(Kind::Observer, &settings).await.unwrap();
+    let observing = url(&observer);
+    let mut copied = Vec::new();
+    for _ in 0..50 {
+        let answer = client
+            .send(&observing, &Request::get(&format!("/registry/{rd}")))
+            .await
+            .unwrap();
+        if answer.status == 200 && answer.body == stream {
+            copied = answer.body;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(copied, stream);
+    let served = client
+        .send(&observing, &Request::get(&format!("/registry/{rd}/proofs")))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&served.body).unwrap(),
+        proofs
+    );
+    observer.stop().await;
+    registrar.stop().await;
+}
+
 #[test]
 fn a_ledger_file_is_a_chain_that_shows_a_line_that_was_changed() {
     let dir = scratch("chain");
     let path = dir.join("ledger.jsonl");
-    let entry = |n: u128| registrar::Entry {
+    let entry = |n: u128| Entry {
         pre: "EIdentifier".into(),
         sn: n,
         said: format!("EDigest{n}"),
@@ -557,21 +763,44 @@ fn a_ledger_file_is_a_chain_that_shows_a_line_that_was_changed() {
     assert!(ledger.is_empty());
     let first = ledger.anchor(&entry(0)).unwrap();
     let second = ledger.anchor(&entry(1)).unwrap();
+    assert!(first.is_final() && second.is_final());
     assert_ne!(first, second);
     assert_eq!(ledger.anchor(&entry(0)).unwrap(), first);
     assert_eq!(ledger.len(), 2);
-    assert_eq!(
-        ledger.find("EIdentifier", 1, "EDigest1").unwrap(),
-        Some(second.clone())
-    );
-    assert_eq!(ledger.find("EIdentifier", 1, "EDigest0").unwrap(), None);
+    assert_eq!(ledger.find(&entry(1)).unwrap(), second);
+    let other = Entry {
+        said: "EDigest0".into(),
+        ..entry(1)
+    };
+    assert_eq!(ledger.find(&other).unwrap(), Found::Absent);
+
+    // The file ledger keeps what this crate asks of any ledger.
+    let checked = ledger::check(&mut ledger, "the file ledger").unwrap();
+    assert_eq!((checked.finals, checked.pending), (3, 0));
+    assert_eq!(ledger.len(), 5);
+    // A tag is used once: the second run finds its entries already there.
+    assert!(ledger::check(&mut ledger, "the file ledger").is_err());
+
+    // A reader of the file sees what its writer adds, and an earlier reference still holds.
+    let mut reader = FileLedger::open(&path).unwrap();
+    ledger.anchor(&entry(2)).unwrap();
+    assert_eq!(reader.find(&entry(2)).unwrap(), Found::Absent);
+    assert_eq!(reader.refresh().unwrap(), 1);
+    assert!(reader.find(&entry(2)).unwrap().is_final());
+    assert!(reader.holds(first.reference().unwrap()));
+    assert!(!reader.holds("0:ENotTheLine"));
+    assert!(!reader.holds("99:ENoSuchLine"));
 
     // Opened again it holds the same; with its first line changed it does not open.
-    assert_eq!(FileLedger::open(&path).unwrap().len(), 2);
+    assert_eq!(FileLedger::open(&path).unwrap().len(), 6);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replacen("EDigest0", "EDigestX", 1)).unwrap();
     let broken = FileLedger::open(&path).err().unwrap();
     assert!(broken.0.contains("line 2"), "{broken}");
+    // The reader that held the file as it was is told so, and keeps what it read.
+    let rewritten = reader.refresh().err().unwrap();
+    assert!(rewritten.0.contains("line 2"), "{rewritten}");
+    assert_eq!(reader.len(), 6);
 }
 
 #[test]

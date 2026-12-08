@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-net"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -11,15 +11,15 @@ keywords = ["keri", "cesr", "acdc", "witness", "http"]
 categories = ["cryptography", "network-programming"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.5.2", default-features = false }
+openkeri = { path = "..", version = "0.6.0", default-features = false }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 webpki-roots = "1"
 
 [dev-dependencies]
 openkeri = { path = ".." }
-serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

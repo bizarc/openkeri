@@ -34,8 +34,8 @@ pub mod tcp;
 pub use client::Client;
 pub use clock::now;
 pub use host::{
-    open_registrar, open_witness, Host, Ledger, ObserverHost, RegistrarHost, Service, Shelf,
-    WatcherHost, WitnessHost, HOLD,
+    ledger_answer, open_registrar, Host, ObserverHost, RegistrarHost, Service, Shelf, WatcherHost,
+    WitnessHost, HOLD, LEDGER_SIGNATURE,
 };
 pub use server::{serve, Follow, Handler, BEAT};
 pub use tokio_rustls::rustls;

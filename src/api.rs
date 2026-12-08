@@ -100,12 +100,15 @@
 //! | `party.open` | optionally `kind`, `records`, `own` (identifiers the party controls), `seed` (a witness or a watcher), `serves` (a witness), `pre` (a registrar), `keeper_seed` | `party`, `pre` |
 //! | `party.close` | `party` | `closed` |
 //! | `party.export` | `party` | `records` |
-//! | `party.take` | `stream`, and optionally `local` | `taken`, `refused`, `released` |
+//! | `party.take` | `stream`, and optionally `local`, `proofs` (Merkle proofs of registry events in the stream: by registry, then by sequence number in hex) | `taken`, `refused`, `released` |
 //! | `party.state` | optionally `pre` | `identifier`, or `identifiers` |
 //! | `party.log` | `pre` | `stream` |
 //! | `party.notice` | `pre`, `dt` | `notice` |
 //! | `party.tally` | `pre`, `sn` | `held`, `receipts`, `threshold`, `witnesses`, `agreed` |
 //! | `party.poll` | `parties` (watchers), `pre`, `quorum` | `agreement`, and what it found |
+//! | `party.wanted` | | `wanted`: the ledger entries the party's log waits on, each with its `registrar`, `pre`, `sn`, `said` |
+//! | `party.anchored` | `registrar`, `pre`, `said` (an entry a ledger was read to hold for good) | `wanted` (how many entries are still waited on) |
+//! | `party.proofs` | `registry` | `held`, `proofs` (by sequence number in hex) |
 //!
 //! `party.take` gives each message of a stream to the part of the party that
 //! its type names: a key event or a receipt to the log, a registry event of
@@ -114,13 +117,18 @@
 //! exchange or of a group to its state machine. A message whose signer's log
 //! is not held waits, and `released` lists what a later call let through.
 //!
+//! An event whose backers are ledger registrars waits until enough of their
+//! ledgers hold it. The interface reads no ledger: the caller reads the
+//! entries `party.wanted` lists, each on its registrar's ledger, and reports
+//! with `party.anchored` only an entry the ledger holds for good.
+//!
 //! A service answers requests:
 //!
 //! | operation | arguments | answer |
 //! |---|---|---|
 //! | `party.request` | `path`, `now`, and optionally `method`, `headers`, `body` | `status`, `headers`, `body` |
 //! | `party.stream` | `stream`, `now` | `stream` |
-//! | `party.due` | optionally `anchored` (how many of the entries due were written) | `due` |
+//! | `party.due` | optionally `anchored` (how many of the entries due the ledger now holds for good) | `due` |
 //! | `party.trim` | `now`, and optionally `before` (a date and time), `bytes` | `removed` |
 //!
 //! `party.trim` removes from the mailbox what the host no longer keeps: the

@@ -9,13 +9,14 @@
 //! entries come from and where its ledger is read. The block travels in a
 //! bare (`bar`) message, under `sd`.
 //!
-//! This crate reads no ledger. A [`Registrar`] verifies an event as a
-//! witness does and gives the [`Entry`] to write on the ledger; the caller
-//! writes it. A validator reads the ledger itself, or through an oracle it
-//! trusts, and tells its log what it found with
-//! [`Log::anchored_on_ledger`](crate::kel::Log::anchored_on_ledger): each
-//! registrar that anchored an event counts toward that event's backer
-//! threshold.
+//! This crate chooses no ledger. A [`Registrar`] verifies an event as a
+//! witness does and owes its ledger the [`Entry`] for it;
+//! [`Registrar::settle`] writes what is owed on any
+//! [`Ledger`]. A validator reads the ledger through
+//! [`Read`](crate::ledger::Read) with
+//! [`Log::read_ledger`](crate::kel::Log::read_ledger): each registrar whose
+//! ledger holds an event for good counts toward that event's backer
+//! threshold. [`crate::ledger`] states what a ledger keeps.
 
 use serde_json::Value;
 
@@ -23,6 +24,8 @@ use crate::error::{err, Result};
 use crate::event::{Event, Format, Message};
 use crate::kel::{Escrow, Log, Outcome, Source};
 use crate::keys;
+pub use crate::ledger::Entry;
+use crate::ledger::{Found, Ledger};
 use crate::routed::{self, Heading};
 use crate::said::{self, Sad};
 use crate::seal::Seal;
@@ -97,15 +100,6 @@ pub fn metadata(bare: &Event, sealed: &str) -> Result<Sad> {
         return err("the metadata is not the block the registrar backer seal names");
     }
     Ok(block.clone())
-}
-
-/// What a registrar writes on its ledger for one event: the event's identifier, sequence number
-/// and digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub pre: String,
-    pub sn: u128,
-    pub said: String,
 }
 
 /// What a registrar did with an event.
@@ -183,13 +177,37 @@ impl Registrar {
         Ok(Registered::Anchor(entry))
     }
 
-    /// The entries given for anchoring and not yet reported as written, oldest first. A service
-    /// writes each on its ledger and reports it with [`Registrar::anchored`].
+    /// The entries given for anchoring that the ledger does not yet hold for good, oldest
+    /// first. [`Registrar::settle`] writes them; a service that writes its ledger outside the
+    /// registrar's lock writes each itself and reports the final ones with
+    /// [`Registrar::anchored`].
     pub fn due(&self) -> &[Entry] {
         &self.due
     }
 
-    /// Records that the registrar wrote this entry on its ledger.
+    /// Writes every entry owed on the ledger, and gives how many the ledger now holds for
+    /// good. An entry the ledger holds as pending stays owed and is anchored again at the next
+    /// call, which writes nothing more where the ledger still holds it. An entry the ledger
+    /// refuses stays owed too; the first refusal is the error, after every entry was tried.
+    pub fn settle(&mut self, ledger: &mut dyn Ledger) -> Result<usize> {
+        let (mut written, mut refused) = (0, None);
+        for entry in self.due.clone() {
+            match ledger.anchor(&entry) {
+                Ok(Found::Final(_)) => {
+                    self.anchored(&entry);
+                    written += 1;
+                }
+                Ok(_) => {}
+                Err(e) => refused = refused.or(Some(e)),
+            }
+        }
+        match refused {
+            Some(e) => Err(e),
+            None => Ok(written),
+        }
+    }
+
+    /// Records that the registrar's ledger holds this entry for good.
     pub fn anchored(&mut self, entry: &Entry) {
         self.due.retain(|due| due != entry);
         self.log

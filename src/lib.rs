@@ -21,6 +21,7 @@ pub mod ipex;
 pub mod keep;
 pub mod kel;
 pub mod keys;
+pub mod ledger;
 pub mod mailbox;
 pub mod merkle;
 pub mod namespace;

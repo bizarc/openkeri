@@ -9,6 +9,8 @@ use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Event, Message};
 use openkeri::http::{self, Introduced, Request, Response, Url};
 use openkeri::kel::Log;
+use openkeri::keys;
+use openkeri::ledger::{Entry, Found};
 use openkeri::mailbox::{self, Delivery, Reach, Way};
 use openkeri::notice::Notice;
 use openkeri::watch::Evidence;
@@ -406,6 +408,53 @@ impl Client {
             return Ok(None);
         }
         Ok(http::messages(&response)?.into_iter().next())
+    }
+
+    /// Asks the ledger registrar `registrar`, at `url`, what its ledger holds for an entry.
+    /// The answer counts only as the registrar's own word: it must be signed with the key
+    /// the registrar is named by, and name the registrar and the entry asked for. An answer
+    /// that is not is an error, whatever it says.
+    ///
+    /// This is for a ledger only its registrar can read. A validator that can read the ledger
+    /// itself does that instead ([`openkeri::ledger::Read`]).
+    pub async fn ledger(&self, url: &str, registrar: &str, entry: &Entry) -> Result<Found> {
+        let path = format!(
+            "/ledger?pre={}&sn={}&said={}",
+            entry.pre, entry.sn, entry.said
+        );
+        let response = self.send(url, &Request::get(&path)).await?;
+        match response.status {
+            200 => {}
+            404 => return Ok(Found::Absent),
+            status => {
+                return Err(openkeri::Error(format!(
+                    "the registrar answered {status}: {}",
+                    response.reason()
+                )))
+            }
+        }
+        let refused = |why: &str| Err(openkeri::Error(format!("the ledger answer {why}")));
+        let Some(signature) = response.header(crate::host::LEDGER_SIGNATURE) else {
+            return refused("is not signed");
+        };
+        let (_, raw) = openkeri::cesr::decode(signature)?;
+        if !keys::verify(registrar, &response.body, &raw)? {
+            return refused("is not signed by the registrar");
+        }
+        let answer: serde_json::Value = serde_json::from_slice(&response.body)
+            .map_err(|e| openkeri::Error(format!("the ledger answer is not JSON: {e}")))?;
+        let names = answer["r"] == registrar
+            && answer["i"] == entry.pre.as_str()
+            && answer["s"] == format!("{:x}", entry.sn).as_str()
+            && answer["d"] == entry.said.as_str();
+        if !names {
+            return refused("is for another registrar or another entry");
+        }
+        match (answer["ref"].as_str(), answer["final"].as_bool()) {
+            (Some(reference), Some(true)) => Ok(Found::Final(reference.to_string())),
+            (Some(reference), Some(false)) => Ok(Found::Pending(reference.to_string())),
+            _ => refused("gives no reference or does not say whether the entry is final"),
+        }
     }
 
     /// Asks `from`, at `url`, for the key state of `pre` as it holds it. `sign` attaches the

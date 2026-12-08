@@ -45,7 +45,7 @@ jobs:
 
   # This crate against keripy itself, version 1.3.6 from PyPI: its client against one keripy
   # witness, credentials exchanged with keripy's command line, and keripy's command line as
-  # controllers whose witness and mailbox are this crate's.
+  # controllers and an issuer whose witness and mailbox are this crate's.
   keripy:
     runs-on: ubuntu-latest
     env:
@@ -228,6 +228,51 @@ jobs:
           events="$(curl -sf "$at/query?typ=kel&pre=$pre" | grep -o '"t":"' | wc -l)"
           test "$events" -eq 3
           curl -sf "$at/receipts?pre=$pre&sn=2" | grep -q '"t":"rct"'
+
+      # An issuer of keripy's sends each registry event to its witnesses after the key event
+      # that anchors it. This crate's witness, its only one, takes them and serves the
+      # registry, and this crate verifies the credential from the stream keripy exports.
+      - name: A keripy issuer publishes a registry to this crate's witness
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          kli init --name publisher --nopasscode --salt 0AAopenkeri-ci-salt-0020
+          timeout 60 kli oobi resolve --name publisher --oobi-alias witness \
+            --oobi "$at/oobi/$wit/controller"
+          timeout 120 kli incept --name publisher --alias publisher --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit"
+          kli vc schema import --name publisher --schema "$schema"
+          timeout 120 kli vc registry incept --name publisher --alias publisher \
+            --registry-name published
+          publisher="$(kli aid --name publisher --alias publisher)"
+          test -n "$publisher"
+          timeout 120 kli vc create --name publisher --alias publisher --registry-name published \
+            --schema "$schema_said" --recipient "$publisher" --data '{"LEI": "5493001KJTIIGC8Y1R17"}'
+          kli vc list --name publisher --alias publisher --issued --said --schema "$schema_said" \
+            | tee "$home/published"
+          said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/published" | tail -n 1)"
+          test -n "$said"
+          kli vc export --name publisher --alias publisher --said "$said" --full \
+            > "$home/published.cesr"
+          registry="$(grep -o '"ri":"[^"]*"' "$home/published.cesr" | head -n 1 | cut -d'"' -f4)"
+          test -n "$registry"
+          # The witness holds the registry's inception and the credential's issuance, which
+          # reach it after the commands that made them return.
+          for _ in $(seq 1 20); do
+            if curl -sf "$at/query?typ=tel&reg=$registry&vcid=$said" > "$home/tel" \
+              && grep -q '"t":"iss"' "$home/tel"; then
+              break
+            fi
+            sleep 1
+          done
+          grep -q '"t":"vcp"' "$home/tel"
+          grep -q '"t":"iss"' "$home/tel"
+          KERIPY_EXPORT="$home/published.cesr" KERIPY_CREDENTIAL="$said" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture this_crate_verifies
 
       # Messages that travel through the mailbox this crate's witness keeps, between two
       # keripy controllers: a request to a delegator, and the parts of a group's inception.

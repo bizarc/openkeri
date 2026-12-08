@@ -595,7 +595,29 @@ impl Registry {
     pub fn disclosed(&self, b: &str) -> Option<&Blinded> {
         self.disclosed.get(b)
     }
+
+    /// The proof the event at `sn` was taken in under, where it was taken in under a Merkle
+    /// root.
+    pub fn proof(&self, sn: u128) -> Option<&merkle::Proof> {
+        self.proofs.get(&sn)
+    }
+
+    /// The proofs of the registry's events as a field map to send beside its stream: each
+    /// under its event's sequence number in hex. Empty where every event is anchored by a
+    /// seal of its own. The form is this crate's: CESR has no code for a proof.
+    pub fn proofs(&self) -> Value {
+        let map: serde_json::Map<String, Value> = self
+            .proofs
+            .iter()
+            .map(|(sn, proof)| (format!("{sn:x}"), proof.to_json()))
+            .collect();
+        Value::Object(map)
+    }
 }
+
+/// The most proofs that wait for their events ([`Registries::offer_proofs`]). A proof past it
+/// is refused: anyone can hand over proofs for events that never come.
+pub const WAITING_PROOFS: usize = 4096;
 
 /// The registries a verifier holds, by digest of their inception.
 #[derive(Debug, Clone, Default)]
@@ -605,6 +627,9 @@ pub struct Registries {
     /// disclosed blocks by registry and digest.
     touched: BTreeSet<(String, u128)>,
     touched_blocks: BTreeSet<(String, String)>,
+    /// Proofs handed over ahead of their events, by registry and sequence number. They are
+    /// claims until an event uses one, and they are not stored.
+    waiting: BTreeMap<(String, u128), merkle::Proof>,
 }
 
 impl Registries {
@@ -621,9 +646,42 @@ impl Registries {
         self.registries.get(rd)
     }
 
+    /// Holds the proofs of a registry's events for when the events come: a field map as
+    /// [`Registry::proofs`] gives, each proof under its event's sequence number in hex. It
+    /// gives how many it holds of them. A proof for an event already held is not kept, and a
+    /// proof shows nothing until its event is taken in under it.
+    pub fn offer_proofs(&mut self, rd: &str, proofs: &Value) -> Result<usize> {
+        let Some(map) = proofs.as_object() else {
+            return err("the proofs of a registry are a map by sequence number");
+        };
+        let held = self
+            .registries
+            .get(rd)
+            .map_or(0, |r| r.events.len() as u128);
+        let mut kept = 0;
+        for (label, proof) in map {
+            let sn = u128::from_str_radix(label, 16)
+                .map_err(|_| crate::Error(format!("'{label}' is not a sequence number in hex")))?;
+            let proof = merkle::Proof::read(proof)?;
+            if sn < held {
+                continue;
+            }
+            let place = (rd.to_string(), sn);
+            if self.waiting.len() >= WAITING_PROOFS && !self.waiting.contains_key(&place) {
+                return err(format!(
+                    "{WAITING_PROOFS} proofs already wait for their events"
+                ));
+            }
+            self.waiting.insert(place, proof);
+            kept += 1;
+        }
+        Ok(kept)
+    }
+
     /// Takes in one registry event, when the issuer's key event log in `log` anchors it with a
-    /// seal of its sequence number and digest. Events come in order; an event already held is
-    /// accepted again, and another event at a number already held is refused.
+    /// seal of its sequence number and digest, or anchors the Merkle root that a proof handed
+    /// over for it ([`Registries::offer_proofs`]) gives. Events come in order; an event
+    /// already held is accepted again, and another event at a number already held is refused.
     pub fn process(&mut self, event: Transaction, log: &Log) -> Result<()> {
         self.take(event, log, None)
     }
@@ -642,58 +700,73 @@ impl Registries {
     }
 
     fn take(&mut self, event: Transaction, log: &Log, proof: Option<&merkle::Proof>) -> Result<()> {
-        let anchor = |issuer: &str| -> Result<u128> {
+        let rd = event.registry().to_string();
+        let sn = match event.ilk() {
+            "rip" => 0,
+            _ => event.sn(),
+        };
+        // An event already held was anchored when it was taken in.
+        if let Some(registry) = self.registries.get(&rd) {
+            if let Some((held, _)) = usize::try_from(sn)
+                .ok()
+                .and_then(|n| registry.events.get(n))
+            {
+                return if held == &event {
+                    Ok(())
+                } else {
+                    err(format!(
+                        "the registry holds another event at sequence number {sn:x}"
+                    ))
+                };
+            }
+        }
+        let waiting = self.waiting.get(&(rd.clone(), sn)).cloned();
+        // Where the issuer's log anchors the event, and the proof that showed it where one did.
+        let anchor = |issuer: &str| -> Result<(u128, Option<merkle::Proof>)> {
             let Some(kel) = log.kel(issuer) else {
                 return err(format!(
                     "the key event log of the issuer {issuer} is not held"
                 ));
             };
-            match proof {
-                None => kel.find_seal(&event.seal()?).ok_or_else(|| {
-                    crate::Error(
-                        "the issuer's key event log does not anchor this registry event".into(),
-                    )
-                }),
-                Some(proof) => merkle::anchored(kel, &proof.root_of(event.said())?).ok_or_else(|| {
-                    crate::Error(
-                        "the issuer's key event log anchors no Merkle root that holds this registry event".into(),
-                    )
-                }),
+            let in_tree = |proof: &merkle::Proof| {
+                merkle::anchored(kel, &proof.root_of(event.said())?)
+                    .map(|at| (at, Some(proof.clone())))
+                    .ok_or_else(|| {
+                        crate::Error(
+                            "the issuer's key event log anchors no Merkle root that holds this registry event".into(),
+                        )
+                    })
+            };
+            match (proof, kel.find_seal(&event.seal()?), &waiting) {
+                (Some(proof), _, _) => in_tree(proof),
+                (None, Some(at), _) => Ok((at, None)),
+                (None, None, Some(proof)) => in_tree(proof),
+                (None, None, None) => {
+                    err("the issuer's key event log does not anchor this registry event")
+                }
             }
         };
-        let rd = event.registry().to_string();
         if event.ilk() == "rip" {
             let issuer = event.field("i").to_string();
-            let at = anchor(&issuer)?;
-            if !self.registries.contains_key(&rd) {
-                self.touched.insert((rd.clone(), 0));
-                self.registries.insert(
-                    rd,
-                    Registry {
-                        issuer,
-                        events: vec![(event, at)],
-                        disclosed: BTreeMap::new(),
-                        proofs: proof.map(|p| (0, p.clone())).into_iter().collect(),
-                    },
-                );
-            }
+            let (at, proof) = anchor(&issuer)?;
+            self.touched.insert((rd.clone(), 0));
+            self.waiting.remove(&(rd.clone(), 0));
+            self.registries.insert(
+                rd,
+                Registry {
+                    issuer,
+                    events: vec![(event, at)],
+                    disclosed: BTreeMap::new(),
+                    proofs: proof.map(|p| (0, p)).into_iter().collect(),
+                },
+            );
             return Ok(());
         }
         let Some(registry) = self.registries.get(&rd) else {
             return err(format!("the registry {rd} is not held"));
         };
-        let at = anchor(&registry.issuer)?;
-        let sn = event.sn();
+        let (at, proof) = anchor(&registry.issuer)?;
         let held = registry.events.len() as u128;
-        if sn < held {
-            return if registry.events[sn as usize].0 == event {
-                Ok(())
-            } else {
-                err(format!(
-                    "the registry holds another event at sequence number {sn:x}"
-                ))
-            };
-        }
         let last = &registry.events[registry.events.len() - 1].0;
         if sn != held || event.field("p") != last.said() {
             return err(
@@ -702,9 +775,10 @@ impl Registries {
         }
         let registry = self.registries.get_mut(&rd).expect("held");
         if let Some(proof) = proof {
-            registry.proofs.insert(sn, proof.clone());
+            registry.proofs.insert(sn, proof);
         }
         registry.events.push((event, at));
+        self.waiting.remove(&(rd.clone(), sn));
         self.touched.insert((rd, sn));
         Ok(())
     }

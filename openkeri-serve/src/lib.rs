@@ -30,11 +30,12 @@ use openkeri::keys::Signer;
 use openkeri::observer::Observer;
 use openkeri::routed::Heading;
 use openkeri::watch::Watcher;
+use openkeri::witness::Witness;
 use openkeri::{keep, Error, Result};
 use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use openkeri_net::rustls::ServerConfig;
 use openkeri_net::{
-    open_registrar, open_witness, Client, Follow, Handler, Host, RegistrarHost, Shelf, WitnessHost,
+    open_registrar, Client, Follow, Handler, Host, RegistrarHost, Shelf, WitnessHost,
 };
 use openkeri_store::File;
 use tokio::net::TcpListener;
@@ -251,6 +252,34 @@ async fn watch_round<T: openkeri_net::Service>(
     }
 }
 
+/// One round of a watcher's reading of ledgers. An event whose backers are ledger registrars
+/// waits until enough of their ledgers hold it. For each entry the watcher's log waits on,
+/// it asks the registrar, where it has a URL for it, and records an entry the registrar's
+/// signed answer gives as final.
+async fn ledger_round(client: &Client, host: &Host<Watcher>) {
+    let wanted = host.with(|watcher, endpoints| {
+        let wanted = watcher.log.wanted();
+        wanted
+            .into_iter()
+            .filter_map(|(registrar, entry)| {
+                let url = Client::place(endpoints, &registrar)?;
+                (!url.starts_with("tcp://")).then_some((registrar, entry, url))
+            })
+            .collect::<Vec<_>>()
+    });
+    for (registrar, entry, url) in wanted {
+        if let Ok(found) = client.ledger(&url, &registrar, &entry).await {
+            if found.is_final() {
+                host.with(|watcher, _| {
+                    watcher
+                        .log
+                        .anchored_on_ledger(&entry.pre, &entry.said, &registrar)
+                });
+            }
+        }
+    }
+}
+
 /// One round of a watcher among its peers: from each peer, its copy of the log of each
 /// identifier the watcher follows, and the evidence of duplicity it holds against it. Both are
 /// taken in as from anyone. A version that differs from the one the watcher saw first is a
@@ -278,23 +307,27 @@ async fn peer_round(
 }
 
 /// One round of an observer: from each registrar it follows, the issuers' logs first, since
-/// they anchor the registries, then the registries.
+/// they anchor the registries, then the registries. The Merkle proofs of a registry of the
+/// specification come before its events, which are taken in under them.
 async fn follow_round(client: &Client, handler: &Arc<dyn Handler>, follow: &[Source]) {
     for source in follow {
-        let mut fetches: Vec<(Request, &str)> = Vec::new();
+        let mut fetches: Vec<(Request, String)> = Vec::new();
         for issuer in &source.issuers {
-            fetches.push((http::log_query(issuer, None), "/"));
+            fetches.push((http::log_query(issuer, None), "/".into()));
         }
         for registry in &source.registries {
-            fetches.push((Request::get(&format!("/query?typ=tel&reg={registry}")), "/"));
+            let request = Request::get(&format!("/query?typ=tel&reg={registry}"));
+            fetches.push((request, "/".into()));
         }
         for rd in &source.specification {
-            fetches.push((Request::get(&format!("/registry/{rd}")), "/registry"));
+            let proofs = format!("/registry/{rd}/proofs");
+            fetches.push((Request::get(&proofs), proofs));
+            fetches.push((Request::get(&format!("/registry/{rd}")), "/registry".into()));
         }
         for (request, path) in fetches {
             if let Ok(response) = client.send(&source.url, &request).await {
                 if response.status == 200 {
-                    hand(handler, &response.body, path);
+                    hand(handler, &response.body, &path);
                 }
             }
         }
@@ -373,7 +406,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
         Kind::Witness => {
             let signer = read_key(needs(kind, "key", &config.key)?)?;
-            let host = Host::open(store(), |store| open_witness(signer, store))?.hold(config.hold);
+            let host = Host::open(store(), |store| Witness::open(signer, store))?.hold(config.hold);
             let pre = host.with(|witness, _| witness.pre().to_string());
             let replies = host.with(|witness, _| {
                 witness.serve_only(config.serves.clone());
@@ -427,6 +460,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 tasks.push(tokio::spawn(async move {
                     loop {
                         watch_round(&client, &host, &handler, &watch).await;
+                        ledger_round(&client, &host).await;
                         peer_round(&client, &handler, &watch, &peers).await;
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
@@ -459,14 +493,22 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             (handler, None)
         }
         Kind::Ledger => {
-            let pre = read_key(needs(kind, "key", &config.key)?)?.public_key();
+            let signer = read_key(needs(kind, "key", &config.key)?)?;
+            let pre = signer.public_key();
             let ledger = FileLedger::open(needs(kind, "ledger", &config.ledger)?)?;
             let host = Host::open(store(), |store| open_registrar(&pre, store))?.hold(config.hold);
+            // Its introduction gives the URLs its ledger is asked at.
+            let replies = own_replies(&pre, &config.urls, |bytes| signer.sign(bytes))?;
+            host.with(|registrar, endpoints| {
+                replies
+                    .iter()
+                    .try_for_each(|reply| endpoints.process(reply, &registrar.log).map(|_| ()))
+            })?;
             trims.push(Box::new({
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
-            let host = RegistrarHost::new(host, Box::new(ledger));
+            let host = RegistrarHost::new(host, signer, Box::new(ledger))?;
             // What was owed when the service last stopped is written first.
             host.settle();
             (Arc::new(host), Some(pre))

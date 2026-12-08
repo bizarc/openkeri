@@ -38,7 +38,9 @@ assert!(round.witnessed());
   batch, before its answer goes out. `WitnessHost`, `WatcherHost`,
   `ObserverHost` and `RegistrarHost` are the hosts of a witness, a
   watcher, a registrar or observer of credential registries, and a ledger
-  registrar, which writes to a `Ledger`. A witness host passes its
+  registrar, which writes to any `openkeri::ledger::Ledger` and signs its
+  answers about it. `Client::ledger` asks a registrar what its ledger
+  holds for an event and takes only an answer the registrar signed. A witness host passes its
   receipts to the other witnesses of an event after each request that
   brought it one.
 - **The mailbox.** A mailbox query is answered with what the mailbox

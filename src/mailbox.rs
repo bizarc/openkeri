@@ -99,7 +99,13 @@ pub struct Mailbox {
     gone: Vec<Place>,
     /// Shelves whose first place moved since the last write.
     moved: BTreeSet<(String, String)>,
+    /// Queries for a log that wait for an event of it to anchor a seal: who asked, whose log,
+    /// and the seal. They are held in memory alone, the oldest going first past [`WAITING`].
+    waiting: VecDeque<(String, String, Value)>,
 }
+
+/// How many queries a mailbox holds that wait for a seal to be anchored.
+pub const WAITING: usize = 1024;
 
 /// Whether a message can travel as the data of a server-sent event: text on one line.
 fn is_text(message: &[u8]) -> bool {
@@ -109,6 +115,38 @@ fn is_text(message: &[u8]) -> bool {
 impl Mailbox {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds a query by `asker` for the log of `pre` until an event of that log anchors
+    /// `seal`, as keripy's witness holds a `logs` query that names an anchor.
+    pub fn wait(&mut self, asker: &str, pre: &str, seal: &Value) {
+        let one = (asker.to_string(), pre.to_string(), seal.clone());
+        if !self.waiting.contains(&one) {
+            self.waiting.push_back(one);
+        }
+        while self.waiting.len() > WAITING {
+            self.waiting.pop_front();
+        }
+    }
+
+    /// Answers the queries that waited for a seal the log of `pre` now anchors: each asker
+    /// gets the log under `/replay`. It gives how many were answered.
+    pub fn answer(&mut self, log: &Log, pre: &str, now: &str) -> Result<usize> {
+        let Some(kel) = log.kel(pre) else {
+            return Ok(0);
+        };
+        let messages = kel.replay_messages();
+        let anchors = |seal: &Value| messages.iter().any(|m| m.event.anchors().contains(seal));
+        let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(_, of, seal)| of == pre && anchors(seal));
+        self.waiting = rest.into();
+        for (asker, _, _) in &ready {
+            for message in &messages {
+                self.put_at(asker, "/replay", &message.encode_bytes()?, now);
+            }
+        }
+        Ok(ready.len())
     }
 
     /// Keeps a message for `pre` under a topic, and gives its place there. When it came is not

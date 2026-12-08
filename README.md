@@ -153,7 +153,9 @@ Limits of what is built:
   as an event in CBOR, does not travel as a server-sent event: a reader
   gets it by asking for a plain stream, which keripy does not do.
   `mailbox::reach` says where a message for a recipient goes, as keripy
-  decides it, and the sender still makes the visits.
+  decides it, and the sender still makes the visits. A query for a log
+  that names a seal is held until the log anchors the seal, in memory
+  alone: a host that restarts forgets it.
 - **Duplicity.** A watcher keeps evidence of each fork its own log
   shows, compares what it holds with the watchers it is told are its
   peers, and gives the evidence to whoever asks. It reports only on the

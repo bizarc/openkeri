@@ -747,6 +747,8 @@ fn take<P: Party>(
                     out.extend(bytes);
                 }
             }
+            // A query that waited for this log to anchor a seal is answered now.
+            mailbox.answer(party.log(), &pre, now).map_err(bad)?;
         }
         "rpy" => {
             endpoints.process(&message, party.log()).map_err(bad)?;
@@ -795,6 +797,27 @@ fn take<P: Party>(
             let route = said::text(&event.ked, "r").map_err(bad)?;
             match route.trim_start_matches('/') {
                 "logs" => {
+                    // A query that names a seal is for the log once it anchors the seal. Until
+                    // then it is held, and the answer goes to the asker's mailbox.
+                    if let Some(seal) = field("a").filter(|a| a.is_object()) {
+                        let anchored = party.log().kel(pre).is_some_and(|kel| {
+                            kel.replay_messages()
+                                .iter()
+                                .any(|m| m.event.anchors().contains(seal))
+                        });
+                        if !anchored {
+                            if askers.is_empty() {
+                                return Err(Response::refused(
+                                    404,
+                                    format!("no event of {pre} anchors the seal yet, and the asker has no mailbox here"),
+                                ));
+                            }
+                            for asker in &askers {
+                                mailbox.wait(asker, pre, seal);
+                            }
+                            return Ok(());
+                        }
+                    }
                     let sn = number(field("s")).unwrap_or(0);
                     match replayed(party.log(), pre, sn).map_err(bad)? {
                         Some(stream) => {

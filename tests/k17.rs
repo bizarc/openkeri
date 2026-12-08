@@ -502,7 +502,7 @@ fn a_credential_travels_with_its_logs_in_one_stream_as_keripy_exports_it() {
     let iss = tel::issue(made.said(), vcp.pre(), NOW).unwrap();
     let sealing = interact(&pre, 2, anchor.said(), vec![seal(iss.pre(), 0, iss.said())]).unwrap();
     log.process(signed(sealing.clone(), &signer(1))).unwrap();
-    registries.process(iss, &log).unwrap();
+    registries.process(iss.clone(), &log).unwrap();
 
     // The stream: key events, the registry's events with the place of each anchor, and the
     // credential with the place of the event that seals its issuance.
@@ -515,14 +515,30 @@ fn a_credential_travels_with_its_logs_in_one_stream_as_keripy_exports_it() {
         stream.extend(message.encode_bytes().unwrap());
     }
     let mut carried = Signed::new(made.clone());
+    // keripy names the registry's record of the credential: its issuance event.
     carried.message.seals.push(Seal::Event {
+        i: iss.pre().to_string(),
+        s: 0,
+        d: iss.said().to_string(),
+    });
+    stream.extend(carried.encode().unwrap());
+    // The credential's attachment is keripy's group of seal source triples.
+    assert!(String::from_utf8_lossy(&stream).contains(&format!("-IAB{}", made.said())));
+    // Before the issuer's log seals that record, the credential waits.
+    let mut early = Log::new();
+    early.process(signed(icp.clone(), &signer(1))).unwrap();
+    assert!(matches!(
+        carried.authenticate(&early).unwrap(),
+        Checked::Waits(_)
+    ));
+    // A triple that names the issuer's own sealing event is taken too.
+    let mut direct = Signed::new(made.clone());
+    direct.message.seals.push(Seal::Event {
         i: pre.clone(),
         s: 2,
         d: sealing.said().to_string(),
     });
-    stream.extend(carried.encode().unwrap());
-    // The credential's attachment is keripy's group of seal source triples.
-    assert!(String::from_utf8_lossy(&stream).contains(&format!("-IAB{pre}")));
+    assert!(matches!(direct.authenticate(&log).unwrap(), Checked::By(_)));
 
     // A reader that holds nothing takes it in order and verifies the credential.
     let (mut theirs, mut held, mut found) = (Log::new(), Registries::new(), Vec::new());
@@ -701,4 +717,62 @@ fn a_forwarded_message_keeps_what_the_message_it_wraps_carries() {
     assert_eq!(inner, request);
     let again = inner.pathed[0].message(&inner.event).unwrap();
     assert_eq!(again, held);
+}
+
+/// A query for a log that names a seal is held until the log anchors the seal, and the
+/// answer goes to the asker's mailbox: how a keripy delegate learns that its delegator
+/// approved it.
+#[test]
+fn a_query_that_names_a_seal_is_answered_when_the_log_anchors_it() {
+    let mut host = Host::new(2);
+    let approver = incept(&terms(50, &[2], 1)).unwrap();
+    let asker = incept(&terms(52, &[2], 1)).unwrap();
+    for (event, by) in [(&approver, signer(50)), (&asker, signer(52))] {
+        let request = http::post(&signed(event.clone(), &by), None, "/").unwrap();
+        assert!(host.answer(&request).status < 300);
+    }
+    let awaited = openkeri::event::seal(
+        "EAJUzx2s17wuQMiOi1M-9bRXYp8ZJqWMc-S8k_p7GH4Q",
+        0,
+        asker.said(),
+    );
+    let q = json!({ "i": approver.pre(), "src": host.witness.pre(), "a": awaited })
+        .as_object()
+        .unwrap()
+        .clone();
+    let heading = Heading {
+        sender: "",
+        dt: NOW,
+        route: "logs",
+    };
+    let query = openkeri::routed::query(heading, "", q, Format::V1).unwrap();
+    let query = endorsed(query, asker.pre(), &signer(52));
+    let request = http::post(&query, None, "/").unwrap();
+
+    // Nothing anchors the seal yet: the query is taken, and nothing is answered.
+    let first = host.answer(&request);
+    assert!(
+        first.status < 300,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    assert!(first.body.is_empty());
+    let replayed = |host: &Host| {
+        let stream = host.mailbox.stream(asker.pre(), &mut topics(&["/replay"]));
+        Message::parse_bytes(&stream).unwrap()
+    };
+    assert!(replayed(&host).is_empty());
+
+    // The log anchors it: the asker's mailbox holds the log, the sealing event included.
+    let sealing = interact(approver.pre(), 1, approver.said(), vec![awaited.clone()]).unwrap();
+    let request = http::post(&signed(sealing.clone(), &signer(50)), None, "/").unwrap();
+    assert!(host.answer(&request).status < 300);
+    let held = replayed(&host);
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[1].event.said(), sealing.said());
+    assert_eq!(held[1].witness_signatures.len(), 1);
+
+    // Asked again, the answer comes at once.
+    let request = http::post(&query, None, "/").unwrap();
+    assert!(!host.answer(&request).body.is_empty());
 }

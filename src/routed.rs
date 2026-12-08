@@ -437,10 +437,26 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
     let mut sealed = None;
     // The place may come as a couple, or, as keripy attaches it to a credential, as a triple
     // that also names the log, which is then the sender's.
+    // With a registry, keripy's triple names the registry's record of the credential instead:
+    // an event whose `i` is the message's digest. The place is then the event of the sender's
+    // log that seals that record.
     let triple = message.seals.iter().find_map(|seal| match seal {
         Seal::Event { i, s, d } if !from.is_empty() && i == from => Some((*s, d.clone())),
+        Seal::Event { i, .. } if !from.is_empty() && i == event.said() => {
+            let kel = log.kel(from)?;
+            let sn = kel.find_seal(seal)?;
+            Some((sn, kel.event_at(sn)?.said().to_string()))
+        }
         _ => None,
     });
+    let names_record = |seal: &Seal| matches!(seal, Seal::Event { i, .. } if i == event.said());
+    if triple.is_none() && message.seal_source.is_none() && !from.is_empty() {
+        if let Some(Seal::Event { d, .. }) = message.seals.iter().find(|s| names_record(s)) {
+            return Ok(Checked::Waits(format!(
+                "the log of {from} does not seal the record {d} of the message yet"
+            )));
+        }
+    }
     if let Some((sn, said)) = message.seal_source.clone().or(triple) {
         let (sn, said) = (&sn, &said);
         if from.is_empty() {

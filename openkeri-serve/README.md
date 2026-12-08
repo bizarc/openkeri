@@ -107,7 +107,12 @@ In short:
   recipient's share, is removed from the mailbox and from the file. A
   place in a topic is never given twice, so a reader that comes back is
   sent what is still held from its place on.
-- **Logging.** A service prints where it listens and nothing after.
+- **A query that waits.** A `logs` query that names a seal is held until
+  the log anchors the seal, and its answer goes to the asker's mailbox.
+  Up to 1,024 such queries are held, in memory alone: a restart forgets
+  them, and the asker asks again.
+- **Logging.** A service prints where it listens. With `log` set it also
+  prints one line for each request; it has no other log.
 - **keripy.** CI runs keripy 1.3.6's command line against the witness:
   an introduction, an inception, a rotation and an interaction, with the
   receipts read from the mailbox; a delegated inception approved by its

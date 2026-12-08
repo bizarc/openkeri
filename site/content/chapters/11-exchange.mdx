@@ -62,11 +62,13 @@ A message is answered once, so a second `admit` for the same grant is refused.
 
 The steps run the same three parts. The employer is a party: it keeps the four logs, the endpoint records and the exchange between calls. The other three parties are played by their seeds, as in earlier chapters.
 
-Most of the 70 steps come in threes: write a message, sign it, attach the signature.
+Most of the 71 steps come in threes: write a message, sign it, attach the signature.
 
 <Run sample="ch11-exchange" />
 
 "What the employer holds for the holder's agent" has two empty lists. After the signed role, `authorized` names the agent and `endpoints` is still empty. After the signed address, in "The introduction is proven", `endpoints` has the address `https://new.example.com/agent`.
+
+"Where a message for the holder goes" is `party.reach`. Its answer has one entry under `each`: the agent, with its address. A sender delivers to every host under `each`. For a recipient with no such host, the answer has `one_of`, the recipient's witnesses, and one of them is enough.
 
 "The employer is given the forged role" takes nothing: `taken` is empty, and `refused` says that the message is not signed by the sender it names.
 
@@ -82,7 +84,7 @@ Try a change. In the step "The employer holds the other three logs", take `${hol
 
 ## What is Rust only
 
-In release 0.5.1 the JSON interface has no operation that makes the metadata form of a credential, so an offer that hides the credential's digest is shown as Rust.
+In release 0.5.2 the JSON interface has no operation that makes the metadata form of a credential, so an offer that hides the credential's digest is shown as Rust.
 
 ## What you ran
 

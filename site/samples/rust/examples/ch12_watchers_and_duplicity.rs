@@ -115,6 +115,10 @@ fn main() -> openkeri::Result<()> {
         "the juror finds, after            {}",
         juror.examine(&watchers[0].log)
     );
+    println!(
+        "watcher 0's own juror holds       {}",
+        watchers[0].juror.evidence(&pre).len()
+    );
     let evidence = juror.evidence(&pre)[0].clone();
     println!(
         "the evidence                      sequence number {}, held {}…, other {}…",

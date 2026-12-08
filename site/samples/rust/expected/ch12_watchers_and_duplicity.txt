@@ -10,6 +10,7 @@ watcher 0 alone finds duplicity   false
 the juror finds, before           0
 watcher 0 sees version B          Duplicitous
 the juror finds, after            1
+watcher 0's own juror holds       1
 the evidence                      sequence number 1, held EOXF…, other EMla…
 the judge's verdict               Duplicitous { sn: 1 }
 the judge's own log holds event 1 false

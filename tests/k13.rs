@@ -674,6 +674,38 @@ fn a_direct_connection_gets_the_witnesss_receipts_back() {
     assert_eq!(stream::cut(b""), (0, 0));
 }
 
+/// KERIA 0.4.4 puts a forwarded message in one stream twice, first with no signatures and then
+/// signed. keripy takes the rest of a stream past a message it refuses, and so does a request
+/// here: the request is refused only when every message in it is, with the first one's reason.
+#[test]
+fn a_refused_message_does_not_stop_the_rest_of_a_stream() {
+    let mut host = Host::new(0);
+    let to = host.witness.pre().to_string();
+    let icp = incept(&terms(1, &[0], 1)).unwrap();
+    let ixn = interact(icp.pre(), 1, icp.said(), vec![]).unwrap();
+    // A routed message that names its sender and carries no signature is always refused.
+    let unsigned = |pre: &str| Message::new(http::state_query(pre, &to, NOW).unwrap(), vec![]);
+    let alone = host.answer(&http::post(&unsigned(icp.pre()), Some(&to), "/").unwrap());
+    assert_eq!(alone.status, 400, "{}", alone.reason());
+
+    let mut stream = signed(icp.clone(), &signer(1)).encode_bytes().unwrap();
+    stream.extend(unsigned(icp.pre()).encode_bytes().unwrap());
+    stream.extend(signed(ixn.clone(), &signer(1)).encode_bytes().unwrap());
+    let put = host.answer(&http::put(&stream, "/"));
+    assert!(put.status < 300, "{} {}", put.status, put.reason());
+    let held = host.answer(&Request::get(&format!("/query?typ=kel&pre={}", icp.pre())));
+    let events = Message::parse_bytes(&held.body).unwrap();
+    let saids: Vec<_> = events.iter().map(|m| m.event.said()).collect();
+    assert_eq!(saids, [icp.said(), ixn.said()]);
+
+    // Every message refused: the request is, with the first message's reason.
+    let mut refused = unsigned(icp.pre()).encode_bytes().unwrap();
+    refused.extend(unsigned(ixn.pre()).encode_bytes().unwrap());
+    let both = host.answer(&http::put(&refused, "/"));
+    assert_eq!(both.status, 400);
+    assert_eq!(both.reason(), alone.reason());
+}
+
 /// Every gossip visit of every witness, as requests between the hosts, until none is due.
 /// Gives the count of visits made.
 fn gossip(hosts: &mut [Host], fanout: usize) -> usize {

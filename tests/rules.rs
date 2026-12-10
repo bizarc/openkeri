@@ -198,6 +198,68 @@ fn a_rotation_changes_the_witnesses_and_the_new_ones_receipt_it() {
     assert_eq!(log.process(by_new_witness).unwrap(), Outcome::Accepted);
 }
 
+/// Signify-TS 0.4.1, the client GLEIF recommends with KERIA 0.4.4, writes a rotation's backer
+/// threshold as a JSON number (`"bt":1`) and an inception's as text. keripy takes both, and so
+/// does this crate; a number that is not a whole count is still refused.
+#[test]
+fn a_backer_threshold_written_as_a_number_is_read_as_a_count() {
+    let terms = Inception {
+        witnesses: vec![witness(1).public_key()],
+        witness_threshold: 1,
+        ..Inception::single(
+            &signer(1).public_key(),
+            &key_digest(&signer(2).public_key()),
+        )
+    };
+    let icp = incept(&terms).unwrap();
+    let mut first = signed(icp.clone(), &signer(1));
+    first.witness_signatures = vec![IndexedSignature::both(0, witness(1).sign(&icp.raw))];
+    let mut log = Log::new();
+    log.process(first).unwrap();
+
+    let as_text = rotate(&Rotation {
+        pre: icp.pre().into(),
+        sn: 1,
+        prior: icp.said().into(),
+        keys: vec![signer(2).public_key()],
+        threshold: Threshold::Simple(1),
+        next: vec![key_digest(&signer(3).public_key())],
+        next_threshold: Threshold::Simple(1),
+        witness_threshold: 1,
+        cuts: vec![],
+        adds: vec![],
+        data: vec![],
+        delegated: false,
+        config: vec![],
+    })
+    .unwrap();
+    assert_eq!(as_text.ked["bt"], json!("1"));
+    let with_bt = |bt: Value| {
+        let mut ked = as_text.ked.clone();
+        ked.insert("bt".into(), bt);
+        Event::from_sad(openkeri::said::saidify(&ked, &["d"]).unwrap()).unwrap()
+    };
+    let witnessed = |event: &Event| {
+        let mut message = signed(event.clone(), &signer(2));
+        message.witness_signatures = vec![IndexedSignature::both(0, witness(1).sign(&event.raw))];
+        message
+    };
+
+    for bad in [json!(-1), json!(1.5)] {
+        let refused = log.process(witnessed(&with_bt(bad.clone()))).unwrap_err();
+        assert!(refused.0.contains("'bt'"), "{bad}: {}", refused.0);
+    }
+    let as_number = with_bt(json!(1));
+    assert!(as_number.text().contains(r#""bt":1,"#));
+    assert_eq!(
+        log.process(witnessed(&as_number)).unwrap(),
+        Outcome::Accepted
+    );
+    let kel = log.kel(icp.pre()).unwrap();
+    let state = kel.state().unwrap();
+    assert_eq!((state.sn, state.witness_threshold), (1, 1));
+}
+
 #[test]
 fn two_valid_events_at_one_sequence_number_are_a_fork() {
     let (mut log, icp) = started();

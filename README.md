@@ -203,6 +203,33 @@ Limits of what is built:
   watcher, the registrar, the observer and the ledger registrar, since
   keripy 1.3.6 ships no service of those kinds to run them against.
   Roadmap: "Waiting on others".
+- **KERIA and Signify-TS.** The versions GLEIF recommends for vLEI
+  issuers (KERIA 0.4.4, Signify-TS 0.4.1 and keripy 1.2.17) were run
+  against this crate's witness by hand, not in CI. Two things they do
+  differ from the specification, and the witness takes both as keripy
+  does:
+  - Signify-TS 0.4.1 writes a rotation's backer threshold as a JSON
+    number (`"bt":1`), where the specification makes `bt` a hex string,
+    and it writes an inception's as text. A `bt` that is a whole number is
+    read as the same count; before this, the witness refused every
+    rotation from Signify-TS, so a KERIA identifier with this crate's
+    witness could not rotate its keys.
+  - KERIA 0.4.4 puts a forwarded message (`/fwd`) in one `PUT` stream
+    twice, first with no signatures and then signed. A message refused in
+    a stream no longer stops the messages after it; the request is
+    refused only when every message in it is. Before this, the signed
+    copy behind the unsigned one was never taken.
+  Both are in release 0.8.1 of this crate and 0.6.1 of `openkeri-serve`.
+  With both, KERIA incepts, interacts, rotates, creates a registry,
+  issues, grants and revokes through this crate's witness, and this crate
+  verifies KERIA's credential and finds it revoked after the revocation.
+  A holder that knows the issuer only by its witness OOBI sends its admit
+  to the witness (`/fwd`), and the witness holds it in the issuer's
+  mailbox. KERIA 0.4.4 reads no witness mailbox, so the issuer's agent
+  never gets it; keripy 1.2.17's witness gives the same result. With the
+  issuer's agent OOBI the holder sends the admit to the issuer's agent,
+  and the issuer gets it. Parties on KERIA need each other's agent OOBIs
+  for IPEX; a witness OOBI is enough to verify the issuer's log.
 - **Registry events at a witness.** A witness takes the registry events
   (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
   keripy's witness does, holds each once the issuer's log anchors it, and

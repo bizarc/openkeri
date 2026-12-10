@@ -387,3 +387,16 @@ pub fn hex(sad: &Sad, label: &str) -> Result<u128> {
         )),
     }
 }
+
+/// A count field of `sad`, such as a backer threshold: hex text, as the specification writes
+/// it, or a JSON whole number. keripy reads both, and Signify-TS 0.4.1, the client GLEIF
+/// recommends with KERIA 0.4.4, writes `bt` in a rotation as a number.
+pub fn count(sad: &Sad, label: &str) -> Result<u128> {
+    match sad.get(label) {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(u128::from)
+            .ok_or_else(|| crate::Error(format!("the field '{label}' is not a whole number"))),
+        _ => hex(sad, label),
+    }
+}

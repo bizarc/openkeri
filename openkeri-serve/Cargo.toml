@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-serve"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ name = "openkeri-serve"
 path = "src/main.rs"
 
 [dependencies]
-openkeri = { path = "..", version = "0.8.0" }
+openkeri = { path = "..", version = "0.8.1" }
 openkeri-net = { path = "../openkeri-net", version = "0.6.0" }
 openkeri-store = { path = "../openkeri-store", version = "0.6" }
 serde_json = { version = "1", features = ["preserve_order"] }

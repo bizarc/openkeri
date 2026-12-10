@@ -219,6 +219,7 @@ Limits of what is built:
     a stream no longer stops the messages after it; the request is
     refused only when every message in it is. Before this, the signed
     copy behind the unsigned one was never taken.
+  Both are in release 0.8.1 of this crate and 0.6.1 of `openkeri-serve`.
   With both, KERIA incepts, interacts, rotates, creates a registry,
   issues, grants and revokes through this crate's witness, and this crate
   verifies KERIA's credential and finds it revoked after the revocation.

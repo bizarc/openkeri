@@ -222,9 +222,13 @@ Limits of what is built:
   With both, KERIA incepts, interacts, rotates, creates a registry,
   issues, grants and revokes through this crate's witness, and this crate
   verifies KERIA's credential and finds it revoked after the revocation.
-  An admit forwarded to the issuer through a witness mailbox did not reach
-  the issuer with this crate's witness or with keripy 1.2.17's; that is
-  not settled.
+  A holder that knows the issuer only by its witness OOBI sends its admit
+  to the witness (`/fwd`), and the witness holds it in the issuer's
+  mailbox. KERIA 0.4.4 reads no witness mailbox, so the issuer's agent
+  never gets it; keripy 1.2.17's witness gives the same result. With the
+  issuer's agent OOBI the holder sends the admit to the issuer's agent,
+  and the issuer gets it. Parties on KERIA need each other's agent OOBIs
+  for IPEX; a witness OOBI is enough to verify the issuer's log.
 - **Registry events at a witness.** A witness takes the registry events
   (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
   keripy's witness does, holds each once the issuer's log anchors it, and

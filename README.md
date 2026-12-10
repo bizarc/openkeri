@@ -203,6 +203,28 @@ Limits of what is built:
   watcher, the registrar, the observer and the ledger registrar, since
   keripy 1.3.6 ships no service of those kinds to run them against.
   Roadmap: "Waiting on others".
+- **KERIA and Signify-TS.** The versions GLEIF recommends for vLEI
+  issuers (KERIA 0.4.4, Signify-TS 0.4.1 and keripy 1.2.17) were run
+  against this crate's witness by hand, not in CI. Two things they do
+  differ from the specification, and the witness takes both as keripy
+  does:
+  - Signify-TS 0.4.1 writes a rotation's backer threshold as a JSON
+    number (`"bt":1`), where the specification makes `bt` a hex string,
+    and it writes an inception's as text. A `bt` that is a whole number is
+    read as the same count; before this, the witness refused every
+    rotation from Signify-TS, so a KERIA identifier with this crate's
+    witness could not rotate its keys.
+  - KERIA 0.4.4 puts a forwarded message (`/fwd`) in one `PUT` stream
+    twice, first with no signatures and then signed. A message refused in
+    a stream no longer stops the messages after it; the request is
+    refused only when every message in it is. Before this, the signed
+    copy behind the unsigned one was never taken.
+  With both, KERIA incepts, interacts, rotates, creates a registry,
+  issues, grants and revokes through this crate's witness, and this crate
+  verifies KERIA's credential and finds it revoked after the revocation.
+  An admit forwarded to the issuer through a witness mailbox did not reach
+  the issuer with this crate's witness or with keripy 1.2.17's; that is
+  not settled.
 - **Registry events at a witness.** A witness takes the registry events
   (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
   keripy's witness does, holds each once the issuer's log anchors it, and

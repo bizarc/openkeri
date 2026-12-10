@@ -8,7 +8,7 @@
 //! | request | what it carries | answer |
 //! |---|---|---|
 //! | `POST /` | one message: the event is the body, its attachments the `CESR-ATTACHMENT` header | `204` |
-//! | `PUT /` | a whole stream as the body | `204` |
+//! | `PUT /` | a whole stream as the body; a message refused does not stop the rest | `204`, or the first refusal when every message is refused |
 //! | `POST /receipts` | a key event, as `POST /` carries one | `200` with the witness's receipt, `202` where the event waits |
 //! | `GET /receipts?pre=&sn=` | | `200` with every receipt held for the event |
 //! | `GET /query?typ=kel&pre=&sn=` | | `200` with the log from that sequence number |
@@ -1213,16 +1213,25 @@ fn serve<P: Party>(
                     Err(refusal) => refusal,
                 };
             }
+            // A message that is refused does not stop the ones after it, as on a direct
+            // connection and as keripy takes a stream: KERIA 0.4.4 puts a forwarded message
+            // in one stream twice, unsigned and then signed. The request is refused only when
+            // every message in it was, with the first message's reason.
             let mut out = Vec::new();
+            let mut first_refusal = None;
+            let mut taken_any = false;
             for message in messages {
-                let taken = take(party, endpoints, mailbox, message, false, now, &mut out);
-                if let Err(refusal) = taken {
-                    return refusal;
+                match take(party, endpoints, mailbox, message, false, now, &mut out) {
+                    Ok(()) => taken_any = true,
+                    Err(refusal) => {
+                        first_refusal.get_or_insert(refusal);
+                    }
                 }
             }
-            match out.is_empty() {
-                true => Response::status(204),
-                false => Response::stream(out),
+            match (taken_any, first_refusal, out.is_empty()) {
+                (false, Some(refusal), _) => refusal,
+                (_, _, true) => Response::status(204),
+                (_, _, false) => Response::stream(out),
             }
         }
         ("GET", "/query") => {

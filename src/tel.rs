@@ -746,7 +746,7 @@ impl Registries {
         let issuer = said::text(ked, "ii")?.to_string();
         let no_backers = said::texts(ked, "c")?.iter().any(|c| c == "NB");
         let backers = said::texts(ked, "b")?;
-        let threshold = u64::try_from(said::hex(ked, "bt")?)
+        let threshold = u64::try_from(said::count(ked, "bt")?)
             .map_err(|_| Error("the backer threshold is too large".into()))?;
         if no_backers && !backers.is_empty() {
             return Err(Error("a registry that states 'NB' lists no backers".into()).into());
@@ -825,7 +825,7 @@ impl Registries {
             &said::texts(ked, "br")?,
             &said::texts(ked, "ba")?,
         )?;
-        let threshold = u64::try_from(said::hex(ked, "bt")?)
+        let threshold = u64::try_from(said::count(ked, "bt")?)
             .map_err(|_| Error("the backer threshold is too large".into()))?;
         backer_terms(&backers, Some(threshold))?;
         let anchored_at = anchored(log, &registry.issuer, message)?;

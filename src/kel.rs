@@ -1811,7 +1811,7 @@ fn rotation_state(prior: &KeyState, message: &Message) -> Result<(KeyState, Vec<
 
 /// The backer threshold of an establishment event: a count that fits 64 bits.
 fn backer_threshold(ked: &said::Sad) -> Result<u64> {
-    u64::try_from(said::hex(ked, "bt")?).or_else(|_| err("the backer threshold is too large"))
+    u64::try_from(said::count(ked, "bt")?).or_else(|_| err("the backer threshold is too large"))
 }
 
 /// Whether the backers are registrars after these traits: the later of `RB` and `NRB` holds, and

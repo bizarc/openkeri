@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The page makes no network request: the policy forbids every fetch, and the WebAssembly is in the page. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KERI recovery code</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #2a6; --bad: #c33; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; margin-bottom: .25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
+  p.lead, .muted { color: var(--muted); }
+  label { display: block; font-weight: 600; margin-top: 1rem; }
+  textarea, input { width: 100%; box-sizing: border-box; font: 14px/1.4 ui-monospace, monospace; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea { min-height: 6rem; }
+  button { font: inherit; margin-top: 1rem; padding: .5rem 1rem; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+  button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+  .code { font: 600 1.25rem/1.6 ui-monospace, monospace; letter-spacing: .05em; word-spacing: .4em; padding: 1rem; border: 2px dashed var(--accent); border-radius: 8px; margin: 1rem 0; overflow-wrap: anywhere; }
+  .out { font: 13px/1.4 ui-monospace, monospace; padding: .75rem; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .error { color: var(--bad); font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>KERI recovery code</h1>
+<p class="lead">openkeri <span id="version">VERSION</span>. This page runs on this device alone and sends nothing anywhere. You can save it and open it with the network turned off.</p>
+
+<h2>1. Make a recovery code</h2>
+<p>A recovery code makes a recovery key. Give the service that makes your identifier only the key's <em>digest</em>. The identifier then commits to it as a next key, so the code can later move the identifier to a wallet you choose, without the service and without your passkey.</p>
+<button class="primary" id="make">Make a recovery code</button>
+<div id="made" hidden>
+  <p><strong>Write this code down and keep it somewhere safe and offline.</strong> This page does not keep it, and it is not shown again. Anyone who has it can take control of the identifier.</p>
+  <div class="code" id="code"></div>
+  <label for="digest">The digest to give the service</label>
+  <input id="digest" readonly>
+  <p class="muted">The digest reveals nothing about the code.</p>
+</div>
+
+<h2>2. Use a recovery code</h2>
+<p>Use this when you leave the service, or lose your passkey. The page writes and signs a rotation that moves the identifier to the next keys of your new wallet.</p>
+<label for="secret">Recovery code</label>
+<input id="secret" autocomplete="off" spellcheck="false" placeholder="the code, with or without its spaces">
+<label for="kel">The identifier's key event log</label>
+<textarea id="kel" spellcheck="false" placeholder="the log as a CESR stream, from the service, a witness or a watcher"></textarea>
+<label for="next">The next-key digests of your new wallet, one per line</label>
+<textarea id="next" spellcheck="false" placeholder="E..."></textarea>
+<label for="nt">Next threshold (optional; 1 if left empty)</label>
+<input id="nt" placeholder="1">
+<button class="primary" id="rotate">Write and sign the rotation</button>
+<div id="rotated" hidden>
+  <p id="summary"></p>
+  <label for="message">The signed rotation</label>
+  <textarea id="message" readonly></textarea>
+  <button id="copy">Copy</button>
+  <button id="save">Save as a file</button>
+  <p><strong>Next:</strong> give the rotation to the identifier's witnesses or your new wallet, and have the wallet rotate once more, at once. Until it does, the recovery key signs for the identifier, so keep the code safe until then.</p>
+</div>
+<p class="error" id="error" role="alert"></p>
+
+<script>/*GLUE*/</script>
+<script>
+const WASM = "WASM_BASE64";
+const $ = (id) => document.getElementById(id);
+let ready = null;
+
+function bytesOf(base64) {
+  const text = atob(base64);
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+  return out;
+}
+
+function base64url(bytes) {
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function call(operation, args) {
+  ready ??= wasm_bindgen({ module_or_path: bytesOf(WASM) });
+  await ready;
+  const answer = JSON.parse(wasm_bindgen.call(operation, JSON.stringify(args)));
+  if (!answer.ok) throw new Error(answer.error);
+  return answer;
+}
+
+function shown(error) {
+  $("error").textContent = error ? String(error.message || error) : "";
+}
+
+$("make").onclick = async () => {
+  shown(null);
+  try {
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const secret = base64url(raw);
+    raw.fill(0);
+    const { digest } = await call("recovery.key", { secret });
+    $("code").textContent = secret.match(/.{1,4}/g).join(" ");
+    $("digest").value = digest;
+    $("made").hidden = false;
+  } catch (e) { shown(e); }
+};
+
+$("rotate").onclick = async () => {
+  shown(null);
+  $("rotated").hidden = true;
+  try {
+    const next = $("next").value.split(/\s+/).filter(Boolean);
+    const args = { secret: $("secret").value, kel: $("kel").value.trim(), next };
+    const nt = $("nt").value.trim();
+    if (nt) args.next_threshold = /^\d+$/.test(nt) ? Number(nt) : JSON.parse(nt);
+    const answer = await call("recovery.rotate", args);
+    const text = typeof answer.message === "string" ? answer.message : JSON.stringify(answer.message);
+    $("message").value = text;
+    let summary = `Rotation ${answer.sn} of ${(typeof answer.event === "string" && answer.event.match(/"i":"([^"]+)"/)?.[1]) || "the identifier"} reveals the recovery key (place ${answer.place} of the committed next keys). `;
+    if (answer.outcome === "accepted") summary += "A validator of the log accepts it as it is.";
+    else if (answer.outcome === "escrowed") summary += `It waits for receipts from the identifier's ${answer.witnesses.length} witness(es): send it to them.`;
+    else summary += `A validator of the log reaches: ${answer.outcome}.`;
+    if (answer.delegated) summary += " The identifier is delegated: its delegator must also approve the rotation.";
+    $("summary").textContent = summary;
+    $("rotated").hidden = false;
+  } catch (e) { shown(e); }
+};
+
+$("copy").onclick = () => navigator.clipboard.writeText($("message").value);
+$("save").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([$("message").value], { type: "application/cesr" }));
+  link.download = "exit-rotation.cesr";
+  link.click();
+};
+</script>
+</body>
+</html>

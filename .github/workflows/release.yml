@@ -57,11 +57,20 @@ jobs:
           EOF
           cp LICENSE stage/LICENSE
 
+      # The recovery page: one HTML file that holds the WebAssembly, so it opens
+      # from a file with the network off.
+      - name: Build the recovery page
+        run: |
+          wasm-pack build --release --target no-modules --out-dir stage/nomodules --out-name openkeri -- --locked --features wasm
+          python3 tools/recovery/build.py stage/nomodules "${{ steps.version.outputs.version }}" \
+            "openkeri-recovery-${{ steps.version.outputs.version }}.html"
+
       - name: Package
         run: |
-          asset="openkeri-wasm-${{ steps.version.outputs.version }}.tar.gz"
+          version="${{ steps.version.outputs.version }}"
+          asset="openkeri-wasm-${version}.tar.gz"
           tar -czf "${asset}" -C stage web LICENSE
-          sha256sum "${asset}" > SHA256SUMS.txt
+          sha256sum "${asset}" "openkeri-recovery-${version}.html" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish
@@ -69,6 +78,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${{ steps.version.outputs.version }}"
-          gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" SHA256SUMS.txt \
+          gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" "openkeri-recovery-${version}.html" SHA256SUMS.txt \
             --title "openkeri ${version}" \
-            --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. Check the archive against SHA256SUMS.txt."
+            --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. \`openkeri-recovery-${version}.html\` is the recovery page: it makes a recovery code, and signs the rotation that a code makes, on the device alone. Check each file against SHA256SUMS.txt."

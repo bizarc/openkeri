@@ -7,7 +7,7 @@ export function wasmInstallLines(version = OPENKERI_VERSION) {
   return [
     `curl -fsSLO ${base}/openkeri-wasm-${version}.tar.gz`,
     `curl -fsSLO ${base}/SHA256SUMS.txt`,
-    "shasum -a 256 -c SHA256SUMS.txt",
+    `grep openkeri-wasm-${version}.tar.gz SHA256SUMS.txt | shasum -a 256 -c`,
     `tar xzf openkeri-wasm-${version}.tar.gz`,
   ];
 }

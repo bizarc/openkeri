@@ -13,11 +13,12 @@ crates: `ed25519-dalek` for signatures, `blake3` for digests,
 and `rmp-serde` for MessagePack. The other algorithms come from `k256`
 and `p256` (ECDSA), `ed448-goldilocks-plus` (Ed448), `blake2`, `sha2` and `sha3` (digests), and
 `crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `argon2`
-(nonces and keys derived from a salt), `jsonschema` (schema validation,
+(nonces and keys derived from a salt), `hmac` (HKDF-SHA-256, for keys
+derived from a passkey's secret), `jsonschema` (schema validation,
 with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
-`x25519`, `argon2`, `schema`, `entropy`), each on unless a build turns it
+`x25519`, `argon2`, `hkdf`, `schema`, `entropy`), each on unless a build turns it
 off.
 
 ## What is built
@@ -38,7 +39,7 @@ off.
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1, ECDSA secp256r1 and Ed448; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
-| `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
+| `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; keys derived from a passkey's secret or a recovery code with HKDF-SHA-256, the same keys WebCrypto makes, and the rotation a recovery key makes alone; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
@@ -161,7 +162,7 @@ Limits of what is built:
 - **Secrets in memory.** Seeds, salts, passcodes, the keys stretched from
   them, decrypted secrets and signing keys are wiped from memory when they
   are dropped, with the `zeroize` crate. The JSON interface wipes the
-  seed, salt and passcode arguments it read, and those in its answer,
+  seed, salt, passcode and secret arguments it read, and those in its answer,
   once a call is done. A copy the host keeps, such as a JavaScript string,
   is outside the crate.
 - **Connections.** This crate opens no connection: `http` gives each

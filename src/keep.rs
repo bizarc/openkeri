@@ -27,6 +27,16 @@
 //!
 //! Randomness comes from the operating system (feature `entropy`), or from
 //! a source the caller gives ([`Keeper::with_source`]).
+//!
+//! **Keys from a passkey.** A [`Derived`] makes the keys of an identifier
+//! from a secret of 32 bytes or more with HKDF-SHA-256 (feature `hkdf`): the
+//! output of a passkey's PRF extension, or a recovery code. A browser makes
+//! the same keys with WebCrypto, so the secret does not leave the device the
+//! passkey unlocks. An identifier made so commits to two next keys with a
+//! next threshold of 1: the passkey's next key, and a recovery key that a
+//! recovery code makes ([`RECOVERY_STEM`]). Either one can rotate the
+//! identifier alone. A rotation that reveals only the recovery key moves the
+//! identifier to keys the holder chooses, such as those of another wallet.
 
 use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
@@ -179,6 +189,174 @@ pub fn passcode(passcode: &str, tier: Tier) -> Result<(Zeroizing<String>, String
     let salt = salt::raw(&format!("0AA{}", &passcode[..21]))?;
     let made = at_path(&salt, "", tier, Algorithm::Ed25519, false)?;
     Ok((made.seed, made.signer.public_key()))
+}
+
+/// The stem of the keys a passkey's secret gives: its signing keys and its next keys.
+pub const PASSKEY_STEM: &str = "keri-passkey-v1";
+
+/// The stem of a recovery key: a key made from a recovery code, held apart from any device,
+/// and committed to as a next key.
+pub const RECOVERY_STEM: &str = "keri-recovery-v1";
+
+/// HKDF with SHA-256 (RFC 5869): `length` bytes from a secret, a salt and an info string.
+#[cfg(feature = "hkdf")]
+pub fn hkdf_sha256(
+    secret: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    length: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<sha2::Sha256>;
+    if length > 255 * 32 {
+        return err("HKDF with SHA-256 gives at most 8160 bytes");
+    }
+    let keyed = |key: &[u8]| {
+        HmacSha256::new_from_slice(key).map_err(|e| Error(format!("HMAC refused its key: {e}")))
+    };
+    let mut extract = keyed(salt)?;
+    extract.update(secret);
+    let prk = Zeroizing::new(extract.finalize().into_bytes().to_vec());
+    let mut out = Zeroizing::new(Vec::with_capacity(length));
+    let mut block = Zeroizing::new(Vec::new());
+    let mut counter = 1u8;
+    while out.len() < length {
+        let mut expand = keyed(&prk)?;
+        expand.update(&block);
+        expand.update(info);
+        expand.update(&[counter]);
+        *block = expand.finalize().into_bytes().to_vec();
+        let take = (length - out.len()).min(block.len());
+        out.extend_from_slice(&block[..take]);
+        counter = counter.wrapping_add(1);
+    }
+    Ok(out)
+}
+
+/// The keys of one identifier, derived from a secret of at least 32 bytes with HKDF-SHA-256:
+/// the output of a passkey's PRF extension, or a recovery code.
+///
+/// The seed of the key at rotation `ridx` and place `kidx` is 32 bytes of HKDF-SHA-256 with
+/// the secret as the input key, an empty salt, and the path `{stem}/{ridx}/{kidx}` (the numbers
+/// in decimal) in UTF-8 as the info. A browser makes the same seed with WebCrypto:
+/// `deriveBits({name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info}, key, 256)`.
+/// Unlike [`Sequence`], no Argon2id step is needed: the secret is already uniformly random.
+#[cfg(feature = "hkdf")]
+#[derive(Clone)]
+pub struct Derived {
+    secret: Zeroizing<Vec<u8>>,
+    stem: String,
+    algorithm: Algorithm,
+}
+
+#[cfg(feature = "hkdf")]
+impl Derived {
+    /// The keys of a secret under a stem, such as [`PASSKEY_STEM`] or [`RECOVERY_STEM`]. Two
+    /// stems of one secret share no key.
+    pub fn new(secret: &[u8], stem: &str) -> Result<Self> {
+        if secret.len() < 32 {
+            return err("a secret to derive keys from has at least 32 bytes");
+        }
+        if stem.is_empty() || stem.contains('/') {
+            return err("a stem is not empty and holds no '/'");
+        }
+        Ok(Self {
+            secret: Zeroizing::new(secret.to_vec()),
+            stem: stem.to_string(),
+            algorithm: Algorithm::Ed25519,
+        })
+    }
+
+    /// The same keys made for another algorithm.
+    pub fn of(mut self, algorithm: Algorithm) -> Self {
+        self.algorithm = algorithm;
+        self
+    }
+
+    /// The path of a key, which is the HKDF info: the stem, the rotation and the place.
+    pub fn path(&self, ridx: u128, kidx: u128) -> String {
+        format!("{}/{ridx}/{kidx}", self.stem)
+    }
+
+    /// The key at a place.
+    pub fn key(&self, ridx: u128, kidx: u128, transferable: bool) -> Result<Made> {
+        let seed = hkdf_sha256(&self.secret, &[], self.path(ridx, kidx).as_bytes(), 32)?;
+        made(self.algorithm, &seed, transferable)
+    }
+
+    /// `count` keys of one rotation, from `kidx` on.
+    pub fn keys(
+        &self,
+        ridx: u128,
+        kidx: u128,
+        count: usize,
+        transferable: bool,
+    ) -> Result<Vec<Made>> {
+        (0..count as u128)
+            .map(|i| self.key(ridx, kidx + i, transferable))
+            .collect()
+    }
+}
+
+/// A rotation that one committed next key makes alone: the recovery key moves an identifier to
+/// keys its holder chooses. The revealed key becomes the one signing key, at place 0, and
+/// signs with the index of its digest in the prior next-key list. The rotation commits to
+/// `next` under `next_threshold`, and keeps the witnesses and their threshold.
+///
+/// Refuses a key the identifier did not commit to, and a key that alone does not meet the
+/// prior next threshold. The revealed key is in use after this rotation, so the holder rotates
+/// again, with a key of `next`, before the recovery code is out of their hands.
+pub fn exit_rotation(
+    revealed: &Made,
+    state: &crate::kel::KeyState,
+    next: Vec<String>,
+    next_threshold: crate::threshold::Threshold,
+    format: crate::event::Format,
+) -> Result<crate::event::Message> {
+    use crate::event::{self, Message, Rotation};
+    use crate::threshold::Threshold;
+    if !state.transferable() {
+        return err("the identifier can no longer rotate");
+    }
+    let key = revealed.signer.public_key();
+    let mut place = None;
+    for (i, commitment) in state.next.iter().enumerate() {
+        if crate::digest::holds(commitment, key.as_bytes())? {
+            place = Some(i as u32);
+            break;
+        }
+    }
+    let Some(place) = place else {
+        return err("the key is not one of the next keys the identifier committed to");
+    };
+    if !state.next_threshold.satisfied_by(&[place]) {
+        return err("the key alone does not meet the identifier's next threshold");
+    }
+    let rotation = event::rotate_as(
+        &Rotation {
+            pre: state.pre.clone(),
+            sn: state.sn + 1,
+            prior: state.said.clone(),
+            keys: vec![key],
+            threshold: Threshold::Simple(1),
+            next,
+            next_threshold,
+            witness_threshold: state.witness_threshold,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: state.delegator.is_some(),
+            config: vec![],
+        },
+        format,
+    )?;
+    let signature = IndexedSignature {
+        index: 0,
+        ondex: Some(place),
+        raw: revealed.signer.sign(&rotation.raw),
+        algorithm: revealed.signer.algorithm(),
+    };
+    Ok(Message::new(rotation, vec![signature]))
 }
 
 /// How the keys of an identifier are made.

@@ -22,7 +22,9 @@
 //! Seeds are `A...` primitives. `verify` takes no seed: it is what a party
 //! with no keys runs.
 //!
-//! `sign` gives a signature with no index where `indexed` is false. `message`
+//! `sign` gives a signature with no index where `indexed` is false, and takes
+//! `ondex`, the place of the key's digest in the prior next-key list where it
+//! is not `index`, or null for a key the prior event did not commit to. `message`
 //! also takes `signer` (with `signer_sn` and `signer_said`, or neither for the
 //! signer's latest keys) for signatures that name an identifier whose keys
 //! rotate, `receipts` (each a `key` and a `signature`) and `source_sn` with
@@ -55,6 +57,9 @@
 //! | `salt.nonce` | `salt`, `path`, `tier` | `nonce` |
 //! | `keep.key` | `salt`, and optionally `stem`, `tier`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `path` |
 //! | `keep.passcode` | `passcode`, `tier` | `seed`, `key` |
+//! | `keep.derive` | `secret`, and optionally `stem`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `digest`, `path` |
+//! | `recovery.key` | `secret` | `key`, `digest` |
+//! | `recovery.rotate` | `secret`, `kel`, `next`, and optionally `next_threshold`, `pre` | `message`, `event`, `said`, `sn`, `key`, `place`, `outcome`, `delegated`, `witnesses` |
 //! | `schema.said` | `schema` | `schema`, `said` |
 //! | `schema.check` | `schema`, and optionally `issued` | `said` |
 //! | `schema.follows` | `older`, `newer`, `breaking` | |
@@ -85,6 +90,19 @@
 //! | `registrar.announce` | `sender`, `dt`, `route`, `metadata` | `message`, `said`, `metadata` |
 //! | `stream.annotate` | `stream` | `text` |
 //! | `stream.deannotate` | `text` | `stream` |
+//!
+//! `keep.derive` and the `recovery` operations take `secret`, the bytes keys
+//! are derived from in URL-safe Base64, spaces left out (see
+//! `keep::Derived`): a passkey's PRF output, or a recovery code. The stem
+//! is `keri-passkey-v1` for `keep.derive` and `keri-recovery-v1` for a
+//! recovery key, which is the key at rotation 0 and place 0. `recovery.key`
+//! gives the recovery key and its digest, the digest an inception commits
+//! to as a next key. `recovery.rotate` reads `kel`, the identifier's log as
+//! a stream, and writes and signs the rotation that reveals the recovery key
+//! alone and commits to `next`, the digests of the new wallet's next keys.
+//! It keeps the witnesses and their threshold, and gives the rotation's
+//! `outcome` as a validator of the log reaches it: `escrowed` where it
+//! waits for witness receipts.
 //!
 //! # Parties
 //!
@@ -605,7 +623,14 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             if !flag(args, "indexed", true) {
                 return Ok(json!({ "signature": signer.sign_qb64(&signed) }));
             }
-            let signature = signer.sign_indexed(&signed, number(args, "index", Some(0))? as u32);
+            let mut signature =
+                signer.sign_indexed(&signed, number(args, "index", Some(0))? as u32);
+            // A key revealed at another place of the prior next-key list, or not committed to.
+            match args.get("ondex") {
+                None => {}
+                Some(Value::Null) => signature.ondex = None,
+                Some(_) => signature.ondex = Some(number(args, "ondex", None)? as u32),
+            }
             Ok(json!({ "signature": signature.encode()? }))
         }
         "message" => {
@@ -729,9 +754,16 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
     }
 }
 
-/// The names under which an argument or an answer holds a secret: a seed, a salt or a
-/// passcode.
-const SECRETS: [&str; 5] = ["seed", "salt", "keeper_seed", "key_salt", "passcode"];
+/// The names under which an argument or an answer holds a secret: a seed, a salt, a passcode,
+/// or the secret keys are derived from.
+const SECRETS: [&str; 6] = [
+    "seed",
+    "salt",
+    "keeper_seed",
+    "key_salt",
+    "passcode",
+    "secret",
+];
 
 /// Wipes every secret a map holds under one of [`SECRETS`].
 fn wipe(map: &mut Args) {

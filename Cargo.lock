@@ -1183,6 +1183,7 @@ dependencies = [
  "ed25519-dalek",
  "ed448-goldilocks-plus",
  "getrandom 0.2.17",
+ "hmac",
  "jsonschema",
  "k256",
  "p256",

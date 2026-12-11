@@ -45,6 +45,85 @@ fn algorithm(args: &Args) -> Result<Algorithm> {
     })
 }
 
+/// The keys of the argument `secret`, URL-safe Base64 with any spaces left out, under the
+/// argument `stem` or the stem given.
+#[cfg(feature = "hkdf")]
+fn derived(args: &Args, stem: &str) -> Result<keep::Derived> {
+    let text: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
+        text(args, "secret")?
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect(),
+    );
+    let secret = zeroize::Zeroizing::new(cesr::b64_decode(&text)?);
+    keep::Derived::new(
+        &secret,
+        &optional_text(args, "stem")?.unwrap_or_else(|| stem.to_string()),
+    )
+}
+
+/// The exit rotation a recovery code signs, over the log given.
+#[cfg(feature = "hkdf")]
+fn recovery_rotate(args: &Args) -> Result<Value> {
+    use crate::event::Message;
+    use crate::kel::Log;
+    let mut log = Log::new();
+    for message in Message::parse_bytes(&bytes(args, "kel")?)? {
+        log.process(message)?;
+    }
+    let pre = match optional_text(args, "pre")? {
+        Some(pre) => pre,
+        None => {
+            let all: Vec<&String> = log.identifiers().collect();
+            match all.as_slice() {
+                [one] => one.to_string(),
+                _ => {
+                    return crate::error::err(
+                        "the log holds more than one identifier: name it with 'pre'",
+                    )
+                }
+            }
+        }
+    };
+    let Some(kel) = log.kel(&pre) else {
+        return crate::error::err(format!("the log holds no events of {pre}"));
+    };
+    let (Some(state), Some(last)) = (kel.state().cloned(), kel.messages().last()) else {
+        return crate::error::err(format!("the log holds no events of {pre}"));
+    };
+    let format = last.event.format();
+    drop(kel);
+    let next = texts(args, "next")?;
+    if next.is_empty() {
+        return crate::error::err(
+            "an exit rotation commits to the next keys of the new wallet: 'next' is empty",
+        );
+    }
+    let made = derived(args, keep::RECOVERY_STEM)?.key(0, 0, true)?;
+    let message = keep::exit_rotation(
+        &made,
+        &state,
+        next.clone(),
+        super::threshold(args, "next_threshold", next.len())?,
+        format,
+    )?;
+    let place = message.signatures[0].ondex;
+    // The rotation is checked as a validator would check it, holding it where it waits for
+    // witness receipts.
+    let outcome = log.receive(message.clone(), crate::kel::Source::Remote)?;
+    Ok(json!({
+        "message": super::encoded(&message)?,
+        "event": given(&message.event.raw),
+        "said": message.event.said(),
+        "sn": state.sn + 1,
+        "key": made.signer.public_key(),
+        "place": place,
+        "outcome": super::outcome(&outcome),
+        "delegated": state.delegator.is_some(),
+        "witnesses": state.witnesses,
+    }))
+}
+
 fn leaves(args: &Args) -> Result<(String, Vec<String>)> {
     let code = optional_text(args, "code")?.unwrap_or_else(|| cesr::DIGEST.to_string());
     Ok((code, texts(args, "leaves")?))
@@ -155,6 +234,30 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let (seed, key) = keep::passcode(&text(args, "passcode")?, tier(args)?)?;
             Ok(json!({ "seed": seed.as_str(), "key": key }))
         })(),
+        #[cfg(feature = "hkdf")]
+        "keep.derive" => (|| {
+            let derived = derived(args, keep::PASSKEY_STEM)?.of(algorithm(args)?);
+            let (ridx, kidx) = (
+                number(args, "ridx", Some(0))?.into(),
+                number(args, "kidx", Some(0))?.into(),
+            );
+            let made = derived.key(ridx, kidx, flag(args, "transferable", true))?;
+            let key = made.signer.public_key();
+            Ok(json!({
+                "seed": made.seed.as_str(),
+                "digest": crate::keys::key_digest(&key),
+                "key": key,
+                "path": derived.path(ridx, kidx),
+            }))
+        })(),
+        #[cfg(feature = "hkdf")]
+        "recovery.key" => (|| {
+            let made = derived(args, keep::RECOVERY_STEM)?.key(0, 0, true)?;
+            let key = made.signer.public_key();
+            Ok(json!({ "digest": crate::keys::key_digest(&key), "key": key }))
+        })(),
+        #[cfg(feature = "hkdf")]
+        "recovery.rotate" => recovery_rotate(args),
         "schema.said" => (|| {
             let done = schema::saidify(&map(args, "schema")?)?;
             Ok(json!({ "said": schema::said(&done)?, "schema": done }))

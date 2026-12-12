@@ -95,6 +95,30 @@ A validator matches the revealed key against the prior next-key digests by the o
 
 The exit rotation keeps the identifier's witnesses and their threshold, and commits to the next keys of the wallet that takes the identifier over. After it, the recovery key is the signing key. The new wallet rotates again at once, to keys whose digests the exit rotation committed to, so the recovery code no longer signs.
 
+## Two rotations at one place
+
+Either next key rotates the identifier alone, so two rotations can be made at the same sequence number: one by the passkey and one by the recovery code. Both are validly signed. This happens when the holder exits with the recovery code while a session of the site rotates with the passkey, or when someone else holds the recovery code.
+
+The keys do not say which rotation counts. A rotation does not supersede another rotation at its sequence number, so a validator keeps the one it accepted first and holds the other as evidence of a fork. What follows depends on the identifier's witnesses.
+
+| witnesses | what follows |
+|---|---|
+| some, with a threshold of more than half of them | A witness signs a receipt for the first version it sees and for no other. At most one rotation gathers enough receipts. A validator holds the other in escrow and never accepts it. |
+| some, with a threshold of half of them or fewer | Both rotations can gather enough receipts. Validators that saw different ones first disagree, and a watcher pool shows the identifier as duplicitous. |
+| none | The same as the row above: each validator keeps the rotation it saw first. |
+
+So the layout of this page protects an identifier from a fork only when the identifier has witnesses and a threshold of more than half of them. `witness::ample` gives keripy's default threshold for a number of witnesses. `witness::immune` gives the range of thresholds that allow one agreement only, for a number of faulty witnesses.
+
+A threshold of more than half leaves one case open. The witnesses can divide between the two rotations so that neither gathers enough receipts: two each of four witnesses with a threshold of 3, for example. No witness signs the other version, so neither rotation is ever accepted and the identifier takes no further event. This page gives no way out of that state. The holder's last resort is a new identifier.
+
+Three practices make the two rotations unlikely to meet:
+
+- A holder who exits stops using the passkey with the site first.
+- The exit rotation is written over the latest log that the witnesses hold, not over a copy that may be old.
+- A rotation that stays in escrow is a sign of the other rotation. The holder asks the witnesses for the identifier's log before signing again.
+
+A person who holds the recovery code and reaches the witnesses first takes the identifier. The witnesses do not judge between the holders of the two keys. They only make sure that one rotation is accepted and not two.
+
 ## Versioning
 
 The version is in the stem. A change to any step makes a new stem, such as `keri-passkey-v2`: the hash, the salt, the form of the path, the length of the seed, or the algorithm of the key.

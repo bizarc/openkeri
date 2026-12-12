@@ -109,7 +109,7 @@ The keys do not say which rotation counts. A rotation does not supersede another
 
 So the layout of this page protects an identifier from a fork only when the identifier has witnesses and a threshold of more than half of them. `witness::ample` gives keripy's default threshold for a number of witnesses. `witness::immune` gives the range of thresholds that allow one agreement only, for a number of faulty witnesses.
 
-A threshold of more than half leaves one case open. The witnesses can divide between the two rotations so that neither gathers enough receipts: two each of four witnesses with a threshold of 3, for example. No witness signs the other version, so neither rotation is ever accepted and the identifier takes no further event. This page gives no way out of that state. The holder's last resort is a new identifier.
+With a threshold of more than half, the witnesses can still divide between the two rotations so that neither gathers enough receipts: two each of four witnesses with a threshold of 3, for example. No witness signs the other version, so neither rotation is ever accepted and the identifier takes no further event. This page gives no way out of that state. The holder's last resort is a new identifier.
 
 Three practices make the two rotations unlikely to meet:
 
@@ -117,7 +117,7 @@ Three practices make the two rotations unlikely to meet:
 - The exit rotation is written over the latest log that the witnesses hold, not over a copy that may be old.
 - A rotation that stays in escrow is a sign of the other rotation. The holder asks the witnesses for the identifier's log before signing again.
 
-A person who holds the recovery code and reaches the witnesses first takes the identifier. The witnesses do not judge between the holders of the two keys. They only make sure that one rotation is accepted and not two.
+A person who holds the recovery code and reaches the witnesses first takes the identifier. The witnesses sign the rotation they see first, whichever key made it.
 
 ## Versioning
 

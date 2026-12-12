@@ -38,11 +38,11 @@ The record gives three things.
 
 - **The identifier stays the same when the keys change.** A party has one identifier for good. It replaces the keys behind it when they are old, lost or stolen.
 - **No third party is needed.** The identifier is made from the party's first keys, and each change to the keys is signed. The record is its own proof. No authority issues it, and no authority can alter it.
-- **The record shows which keys were in use, and when.** The record shows which keys were in use at each point. A signature made before a key was replaced still counts. A signature made later with the old key does not.
+- **The record shows which keys were in use, and when.** A signature made before a key was replaced still counts. A signature made later with the old key does not.
 
 In the example, the supplier gave the company its identifier when they first did business. The accounts team reads the supplier's record, finds the keys in use now, and checks the letter against them. A fraudster's key is not in that record. A key that was stolen from the supplier last year and replaced since then is in the record, as a key that is no longer in use.
 
-One more safeguard matters here. A key that signs today cannot replace itself. The record names in advance, in hidden form, the key that comes next, and only that key can make the change. So a thief who copies the key in use can sign letters until the supplier replaces it, and cannot take over the identifier.
+A key that signs today cannot replace itself. The record names in advance, in hidden form, the key that comes next, and only that key can make the change. So a thief who copies the key in use can sign letters until the supplier replaces it, and cannot take over the identifier.
 
 KERI calls the record a key event log. [Identifiers and key event logs](/concepts/identifiers-and-key-event-logs/) explains it, and [Pre-rotation](/concepts/pre-rotation/) explains the safeguard.
 
@@ -57,7 +57,7 @@ KERI is one layer of four.
 | Credentials | What does one party say about another? | ACDC, built on KERI |
 | Governance | Should I rely on what that party says? | People and agreements |
 
-KERI does not replace signature algorithms. It uses the existing ones. It also does not decide who deserves belief. It proves that a party made a statement, and leaves the judgment to the reader.
+KERI uses the existing signature algorithms. It proves that a party made a statement, and leaves it to the reader whether to believe that party.
 
 The third layer is where a name in the world comes in. A KERI identifier is a string of characters. A credential is a signed statement that ties it to something a person recognizes: "this identifier belongs to the company registered under this number". Credentials can depend on other credentials, and a checker follows the chain. [ACDC credentials](/concepts/acdc-credentials/) explains them.
 

@@ -33,7 +33,7 @@ The second receipt arrives as a message of its own. The answer is `Accepted`. Th
 
 ### The controller's round
 
-A controller does not want two receipts. It wants every witness to hold every receipt, so that any witness can answer a verifier in full.
+Two receipts meet the tally, but a controller wants every witness to hold every receipt, so that any witness can answer a verifier in full.
 
 `Promulgation` plans that. It names the witness to visit next and the message to send. The crate opens no connection, so the sample makes each visit as a function call. Three witnesses take five visits: three to gather the receipts, and two more to give the first two witnesses what came after their turn.
 

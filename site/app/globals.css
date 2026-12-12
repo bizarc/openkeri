@@ -34,6 +34,10 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
+  /* Two sizes off Tailwind's scale: code, and the badge inside a dense list. */
+  --text-code: 13px;
+  --text-micro: 10px;
+
   --radius-sm: var(--p-radius-sm);
   --radius-md: var(--p-radius-md);
   --radius-lg: var(--p-radius-lg);

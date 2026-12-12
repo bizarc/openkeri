@@ -212,7 +212,7 @@ export function RunCells({ title, steps, version }: { title: string; steps: Step
                       onChange={(e) => setTexts((old) => old.map((t, i) => (i === index ? e.target.value : t)))}
                       rows={rows}
                       spellCheck={false}
-                      className="block w-full resize-y bg-transparent px-3 py-2 font-mono text-[13px] leading-relaxed text-primary outline-none"
+                      className="block w-full resize-y bg-transparent px-3 py-2 font-mono text-code leading-relaxed text-primary outline-none"
                     />
                   </div>
 
@@ -232,7 +232,7 @@ export function RunCells({ title, steps, version }: { title: string; steps: Step
                         {answer.ok ? "Answered" : "Refused"}
                         {result?.differs?.length === 0 && step.expect && " · as this chapter says"}
                       </p>
-                      <pre className="max-h-96 overflow-auto bg-surface-page px-3 py-2 font-mono text-[13px] leading-relaxed break-all whitespace-pre-wrap text-primary">
+                      <pre className="max-h-96 overflow-auto bg-surface-page px-3 py-2 font-mono text-code leading-relaxed break-all whitespace-pre-wrap text-primary">
                         {pretty(answer)}
                       </pre>
                       {result?.differs && result.differs.length > 0 && (

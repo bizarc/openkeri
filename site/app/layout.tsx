@@ -12,8 +12,16 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: { default: "openkeri: KERI, CESR and ACDC in Rust", template: "%s · openkeri" },
   description: DESCRIPTION,
-  openGraph: { type: "website", url: SITE_URL, siteName: "openkeri", title: "openkeri", description: DESCRIPTION },
-  icons: { icon: "/favicon.svg" },
+  openGraph: {
+    type: "website",
+    url: SITE_URL,
+    siteName: "openkeri",
+    title: "openkeri",
+    description: DESCRIPTION,
+    images: [{ url: "/social-card.png", width: 1200, height: 630, alt: "openkeri" }],
+  },
+  twitter: { card: "summary_large_image", images: ["/social-card.png"] },
+  icons: { icon: "/favicon.svg", apple: "/apple-touch-icon.png" },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

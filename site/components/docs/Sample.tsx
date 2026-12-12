@@ -29,14 +29,14 @@ export async function Sample({ name }: { name: string }) {
         </a>
       </figcaption>
       <div
-        className="overflow-x-auto bg-surface-code p-4 font-mono text-[13px] leading-relaxed"
+        className="overflow-x-auto bg-surface-code p-4 font-mono text-code leading-relaxed"
         dangerouslySetInnerHTML={{ __html: html }}
       />
       <div className="border-t border-default bg-surface-raised">
         <p className="px-4 pt-3 text-xs font-semibold tracking-wider text-muted uppercase">
           <code className="font-mono normal-case">cargo run --example {name}</code> prints
         </p>
-        <pre className="overflow-x-auto px-4 pt-2 pb-4 font-mono text-[13px] leading-relaxed text-primary">
+        <pre className="overflow-x-auto px-4 pt-2 pb-4 font-mono text-code leading-relaxed text-primary">
           {output.trimEnd()}
         </pre>
       </div>

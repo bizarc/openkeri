@@ -96,10 +96,11 @@
   --ok-border-default: #30302c;
   --ok-border-strong: #45453f;
 
-  --ok-accent-solid: var(--p-brand-600);
-  --ok-accent-solid-hover: var(--p-brand-500);
+  /* Seal light, as the logo on a dark ground. Night on it is 12.9:1; white on brand-600 was 3.7:1. */
+  --ok-accent-solid: var(--p-brand-300);
+  --ok-accent-solid-hover: var(--p-brand-400);
   --ok-accent-soft: #0c2b28;
-  --ok-accent-text-on-solid: var(--p-stone-0);
+  --ok-accent-text-on-solid: var(--p-stone-950);
   --ok-accent-ring: var(--p-brand-400);
 
   --ok-status-ok: var(--p-green-400);

@@ -35,7 +35,7 @@ export function Sidebar({ sections }: { sections: NavSection[] }) {
                     )}
                     <span className="min-w-0 flex-1">{item.title}</span>
                     {item.planned && (
-                      <span className="shrink-0 rounded-full border border-default px-1.5 text-[10px] text-muted">
+                      <span className="shrink-0 rounded-full border border-default px-1.5 text-micro text-muted">
                         planned
                       </span>
                     )}

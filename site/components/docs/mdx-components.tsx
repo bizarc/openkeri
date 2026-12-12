@@ -98,7 +98,7 @@ export const mdxComponents = {
     <pre
       {...p}
       className={cn(
-        "my-6 overflow-x-auto rounded-lg border border-default bg-surface-code p-4 font-mono text-[13px] leading-relaxed",
+        "my-6 overflow-x-auto rounded-lg border border-default bg-surface-code p-4 font-mono text-code leading-relaxed",
         p.className,
       )}
     />

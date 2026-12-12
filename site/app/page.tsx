@@ -12,7 +12,7 @@ async function Shell({ lines }: { lines: string[] }) {
   const html = await highlight(lines.join("\n"), "bash");
   return (
     <div
-      className="overflow-x-auto rounded-lg border border-default bg-surface-code p-4 font-mono text-[13px] leading-relaxed"
+      className="overflow-x-auto rounded-lg border border-default bg-surface-code p-4 font-mono text-code leading-relaxed"
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -215,7 +215,7 @@ export default function Home() {
                       {c.title}
                     </Link>
                     {c.status === "planned" && (
-                      <span className="shrink-0 rounded-full border border-default px-1.5 text-[10px] text-muted">planned</span>
+                      <span className="shrink-0 rounded-full border border-default px-1.5 text-micro text-muted">planned</span>
                     )}
                   </li>
                 ))}

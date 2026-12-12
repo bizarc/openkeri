@@ -19,7 +19,7 @@ async function Block({ code, lang, caption, href }: { code: string; lang: string
         </figcaption>
       )}
       <div
-        className="overflow-x-auto bg-surface-code p-4 font-mono text-[13px] leading-relaxed"
+        className="overflow-x-auto bg-surface-code p-4 font-mono text-code leading-relaxed"
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </figure>

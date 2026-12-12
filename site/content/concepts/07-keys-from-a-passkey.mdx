@@ -1,0 +1,145 @@
+---
+title: "Keys from a passkey"
+description: "How openkeri derives an identifier's keys from a passkey's PRF output and from a recovery code, stated so that another implementation makes the same keys."
+---
+
+## What this page specifies
+
+A passkey can give a site a secret through the WebAuthn PRF extension. openkeri derives the keys of a KERI identifier from that secret, in the browser, with WebCrypto. A recovery code, held offline, derives one more key.
+
+The identifier commits to two next keys with a next threshold of 1: the passkey's next key and the recovery key. Either one rotates the identifier alone. With the recovery code, the holder can move the identifier to keys of another wallet, without the service that made it and without the passkey.
+
+This page states each step exactly, so another implementation makes the same keys from the same secret. The words "must" and "must not" mark what an implementation has to do to make the same keys. The source is `keep::Derived` in `src/keep.rs`, and the JSON interface calls `keep.derive`, `recovery.key` and `recovery.rotate`. The tests are in `tests/k22.rs`.
+
+## The secret
+
+The secret is at least 32 bytes. It comes from one of two places.
+
+- **A passkey.** The site asks the passkey for its PRF output, with a salt of 32 bytes that the site chooses. The output is 32 bytes.
+- **A recovery code.** The code is 32 random bytes from the operating system or the browser. It is written down as URL-safe Base64 with no padding, 43 characters, shown in groups of four. A reader of the code must drop the spaces before decoding it.
+
+An implementation must refuse a secret of fewer than 32 bytes.
+
+### What the site chooses
+
+The PRF salt belongs to the site, not to this specification. A passkey gives a different output for each salt, so a site picks one fixed salt and uses it for every request. A fixed salt in the form `SHA-256("<site>-prf-salt-v1")` keeps the sites apart and names a version. A site that changes its salt gets a different secret, and so a different identifier.
+
+The PRF output also depends on the credential. Two passkeys of one person give two secrets, and so two identifiers.
+
+## The derivation
+
+The seed of a key is 32 bytes of HKDF-SHA-256 (RFC 5869) with these inputs:
+
+| input | value |
+|---|---|
+| input key material | the secret |
+| salt | empty (zero bytes) |
+| info | the path `{stem}/{ridx}/{kidx}` in UTF-8 |
+| length | 32 bytes |
+
+In the path:
+
+- `stem` is `keri-passkey-v1` for a passkey's keys, and `keri-recovery-v1` for the recovery key.
+- `ridx` is the number of the rotation: 0 for the keys of the inception, 1 for the keys the first rotation reveals.
+- `kidx` is the place of the key in its list, from 0.
+- Both numbers are in decimal, with no leading zeros and no padding.
+
+A stem must not be empty and must not hold `/`. Two stems of one secret share no key. The recovery key is the key at `keri-recovery-v1/0/0`.
+
+A browser computes the seed with WebCrypto:
+
+```js
+const key = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"]);
+const info = new TextEncoder().encode("keri-passkey-v1/1/0");
+const seed = await crypto.subtle.deriveBits(
+  { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info },
+  key,
+  256,
+);
+```
+
+### The key
+
+The seed is an Ed25519 private key of RFC 8032. Its public key is the public key of the identifier's key. As a CESR primitive the seed has the code `A`, and the public key has the code `D`, the code of a key that can rotate.
+
+### The next-key digest
+
+An identifier commits to a next key by its digest. The digest is Blake3-256 over the public key's qb64 text, the 44 characters that start with `D`, as UTF-8 bytes. Its code is `E`. This is the digest that every KERI next-key commitment takes, over the text of the key and not over its raw bytes.
+
+### Why HKDF and no Argon2id
+
+A passkey's PRF output and a recovery code are each 32 uniformly random bytes. An attacker cannot guess them, so a slow stretch adds no strength. HKDF separates the keys by their path.
+
+Argon2id serves a secret that a person chooses or remembers, such as a passcode. openkeri uses it for that in `keep::Sequence`, and for a salt of 128 bits, as keripy does. A browser also has HKDF in WebCrypto, and Argon2id would need code shipped with the page.
+
+## The identifier
+
+The keys make one identifier, with this layout:
+
+| event | signing key | next keys | next threshold |
+|---|---|---|---|
+| inception | `keri-passkey-v1/0/0` | digests of `keri-passkey-v1/1/0` and `keri-recovery-v1/0/0`, in that order | 1 |
+| rotation `r` by the passkey | `keri-passkey-v1/r/0` | digests of `keri-passkey-v1/r+1/0` and `keri-recovery-v1/0/0` | 1 |
+| rotation by the recovery code | `keri-recovery-v1/0/0` | digests of the new wallet's next keys | the new wallet's choice |
+
+The signing threshold of each event is 1. The recovery key keeps the same place in the next-key list at each rotation by the passkey, place 1.
+
+## Signing a rotation that reveals one of two keys
+
+A rotation's signature carries two numbers. The **index** is the place of the signing key in the rotation's own key list. The **other index**, or ondex, is the place of the key's digest in the prior next-key list.
+
+- **By the passkey.** The rotation lists the passkey's key at place 0. Its digest is at place 0 of the prior next keys. The index and the ondex are both 0, so the signature has the code `A`, which carries one index for both.
+- **By the recovery code.** The rotation lists the recovery key alone, at place 0. Its digest is at place 1 of the prior next keys. The index is 0 and the ondex is 1, so the signature has the code `2A`, which carries both numbers.
+
+A validator matches the revealed key against the prior next-key digests by the ondex. One key at place 1 meets the next threshold of 1, so the rotation is valid.
+
+The exit rotation keeps the identifier's witnesses and their threshold, and commits to the next keys of the wallet that takes the identifier over. After it, the recovery key is the signing key. The new wallet rotates again at once, to keys whose digests the exit rotation committed to, so the recovery code no longer signs.
+
+## Versioning
+
+The version is in the stem. A change to any step makes a new stem, such as `keri-passkey-v2`: the hash, the salt, the form of the path, the length of the seed, or the algorithm of the key.
+
+- A key event log holds keys and digests, not stems. A holder records which version made an identifier's keys.
+- Keys made under one stem stay valid. A new version applies to identifiers made after it.
+- An implementation must not change what a published stem derives.
+
+The site's PRF salt is not part of the stem, since it is the site's choice. A site that versions its salt does so in the salt.
+
+## Test vector
+
+The secret is the 32 bytes `(i * 37 + 11) & 255` for `i` from 0 to 31:
+
+```text
+hex:    0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186
+base64: CzBVep_E6Q4zWH2ix-wRNluApcrvFDleg6jN8hc8YYY
+```
+
+At the path `keri-passkey-v1/1/0`:
+
+```text
+seed (hex):   d3c9318cee21e696afdd169b7fb2830bf79be18c14cc634400a9569b6edff029
+public (hex): 1046d0584f4726a84101614a10311cfd0dfe19d33739ff465b72fe2e9d3d2a04
+seed:         ANPJMYzuIeaWr90Wm3-ygwv3m-GMFMxjRACpVptu3_Ap
+key:          DBBG0FhPRyaoQQFhShAxHP0N_hnTNzn_Rlty_i6dPSoE
+digest:       ENpFC5TPMYwehA6Yg6K1Ptt7oqHlFolxd_CJuPLnAbjP
+```
+
+The same secret at the other two paths of an inception:
+
+```text
+keri-passkey-v1/0/0   seed (hex) 949aedfff76e82b92a46fd78a877b0507e20d4dcb074920c3ba73a2ca29f90a1
+                      key        DPL8lGQoGaqSM3veZGbOrWrnhB9QNfBmwTM-g5J_q5JL
+                      digest     EIA7kLPNZzsSO9oZT7-uFuuls_Rpl038HOr-1nq-rpwS
+keri-recovery-v1/0/0  seed (hex) 21e8762843784acac0223309fe6cd3abe8fc2aa22d58f0bcc077947691d55bc6
+                      key        DA0T_9DToOEhDR595vSGNAJNU5w1rzn-ooJG9QjmMVcE
+                      digest     EImE-FkhafC_eLPHn5vBv8dpiZM9ZGcHIfhL_TKmPLfK
+```
+
+`tests/k22.rs` holds the seeds and public keys in hex, and checks them against the keys WebCrypto in Node 22.16 makes. It checks HKDF against the test cases of RFC 5869.
+
+## In openkeri
+
+- `keep::Derived` makes the keys, with `PASSKEY_STEM` and `RECOVERY_STEM` (feature `hkdf`).
+- `keep::exit_rotation` writes and signs the rotation that one committed next key makes alone.
+- In the JSON interface, `keep.derive` gives the seed, key, digest and path at a place. `recovery.key` gives the recovery key and its digest, never its seed. `recovery.rotate` writes the exit rotation over a log.
+- Each release publishes a recovery page. It makes a recovery code and signs the exit rotation, on the device, with the network off.

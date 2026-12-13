@@ -804,8 +804,12 @@ impl Message {
             return err("the version 1.00 count code table has no code for blinded blocks");
         }
         for bound in [false, true] {
-            let of_kind: Vec<crate::registry::Blinded> =
-                self.blinded.iter().filter(|b| b.bound.is_some() == bound).cloned().collect();
+            let of_kind: Vec<crate::registry::Blinded> = self
+                .blinded
+                .iter()
+                .filter(|b| b.bound.is_some() == bound)
+                .cloned()
+                .collect();
             if !of_kind.is_empty() {
                 out += &crate::registry::Blinded::attach(&of_kind)?;
             }

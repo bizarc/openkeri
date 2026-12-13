@@ -215,6 +215,19 @@ pub fn password(key: &[u8], step: u64) -> String {
     format!("{:06}", bin % 1_000_000)
 }
 
+/// The `Authorization` header a controller sends with an event at `now`: the code of `secret`
+/// (as the controller registered it at the witness: 32 characters of base32) at that time, then
+/// `#` and the time. A witness takes it for [`AGE`] seconds. This is the controller's side, for a
+/// tool with no store, such as the recovery page.
+pub fn authorization(secret: &str, now: &str) -> Result<String> {
+    let key = zeroize::Zeroizing::new(base32_decode(secret.trim())?);
+    let at = crate::cesr::instant(now)?;
+    let Ok(step) = u64::try_from((at / 1_000_000).div_euclid(STEP)) else {
+        return err(format!("'{now}' is before 1970"));
+    };
+    Ok(format!("{}#{now}", password(&key, step)))
+}
+
 fn constant_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
@@ -280,6 +293,19 @@ mod tests {
 
     /// RFC 6238's test key for SHA-1, and its passwords at the times of its table, cut to six
     /// digits.
+    #[test]
+    fn a_controller_writes_the_header_a_witness_checks() {
+        // RFC 6238's SHA-1 key in base32, at 59 seconds past 1970.
+        let secret = base32_encode(b"12345678901234567890");
+        let now = "1970-01-01T00:00:59.000000+00:00";
+        assert_eq!(
+            authorization(&secret, now).unwrap(),
+            format!("287082#{now}")
+        );
+        assert!(authorization("not base32!", now).is_err());
+        assert!(authorization(&secret, "yesterday").is_err());
+    }
+
     #[test]
     fn passwords_match_rfc_6238() {
         let key = b"12345678901234567890";

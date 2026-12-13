@@ -1353,3 +1353,23 @@ fn the_group_routes_are_keripys() {
     assert!(group::ROUTES.iter().all(|r| r.starts_with("/multisig/")));
     let _: Option<IndexedSignature> = None;
 }
+
+/// A version 1 credential carries its expanded rule section by the section's own `d`, so a grant
+/// of one answers an agree to its offer.
+#[test]
+fn a_version_1_credential_carries_its_rules() {
+    let made = credential_as(
+        &Terms {
+            issuer: "EBfdlu8R27Fbx-ehrqwImnK-8Cm79sqbAQ4MmvEAYqao".into(),
+            schema: "EBdXt3gIXOf2BBWNHdSXCJnFJL5OuQPyM5K0neuniccM".into(),
+            dt: "2026-12-13T00:00:00.000000+00:00".into(),
+            data: serde_json::from_value(serde_json::json!({ "name": "A College" })).unwrap(),
+            rules: Some(serde_json::json!({ "d": "", "usage": { "l": "Use it only to decide." } })),
+            ..Terms::default()
+        },
+        Format::V1,
+    )
+    .unwrap();
+    assert!(made.sad.get("r").is_some_and(|r| r.is_object()));
+    assert!(ipex::carries_terms(&made, &made).unwrap());
+}

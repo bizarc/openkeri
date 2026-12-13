@@ -289,10 +289,20 @@ pub fn carries_terms(received: &Credential, onward: &Credential) -> Result<bool>
             None => None,
             Some(Value::String(said)) if said.is_empty() => None,
             Some(Value::String(said)) => Some(said.clone()),
+            // Version 1 has no compact form of a section: the section's digest is its own `d`.
+            Some(Value::Object(block)) if version_of(credential)? == 1 => {
+                Some(said::text(block, "d")?.to_string())
+            }
             Some(_) => Some(credential.section("r")?.section_said()?),
         })
     }
     Ok(rules(received)? == rules(onward)?)
+}
+
+/// The major version of a credential: 1 or 2.
+fn version_of(credential: &Credential) -> Result<u8> {
+    let version = said::Version::parse(said::text(&credential.sad, "v")?)?;
+    Ok(Format::of(&version)?.version)
 }
 
 /// Whether `granted` is the credential that `offered` committed to: the same credential, or the

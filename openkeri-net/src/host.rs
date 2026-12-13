@@ -429,12 +429,14 @@ impl Handler for WitnessHost {
 /// admits and withdraws the controllers whose events need codes. It answers over the same state
 /// as the witness's public server, and what it changes is written to the store before it
 /// answers. It belongs on an address the public cannot reach.
+#[cfg(feature = "codes")]
 #[derive(Clone)]
 pub struct AdmissionHost {
     host: WitnessHost,
     urls: Vec<String>,
 }
 
+#[cfg(feature = "codes")]
 impl AdmissionHost {
     /// The admission port of a witness reached from outside at `urls`.
     pub fn new(host: WitnessHost, urls: Vec<String>) -> Self {
@@ -442,6 +444,7 @@ impl AdmissionHost {
     }
 }
 
+#[cfg(feature = "codes")]
 impl Handler for AdmissionHost {
     fn request(&self, request: Request) -> Response {
         let now = crate::now();

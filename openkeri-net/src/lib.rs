@@ -33,9 +33,11 @@ pub mod tcp;
 
 pub use client::Client;
 pub use clock::now;
+#[cfg(feature = "codes")]
+pub use host::AdmissionHost;
 pub use host::{
-    ledger_answer, open_registrar, open_registrar_through, AdmissionHost, Host, ObserverHost,
-    RegistrarHost, Service, Shelf, WatcherHost, WitnessHost, HOLD, LEDGER_SIGNATURE,
+    ledger_answer, open_registrar, open_registrar_through, Host, ObserverHost, RegistrarHost,
+    Service, Shelf, WatcherHost, WitnessHost, HOLD, LEDGER_SIGNATURE,
 };
 pub use server::{serve, Follow, Handler, BEAT};
 pub use tokio_rustls::rustls;

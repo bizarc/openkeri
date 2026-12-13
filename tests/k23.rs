@@ -5,11 +5,12 @@
 
 use openkeri::codes::{base32_decode, password};
 use openkeri::endpoint::Endpoints;
-use openkeri::event::{incept, Event, Format, Inception, Message};
+use openkeri::event::{incept, rotate, Event, Format, Inception, Message, Rotation};
 use openkeri::http::{self, Request, Response};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::mailbox::Mailbox;
 use openkeri::routed::Heading;
+use openkeri::threshold::Threshold;
 use openkeri::witness::Witness;
 
 const NOW: &str = "2026-12-13T10:00:00.000000+00:00";
@@ -197,15 +198,71 @@ fn a_witness_without_codes_answers_as_before() {
 }
 
 #[test]
-fn an_inception_that_does_not_name_the_witness_or_is_not_signed_gets_no_secret() {
+fn an_unsigned_inception_gets_no_secret() {
     let mut host = Host::new();
-    let other = Signer::from_seed(&[102; 32], false).public_key();
-    for icp in [
-        inception(&signer(3), &other),
-        Message::new(inception(&signer(4), host.witness.pre()).event, vec![]),
-    ] {
-        host.witness.codes.admit(icp.event.pre(), NOW);
-        let refused = host.answer(&aids_request(&icp.encode_bytes().unwrap()));
-        assert_eq!(refused.status, 400, "{}", refused.reason());
-    }
+    let icp = Message::new(inception(&signer(4), host.witness.pre()).event, vec![]);
+    host.witness.codes.admit(icp.event.pre(), NOW);
+    let refused = host.answer(&aids_request(&icp.encode_bytes().unwrap()));
+    assert_eq!(refused.status, 400, "{}", refused.reason());
+}
+
+/// An identifier made with no witnesses adds one by rotation, as a controller that switches
+/// witnesses on later does. As in witopnet, it registers before its inception names the
+/// witness, here with a secret of its own (the form's `secret`), and the rotation that adds the
+/// witness is the first event that needs a code.
+#[test]
+fn an_identifier_that_adds_the_witness_by_rotation_registers_and_gets_its_rotation_receipted() {
+    let mut host = Host::new();
+    let own = host.witness.pre().to_string();
+    let (first, second, third) = (signer(5), signer(6), signer(7));
+    let terms = Inception::single(&first.public_key(), &key_digest(&second.public_key()));
+    let event = incept(&terms).unwrap();
+    let icp = Message::new(event.clone(), vec![first.sign_indexed(&event.raw, 0)]);
+    let pre = icp.event.pre().to_string();
+    host.witness.codes.admit(&pre, NOW);
+
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let mut request = aids_request(&icp.encode_bytes().unwrap());
+    let boundary = "----keripyBoundary7MA4YWxkTrZu0gW";
+    let end = format!("--{boundary}--\r\n");
+    let at = request.body.len() - end.len();
+    request.body.splice(
+        at..at,
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"secret\"\r\n\r\n{secret}\r\n"
+        )
+        .into_bytes(),
+    );
+    let registered = host.answer(&request);
+    assert_eq!(registered.status, 200, "{}", registered.reason());
+
+    // The witness is given the log so far, then the rotation that adds it.
+    let given = host.answer(&http::post(&icp, None, "/").unwrap());
+    assert!(given.status < 300, "{}", given.reason());
+    let rotation = rotate(&Rotation {
+        pre: pre.clone(),
+        sn: 1,
+        prior: icp.event.said().to_string(),
+        keys: vec![second.public_key()],
+        threshold: Threshold::Simple(1),
+        next: vec![key_digest(&third.public_key())],
+        next_threshold: Threshold::Simple(1),
+        witness_threshold: 1,
+        cuts: vec![],
+        adds: vec![own],
+        data: vec![],
+        delegated: false,
+        config: vec![],
+    })
+    .unwrap();
+    let rot = Message::new(
+        rotation.clone(),
+        vec![second.sign_indexed(&rotation.raw, 0)],
+    );
+    assert_eq!(host.answer(&receipts_request(&rot, None)).status, 401);
+    let key = base32_decode(secret).unwrap();
+    let step = (openkeri::cesr::instant(NOW).unwrap() / 1_000_000 / 30) as u64;
+    let code = format!("{}#{NOW}", password(&key, step));
+    let receipted = host.answer(&receipts_request(&rot, Some(&code)));
+    assert_eq!(receipted.status, 200, "{}", receipted.reason());
 }

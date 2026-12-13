@@ -192,7 +192,7 @@ impl Event {
     /// registry of the specification is carried as it came, unread: it is not an event of a
     /// log, and [`crate::acdc`] or [`crate::registry`] reads and verifies it. Anything else is
     /// an event, held to its fields and its digest.
-    pub(crate) fn body(kind: Kind, raw: &[u8]) -> Result<Self> {
+    pub fn body(kind: Kind, raw: &[u8]) -> Result<Self> {
         let ked = said::deserialize(kind, raw)?;
         if crate::acdc::is_credential_body(&ked) || crate::acdc::is_registry_body(&ked) {
             return Ok(Self {

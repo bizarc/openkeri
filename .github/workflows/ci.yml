@@ -272,7 +272,10 @@ jobs:
           curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
             http://127.0.0.1:5663/witnesses | tee "$home/admitted"
           grep -q "$wit" "$home/admitted"
-          url="$(timeout 60 kli witness authenticate --name coded --alias me --witness "$wit" --url-only | grep otpauth)"
+          timeout 60 kli witness authenticate --name coded --alias me --witness "$wit" --url-only \
+            > "$home/authenticate" 2>&1 || true
+          cat "$home/authenticate"
+          url="$(grep otpauth "$home/authenticate" || true)"
           secret="${url#*secret=}"
           secret="${secret%%&*}"
           test -n "$secret"

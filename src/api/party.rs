@@ -461,7 +461,12 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
         }
         "rip" | "upd" | "bup" => {
             let event = registry::Transaction::from_sad(message.event.ked.clone())?;
+            let rd = event.registry().to_string();
             c.states.process(event, &c.log)?;
+            // The blocks attached open the registry's blinded updates for whoever holds them.
+            for block in message.blinded {
+                c.states.disclose(&rd, block, &c.log)?;
+            }
             json!({ "outcome": "accepted" })
         }
         ilk if observer::is_registry_event(ilk) => {

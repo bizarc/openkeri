@@ -272,7 +272,9 @@ jobs:
           curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
             http://127.0.0.1:5663/witnesses | tee "$home/admitted"
           grep -q "$wit" "$home/admitted"
-          timeout 60 kli witness authenticate --name coded --alias me --witness "$wit" --url-only \
+          # By the alias the introduction gave it: keripy finds a witness by its log or its
+          # alias, and this crate's witness serves no inception for its own identifier.
+          timeout 60 kli witness authenticate --name coded --alias me --witness coded-witness --url-only \
             > "$home/authenticate" 2>&1 || true
           cat "$home/authenticate"
           url="$(grep otpauth "$home/authenticate" || true)"

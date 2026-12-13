@@ -48,6 +48,9 @@
 <textarea id="next" spellcheck="false" placeholder="E..."></textarea>
 <label for="nt">Next threshold (optional; 1 if left empty)</label>
 <input id="nt" placeholder="1">
+<label for="codes">Witness codes (optional)</label>
+<textarea id="codes" spellcheck="false" placeholder='for witnesses that ask for codes: the list your service gave, [{"witness": "B...", "url": "https://...", "secret": "..."}], or the whole file it came in'></textarea>
+<p class="muted">Some witnesses receipt an event only with a one-time code. The service that made your identifier can give you the secret behind each witness's codes. A secret lets its holder send events for this identifier alone, and each event still needs the identifier's own signatures.</p>
 <button class="primary" id="rotate">Write and sign the rotation</button>
 <div id="rotated" hidden>
   <p id="summary"></p>
@@ -55,6 +58,12 @@
   <textarea id="message" readonly></textarea>
   <button id="copy">Copy</button>
   <button id="save">Save as a file</button>
+  <div id="sending" hidden>
+    <label for="commands">Send it to the witnesses</label>
+    <textarea id="commands" readonly></textarea>
+    <button id="copy-commands">Copy</button>
+    <p class="muted">Run these on a device with the network on, within 10 minutes: each witness takes a code for 10 minutes from when this page wrote it. Each witness answers with its receipt.</p>
+  </div>
   <p><strong>Next:</strong> give the rotation to the identifier's witnesses or your new wallet, and have the wallet rotate once more, at once. Until it does, the recovery key signs for the identifier, so keep the code safe until then.</p>
 </div>
 <p class="error" id="error" role="alert"></p>
@@ -120,10 +129,54 @@ $("rotate").onclick = async () => {
     else summary += `A validator of the log reaches: ${answer.outcome}.`;
     if (answer.delegated) summary += " The identifier is delegated: its delegator must also approve the rotation.";
     $("summary").textContent = summary;
+    $("commands").value = await sending(text, answer.event);
+    $("sending").hidden = !$("commands").value;
     $("rotated").hidden = false;
   } catch (e) { shown(e); }
 };
 
+// A witness's codes, as the service gave them: a list, or the file it came in (its `witnessCodes`).
+function witnessCodes() {
+  const given = $("codes").value.trim();
+  if (!given) return [];
+  const read = JSON.parse(given);
+  const list = Array.isArray(read) ? read : read.witnessCodes;
+  if (!Array.isArray(list)) throw new Error("the witness codes are a list of {witness, url, secret}");
+  return list;
+}
+
+// The time as a witness reads it: microseconds and an offset.
+function instant() {
+  return new Date().toISOString().slice(0, 23) + "000+00:00";
+}
+
+// For each witness that asks for codes, a command that posts the rotation to it with a code: the
+// event as the body, its signatures in the CESR-ATTACHMENT header, as a controller posts one.
+async function sending(message, event) {
+  const codes = witnessCodes();
+  if (!codes.length) return "";
+  const body = typeof event === "string" ? event : JSON.stringify(event);
+  if (!message.startsWith(body)) throw new Error("the rotation's text doesn't start with its event");
+  const attachments = message.slice(body.length);
+  const dt = instant();
+  const quoted = (text) => "'" + text.replace(/'/g, "'\\''") + "'";
+  const out = [];
+  for (const { witness, url, secret } of codes) {
+    if (!/^https?:\/\//.test(url || "")) throw new Error(`the witness ${witness} has no http or https URL`);
+    const { authorization } = await call("codes.authorization", { secret, dt });
+    out.push([
+      `# witness ${witness}`,
+      `curl -sS -X POST ${quoted(url.replace(/\/+$/, "") + "/receipts")} \\`,
+      `  -H 'Content-Type: application/cesr+json' \\`,
+      `  -H ${quoted("CESR-ATTACHMENT: " + attachments)} \\`,
+      `  -H ${quoted("Authorization: " + authorization)} \\`,
+      `  --data-binary ${quoted(body)}`,
+    ].join("\n"));
+  }
+  return out.join("\n\n");
+}
+
+$("copy-commands").onclick = () => navigator.clipboard.writeText($("commands").value);
 $("copy").onclick = () => navigator.clipboard.writeText($("message").value);
 $("save").onclick = () => {
   const link = document.createElement("a");

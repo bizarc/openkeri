@@ -13,6 +13,14 @@ It does two things, on the device alone:
 2. With a recovery code, the identifier's key event log and the next-key
    digests of a new wallet, it writes and signs the rotation that reveals
    the recovery key alone (`recovery.rotate`).
+3. Where the identifier's witnesses ask for codes (`codes`), and the service
+   that made the identifier gave the secret of its codes at each witness, it
+   writes a command per witness that posts the rotation to the witness's
+   `/receipts` with a code (`codes.authorization`). The page still sends
+   nothing: the person runs the commands on a device with the network on,
+   within ten minutes, the time a witness takes a code for. The secrets are
+   pasted as a list of `{"witness", "url", "secret"}`, or as the whole file
+   they came in, whose `witnessCodes` holds that list.
 
 The keys follow `keep::Derived`: the seed of a key is HKDF-SHA-256 of the
 secret, with an empty salt and the path `{stem}/{ridx}/{kidx}` as the info.

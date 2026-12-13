@@ -258,6 +258,11 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         })(),
         #[cfg(feature = "hkdf")]
         "recovery.rotate" => recovery_rotate(args),
+        #[cfg(feature = "codes")]
+        "codes.authorization" => (|| {
+            let header = crate::codes::authorization(&text(args, "secret")?, &text(args, "dt")?)?;
+            Ok(json!({ "authorization": header }))
+        })(),
         "schema.said" => (|| {
             let done = schema::saidify(&map(args, "schema")?)?;
             Ok(json!({ "said": schema::said(&done)?, "schema": done }))

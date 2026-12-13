@@ -166,6 +166,15 @@ fn an_admitted_controller_gets_its_secret_and_its_events_receipted_with_codes() 
     // With the code of the time it names, it is receipted.
     let step = (openkeri::cesr::instant(NOW).unwrap() / 1_000_000 / 30) as u64;
     let code = format!("{}#{NOW}", password(&key, step));
+    // The same header from the secret alone, as a tool with no store makes it (the recovery page).
+    let secret = std::str::from_utf8(&text).unwrap();
+    assert_eq!(openkeri::codes::authorization(secret, NOW).unwrap(), code);
+    let asked: serde_json::Value = serde_json::from_str(&openkeri::api::call(
+        "codes.authorization",
+        &serde_json::json!({ "secret": secret, "dt": NOW }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(asked["authorization"], code.as_str(), "{asked}");
     let receipted = host.answer(&receipts_request(&icp, Some(&code)));
     assert_eq!(receipted.status, 200, "{}", receipted.reason());
 

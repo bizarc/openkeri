@@ -10,6 +10,8 @@ pub mod bulk;
 pub mod cesr;
 #[cfg(feature = "x25519")]
 pub mod cipher;
+#[cfg(feature = "codes")]
+pub mod codes;
 pub mod delegation;
 pub mod digest;
 pub mod endpoint;

@@ -18,7 +18,7 @@ members = ["openkeri-net", "openkeri-serve", "openkeri-store"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "ed448", "x25519", "argon2", "hkdf", "schema", "entropy"]
+default = ["cbor", "msgpack", "blake2", "sha2", "sha3", "secp256k1", "secp256r1", "ed448", "x25519", "argon2", "hkdf", "schema", "entropy", "codes"]
 # ECDSA signing keys on the two curves.
 secp256k1 = ["dep:k256"]
 secp256r1 = ["dep:p256"]
@@ -36,6 +36,8 @@ argon2 = ["dep:argon2"]
 hkdf = ["dep:hmac", "dep:sha2"]
 # Salts, seeds and the bytes a cipher uses once, from the operating system.
 entropy = ["dep:getrandom"]
+# Witness codes: time-based one-time passwords, as the KERI Foundation's witness asks for them.
+codes = ["dep:hmac", "dep:sha1", "x25519", "entropy"]
 # A credential validated against its JSON Schema.
 schema = ["dep:jsonschema"]
 # Field maps serialized as CBOR.
@@ -66,3 +68,4 @@ ed448-goldilocks-plus = { version = "0.18", optional = true, default-features = 
 rmp-serde = { version = "1", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+sha1 = { version = "0.10", default-features = false, optional = true }

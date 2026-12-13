@@ -21,7 +21,12 @@ moved no row of the tables. Row K20 read a store through and wiped secrets
 from memory, which no specification requires either, and moved no row.
 Row K21 answered keripy's transaction state query, which is keripy's and
 in no specification, and kept a mailbox's waiting queries in its store. It
-moved no row. The ACDC rows on blinded state stay done: the specification
+moved no row. Row K23 added a witness's codes, which are the KERI
+Foundation's witness's and keripy's client's and in no specification;
+keripy's requests that a watcher watch an identifier, which are keripy's
+and in no specification; and openkeri's own requests that an observer
+follow a registry, since no specification or implementation defines one.
+It moved no row. The ACDC rows on blinded state stay done: the specification
 has the discloser unblind the state, and no registry service serve the
 block ("Blinded State Disclosure").
 

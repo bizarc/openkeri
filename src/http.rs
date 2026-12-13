@@ -1281,9 +1281,251 @@ fn serve<P: Party>(
 /// replies it signs.
 ///
 /// An event posted to `/receipts` is taken as from a local source: the witness signs it. Who may
-/// post there is for the operator to settle before the request reaches this function, since a
-/// witness is only as careful as the channel it takes events from.
+/// post there is for the operator to settle: with a list of identifiers
+/// ([`Witness::serve_only`]), or with codes ([`crate::codes`]), where the request's
+/// `Authorization` header must hold a valid code for the event's identifier and an event
+/// without one is held as from a remote source. A witness that requires codes answers
+/// `POST /aids`, where an admitted controller gets its secret ([`aids`]).
 pub fn witness(
+    witness: &mut Witness,
+    endpoints: &mut Endpoints,
+    mailbox: &mut Mailbox,
+    request: &Request,
+    now: &str,
+) -> Response {
+    #[cfg(feature = "codes")]
+    {
+        witness.present(request.header("Authorization"), now);
+        let response = match (request.method.as_str(), request.route()) {
+            ("POST", "/aids") => aids(witness, endpoints, request),
+            _ => witness_answer(witness, endpoints, mailbox, request, now),
+        };
+        witness.present(None, now);
+        response
+    }
+    #[cfg(not(feature = "codes"))]
+    witness_answer(witness, endpoints, mailbox, request, now)
+}
+
+/// The fields of a form, as `multipart/form-data` (keripy's client sends `POST /aids` so) or
+/// as a JSON object of text.
+#[cfg(feature = "codes")]
+fn form(request: &Request) -> std::result::Result<BTreeMap<String, Vec<u8>>, Response> {
+    let kind = request.header("Content-Type").unwrap_or("");
+    let mut fields = BTreeMap::new();
+    if kind.starts_with("application/json") {
+        let value: Value = serde_json::from_slice(&request.body)
+            .map_err(|e| Response::refused(400, format!("the body is not JSON: {e}")))?;
+        for (name, value) in value.as_object().into_iter().flatten() {
+            if let Some(text) = value.as_str() {
+                fields.insert(name.clone(), text.as_bytes().to_vec());
+            }
+        }
+        return Ok(fields);
+    }
+    let boundary = kind
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("boundary="))
+        .map(|b| b.trim_matches('"').to_string())
+        .ok_or_else(|| Response::refused(415, "a form is multipart/form-data or JSON"))?;
+    let delimiter = format!("--{boundary}").into_bytes();
+    let body = &request.body;
+    let find = |from: usize, what: &[u8]| {
+        body.get(from..)?
+            .windows(what.len())
+            .position(|w| w == what)
+            .map(|at| at + from)
+    };
+    let mut at =
+        find(0, &delimiter).ok_or_else(|| Response::refused(400, "the form has no parts"))?;
+    loop {
+        let start = at + delimiter.len();
+        if body.get(start..start + 2) == Some(b"--") {
+            break;
+        }
+        let Some(end) = find(start, &delimiter) else {
+            break;
+        };
+        let part = &body[start..end];
+        let part = part.strip_prefix(b"\r\n").unwrap_or(part);
+        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+        let split = part.windows(4).position(|w| w == b"\r\n\r\n");
+        if let Some(split) = split {
+            let head = String::from_utf8_lossy(&part[..split]);
+            let name = head.lines().find_map(|line| {
+                let (field, value) = line.split_once(':')?;
+                if !field.trim().eq_ignore_ascii_case("content-disposition") {
+                    return None;
+                }
+                value.split(';').find_map(|p| {
+                    p.trim()
+                        .strip_prefix("name=")
+                        .map(|n| n.trim_matches('"').to_string())
+                })
+            });
+            if let Some(name) = name {
+                fields.insert(name, part[split + 4..].to_vec());
+            }
+        }
+        at = end;
+    }
+    Ok(fields)
+}
+
+/// The key state of a signed inception (`icp` or `dip`), whose controller signatures meet its
+/// threshold. The delegator's seal of a `dip` is not asked for here.
+#[cfg(feature = "codes")]
+fn signed_inception(message: &Message) -> crate::error::Result<crate::kel::KeyState> {
+    if !matches!(message.event.ilk(), "icp" | "dip") {
+        return crate::error::err("the log does not begin with an inception");
+    }
+    let state = Log::new().state_after(message)?;
+    let mut signed = Vec::new();
+    for signature in &message.signatures {
+        let Some(key) = state.keys.get(signature.index as usize) else {
+            return crate::error::err(format!("no key at index {}", signature.index));
+        };
+        if !crate::keys::verify(key, &message.event.raw, &signature.raw)? {
+            return crate::error::err(format!(
+                "the signature of key {} does not verify",
+                signature.index
+            ));
+        }
+        signed.push(signature.index);
+    }
+    if !state.threshold.satisfied_by(&signed) {
+        return crate::error::err("the signatures do not meet the signing threshold");
+    }
+    Ok(state)
+}
+
+/// `POST /aids`, as the KERI Foundation's witness answers it: a form with the controller's log
+/// in `kel` (its inception is read), `delkel` for a delegator's log (not needed here), and
+/// `secret` for a secret of the controller's own. Where the operator admitted the identifier
+/// and its signed inception names this witness, the answer is `{"totp", "oobi"}`, with `totps`
+/// for an identifier of several keys ([`crate::codes::Codes::issue`]).
+#[cfg(feature = "codes")]
+pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> Response {
+    if !witness.codes.required() {
+        return Response::refused(404, "this witness does not use codes");
+    }
+    let fields = match form(request) {
+        Ok(fields) => fields,
+        Err(refusal) => return refusal,
+    };
+    let Some(kel) = fields.get("kel") else {
+        return Response::refused(400, "the form has no 'kel'");
+    };
+    let message = match Message::parse_bytes(kel) {
+        Ok(mut messages) if !messages.is_empty() => messages.remove(0),
+        Ok(_) => return Response::refused(400, "'kel' holds no event"),
+        Err(e) => return Response::refused(400, e),
+    };
+    let state = match signed_inception(&message) {
+        Ok(state) => state,
+        Err(e) => {
+            return Response::refused(400, format!("KEL part not valid inception event: {e}"))
+        }
+    };
+    let own = witness.pre().to_string();
+    if !witness.codes.is_admitted(&state.pre) || !state.witnesses.contains(&own) {
+        return Response::refused(400, format!("{} is not valid for this witness", state.pre));
+    }
+    let secret = match fields.get("secret").map(|s| String::from_utf8(s.clone())) {
+        Some(Ok(secret)) => Some(secret),
+        Some(Err(_)) => return Response::refused(400, "'secret' is not text"),
+        None => None,
+    };
+    let issued = match witness
+        .codes
+        .issue(&own, &state.pre, &state.keys, secret.as_deref())
+    {
+        Ok(issued) => issued,
+        Err(e) => return Response::refused(400, e),
+    };
+    let locations = endpoints.locations(&own);
+    let Some(url) = ["https", "http"]
+        .iter()
+        .find_map(|scheme| locations.iter().find(|l| l.scheme == *scheme))
+        .map(|l| l.url.trim_end_matches('/').to_string())
+    else {
+        return Response::refused(400, format!("{own} does not have any controller endpoints"));
+    };
+    let mut body = serde_json::json!({
+        "totp": issued.totp,
+        "oobi": format!("{url}/oobi/{own}/controller"),
+    });
+    if !issued.totps.is_empty() {
+        body["totps"] = serde_json::json!(issued.totps);
+    }
+    Response {
+        status: 200,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: body.to_string().into_bytes(),
+    }
+}
+
+/// A witness's answer on its admission port, which its operator keeps off the public network,
+/// as the KERI Foundation's witness keeps its boot server: `POST /witnesses` with
+/// `{"aid": <identifier>}` admits a controller and answers `{"cid", "eid", "oobis"}`;
+/// `DELETE /witnesses/{identifier}` withdraws one and its secret (witopnet names the witness
+/// there, since it gives each controller a witness of its own; this witness is shared);
+/// `GET /witnesses` lists those admitted; `GET /health` answers `204`. `urls` are the
+/// witness's own.
+#[cfg(feature = "codes")]
+pub fn witness_admission(
+    witness: &mut Witness,
+    request: &Request,
+    urls: &[String],
+    now: &str,
+) -> Response {
+    let json = |status: u16, body: Value| Response {
+        status,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: body.to_string().into_bytes(),
+    };
+    let own = witness.pre().to_string();
+    match (request.method.as_str(), request.route()) {
+        ("GET", "/health") => Response::status(204),
+        ("POST", "/witnesses") => {
+            let aid = serde_json::from_slice::<Value>(&request.body)
+                .ok()
+                .and_then(|v| v.get("aid")?.as_str().map(String::from));
+            let Some(aid) = aid.filter(|aid| crate::cesr::decode(aid).is_ok()) else {
+                return Response::refused(400, "the body is {\"aid\": <an identifier>}");
+            };
+            witness.codes.admit(&aid, now);
+            let oobis: Vec<String> = urls
+                .iter()
+                .map(|url| format!("{}/oobi/{own}/controller", url.trim_end_matches('/')))
+                .collect();
+            json(
+                200,
+                serde_json::json!({ "cid": aid, "eid": own, "oobis": oobis }),
+            )
+        }
+        ("GET", "/witnesses") => {
+            let admitted: Vec<Value> = witness
+                .codes
+                .admitted()
+                .map(|(pre, at)| {
+                    serde_json::json!({ "aid": pre, "admitted": at, "registered": witness.codes.has_secret(pre) })
+                })
+                .collect();
+            json(200, Value::Array(admitted))
+        }
+        ("DELETE", route) if route.starts_with("/witnesses/") => {
+            let aid = &route["/witnesses/".len()..];
+            match witness.codes.withdraw(aid) {
+                true => Response::status(204),
+                false => Response::refused(404, format!("{aid} is not admitted")),
+            }
+        }
+        (method, route) => Response::refused(405, format!("{method} is not served at {route}")),
+    }
+}
+
+fn witness_answer(
     witness: &mut Witness,
     endpoints: &mut Endpoints,
     mailbox: &mut Mailbox,
@@ -1306,6 +1548,10 @@ pub fn witness(
                     Err(e) => Response::refused(400, e),
                 },
                 Ok(Witnessed::Waits(_)) => Response::status(202),
+                Ok(Witnessed::NoCode) => Response::refused(
+                    401,
+                    "the event needs a valid code in the Authorization header",
+                ),
                 Ok(Witnessed::NotServed) => Response::refused(
                     403,
                     format!(

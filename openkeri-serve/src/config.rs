@@ -77,12 +77,22 @@ pub struct Config {
     pub urls: Vec<String>,
     /// For a witness: the identifiers it signs for. With none, every identifier that names it.
     pub serves: Option<Vec<String>>,
+    /// For a witness: whether an event needs a code in its `Authorization` header to be signed
+    /// (`openkeri::codes`), as the KERI Foundation's witness asks.
+    pub codes: bool,
+    /// For a witness that uses codes: the address of its admission port, where its operator
+    /// admits controllers. It must not be reachable from the public network.
+    pub admission: Option<String>,
     /// For a witness: how many other witnesses of an event it tells in one round.
     pub fanout: Option<usize>,
     /// How long a mailbox query's connection is kept open.
     pub hold: Duration,
     /// For a watcher: the introductions of the identifiers it follows.
     pub watch: Vec<String>,
+    /// For a watcher or an observer: the controllers whose signed requests it takes, to watch
+    /// an identifier (keripy's `/watcher/{watcher}/add` and `/cut`) or to follow a registry
+    /// (openkeri's `/observer/add` and `/cut`). With none, it follows only its settings.
+    pub controllers: Vec<String>,
     /// For an observer: the registrars it follows.
     pub follow: Vec<Source>,
     /// How long a watcher or an observer waits between rounds of fetching.
@@ -172,9 +182,27 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 17] = [
-            "store", "key", "http", "tcp", "tls", "urls", "serves", "fanout", "hold", "watch",
-            "follow", "every", "ledger", "peers", "mailbox", "log", "cache",
+        const KNOWN: [&str; 20] = [
+            "store",
+            "key",
+            "http",
+            "tcp",
+            "tls",
+            "urls",
+            "serves",
+            "codes",
+            "admission",
+            "fanout",
+            "hold",
+            "watch",
+            "controllers",
+            "follow",
+            "every",
+            "ledger",
+            "peers",
+            "mailbox",
+            "log",
+            "cache",
         ];
         match &value["mailbox"] {
             Value::Null => {}
@@ -247,6 +275,12 @@ impl Config {
                 Value::Null => None,
                 _ => Some(texts(&value, "serves")?),
             },
+            codes: match &value["codes"] {
+                Value::Null => false,
+                Value::Bool(codes) => *codes,
+                _ => return Err(wrong("'codes' is true or false")),
+            },
+            admission: text("admission")?,
             fanout: match &value["fanout"] {
                 Value::Null => None,
                 n => Some(
@@ -258,6 +292,7 @@ impl Config {
             },
             hold: seconds(&value, "hold", 30)?,
             watch: texts(&value, "watch")?,
+            controllers: texts(&value, "controllers")?,
             follow,
             every: seconds(&value, "every", 60)?,
             ledger: text("ledger")?.map(|t| path(&t)),

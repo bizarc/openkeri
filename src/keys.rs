@@ -273,6 +273,23 @@ impl Signer {
             ..IndexedSignature::both(index, self.sign(message))
         }
     }
+
+    /// Opens a sealed box made to the X25519 key that goes with this Ed25519 key
+    /// ([`crate::cipher`]), as a witness opens the secrets it keeps. The seed never leaves the
+    /// signer, and the plaintext is wiped when dropped. Only an Ed25519 key has such a twin.
+    #[cfg(feature = "x25519")]
+    pub fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        #[allow(unreachable_patterns)]
+        let seed = match &self.key {
+            Key::Ed25519(key) => zeroize::Zeroizing::new(cesr::encode(
+                Algorithm::Ed25519.seed_code(),
+                key.as_bytes(),
+            )?),
+            _ => return err("only an Ed25519 key opens a sealed box"),
+        };
+        let private = crate::cipher::private_from_seed(&seed)?;
+        crate::cipher::decrypt(cipher, &private)
+    }
 }
 
 /// The Blake3-256 digest of a public key primitive, as the next-key list of an event commits to it.

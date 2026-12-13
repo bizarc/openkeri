@@ -33,8 +33,8 @@ const GROUPS: { title: string; summary: string; names: string[] }[] = [
   },
   {
     title: "Key event logs",
-    summary: "Inception, rotation and interaction events, the log that checks them, witnesses, delegation, groups and watchers.",
-    names: ["event", "seal", "kel", "witness", "delegation", "group", "watch", "registrar", "notice"],
+    summary: "Inception, rotation and interaction events, the log that checks them, witnesses and their codes, delegation, groups and watchers.",
+    names: ["event", "seal", "kel", "witness", "codes", "delegation", "group", "watch", "registrar", "notice"],
   },
   {
     title: "Messages",

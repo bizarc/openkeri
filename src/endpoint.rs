@@ -304,6 +304,26 @@ pub struct Endpoints {
     records: Records,
 }
 
+/// An identifier a watcher was asked to watch: by `cid`, the identifier `oid`, introduced at
+/// `oobi` where the request gave one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watched {
+    pub cid: String,
+    pub oid: String,
+    pub oobi: Option<String>,
+}
+
+/// A registry an observer was asked to follow: by `cid`, the registry `oid` of `issuer`, at
+/// the registrar `url`, of the `kind` "acdc" (the ACDC specification's) or "keripy".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    pub cid: String,
+    pub oid: String,
+    pub url: String,
+    pub issuer: String,
+    pub kind: String,
+}
+
 fn role_name(role: &str, eid: &str) -> String {
     format!("end/{role}/{eid}")
 }
@@ -367,9 +387,12 @@ impl Endpoints {
         )
     }
 
-    /// Takes a signed reply at `/end/role/add`, `/end/role/cut` or `/loc/scheme`. Its
-    /// signatures are checked against the log; the identifier the record belongs to must be
-    /// among the signers; and the update is taken only when it is later than the record held.
+    /// Takes a signed reply at `/end/role/add`, `/end/role/cut` or `/loc/scheme`; at keripy's
+    /// `/watcher/{watcher}/add` or `/cut`, which asks a watcher to watch `oid` for `cid`; or at
+    /// openkeri's `/observer/add` or `/cut`, which asks an observer to follow a registry
+    /// ([`Endpoints::watched`], [`Endpoints::followed`]). Its signatures are checked against
+    /// the log; the identifier the record belongs to must be among the signers; and the update
+    /// is taken only when it is later than the record held.
     pub fn process(&mut self, message: &Message, log: &Log) -> Result<Outcome> {
         let event = &message.event;
         if event.ilk() != "rpy" {
@@ -404,6 +427,50 @@ impl Endpoints {
                 let value = (!url.is_empty()).then(|| Value::String(url.into()));
                 (eid, format!("loc/{scheme}"), value)
             }
+            route if route.starts_with("/watcher/") => {
+                let rest = &route["/watcher/".len()..];
+                let (aid, action) = rest.rsplit_once('/').unwrap_or((rest, ""));
+                if !is_id(aid) || !matches!(action, "add" | "cut") {
+                    return err(format!("'{route}' is not /watcher/{{watcher}}/add or /cut"));
+                }
+                let (cid, oid) = (field("cid")?, field("oid")?);
+                if !is_id(oid) {
+                    return err("the reply names the identifier to watch in 'oid'");
+                }
+                let oobi = match event.ked.get("a").and_then(|a| a.get("oobi")) {
+                    Some(Value::String(url)) if !url.is_empty() => {
+                        Oobi::parse(url)?;
+                        Value::String(url.clone())
+                    }
+                    _ => Value::Null,
+                };
+                let value = (action == "add").then(|| serde_json::json!({ "oobi": oobi }));
+                (cid, format!("watch/{aid}/{oid}"), value)
+            }
+            "/observer/add" | "/observer/cut" => {
+                let (cid, oid) = (field("cid")?, field("oid")?);
+                if !is_id(oid) {
+                    return err("the reply names a registry in 'oid'");
+                }
+                // A cut names only the registry; an add says where it is and whose it is.
+                let value = match route {
+                    "/observer/add" => {
+                        let (url, issuer) = (field("url")?, field("issuer")?);
+                        let kind = match event.ked.get("a").and_then(|a| a.get("kind")) {
+                            None => "acdc",
+                            Some(Value::String(k)) if matches!(k.as_str(), "acdc" | "keripy") => k,
+                            Some(_) => return err("'kind' is \"acdc\" or \"keripy\""),
+                        };
+                        if !is_id(issuer) {
+                            return err("the reply names the registry's issuer in 'issuer'");
+                        }
+                        Oobi::parse(url)?;
+                        Some(serde_json::json!({ "url": url, "issuer": issuer, "kind": kind }))
+                    }
+                    _ => None,
+                };
+                (cid, format!("observe/{oid}"), value)
+            }
             other => {
                 return err(format!(
                     "'{other}' is not a route for an endpoint authorization"
@@ -423,6 +490,51 @@ impl Endpoints {
             Taken::Accepted => Outcome::Accepted,
             Taken::Stale(reason) => Outcome::Stale(reason),
         })
+    }
+
+    /// What `watcher` was asked to watch, and not since asked to stop, by the controllers in
+    /// `by`: keripy's `/watcher/{watcher}/add` replies, latest first by the rule of best
+    /// available data.
+    pub fn watched(&self, watcher: &str, by: &[String]) -> Vec<Watched> {
+        let prefix = format!("watch/{watcher}/");
+        by.iter()
+            .flat_map(|cid| {
+                self.records
+                    .under(cid, &prefix)
+                    .filter_map(|(name, record)| {
+                        let value = record.value.as_ref()?;
+                        Some(Watched {
+                            cid: cid.clone(),
+                            oid: name[prefix.len()..].to_string(),
+                            oobi: value.get("oobi").and_then(Value::as_str).map(String::from),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The registries an observer was asked to follow, and not since asked to stop, by the
+    /// controllers in `by`: openkeri's `/observer/add` replies.
+    pub fn followed(&self, by: &[String]) -> Vec<Followed> {
+        by.iter()
+            .flat_map(|cid| {
+                self.records
+                    .under(cid, "observe/")
+                    .filter_map(|(name, record)| {
+                        let value = record.value.as_ref()?;
+                        let text = |label: &str| value.get(label)?.as_str().map(String::from);
+                        Some(Followed {
+                            cid: cid.clone(),
+                            oid: name["observe/".len()..].to_string(),
+                            url: text("url")?,
+                            issuer: text("issuer")?,
+                            kind: text("kind")?,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// The roles in which anyone acts for `cid`.

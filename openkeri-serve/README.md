@@ -55,9 +55,12 @@ an error.
 | `tls` | all | `{"certificate": [files], "key": file}`, each in DER (the key in PKCS#8), to serve HTTPS |
 | `urls` | witness, watcher | the URLs the service is reached at from outside. It signs them and gives them in its introduction |
 | `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
+| `codes` | witness | `true`: an event is signed only with a valid code in its `Authorization` header, as the KERI Foundation's witness (`witopnet`) asks and keripy's client sends. Without one it is held and not signed. `false` unless set |
+| `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network |
 | `fanout` | witness | how many other witnesses of an event are told in one round |
 | `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
 | `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |
+| `controllers` | watcher with a key, observer | the identifiers whose signed requests it takes while it runs: keripy's `/watcher/{watcher}/add` and `/cut` for a watcher, openkeri's `/observer/add` and `/cut` for an observer. What they ask is kept in the store. With none, it follows only `watch` or `follow` |
 | `follow` | observer | the registrars to fetch from: `{"url", "issuers", "registries", "specification"}`, with the issuers' identifiers, the registries of keripy's kind, and the registries of the ACDC specification |
 | `every` | watcher, observer | seconds between rounds of fetching. 60 unless set |
 | `ledger` | ledger | the ledger file |
@@ -75,6 +78,22 @@ In short:
   gives a log, `GET /oobi/...` an introduction, and a signed `mbx` query
   reads a mailbox;
 - a witness: `POST /receipts` and `GET /receipts` for receipts;
+- a witness with `codes`: `POST /aids`, where an admitted controller posts
+  its log (as a form with the field `kel`, as `kli witness authenticate`
+  sends it, or as JSON) and gets back its secret sealed to its keys,
+  `{"totp", "oobi"}`, with `totps` for an identifier of several keys. Its
+  admission port answers `POST /witnesses` with `{"aid"}` (admit; the
+  answer is `{"cid", "eid", "oobis"}`), `DELETE /witnesses/{aid}`
+  (withdraw), `GET /witnesses` (those admitted) and `GET /health`, as
+  witopnet's boot server does, except that one witness serves every
+  controller and so `DELETE` names the controller;
+- a watcher or an observer with `controllers`: a signed reply posted to
+  `/` at `/watcher/{watcher}/add` (`{"cid", "oid", "oobi"}`) or
+  `/observer/add` (`{"cid", "oid", "url", "issuer", "kind"}`, where `oid`
+  is the registry, `url` its registrar and `kind` is `acdc` unless it is
+  `keripy`) adds to what it follows on the next round; `/cut` stops it.
+  A later request replaces an earlier one, by the rule of best available
+  data;
 - a watcher: `GET /duplicity?pre=` gives the evidence it holds that an
   identifier's controller showed two versions of an event, as a stream of
   pairs, and `204` where it holds none;
@@ -107,7 +126,9 @@ In short:
   `openkeri::ledger::Ledger`, tried with `openkeri::ledger::check`, behind
   `openkeri_net::RegistrarHost`; this binary runs the file ledger only.
 - **Who may send events.** A witness signs for the identifiers that name
-  it, or for its list. A registrar takes a registry from anyone, and
+  it, or for its list, or, with `codes`, for the controllers its operator
+  admitted, when their events carry a code. A code can be used again for
+  ten minutes after the time it names, as in witopnet. A registrar takes a registry from anyone, and
   keeps only what the issuer's own log anchors. Anything more, such as
   accounts or a charge, is for a proxy in front of the service.
 - **A watcher reports what it finds, when asked.** It keeps the first
@@ -131,5 +152,7 @@ In short:
   receipts read from the mailbox; a delegated inception approved by its
   delegator from the mailbox; and the inception of a group of two. A
   witness refuses registry events, so an issuer of keripy's is not
-  served by one. keripy ships no watcher, registrar or observer service,
-  and those are tested against this crate's own client.
+  served by one. CI also runs `kli witness authenticate` and `kli witness
+  submit --authenticate` against a witness with `codes`. keripy ships no
+  watcher, registrar or observer service, and those are tested against
+  this crate's own client.

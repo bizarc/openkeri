@@ -48,6 +48,9 @@ pub enum Witnessed {
     /// The witness serves a list of identifiers, and the event's is not among them. Nothing is
     /// held.
     NotServed,
+    /// The witness requires codes ([`crate::codes`]) and the event came without a valid one for
+    /// its identifier. It is held as an event from a remote source is, and not signed.
+    NoCode,
 }
 
 /// One witness: its key, and the logs it holds.
@@ -66,6 +69,13 @@ pub struct Witness {
     rounds: usize,
     /// The identifiers whose events the witness signs, where its operator lists them.
     served: Option<BTreeSet<String>>,
+    /// The identifiers its operator admitted and their secrets, where events need a code.
+    #[cfg(feature = "codes")]
+    pub codes: crate::codes::Codes,
+    /// The `Authorization` header of the request being answered, with the time by the
+    /// witness's clock ([`Witness::present`]).
+    #[cfg(feature = "codes")]
+    presented: Option<(String, String)>,
 }
 
 impl Witness {
@@ -86,6 +96,10 @@ impl Witness {
             told: BTreeMap::new(),
             rounds: 0,
             served: None,
+            #[cfg(feature = "codes")]
+            codes: crate::codes::Codes::default(),
+            #[cfg(feature = "codes")]
+            presented: None,
         })
     }
 
@@ -106,6 +120,10 @@ impl Witness {
         witness.log = Log::open_through(store, limit)?;
         witness.log.own(&witness.pre);
         witness.tel = tel::Registries::open_through(store, &witness.log, limit)?;
+        #[cfg(feature = "codes")]
+        {
+            witness.codes = crate::codes::Codes::open(store)?;
+        }
         Ok(witness)
     }
 
@@ -114,6 +132,10 @@ impl Witness {
         witness.log = log;
         witness.log.own(&witness.pre);
         witness.tel = tel::Registries::open(store, &witness.log)?;
+        #[cfg(feature = "codes")]
+        {
+            witness.codes = crate::codes::Codes::open(store)?;
+        }
         Ok(witness)
     }
 
@@ -154,6 +176,29 @@ impl Witness {
         self.served.as_ref().is_none_or(|list| list.contains(pre))
     }
 
+    /// The `Authorization` header of the request being answered, if it had one, and the time
+    /// now by the witness's clock. Where codes are required, [`Witness::witness`] signs a local
+    /// event only if the header holds a valid code for its identifier. `None` clears it, as a
+    /// caller does once the request is answered.
+    #[cfg(feature = "codes")]
+    pub fn present(&mut self, header: Option<&str>, now: &str) {
+        self.presented = header.map(|header| (header.to_string(), now.to_string()));
+    }
+
+    /// Whether the header presented holds a valid code for the identifier.
+    #[cfg(feature = "codes")]
+    fn vouched(&self, pre: &str) -> bool {
+        self.presented
+            .as_ref()
+            .is_some_and(|(header, now)| self.codes.check(&self.signer, pre, header, now))
+    }
+
+    /// Opens a secret sealed to the witness's key ([`Signer::decrypt`]).
+    #[cfg(feature = "codes")]
+    pub fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        self.signer.decrypt(cipher)
+    }
+
     /// The witness's signature over these bytes, as it signs its own replies.
     pub fn sign(&self, bytes: &[u8]) -> Vec<u8> {
         self.signer.sign(bytes)
@@ -180,6 +225,11 @@ impl Witness {
         let (pre, sn) = (event.pre().to_string(), event.sn()?);
         if source == Source::Local && !self.serves(&pre) {
             return Ok(Witnessed::NotServed);
+        }
+        #[cfg(feature = "codes")]
+        if source == Source::Local && self.codes.required() && !self.vouched(&pre) {
+            self.log.receive(message, Source::Remote)?;
+            return Ok(Witnessed::NoCode);
         }
         match self.log.receive(message.clone(), source)? {
             Outcome::Escrowed(Escrow::Delegation) => {
@@ -807,11 +857,13 @@ fn own_signature(
 // ---- the store ----
 
 impl Persist for Witness {
-    /// A witness's records are its log's and its registries'. Its key is not stored here:
+    /// A witness's records are its log's, its registries' and its codes'. Its key is not stored here:
     /// `keep` holds keys.
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
         let mut changes = self.log.changes(saved)?;
         changes.extend(self.tel.changes(saved)?);
+        #[cfg(feature = "codes")]
+        changes.extend(self.codes.changes(saved)?);
         Ok(changes)
     }
 }

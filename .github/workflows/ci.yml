@@ -229,6 +229,75 @@ jobs:
           test "$events" -eq 3
           curl -sf "$at/receipts?pre=$pre&sn=2" | grep -q '"t":"rct"'
 
+      # A witness of this crate's that uses codes, as the KERI Foundation's witness does: its
+      # operator admits a keripy controller on the admission port, `kli witness authenticate`
+      # gets the secret from `POST /aids`, and `kli witness submit --authenticate` sends a code
+      # with the inception. Until then the witness signs nothing.
+      - name: A keripy controller uses this crate's witness with codes
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri-codes"
+          mkdir -p "$home"
+          ./target/debug/openkeri-serve key "$home/witness.key" > "$home/identifier"
+          cat > "$home/witness.json" <<'JSON'
+          {
+            "store": "witness.redb",
+            "key": "witness.key",
+            "http": "127.0.0.1:5662",
+            "urls": ["http://127.0.0.1:5662/"],
+            "codes": true,
+            "admission": "127.0.0.1:5663",
+            "log": true
+          }
+          JSON
+          nohup ./target/debug/openkeri-serve witness "$home/witness.json" \
+            > "$RUNNER_TEMP/openkeri-codes.log" 2>&1 &
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5662"
+          for _ in $(seq 1 30); do
+            if curl -sf -o /dev/null "$at/oobi/$wit/controller"; then break; fi
+            sleep 1
+          done
+          kli init --name coded --nopasscode --salt 0ACDEyMzQ1Njc4OWNvZGVzYz
+          timeout 60 kli oobi resolve --name coded --oobi-alias coded-witness \
+            --oobi "$at/oobi/$wit/controller"
+          # Without a code the inception gets no receipt, and kli waits for one until stopped.
+          timeout 20 kli incept --name coded --alias me --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit" || true
+          pre="$(kli aid --name coded --alias me)"
+          test -n "$pre"
+          ! curl -sf "$at/receipts?pre=$pre&sn=0" | grep -q '"t":"rct"'
+          # The operator admits the controller; the public port refuses to.
+          ! curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" "$at/witnesses"
+          curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
+            http://127.0.0.1:5663/witnesses | tee "$home/admitted"
+          grep -q "$wit" "$home/admitted"
+          # By the alias the introduction gave it: keripy finds a witness by its log or its
+          # alias, and this crate's witness serves no inception for its own identifier.
+          timeout 60 kli witness authenticate --name coded --alias me --witness coded-witness --url-only \
+            > "$home/authenticate" 2>&1 || true
+          cat "$home/authenticate"
+          url="$(grep otpauth "$home/authenticate" || true)"
+          secret="${url#*secret=}"
+          secret="${secret%%&*}"
+          test -n "$secret"
+          code="$(python3 - "$secret" <<'PY'
+          import base64, hashlib, hmac, struct, sys, time
+          key = base64.b32decode(sys.argv[1])
+          mac = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+          at = mac[19] & 15
+          print("%06d" % ((struct.unpack(">I", mac[at:at + 4])[0] & 0x7FFFFFFF) % 1000000))
+          PY
+          )"
+          echo "$code" | timeout 120 kli witness submit --name coded --alias me --authenticate
+          kli status --name coded --alias me | tee "$home/status"
+          grep -Eq 'Receipts:[[:space:]]+1' "$home/status"
+          curl -sf "$at/receipts?pre=$pre&sn=0" | grep -q '"t":"rct"'
+
+      - name: The coded witness's log
+        if: ${{ failure() }}
+        run: cat "$RUNNER_TEMP/openkeri-codes.log"
+
       # An issuer of keripy's sends each registry event to its witnesses after the key event
       # that anchors it. This crate's witness, its only one, takes them and serves the
       # registry, and this crate verifies the credential from the stream keripy exports.

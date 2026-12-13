@@ -5,7 +5,8 @@ written from the KERI, CESR and ACDC specifications. The crate validates
 what a caller hands it. It holds no network code and no storage, depends on
 nothing else in this repository, and is licensed Apache-2.0 so it can move
 to a repository of its own. Its one source of randomness is the operating
-system's, behind the feature `entropy`, and only key keeping draws on it.
+system's, behind the feature `entropy`, and only key keeping and a
+witness's codes draw on it.
 
 It uses no KERI, CESR or ACDC package. The primitives come from vetted
 crates: `ed25519-dalek` for signatures, `blake3` for digests,
@@ -14,12 +15,13 @@ and `rmp-serde` for MessagePack. The other algorithms come from `k256`
 and `p256` (ECDSA), `ed448-goldilocks-plus` (Ed448), `blake2`, `sha2` and `sha3` (digests), and
 `crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `argon2`
 (nonces and keys derived from a salt), `hmac` (HKDF-SHA-256, for keys
-derived from a passkey's secret), `jsonschema` (schema validation,
+derived from a passkey's secret, and HMAC-SHA-1 with `sha1`, for a
+witness's codes), `jsonschema` (schema validation,
 with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
-`x25519`, `argon2`, `hkdf`, `schema`, `entropy`), each on unless a build turns it
-off.
+`x25519`, `argon2`, `hkdf`, `schema`, `entropy`, `codes`), each on unless a build
+turns it off.
 
 ## What is built
 
@@ -45,7 +47,8 @@ off.
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
 | `routed` | query, reply, prod, bare, exchange inception and exchange messages, in version 2 and in keripy's version 1; their signatures checked against the key state that made them, by reference to an establishment event, by the latest one, by a key that never rotates, or by a seal in the sender's log; exchange transactions as chains; data sealed in a log; an escrow that keeps a message whose signer's log is not yet held and gives it back when it can be checked |
 | `bada` | stored records that take only a later update: later in the log for a sealed one, a later key state or a later date for a signed one; nullified, never deleted |
-| `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; data fetched by digest, checked |
+| `endpoint` | introductions by URL (OOBI) in every form of the specification, as data; the signed replies that authorize an endpoint provider in a role and its URL; keripy's signed requests that a watcher watch an identifier (`/watcher/{watcher}/add` and `/cut`), and the crate's own that an observer follow a registry (`/observer/add` and `/cut`); data fetched by digest, checked |
+| `codes` | a witness's codes, as the KERI Foundation's witness (`witopnet`) asks for them and keripy's client sends them: controllers its operator admits, a secret for each, sealed to the controller's keys and kept sealed to the witness's, and RFC 6238 one-time passwords in the `Authorization` header. Where a witness requires codes, an event without a valid one is held as remote and not signed |
 | `notice` | keripy's key state notice, made from a log and compared with one |
 | `kel` | the key event log: each event checked against the key state before it; witness receipts counted against the threshold, whether attached to the event or sent after it in a receipt message; signatures and seals by other identifiers checked against their logs; forks recorded; recovery by a superseding rotation, for a delegated identifier as its delegator's log orders it; a first-seen number for each event, and replay in that order; escrows for what a later arrival may cure; local and remote events |
 | `witness` | the witness's part: a local event is verified, and the first version seen is signed, stored and acknowledged; the controller's round-robin plan for spreading receipts, kept in a store and taken up again where it was, and a witness's gossip of its receipts to the other witnesses, both as data; the tallies that make agreement immune, and a validator's own tally |

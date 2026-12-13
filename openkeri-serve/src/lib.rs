@@ -36,8 +36,8 @@ use openkeri::{keep, Error, Result};
 use openkeri_net::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use openkeri_net::rustls::ServerConfig;
 use openkeri_net::{
-    open_registrar, open_registrar_through, Client, Follow, Handler, Host, RegistrarHost, Shelf,
-    WitnessHost,
+    open_registrar, open_registrar_through, AdmissionHost, Client, Follow, Handler, Host,
+    RegistrarHost, Shelf, WitnessHost,
 };
 use openkeri_store::File;
 use tokio::net::TcpListener;
@@ -97,6 +97,8 @@ pub struct Running {
     pub http: SocketAddr,
     /// The address it takes direct connections on, where it does.
     pub tcp: Option<SocketAddr>,
+    /// The address of a witness's admission port, where it has one.
+    pub admission: Option<SocketAddr>,
     /// The identifier it signs as, where it has a key.
     pub identifier: Option<String>,
     /// What answers its requests: the same handler its servers call.
@@ -218,24 +220,63 @@ fn hand(handler: &Arc<dyn Handler>, stream: &[u8], path: &str) {
     }
 }
 
+/// An identifier a watcher follows: from its `watch` setting, an introduction and the
+/// identifier it names; from a controller's `/watcher/{watcher}/add`, the identifier and the
+/// introduction where the request gave one.
+#[derive(Debug, Clone)]
+struct Target {
+    oobi: Option<String>,
+    pre: Option<String>,
+}
+
+/// What a watcher follows this round: its `watch` setting, then what the controllers it takes
+/// requests from asked it to watch ([`openkeri::endpoint::Endpoints::watched`]).
+fn targets(
+    host: &Host<Watcher>,
+    watch: &[String],
+    own: Option<&str>,
+    by: &[String],
+) -> Vec<Target> {
+    let mut targets: Vec<Target> = watch
+        .iter()
+        .map(|url| Target {
+            oobi: Some(url.clone()),
+            pre: Oobi::parse(url).ok().and_then(|oobi| oobi.id),
+        })
+        .collect();
+    if let (Some(own), false) = (own, by.is_empty()) {
+        for watched in host.with(|_, endpoints| endpoints.watched(own, by)) {
+            if !targets
+                .iter()
+                .any(|t| t.pre.as_deref() == Some(watched.oid.as_str()))
+            {
+                targets.push(Target {
+                    oobi: watched.oobi,
+                    pre: Some(watched.oid),
+                });
+            }
+        }
+    }
+    targets
+}
+
 /// One round of a watcher: each introduction is fetched and taken in, then the log of each
-/// identifier it names is fetched from every witness the watcher has a URL for.
+/// identifier is fetched from every witness the watcher has a URL for.
 async fn watch_round<T: openkeri_net::Service>(
     client: &Client,
     host: &Host<T>,
     handler: &Arc<dyn Handler>,
-    watch: &[String],
+    watch: &[Target],
 ) {
-    for url in watch {
-        let Ok(oobi) = Oobi::parse(url) else {
-            continue;
-        };
-        if let Ok(response) = client.fetch(&oobi.url).await {
-            if response.status == 200 {
-                hand(handler, &response.body, "/");
+    for target in watch {
+        if let Some(oobi) = target.oobi.as_deref().and_then(|url| Oobi::parse(url).ok()) {
+            if let Ok(response) = client.fetch(&oobi.url).await {
+                if response.status == 200 {
+                    hand(handler, &response.body, "/");
+                }
             }
         }
-        let Some(pre) = oobi.id.clone() else {
+        let Some(pre) = target.pre.clone() else {
             continue;
         };
         let witnesses: Vec<String> = host.with(|party, endpoints| {
@@ -293,11 +334,11 @@ async fn ledger_round(client: &Client, host: &Host<Watcher>) {
 async fn peer_round(
     client: &Client,
     handler: &Arc<dyn Handler>,
-    watch: &[String],
+    watch: &[Target],
     peers: &[String],
 ) {
-    for url in watch {
-        let Some(pre) = Oobi::parse(url).ok().and_then(|oobi| oobi.id) else {
+    for target in watch {
+        let Some(pre) = target.pre.clone() else {
             continue;
         };
         for peer in peers {
@@ -400,12 +441,19 @@ impl Handler for Logged {
 /// Starts a service: opens its store, takes up the state it holds, and listens. It runs on
 /// the tokio runtime it is called in, until [`Running::stop`].
 pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
+    if config.admission.is_some() && !(kind == Kind::Witness && config.codes) {
+        return Err(Error("'admission' is for a witness that uses codes".into()));
+    }
+    if config.codes && kind != Kind::Witness {
+        return Err(Error("'codes' is for a witness".into()));
+    }
     let file = File::open(&config.store)?;
     let store = || -> Shelf { Box::new(file.clone()) };
     let client = Client::new();
     let tls = tls_of(config)?;
     let mut tasks: Vec<JoinHandle<()>> = Vec::new();
     let mut streams = false;
+    let mut admission: Option<Arc<dyn Handler>> = None;
     // What removes from the service's mailbox what it no longer keeps.
     let mut trims: Vec<Trim> = Vec::new();
 
@@ -422,6 +470,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             let pre = host.with(|witness, _| witness.pre().to_string());
             let replies = host.with(|witness, _| {
                 witness.serve_only(config.serves.clone());
+                witness.codes.require(config.codes);
                 own_replies(&pre, &config.urls, |bytes| witness.sign(bytes))
             })?;
             host.with(|witness, endpoints| {
@@ -436,6 +485,12 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             let mut host = WitnessHost::over(host, client.clone());
             if let Some(fanout) = config.fanout {
                 host = host.fanout(fanout);
+            }
+            if config.admission.is_some() {
+                admission = Some(Arc::new(AdmissionHost::new(
+                    host.clone(),
+                    config.urls.clone(),
+                )));
             }
             streams = true;
             (Arc::new(host), Some(pre))
@@ -467,16 +522,24 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
-            if !config.watch.is_empty() {
-                let (client, handler, watch, peers, every) = (
+            if !config.controllers.is_empty() && pre.is_none() {
+                return Err(Error(
+                    "'controllers' is for a watcher with a key, which their requests name".into(),
+                ));
+            }
+            if !config.watch.is_empty() || !config.controllers.is_empty() {
+                let (client, handler, watch, peers, every, by, own) = (
                     client.clone(),
                     handler.clone(),
                     config.watch.clone(),
                     config.peers.clone(),
                     config.every,
+                    config.controllers.clone(),
+                    pre.clone(),
                 );
                 tasks.push(tokio::spawn(async move {
                     loop {
+                        let watch = targets(&host, &watch, own.as_deref(), &by);
                         watch_round(&client, &host, &handler, &watch).await;
                         ledger_round(&client, &host).await;
                         peer_round(&client, &handler, &watch, &peers).await;
@@ -499,16 +562,33 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
-            let handler: Arc<dyn Handler> = Arc::new(host);
-            if !config.follow.is_empty() {
-                let (client, handler, follow, every) = (
+            let handler: Arc<dyn Handler> = Arc::new(host.clone());
+            if !config.follow.is_empty() || !config.controllers.is_empty() {
+                let (client, handler, every, by) = (
                     client.clone(),
                     handler.clone(),
-                    config.follow.clone(),
                     config.every,
+                    config.controllers.clone(),
                 );
+                let fixed = config.follow.clone();
                 tasks.push(tokio::spawn(async move {
                     loop {
+                        // The `follow` setting, then what the controllers it takes requests
+                        // from asked it to follow ([`openkeri::endpoint::Endpoints::followed`]).
+                        let mut follow = fixed.clone();
+                        for asked in host.with(|_, endpoints| endpoints.followed(&by)) {
+                            let keripy = asked.kind == "keripy";
+                            follow.push(Source {
+                                url: asked.url,
+                                issuers: vec![asked.issuer],
+                                registries: if keripy {
+                                    vec![asked.oid.clone()]
+                                } else {
+                                    vec![]
+                                },
+                                specification: if keripy { vec![] } else { vec![asked.oid] },
+                            });
+                        }
                         follow_round(&client, &handler, &follow).await;
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
@@ -578,6 +658,14 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             let _ = openkeri_net::serve(listener, serving, tls).await;
         }),
     );
+    let mut admitting = None;
+    if let (Some(handler), Some(address)) = (admission, &config.admission) {
+        let listener = bind(address.clone()).await?;
+        admitting = listener.local_addr().ok();
+        tasks.push(tokio::spawn(async move {
+            let _ = openkeri_net::serve(listener, handler, None).await;
+        }));
+    }
     let mut tcp = None;
     if let (true, Some(address)) = (streams, &config.tcp) {
         let listener = bind(address.clone()).await?;
@@ -591,6 +679,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         kind,
         http,
         tcp,
+        admission: admitting,
         identifier,
         handler,
         tasks,

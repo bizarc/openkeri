@@ -1059,3 +1059,67 @@ fn a_party_follows_a_registry_of_the_specification_through_a_blinded_update() {
         (json!(true), json!("issued"))
     );
 }
+
+/// The blocks that open a blinded update travel attached to it, in a `-a` group: a party that
+/// takes the update with them reads the state, and the message writes them back as it read them.
+#[test]
+fn blinded_blocks_attached_to_an_update_open_it() {
+    let (issuer, pre, inception) = controller(SALT, &[]);
+    take(issuer, &inception, true);
+    let nonce = s(&ask(
+        "salt.nonce",
+        json!({ "salt": SALT, "path": "registry", "tier": "test" }),
+    )["nonce"]);
+    let rip = ask(
+        "registry.incept",
+        json!({ "issuer": pre, "nonce": nonce, "dt": DT, "version": 2 }),
+    );
+    let rd = s(&rip["registry"]);
+    let credential = s(&ask(
+        "credential",
+        json!({
+            "issuer": pre, "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q", "registry": rd,
+            "dt": DT, "data": { "grade": 86 }, "version": 2,
+        }),
+    )["said"]);
+    let blind = s(&ask(
+        "registry.blind",
+        json!({ "salt": SALT, "sn": 1, "tier": "test" }),
+    )["nonce"]);
+    let block = ask(
+        "registry.block",
+        json!({ "nonce": blind, "credential": credential, "state": "issued" }),
+    );
+    let bup = ask(
+        "registry.update",
+        json!({ "registry": rd, "sn": 1, "prior": rd, "dt": DT, "block": block["said"], "version": 2 }),
+    );
+    let (first, at_1) = interaction(issuer, &pre, 1, &pre, json!([rip["seal"]]));
+    let (second, _) = interaction(issuer, &pre, 2, &at_1, json!([bup["seal"]]));
+
+    // The update with its block attached reads back with the block, and writes the same text.
+    let attached = format!("{}{}", s(&bup["event"]), s(&block["attachment"]));
+    let read = openkeri::event::Message::parse_stream(&attached).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].blinded.len(), 1);
+    assert_eq!(read[0].encode().unwrap(), attached);
+
+    let verifier = open(json!({}));
+    let stream = format!("{inception}{first}{second}{}{attached}", s(&rip["event"]));
+    assert_eq!(
+        take(verifier, &stream, false)["taken"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let stated = ask(
+        "party.registry",
+        json!({ "party": verifier, "registry": rd, "credential": credential }),
+    )["stated"]
+        .clone();
+    assert_eq!(
+        (stated["known"].clone(), stated["state"].clone()),
+        (json!(true), json!("issued"))
+    );
+}

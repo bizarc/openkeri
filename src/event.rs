@@ -192,7 +192,7 @@ impl Event {
     /// registry of the specification is carried as it came, unread: it is not an event of a
     /// log, and [`crate::acdc`] or [`crate::registry`] reads and verifies it. Anything else is
     /// an event, held to its fields and its digest.
-    pub(crate) fn body(kind: Kind, raw: &[u8]) -> Result<Self> {
+    pub fn body(kind: Kind, raw: &[u8]) -> Result<Self> {
         let ked = said::deserialize(kind, raw)?;
         if crate::acdc::is_credential_body(&ked) || crate::acdc::is_registry_body(&ked) {
             return Ok(Self {
@@ -546,6 +546,9 @@ pub struct Message {
     pub first_seen: Option<(u128, String)>,
     /// Signatures on a part of the message, each set with the path to its part.
     pub pathed: Vec<Pathed>,
+    /// Blinded blocks, and bound blinded blocks, that open blinded updates of the specification's
+    /// registry: version 2's `-a` and `-b` groups. Whoever is given one reads the state it hides.
+    pub blinded: Vec<crate::registry::Blinded>,
 }
 
 /// Signatures on the part of a message that a SAD path points to (`-P` pathed material). What is
@@ -669,6 +672,7 @@ impl Message {
             endorsements: vec![],
             first_seen: None,
             pathed: vec![],
+            blinded: vec![],
         }
     }
 
@@ -795,6 +799,20 @@ impl Message {
             );
             // Both tables count this group in quadlets.
             group('L', 'P', body.len() / 4, body)?;
+        }
+        if !self.blinded.is_empty() && !v2 {
+            return err("the version 1.00 count code table has no code for blinded blocks");
+        }
+        for bound in [false, true] {
+            let of_kind: Vec<crate::registry::Blinded> = self
+                .blinded
+                .iter()
+                .filter(|b| b.bound.is_some() == bound)
+                .cloned()
+                .collect();
+            if !of_kind.is_empty() {
+                out += &crate::registry::Blinded::attach(&of_kind)?;
+            }
         }
         Ok(out)
     }
@@ -1055,6 +1073,10 @@ impl Message {
                     first_seen: inner.first_seen,
                     pathed: inner.pathed,
                 });
+            }
+            (Table::V2, 'a' | 'b') => {
+                self.blinded
+                    .extend(crate::registry::Blinded::read(&group.to_text()?)?);
             }
             (Table::V1, 'V') | (Table::V2, 'C') => {
                 for element in group.elements()? {

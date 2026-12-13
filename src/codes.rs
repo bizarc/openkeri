@@ -5,7 +5,8 @@
 //!
 //! 1. The operator admits an identifier ([`Codes::admit`]), out of the public's reach.
 //! 2. The controller posts its log to `POST /aids`. Where the identifier is admitted and its
-//!    verified inception names the witness, the witness makes a secret ([`Codes::issue`]): 20
+//!    inception verifies, the witness makes a secret ([`Codes::issue`]), or takes the
+//!    controller's own (the form's `secret`): 20
 //!    random bytes written in base32, 32 characters, carried as the raw bytes of an Ed25519 seed
 //!    primitive (`A...`). It keeps the secret sealed to its own key and answers with the secret
 //!    sealed to the controller's first key (`totp`), and to each of its keys where it has more

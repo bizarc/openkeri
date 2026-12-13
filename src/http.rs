@@ -1402,7 +1402,7 @@ fn signed_inception(message: &Message) -> crate::error::Result<crate::kel::KeySt
 /// `POST /aids`, as the KERI Foundation's witness answers it: a form with the controller's log
 /// in `kel` (its inception is read), `delkel` for a delegator's log (not needed here), and
 /// `secret` for a secret of the controller's own. Where the operator admitted the identifier
-/// and its signed inception names this witness, the answer is `{"totp", "oobi"}`, with `totps`
+/// and its inception is signed, the answer is `{"totp", "oobi"}`, with `totps`
 /// for an identifier of several keys ([`crate::codes::Codes::issue`]).
 #[cfg(feature = "codes")]
 pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> Response {
@@ -1427,8 +1427,10 @@ pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> 
             return Response::refused(400, format!("KEL part not valid inception event: {e}"))
         }
     };
+    // As in witopnet, the inception need not name this witness: an identifier may add it by
+    // rotation, and the rotation that adds it is the first event that needs a code.
     let own = witness.pre().to_string();
-    if !witness.codes.is_admitted(&state.pre) || !state.witnesses.contains(&own) {
+    if !witness.codes.is_admitted(&state.pre) {
         return Response::refused(400, format!("{} is not valid for this witness", state.pre));
     }
     let secret = match fields.get("secret").map(|s| String::from_utf8(s.clone())) {

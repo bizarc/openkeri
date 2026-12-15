@@ -5,7 +5,7 @@
 
 use openkeri::codes::{base32_decode, password};
 use openkeri::endpoint::Endpoints;
-use openkeri::event::{incept, rotate, Event, Format, Inception, Message, Rotation};
+use openkeri::event::{incept, rotate, Endorsement, Event, Format, Inception, Message, Rotation};
 use openkeri::http::{self, Request, Response};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::mailbox::Mailbox;
@@ -274,4 +274,206 @@ fn an_identifier_that_adds_the_witness_by_rotation_registers_and_gets_its_rotati
     let code = format!("{}#{NOW}", password(&key, step));
     let receipted = host.answer(&receipts_request(&rot, Some(&code)));
     assert_eq!(receipted.status, 200, "{}", receipted.reason());
+}
+
+/// An operator's signed admissions: openkeri's `/witness/{witness}/add` and `/cut` replies,
+/// posted to the witness's public port with the operator's log, admit and withdraw
+/// controllers where the witness lists the operator, as the admission port does.
+mod signed_admission {
+    use super::*;
+
+    const LATER: &str = "2026-12-13T10:05:00.000000+00:00";
+    const LATEST: &str = "2026-12-13T10:10:00.000000+00:00";
+
+    /// The operator: an identifier of one key with no witnesses, and its inception.
+    fn operator() -> (Signer, Message) {
+        let key = signer(50);
+        let event: Event = incept(&Inception::single(
+            &key.public_key(),
+            &key_digest(&signer(51).public_key()),
+        ))
+        .unwrap();
+        let icp = Message::new(event.clone(), vec![key.sign_indexed(&event.raw, 0)]);
+        (key, icp)
+    }
+
+    /// The operator's reply admitting `oid` at `witness` (or withdrawing it), signed, at `dt`.
+    fn reply(key: &Signer, cid: &str, witness: &str, oid: &str, admit: bool, dt: &str) -> Message {
+        let heading = Heading {
+            sender: cid,
+            dt,
+            route: "",
+        };
+        let event =
+            Endpoints::admission_reply(heading, cid, witness, oid, admit, Format::V1).unwrap();
+        let mut message = Message::new(event.clone(), vec![]);
+        message.endorsements.push(Endorsement {
+            pre: cid.into(),
+            at: None,
+            signatures: vec![key.sign_indexed(&event.raw, 0)],
+        });
+        message
+    }
+
+    /// Posts a stream to `/`, one request a message, as keripy sends a stream.
+    fn post(host: &mut Host, messages: &[&Message]) {
+        let mut stream = Vec::new();
+        for message in messages {
+            stream.extend(message.encode_bytes().unwrap());
+        }
+        for request in http::posts(&stream, None, "/").unwrap() {
+            let answered = host.answer(&request);
+            assert!(answered.status < 300, "{}", answered.reason());
+        }
+    }
+
+    #[test]
+    fn an_operator_admits_and_withdraws_over_the_public_port() {
+        let mut host = Host::new();
+        let own = host.witness.pre().to_string();
+        let (key, op) = operator();
+        let cid = op.event.pre().to_string();
+        host.witness.take_admissions_from(vec![cid.clone()]);
+        let controller = signer(1);
+        let icp = inception(&controller, &own);
+        let pre = icp.event.pre().to_string();
+
+        let add = reply(&key, &cid, &own, &pre, true, NOW);
+        post(&mut host, &[&op, &add]);
+        assert!(host.witness.codes.is_admitted(&pre));
+
+        // The controller registers and its events are receipted with codes, as after the port.
+        let registered = host.answer(&aids_request(&icp.encode_bytes().unwrap()));
+        assert_eq!(registered.status, 200, "{}", registered.reason());
+
+        // The same reply again changes nothing.
+        post(&mut host, &[&add]);
+        assert!(host.witness.codes.is_admitted(&pre));
+
+        let cut = reply(&key, &cid, &own, &pre, false, LATER);
+        post(&mut host, &[&cut]);
+        assert!(!host.witness.codes.is_admitted(&pre));
+        assert!(!host.witness.codes.has_secret(&pre));
+
+        // An older admission, replayed after the withdrawal, is stale.
+        post(&mut host, &[&add]);
+        assert!(!host.witness.codes.is_admitted(&pre));
+
+        // A later one admits again.
+        let again = reply(&key, &cid, &own, &pre, true, LATEST);
+        post(&mut host, &[&again]);
+        assert!(host.witness.codes.is_admitted(&pre));
+    }
+
+    #[test]
+    fn a_withdrawal_on_the_admission_port_is_not_undone_by_the_reply_already_taken() {
+        let mut host = Host::new();
+        let own = host.witness.pre().to_string();
+        let (key, op) = operator();
+        let cid = op.event.pre().to_string();
+        host.witness.take_admissions_from(vec![cid.clone()]);
+        let pre = inception(&signer(1), &own).event.pre().to_string();
+
+        post(&mut host, &[&op, &reply(&key, &cid, &own, &pre, true, NOW)]);
+        assert!(host.witness.codes.is_admitted(&pre));
+        let withdraw = Request {
+            method: "DELETE".into(),
+            path: format!("/witnesses/{pre}"),
+            headers: vec![],
+            body: vec![],
+        };
+        assert_eq!(host.admission(&withdraw).status, 204);
+        // Any later request leaves it withdrawn.
+        host.answer(&Request::get("/health"));
+        assert!(!host.witness.codes.is_admitted(&pre));
+    }
+
+    #[test]
+    fn only_listed_operators_admit_and_only_at_this_witness() {
+        let mut host = Host::new();
+        let own = host.witness.pre().to_string();
+        let (key, op) = operator();
+        let cid = op.event.pre().to_string();
+        let pre = inception(&signer(1), &own).event.pre().to_string();
+
+        // Not listed: the reply is kept as any signed reply is, and admits nothing.
+        post(&mut host, &[&op, &reply(&key, &cid, &own, &pre, true, NOW)]);
+        assert!(!host.witness.codes.is_admitted(&pre));
+
+        // Listed, but the reply names another witness.
+        host.witness.take_admissions_from(vec![cid.clone()]);
+        let other = Signer::from_seed(&[102; 32], false).public_key();
+        let elsewhere = signer(2);
+        let elsewhere_pre = inception(&elsewhere, &own).event.pre().to_string();
+        post(
+            &mut host,
+            &[&reply(&key, &cid, &other, &elsewhere_pre, true, LATER)],
+        );
+        assert!(!host.witness.codes.is_admitted(&elsewhere_pre));
+
+        // Listed now, the reply already held admits at the next request.
+        host.answer(&Request::get("/health"));
+        assert!(host.witness.codes.is_admitted(&pre));
+    }
+
+    #[test]
+    fn a_reply_signed_by_another_key_is_refused() {
+        let mut host = Host::new();
+        let own = host.witness.pre().to_string();
+        let (_, op) = operator();
+        let cid = op.event.pre().to_string();
+        host.witness.take_admissions_from(vec![cid.clone()]);
+        let pre = inception(&signer(1), &own).event.pre().to_string();
+
+        post(&mut host, &[&op]);
+        let forged = reply(&signer(60), &cid, &own, &pre, true, NOW);
+        let mut stream = forged.encode_bytes().unwrap();
+        let request = http::posts(&std::mem::take(&mut stream), None, "/")
+            .unwrap()
+            .remove(0);
+        let answered = host.answer(&request);
+        assert!(answered.status >= 400, "a forged reply was taken");
+        assert!(!host.witness.codes.is_admitted(&pre));
+    }
+}
+
+/// The operator's own log is witnessed by another witness, as Factkey's service identifier
+/// is: its inception carries that witness's receipt, and the reply is taken once the log is.
+#[test]
+fn an_operator_witnessed_elsewhere_admits() {
+    let mut host = Host::new();
+    let own = host.witness.pre().to_string();
+    let elsewhere = Signer::from_seed(&[103; 32], false);
+    let key = signer(52);
+    let terms = Inception {
+        witnesses: vec![elsewhere.public_key()],
+        witness_threshold: 1,
+        ..Inception::single(&key.public_key(), &key_digest(&signer(53).public_key()))
+    };
+    let event: Event = incept(&terms).unwrap();
+    let mut op = Message::new(event.clone(), vec![key.sign_indexed(&event.raw, 0)]);
+    op.witness_signatures = vec![elsewhere.sign_indexed(&event.raw, 0)];
+    let cid = event.pre().to_string();
+    host.witness.take_admissions_from(vec![cid.clone()]);
+    let pre = inception(&signer(1), &own).event.pre().to_string();
+
+    let heading = Heading {
+        sender: &cid,
+        dt: NOW,
+        route: "",
+    };
+    let reply = Endpoints::admission_reply(heading, &cid, &own, &pre, true, Format::V1).unwrap();
+    let mut add = Message::new(reply.clone(), vec![]);
+    add.endorsements.push(Endorsement {
+        pre: cid.clone(),
+        at: None,
+        signatures: vec![key.sign_indexed(&reply.raw, 0)],
+    });
+    let mut stream = op.encode_bytes().unwrap();
+    stream.extend(add.encode_bytes().unwrap());
+    for request in http::posts(&stream, None, "/").unwrap() {
+        let answered = host.answer(&request);
+        assert!(answered.status < 300, "{}", answered.reason());
+    }
+    assert!(host.witness.codes.is_admitted(&pre));
 }

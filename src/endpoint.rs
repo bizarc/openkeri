@@ -304,6 +304,19 @@ pub struct Endpoints {
     records: Records,
 }
 
+/// An operator's signed admission at a witness ([`Endpoints::admissions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    /// The operator that signed it.
+    pub cid: String,
+    /// The controller admitted or withdrawn.
+    pub oid: String,
+    /// Whether it admits (`/add`) or withdraws (`/cut`).
+    pub admit: bool,
+    /// The digest of the reply.
+    pub said: String,
+}
+
 /// An identifier a watcher was asked to watch: by `cid`, the identifier `oid`, introduced at
 /// `oobi` where the request gave one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,7 +401,9 @@ impl Endpoints {
     }
 
     /// Takes a signed reply at `/end/role/add`, `/end/role/cut` or `/loc/scheme`; at keripy's
-    /// `/watcher/{watcher}/add` or `/cut`, which asks a watcher to watch `oid` for `cid`; or at
+    /// `/watcher/{watcher}/add` or `/cut`, which asks a watcher to watch `oid` for `cid`; at
+    /// openkeri's `/witness/{witness}/add` or `/cut`, by which `cid`, an operator of a witness
+    /// that requires codes, admits `oid` there or withdraws it ([`Endpoints::admissions`]); or at
     /// openkeri's `/observer/add` or `/cut`, which asks an observer to follow a registry
     /// ([`Endpoints::watched`], [`Endpoints::followed`]). Its signatures are checked against
     /// the log; the identifier the record belongs to must be among the signers; and the update
@@ -446,6 +461,19 @@ impl Endpoints {
                 };
                 let value = (action == "add").then(|| serde_json::json!({ "oobi": oobi }));
                 (cid, format!("watch/{aid}/{oid}"), value)
+            }
+            route if route.starts_with("/witness/") => {
+                let rest = &route["/witness/".len()..];
+                let (aid, action) = rest.rsplit_once('/').unwrap_or((rest, ""));
+                if !is_id(aid) || !matches!(action, "add" | "cut") {
+                    return err(format!("'{route}' is not /witness/{{witness}}/add or /cut"));
+                }
+                let (cid, oid) = (field("cid")?, field("oid")?);
+                if !is_id(oid) {
+                    return err("the reply names the identifier to admit in 'oid'");
+                }
+                let value = (action == "add").then(|| Value::Bool(true));
+                (cid, format!("admit/{aid}/{oid}"), value)
             }
             "/observer/add" | "/observer/cut" => {
                 let (cid, oid) = (field("cid")?, field("oid")?);
@@ -508,6 +536,53 @@ impl Endpoints {
                             oid: name[prefix.len()..].to_string(),
                             oobi: value.get("oobi").and_then(Value::as_str).map(String::from),
                         })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// A reply by which `cid`, an operator of `witness`, admits `oid` there, or with `admit`
+    /// false withdraws it: openkeri's `/witness/{witness}/add` or `/cut`. To be signed by
+    /// `cid`, and posted to the witness with `cid`'s log, as a watcher's requests are. It does
+    /// over the public network what the witness's admission port does on a private one, so an
+    /// operator can admit controllers at a witness it reaches only over the internet.
+    pub fn admission_reply(
+        heading: Heading,
+        cid: &str,
+        witness: &str,
+        oid: &str,
+        admit: bool,
+        format: Format,
+    ) -> Result<Event> {
+        let Value::Object(a) = json!({ "cid": cid, "oid": oid }) else {
+            unreachable!()
+        };
+        let route = format!("/witness/{witness}/{}", if admit { "add" } else { "cut" });
+        routed::reply(
+            Heading {
+                route: &route,
+                ..heading
+            },
+            a,
+            format,
+        )
+    }
+
+    /// The admissions at `witness` signed by the operators in `by`, latest by the rule of best
+    /// available data: each controller named, whether it is admitted or withdrawn, and the
+    /// digest of the reply that said so, by which a witness knows a reply it has acted on.
+    pub fn admissions(&self, witness: &str, by: &[String]) -> Vec<Admission> {
+        let prefix = format!("admit/{witness}/");
+        by.iter()
+            .flat_map(|cid| {
+                self.records
+                    .under(cid, &prefix)
+                    .map(|(name, record)| Admission {
+                        cid: cid.clone(),
+                        oid: name[prefix.len()..].to_string(),
+                        admit: record.value.is_some(),
+                        said: record.said.clone(),
                     })
                     .collect::<Vec<_>>()
             })

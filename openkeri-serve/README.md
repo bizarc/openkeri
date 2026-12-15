@@ -56,11 +56,11 @@ an error.
 | `urls` | witness, watcher | the URLs the service is reached at from outside. It signs them and gives them in its introduction |
 | `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
 | `codes` | witness | `true`: an event is signed only with a valid code in its `Authorization` header, as the KERI Foundation's witness (`witopnet`) asks and keripy's client sends. Without one it is held and not signed. `false` unless set |
-| `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network |
+| `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network. Where the operator cannot reach it privately, as for a witness at another host, leave it out and list the operator in `controllers` |
 | `fanout` | witness | how many other witnesses of an event are told in one round |
 | `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
 | `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |
-| `controllers` | watcher with a key, observer | the identifiers whose signed requests it takes while it runs: keripy's `/watcher/{watcher}/add` and `/cut` for a watcher, openkeri's `/observer/add` and `/cut` for an observer. What they ask is kept in the store. With none, it follows only `watch` or `follow` |
+| `controllers` | watcher with a key, observer, witness with `codes` | the identifiers whose signed requests it takes while it runs: keripy's `/watcher/{watcher}/add` and `/cut` for a watcher, openkeri's `/observer/add` and `/cut` for an observer, and openkeri's `/witness/{witness}/add` and `/cut` for a witness, whose operators they are. What they ask is kept in the store. With none, it follows only `watch` or `follow`, and a witness admits only on its admission port |
 | `follow` | observer | the registrars to fetch from: `{"url", "issuers", "registries", "specification"}`, with the issuers' identifiers, the registries of keripy's kind, and the registries of the ACDC specification |
 | `every` | watcher, observer | seconds between rounds of fetching. 60 unless set |
 | `ledger` | ledger | the ledger file |
@@ -87,6 +87,13 @@ In short:
   (withdraw), `GET /witnesses` (those admitted) and `GET /health`, as
   witopnet's boot server does, except that one witness serves every
   controller and so `DELETE` names the controller;
+- a witness with `codes` and `controllers`: a signed reply posted to `/`
+  after the operator's log, at `/witness/{witness}/add` (`{"cid", "oid"}`:
+  operator `cid` admits controller `oid`) or `/cut` (withdraws it), as
+  the admission port does but over the public network, so a witness at
+  another host needs no private network to its operator. A reply already
+  acted on is not acted on again, so a withdrawal on the port stands;
+  `openkeri_net::Client::admit` sends one;
 - a watcher or an observer with `controllers`: a signed reply posted to
   `/` at `/watcher/{watcher}/add` (`{"cid", "oid", "oobi"}`) or
   `/observer/add` (`{"cid", "oid", "url", "issuer", "kind"}`, where `oid`

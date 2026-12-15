@@ -447,6 +447,11 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     if config.codes && kind != Kind::Witness {
         return Err(Error("'codes' is for a witness".into()));
     }
+    if kind == Kind::Witness && !config.controllers.is_empty() && !config.codes {
+        return Err(Error(
+            "'controllers' is for a witness that uses codes, whose operators they are".into(),
+        ));
+    }
     let file = File::open(&config.store)?;
     let store = || -> Shelf { Box::new(file.clone()) };
     let client = Client::new();
@@ -471,12 +476,16 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             let replies = host.with(|witness, _| {
                 witness.serve_only(config.serves.clone());
                 witness.codes.require(config.codes);
+                witness.take_admissions_from(config.controllers.clone());
                 own_replies(&pre, &config.urls, |bytes| witness.sign(bytes))
             })?;
             host.with(|witness, endpoints| {
                 replies
                     .iter()
-                    .try_for_each(|reply| endpoints.process(reply, &witness.log).map(|_| ()))
+                    .try_for_each(|reply| endpoints.process(reply, &witness.log).map(|_| ()))?;
+                // Admissions held from before, by operators listed now.
+                witness.admissions(endpoints, &openkeri_net::now());
+                Ok::<_, openkeri::Error>(())
             })?;
             trims.push(Box::new({
                 let host = host.clone();

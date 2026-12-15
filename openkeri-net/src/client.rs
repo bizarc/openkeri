@@ -281,6 +281,18 @@ impl Client {
         }
     }
 
+    /// Sends a witness that requires codes an operator's signed admission or withdrawal of a
+    /// controller ([`openkeri::endpoint::Endpoints::admission_reply`]), after the operator's
+    /// log, with its receipts, so the witness can check the signature. This is the admission
+    /// port's work done over the public network. The witness acts on it where its operators
+    /// include the signer, and answers the same either way: the controller's `POST /aids`
+    /// succeeding is how an admission is confirmed.
+    pub async fn admit(&self, url: &str, operator_log: &[u8], reply: &Message) -> Result<()> {
+        let mut stream = operator_log.to_vec();
+        stream.extend(reply.encode_bytes()?);
+        self.publish(url, &stream).await
+    }
+
     /// Fetches an introduction and takes in what comes back, verified: logs by `log`, signed
     /// replies by `endpoints`. An answer that introduces further is followed.
     pub async fn introduce(

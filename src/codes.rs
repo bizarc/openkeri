@@ -3,7 +3,10 @@
 //! scheme is the KERI Foundation's witness (`witopnet`, in keri-foundation/witness-hk), whose
 //! client side is keripy's `kli witness authenticate` and the `auths` of its receipt client.
 //!
-//! 1. The operator admits an identifier ([`Codes::admit`]), out of the public's reach.
+//! 1. The operator admits an identifier ([`Codes::admit`]), out of the public's reach: on the
+//!    witness's admission port, or by a reply it signs and posts to the witness
+//!    ([`crate::endpoint::Endpoints::admission_reply`], [`Codes::apply`]), where the witness
+//!    lists it among its operators.
 //! 2. The controller posts its log to `POST /aids`. Where the identifier is admitted and its
 //!    inception verifies, the witness makes a secret ([`Codes::issue`]), or takes the
 //!    controller's own (the form's `secret`): 20
@@ -36,6 +39,9 @@ use crate::store::{Change, Persist, Saved, Store};
 pub const ADMITTED: &str = "witness.admitted";
 /// The table of secrets: each identifier's secret, sealed to the witness's key.
 pub const SECRETS: &str = "witness.codes";
+/// The table of signed admissions acted on: each identifier, with the digest of the last
+/// operator's reply ([`crate::endpoint::Endpoints::admission_reply`]) the witness acted on for it.
+pub const APPLIED: &str = "witness.applied";
 /// The seconds one password lasts.
 pub const STEP: i128 = 30;
 /// How old the time a header names may be, in seconds.
@@ -52,6 +58,7 @@ pub struct Codes {
     required: bool,
     admitted: BTreeMap<String, String>,
     sealed: BTreeMap<String, String>,
+    applied: BTreeMap<String, String>,
 }
 
 /// A secret, sealed to a controller's keys: the first key's cipher, and where the identifier
@@ -74,6 +81,9 @@ impl Codes {
         }
         for (key, value) in store.range(SECRETS, &[])? {
             codes.sealed.insert(text(key)?, text(value)?);
+        }
+        for (key, value) in store.range(APPLIED, &[])? {
+            codes.applied.insert(text(key)?, text(value)?);
         }
         Ok(codes)
     }
@@ -99,6 +109,23 @@ impl Codes {
     pub fn withdraw(&mut self, pre: &str) -> bool {
         self.sealed.remove(pre);
         self.admitted.remove(pre).is_some()
+    }
+
+    /// Acts on an operator's signed admission of `pre` (`admit`) or withdrawal of it, whose
+    /// reply has the digest `said`. A reply already acted on changes nothing, so one withdrawn
+    /// since on the admission port is not admitted again by an older reply. Gives whether it
+    /// acted.
+    pub fn apply(&mut self, pre: &str, said: &str, admit: bool, now: &str) -> bool {
+        if self.applied.get(pre).map(String::as_str) == Some(said) {
+            return false;
+        }
+        self.applied.insert(pre.to_string(), said.to_string());
+        if admit {
+            self.admit(pre, now);
+        } else {
+            self.withdraw(pre);
+        }
+        true
     }
 
     /// Whether the operator admitted the identifier.
@@ -283,6 +310,7 @@ impl Persist for Codes {
         };
         let mut changes = saved.diff(ADMITTED, records(&self.admitted));
         changes.extend(saved.diff(SECRETS, records(&self.sealed)));
+        changes.extend(saved.diff(APPLIED, records(&self.applied)));
         Ok(changes)
     }
 }

@@ -91,7 +91,9 @@ pub struct Config {
     pub watch: Vec<String>,
     /// For a watcher or an observer: the controllers whose signed requests it takes, to watch
     /// an identifier (keripy's `/watcher/{watcher}/add` and `/cut`) or to follow a registry
-    /// (openkeri's `/observer/add` and `/cut`). With none, it follows only its settings.
+    /// (openkeri's `/observer/add` and `/cut`). With none, it follows only its settings. For a
+    /// witness that uses codes: its operators, whose signed admissions (openkeri's
+    /// `/witness/{witness}/add` and `/cut`) it takes on its public port.
     pub controllers: Vec<String>,
     /// For an observer: the registrars it follows.
     pub follow: Vec<Source>,

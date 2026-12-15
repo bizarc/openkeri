@@ -1301,6 +1301,7 @@ pub fn witness(
             _ => witness_answer(witness, endpoints, mailbox, request, now),
         };
         witness.present(None, now);
+        witness.admissions(endpoints, now);
         response
     }
     #[cfg(not(feature = "codes"))]
@@ -1468,7 +1469,9 @@ pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> 
 }
 
 /// A witness's answer on its admission port, which its operator keeps off the public network,
-/// as the KERI Foundation's witness keeps its boot server: `POST /witnesses` with
+/// as the KERI Foundation's witness keeps its boot server. (An operator that reaches the
+/// witness only over the public network signs its admissions instead:
+/// [`crate::endpoint::Endpoints::admission_reply`].) `POST /witnesses` with
 /// `{"aid": <identifier>}` admits a controller and answers `{"cid", "eid", "oobis"}`;
 /// `DELETE /witnesses/{identifier}` withdraws one and its secret (witopnet names the witness
 /// there, since it gives each controller a witness of its own; this witness is shared);
@@ -1847,7 +1850,10 @@ pub fn witness_stream(
     bytes: &[u8],
     now: &str,
 ) -> Vec<u8> {
-    direct(witness, endpoints, mailbox, bytes, now)
+    let back = direct(witness, endpoints, mailbox, bytes, now);
+    #[cfg(feature = "codes")]
+    witness.admissions(endpoints, now);
+    back
 }
 
 /// What a watcher sends back on a direct connection for the stream it was sent: the answer to

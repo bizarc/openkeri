@@ -76,6 +76,9 @@ pub struct Witness {
     /// witness's clock ([`Witness::present`]).
     #[cfg(feature = "codes")]
     presented: Option<(String, String)>,
+    /// The identifiers whose signed admissions it takes ([`Witness::take_admissions_from`]).
+    #[cfg(feature = "codes")]
+    operators: Vec<String>,
 }
 
 impl Witness {
@@ -100,6 +103,8 @@ impl Witness {
             codes: crate::codes::Codes::default(),
             #[cfg(feature = "codes")]
             presented: None,
+            #[cfg(feature = "codes")]
+            operators: Vec::new(),
         })
     }
 
@@ -169,6 +174,32 @@ impl Witness {
     /// with the log.
     pub fn serve_only(&mut self, identifiers: Option<Vec<String>>) {
         self.served = identifiers.map(|list| list.into_iter().collect());
+    }
+
+    /// The identifiers whose signed admissions the witness takes: openkeri's
+    /// `/witness/{witness}/add` and `/cut` replies
+    /// ([`crate::endpoint::Endpoints::admission_reply`]), posted to it with the operator's log.
+    /// They admit and withdraw controllers as the admission port does, over the public network,
+    /// and are acted on by [`Witness::admissions`]. With none it takes none, which is how it
+    /// starts. The list is the operator's and is not stored with the log.
+    #[cfg(feature = "codes")]
+    pub fn take_admissions_from(&mut self, operators: Vec<String>) {
+        self.operators = operators;
+    }
+
+    /// Acts on the operators' signed admissions in `endpoints` that it has not acted on yet,
+    /// admitting or withdrawing each controller named, at `now`. Gives how many it acted on.
+    /// [`crate::http::witness`] calls it after each request.
+    #[cfg(feature = "codes")]
+    pub fn admissions(&mut self, endpoints: &crate::endpoint::Endpoints, now: &str) -> usize {
+        if self.operators.is_empty() {
+            return 0;
+        }
+        endpoints
+            .admissions(&self.pre, &self.operators)
+            .iter()
+            .filter(|a| self.codes.apply(&a.oid, &a.said, a.admit, now))
+            .count()
     }
 
     /// Whether the witness signs events of this identifier.

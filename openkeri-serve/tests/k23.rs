@@ -466,3 +466,126 @@ fn a_watcher_needs_a_key_to_take_requests() {
         .block_on(run(Kind::Watcher, &config(&dir, &settings)))
         .is_err());
 }
+
+/// A witness whose `controllers` are its operators takes their signed admissions on its public
+/// port, so it needs no private network to its operator, and keeps them across a restart.
+#[tokio::test]
+async fn a_witness_takes_signed_admissions_from_its_operators_over_the_public_port() {
+    let dir = scratch("signed-admission");
+    let own = new_key(dir.join("witness.key")).unwrap();
+    let port = free_port();
+    let public = format!("http://127.0.0.1:{port}/");
+    let client = Client::new().timeout(Duration::from_secs(5));
+
+    // The operator: one key, no witnesses.
+    let op_key = signer(70);
+    let op_event = incept(&Inception::single(
+        &op_key.public_key(),
+        &key_digest(&signer(71).public_key()),
+    ))
+    .unwrap();
+    let op_icp = Message::new(
+        op_event.clone(),
+        vec![op_key.sign_indexed(&op_event.raw, 0)],
+    );
+    let cid = op_event.pre().to_string();
+    let op_log = op_icp.encode_bytes().unwrap();
+
+    let settings = json!({
+        "key": "witness.key",
+        "http": format!("127.0.0.1:{port}"),
+        "urls": [public.clone()],
+        "codes": true,
+        "controllers": [cid.clone()],
+    });
+    let witness = run(Kind::Witness, &config(&dir, &settings)).await.unwrap();
+
+    let controller = signer(72);
+    let terms = Inception {
+        witnesses: vec![own.clone()],
+        witness_threshold: 1,
+        ..Inception::single(
+            &controller.public_key(),
+            &key_digest(&signer(73).public_key()),
+        )
+    };
+    let icp_event = incept(&terms).unwrap();
+    let icp = Message::new(
+        icp_event.clone(),
+        vec![controller.sign_indexed(&icp_event.raw, 0)],
+    );
+    let pre = icp_event.pre().to_string();
+    let kel = String::from_utf8(icp.encode_bytes().unwrap()).unwrap();
+    let register = json_request("POST", "/aids", json!({ "kel": kel }));
+
+    let reply = |admit: bool, dt: &str| {
+        let heading = Heading {
+            sender: &cid,
+            dt,
+            route: "",
+        };
+        let event = openkeri::endpoint::Endpoints::admission_reply(
+            heading,
+            &cid,
+            &own,
+            &pre,
+            admit,
+            Format::V1,
+        )
+        .unwrap();
+        let mut message = Message::new(event.clone(), vec![]);
+        message.endorsements.push(Endorsement {
+            pre: cid.clone(),
+            at: None,
+            signatures: vec![op_key.sign_indexed(&event.raw, 0)],
+        });
+        message
+    };
+
+    // Not admitted yet.
+    let refused = client.send(&public, &register).await.unwrap();
+    assert_ne!(refused.status, 200);
+
+    client
+        .admit(&public, &op_log, &reply(true, &openkeri_net::now()))
+        .await
+        .unwrap();
+    let registered = client.send(&public, &register).await.unwrap();
+    assert_eq!(registered.status, 200, "{}", registered.reason());
+    let body: Value = serde_json::from_slice(&registered.body).unwrap();
+    let opened = controller.decrypt(body["totp"].as_str().unwrap()).unwrap();
+    let text = openkeri::cesr::decode_as("A", std::str::from_utf8(&opened).unwrap()).unwrap();
+    let key = base32_decode(std::str::from_utf8(&text).unwrap()).unwrap();
+    let receipted = client.send(&public, &with_code(&icp, &key)).await.unwrap();
+    assert_eq!(receipted.status, 200, "{}", receipted.reason());
+
+    // Opened again, it still holds the admission and the secret.
+    witness.stop().await;
+    let witness = run(Kind::Witness, &config(&dir, &settings)).await.unwrap();
+    let ixn_event = interact(&pre, 1, icp.event.said(), vec![]).unwrap();
+    let ixn = Message::new(
+        ixn_event.clone(),
+        vec![controller.sign_indexed(&ixn_event.raw, 0)],
+    );
+    let receipted = client.send(&public, &with_code(&ixn, &key)).await.unwrap();
+    assert_eq!(receipted.status, 200, "{}", receipted.reason());
+
+    // A later withdrawal takes the secret away.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    client
+        .admit(&public, &op_log, &reply(false, &openkeri_net::now()))
+        .await
+        .unwrap();
+    let refused = client.send(&public, &register).await.unwrap();
+    assert_ne!(refused.status, 200);
+    witness.stop().await;
+}
+
+#[test]
+fn controllers_of_a_witness_need_codes() {
+    let dir = scratch("operators-settings");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let settings = json!({ "http": "127.0.0.1:0", "controllers": ["EAbc"] });
+    let refused = runtime.block_on(run(Kind::Witness, &config(&dir, &settings)));
+    assert!(refused.is_err());
+}

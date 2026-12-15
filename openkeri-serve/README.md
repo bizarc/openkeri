@@ -56,7 +56,7 @@ an error.
 | `urls` | witness, watcher | the URLs the service is reached at from outside. It signs them and gives them in its introduction |
 | `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
 | `codes` | witness | `true`: an event is signed only with a valid code in its `Authorization` header, as the KERI Foundation's witness (`witopnet`) asks and keripy's client sends. Without one it is held and not signed. `false` unless set |
-| `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network. Where the operator can't reach it privately, as for a witness at another host, leave it out and list the operator in `controllers` |
+| `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network. Where the operator cannot reach it privately, as for a witness at another host, leave it out and list the operator in `controllers` |
 | `fanout` | witness | how many other witnesses of an event are told in one round |
 | `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
 | `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |

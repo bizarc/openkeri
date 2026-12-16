@@ -37,6 +37,9 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# The sibling crates name this crate by path alone in their dev-dependencies, which crates.io
+# drops on publishing.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

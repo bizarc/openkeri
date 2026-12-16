@@ -13,6 +13,18 @@ permissions:
   contents: read
 
 jobs:
+  # Dependencies of every crate in the workspace: known vulnerabilities, yanked crates, licences
+  # outside deny.toml's list, and crates from anywhere but crates.io.
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Check dependencies
+        run: cargo deny --workspace --locked check
+
   check:
     runs-on: ubuntu-latest
     steps:

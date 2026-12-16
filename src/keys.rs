@@ -224,17 +224,9 @@ impl Signer {
         let raw = match &self.key {
             Key::Ed25519(key) => key.verifying_key().as_bytes().to_vec(),
             #[cfg(feature = "secp256k1")]
-            Key::Secp256k1(key) => key
-                .verifying_key()
-                .to_encoded_point(true)
-                .as_bytes()
-                .to_vec(),
+            Key::Secp256k1(key) => key.verifying_key().to_sec1_point(true).as_bytes().to_vec(),
             #[cfg(feature = "secp256r1")]
-            Key::Secp256r1(key) => key
-                .verifying_key()
-                .to_encoded_point(true)
-                .as_bytes()
-                .to_vec(),
+            Key::Secp256r1(key) => key.verifying_key().to_sec1_point(true).as_bytes().to_vec(),
             #[cfg(feature = "ed448")]
             Key::Ed448(key) => key.verifying_key().as_bytes().to_vec(),
         };

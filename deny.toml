@@ -1,0 +1,47 @@
+# cargo-deny's policy for the dependencies of every crate in this workspace, checked in CI (the
+# dependencies job).
+
+[advisories]
+version = 2
+# A crate with a known vulnerability fails the check, as does a yanked one. To accept one for a
+# time, add its advisory id to `ignore` with the reason and a date to look again.
+yanked = "deny"
+ignore = [
+    # curve25519-dalek 4, through crypto_box 0.9 (the `x25519` feature): wrong results from
+    # scalar multiplication on the AVX-512 backend only, which needs nightly Rust or an explicit
+    # cfg on version 4. X25519 (x-only) multiplication is not affected, and that is all
+    # crypto_box does with it. No stable crypto_box release uses curve25519-dalek 5 yet. Look
+    # again 2027-03-15.
+    { id = "RUSTSEC-2026-0620", reason = "X25519 only, and the AVX-512 backend is not enabled" },
+]
+
+[licenses]
+version = 2
+# Permissive licences only.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# The sibling crates name this crate by path alone in their dev-dependencies, which crates.io
+# drops on publishing.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,125 @@
+name: fuzz
+
+# A short run of every fuzz target, the property tests at 10,000 cases and the limit tests at
+# full size, on each change. The long runs are in fuzz-long.yml. How to run a target and
+# reproduce a finding: fuzz/README.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned, so that a new nightly cannot break an unrelated pull request. Move it on purpose,
+  # in a change of its own, and in fuzz/README.md with it.
+  NIGHTLY: nightly-2026-12-18
+  CARGO_FUZZ: 0.13.2
+  # Seconds each target runs on each change.
+  SECONDS_PER_TARGET: 60
+
+jobs:
+  # Every finding committed under fuzz/regressions/, replayed through its target on stable,
+  # and the fuzz crate's checks that its oracles see a forgery.
+  regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - name: Lint
+        run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+      - name: Replay the findings
+        run: cargo test --locked --manifest-path fuzz/Cargo.toml
+
+  properties:
+    runs-on: ubuntu-latest
+    env:
+      PROPTEST_CASES: "10000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Release: the key event log properties sign and verify at every step.
+      - name: Property tests
+        run: cargo test --locked --release --test properties
+      - name: Property tests of the file store
+        run: cargo test --locked --release -p openkeri-store --test properties
+      # The limits at full size: a 16 MiB stream and an escrow of 10,000 events.
+      - name: Limits
+        run: cargo test --locked --release --test limits -- --include-ignored --nocapture
+
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ"
+      - name: Build the targets
+        working-directory: fuzz
+        # AddressSanitizer, for the dependencies that use unsafe code. Overflow checks and
+        # debug assertions come from fuzz/Cargo.toml's release profile: without -O, cargo-fuzz
+        # turns debug assertions on for every crate through RUSTFLAGS, redb's included.
+        run: cargo +"$NIGHTLY" fuzz build -O --sanitizer address
+      - name: Seed the corpora from the test vectors and the world
+        working-directory: fuzz
+        run: cargo +"$NIGHTLY" run --locked --release --example seed
+      - id: list
+        working-directory: fuzz
+        # redb_file is left out until redb fixes finding 8 (fuzz/README.md): a damaged file
+        # makes redb panic within a few hundred runs, and would fail every run.
+        run: echo "targets=$(cargo +"$NIGHTLY" fuzz list | grep -vx redb_file | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+      - name: Keep the targets and corpora for the runs
+        run: |
+          mkdir -p out/bin
+          for t in $(cd fuzz && cargo +"$NIGHTLY" fuzz list); do
+            cp "fuzz/target/x86_64-unknown-linux-gnu/release/$t" out/bin/
+          done
+          cp -r fuzz/corpus out/corpus
+          tar -czf fuzz.tar.gz -C out .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-targets
+          path: fuzz.tar.gz
+          retention-days: 3
+
+  run:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fuzz-targets
+      - run: tar -xzf fuzz.tar.gz
+      - name: Fuzz ${{ matrix.target }}
+        run: |
+          t="${{ matrix.target }}"
+          mkdir -p "artifacts/$t"
+          # The redb seed is a whole database file, larger than the default input length.
+          max_len=65536
+          if [ "$t" = redb_file ]; then max_len=262144; fi
+          "bin/$t" "corpus/$t" -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 \
+            -timeout=10 -max_len="$max_len" -artifact_prefix="artifacts/$t/" -print_final_stats=1
+      - name: Keep what it found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finding-${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}/

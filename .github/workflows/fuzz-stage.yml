@@ -1,0 +1,88 @@
+name: fuzz-stage
+
+# One stage of the long fuzz run: every target for some hours, from the corpus the stage before
+# it left. Only fuzz-long.yml calls it; it has no trigger of its own.
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        type: number
+        required: true
+      last:
+        description: "Whether this stage saves the corpus for next week's run"
+        type: boolean
+        required: true
+      targets:
+        description: "The targets, as a JSON list"
+        type: string
+        required: true
+      seconds:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    env:
+      T: ${{ matrix.target }}
+      STAGE: ${{ inputs.stage }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fuzz-targets
+      - run: tar -xzf fuzz.tar.gz && mkdir -p "corpus/$T" "artifacts/$T"
+      # The first stage starts from last week's corpus; the others from the stage before.
+      - if: ${{ inputs.stage == 1 }}
+        uses: actions/cache/restore@v4
+        with:
+          path: corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - if: ${{ inputs.stage > 1 }}
+        uses: actions/download-artifact@v4
+        # A target whose stage before was stopped early may have left none: it starts again
+        # from the seeds.
+        continue-on-error: true
+        with:
+          name: corpus-${{ matrix.target }}-${{ inputs.stage - 1 }}
+          path: corpus/${{ matrix.target }}
+      - name: Fuzz ${{ matrix.target }}, stage ${{ inputs.stage }}
+        run: |
+          max_len=65536
+          if [ "$T" = redb_file ]; then max_len=262144; fi
+          "bin/$T" "corpus/$T" "seeds/$T" -max_total_time=${{ inputs.seconds }} -rss_limit_mb=2048 \
+            -timeout=25 -max_len="$max_len" -artifact_prefix="artifacts/$T/" -print_final_stats=1
+      - name: Shrink the corpus
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "merged/$T"
+          "bin/$T" -merge=1 "merged/$T" "corpus/$T" || true
+          if [ -n "$(ls -A "merged/$T")" ]; then rm -rf "corpus/$T" && mv "merged/$T" "corpus/$T"; fi
+      - name: Hand the corpus to the next stage
+        if: ${{ !cancelled() && !inputs.last }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-${{ matrix.target }}-${{ inputs.stage }}
+          path: corpus/${{ matrix.target }}/
+          retention-days: 3
+      - name: Keep the corpus for next week
+        if: ${{ !cancelled() && inputs.last }}
+        uses: actions/cache/save@v4
+        with:
+          path: corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Keep what it found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finding-${{ matrix.target }}-stage-${{ inputs.stage }}
+          path: artifacts/${{ matrix.target }}/

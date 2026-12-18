@@ -660,6 +660,40 @@ pub struct Endorsement {
     pub signatures: Vec<IndexedSignature>,
 }
 
+/// Keeps the first of each signature, receipt and endorsing signature, in order.
+fn drop_repeats(
+    signatures: &mut Vec<IndexedSignature>,
+    witness_signatures: &mut Vec<IndexedSignature>,
+    receipts: &mut Vec<(String, Vec<u8>)>,
+    endorsements: &mut [Endorsement],
+) {
+    fn first_of_each(signatures: &mut Vec<IndexedSignature>) {
+        let mut seen = std::collections::BTreeSet::new();
+        signatures.retain(|s| seen.insert((s.index, s.ondex, s.algorithm as u8, s.raw.clone())));
+    }
+    first_of_each(signatures);
+    first_of_each(witness_signatures);
+    let mut seen = std::collections::BTreeSet::new();
+    receipts.retain(|receipt| seen.insert(receipt.clone()));
+    for endorsement in endorsements {
+        first_of_each(&mut endorsement.signatures);
+    }
+}
+
+impl Pathed {
+    fn drop_repeats(&mut self) {
+        drop_repeats(
+            &mut self.signatures,
+            &mut self.witness_signatures,
+            &mut self.receipts,
+            &mut self.endorsements,
+        );
+        for pathed in &mut self.pathed {
+            pathed.drop_repeats();
+        }
+    }
+}
+
 impl Message {
     pub fn new(event: Event, signatures: Vec<IndexedSignature>) -> Self {
         Self {
@@ -868,7 +902,26 @@ impl Message {
                 },
             }
         }
+        for message in &mut out {
+            message.drop_repeats();
+        }
         Ok(out)
+    }
+
+    /// Drops each signature, receipt and endorsing signature that repeats one the message
+    /// already holds. A repeat adds nothing to what is signed, and every one would be verified
+    /// again: a stream of one signature copied to its end would cost a verification for each
+    /// copy.
+    fn drop_repeats(&mut self) {
+        drop_repeats(
+            &mut self.signatures,
+            &mut self.witness_signatures,
+            &mut self.receipts,
+            &mut self.endorsements,
+        );
+        for pathed in &mut self.pathed {
+            pathed.drop_repeats();
+        }
     }
 
     /// Adds signatures by an endorser, beside any it already has under the same event of its log.

@@ -287,10 +287,17 @@ Limits of what is built:
   seal of its digest in that log.
 - The ACDC specification names the paths at which nonces are derived from
   a salt, and not the function. The crate uses keripy's: Argon2id.
+- Count code groups nest at most 32 deep in a frame (`stream::MAX_NESTING`),
+  and so do the groups of a native field map. A field map in MessagePack
+  nests at most 128 deep, as `serde_json` reads JSON. The specifications set
+  no bound; the readers recurse, and a stream nested without end would
+  overflow the stack of whatever reads it.
+- A signature, receipt or endorsing signature attached twice to one message
+  is held, and verified, once.
 
 ## Tests
 
-`cargo test` runs three kinds of test.
+`cargo test` runs four kinds of test.
 
 **keripy's published vectors**, copied into `tests/vectors/` from the test
 suite of the reference implementation at release `v1.0.0` (commit
@@ -317,6 +324,16 @@ schemas; for KERI the routed messages in JSON and in the native form,
 the introductions and the endpoint authorizations (`tests/k4.rs`,
 `tests/k6.rs`, `tests/k7.rs`). The Merkle tree is held to the roots of the
 Certificate Transparency reference test data (`tests/merkle.rs`).
+
+**Properties and limits.** `tests/properties.rs` holds properties over
+generated inputs: encodings read back as themselves, a log replayed in any
+order reaches the same state, a changed credential never verifies, and a
+stale reply never replaces a newer one. `PROPTEST_CASES` sets how many
+cases each tries. `tests/limits.rs` holds the largest count code, the
+deepest nesting, the longest stream and the fullest escrow; its full-size
+tests are ignored in a debug build. `tests/fuzz_findings.rs` holds what the
+fuzz targets found. The targets themselves are in `fuzz/`: see
+[`fuzz/README.md`](fuzz/README.md) to run one or reproduce a finding.
 
 ## Use
 

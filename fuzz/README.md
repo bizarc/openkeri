@@ -1,0 +1,146 @@
+# Fuzzing openkeri
+
+This folder holds libFuzzer targets for openkeri and `openkeri-store`, built with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz). It is a crate of its own, with its own
+workspace and lock file. It is excluded from the published package and from the main build:
+`cargo build` and `cargo test` at the top of the repository never compile it.
+
+The property tests live with the ordinary tests, `tests/properties.rs` and
+`openkeri-store/tests/properties.rs`, and the limit tests in `tests/limits.rs`. They run on
+stable under `cargo test`.
+
+## Set up
+
+The targets need a nightly toolchain. The one in CI is pinned by date; use the same one:
+
+```sh
+rustup toolchain install nightly-2026-12-18
+cargo +nightly-2026-12-18 install cargo-fuzz --version 0.13.2 --locked
+```
+
+On macOS, openkeri builds as a `cdylib` as well as an `rlib`, and the `cdylib` will not link
+against libFuzzer's symbols. Set this for every `cargo fuzz` command there; Linux needs nothing:
+
+```sh
+export RUSTFLAGS="-Clink-arg=-Wl,-undefined,dynamic_lookup"
+```
+
+## Seed the corpora
+
+Each target starts from inputs built from the repository's own test vectors (`tests/vectors/`)
+and from a fixed set of signed logs, registries, credentials and replies (`src/world.rs`). From
+this folder:
+
+```sh
+cargo +nightly-2026-12-18 run --release --example seed
+```
+
+It writes `corpus/<target>/seed-*`. The corpora are not committed; libFuzzer adds to them as it
+runs.
+
+## Run a target
+
+```sh
+cargo +nightly-2026-12-18 fuzz list
+cargo +nightly-2026-12-18 fuzz run -O kel -- -max_total_time=600 -rss_limit_mb=2048 -timeout=10
+```
+
+The `redb_file` target reads whole database files; give it `-max_len=262144`. Without
+`--sanitizer`, cargo-fuzz builds with AddressSanitizer, as CI does; `-s none` builds faster.
+
+Always pass `-O`. Overflow checks and debug assertions are on in the fuzz build's release
+profile (`Cargo.toml`), except in redb: see finding 4 below. Without `-O`, cargo-fuzz turns
+debug assertions on for every crate through `RUSTFLAGS`, which overrides the profile, and
+`redb_file` stops at once on redb's debug-only check.
+
+| Target | What it is given | What fails it |
+| --- | --- | --- |
+| `cesr_primitive` | one primitive, indexed signature or count code, text or binary | a panic; a primitive that does not read back as itself in both domains |
+| `cesr_stream` | a stream | a panic; frames that do not cover the stream; annotation that does not read back |
+| `event_body` | a field map in JSON, CBOR, MessagePack or CESR | a panic; a body that does not read back in each kind |
+| `cesr_native` | a native field map | a panic; a map that does not read back as itself |
+| `kel` | a key event stream, alone and after a known log | a panic; a log whose replay reaches another state |
+| `tel` | registry events | a panic; a registry history with events the world never made |
+| `acdc` | a credential | a panic; a compacted credential with another digest |
+| `schema` | a schema and a value | a panic |
+| `api_call` | one call to each operation of the JSON interface | a panic; a reply without a boolean `ok` |
+| `http_party` | an HTTP request to a witness, watcher, observer or registrar | a panic |
+| `store` | store records | a panic; a log opened from them that holds an event the world never signed |
+| `redb_file` | a redb database file | a panic |
+| `never_accepts_kel` | a stream after a known world of logs | a log that accepts an event the world never signed, or with fewer valid signatures or receipts than its thresholds need |
+| `never_accepts_acdc` | a credential and a stream | a credential verified that is not byte for byte one the world issued |
+| `routed` | queries, replies, exchanges, proposals and introductions | a panic |
+| `never_accepts_reply` | a stream of replies and exchanges | a reply or exchange authenticated that the world did not sign; a record taken that is older or by another author |
+| `small_parsers` | ciphertexts, OOBIs, seals, thresholds, Merkle proofs, SAD paths | a panic; a value that does not read back as itself |
+
+The `never_accepts_*` targets recount signatures themselves, with `keys::verify`, and do not
+trust the log's own count (`src/oracle.rs`).
+
+## Reproduce and minimise a finding
+
+When a target fails, libFuzzer writes the input to `artifacts/<target>/crash-<sha1>` (or
+`timeout-`, `oom-`, `leak-`). Run it again:
+
+```sh
+cargo +nightly-2026-12-18 fuzz run -O kel artifacts/kel/crash-<sha1>
+```
+
+Shrink it:
+
+```sh
+cargo +nightly-2026-12-18 fuzz tmin -O kel artifacts/kel/crash-<sha1>
+```
+
+Every target is also an ordinary function in `src/targets.rs`, so an input can be replayed on
+stable, under a debugger:
+
+```sh
+cargo test --release --test targets
+```
+
+## Commit a finding
+
+Every crash, hang, excess allocation or forgery is committed as a test that runs on stable.
+
+1. Put the minimised input in `regressions/<target>/<what-it-is>`, named for what it shows.
+   `tests/targets.rs` replays every file there through its target on every `cargo test` of this
+   crate.
+2. Where the fix is in openkeri, also add a test to `../tests/fuzz_findings.rs`, on openkeri's
+   own functions, so that `cargo test` at the top of the repository holds it.
+3. Fix the code, unless the specification leaves the right behaviour open. In that case, mark
+   the test in `fuzz_findings.rs` `#[ignore]`, say why, and list the finding below as open.
+
+The corpora are not committed. The findings are.
+
+## Findings
+
+| # | Target | What | Status |
+| --- | --- | --- | --- |
+| 1 | `cesr_primitive`, every stream target | A variable-size primitive too short for its lead bytes (`6FAA`) panicked on a slice in `Primitive::parse_ascii`. | Fixed: refused with an error. `regressions/cesr_primitive/`, `fuzz_findings.rs`. |
+| 2 | `cesr_stream` | A native message whose version tag held a multibyte character panicked when `native_genus` sliced the string. | Fixed. `regressions/cesr_stream/`, `fuzz_findings.rs`. |
+| 3 | `cesr_native` | The native writer reduces threshold weights (`0/2` is written `0`, `1/1` is written `1`); the reader keeps them as written. A native map with an unreduced weight does not read back as itself. keripy reduces too. | Open: the specification does not say which side is right. The ignored test in `fuzz_findings.rs` holds the 652-byte input. The target compares weights reduced meanwhile. It never compares the size in the version string, which is the size of the bytes read: the reader also takes forms the writer does not write, such as `340000.00` for a number. |
+| 4 | `redb_file` | redb 5.0.1 panics on a damaged file in `mark_allocated_page_for_debug` (`table_tree.rs:212`). That check is compiled only with debug assertions, so release builds of openkeri-store are not affected. | Upstream (redb). The fuzz build turns redb's debug assertions off (with `-O`). Input: `findings/redb_file/`. |
+| 5 | limits (`tests/limits.rs`) | Nested groups overflowed the stack. A 116 KB stream of `-F` groups each nested in the last, or 4 KB of nested `-V`/`-C` attachment groups, aborted any thread with a 2 MiB stack in `body_size`, `annotate` and `Message::attach`. So did a native map of nested lists, and 1,000 levels of MessagePack. | Fixed. A signature group must end with controller signatures, as the attachment reader already required. Groups nest at most `stream::MAX_NESTING` (32) deep. MessagePack nests at most 128 deep, as JSON does. |
+| 6 | limits | Each copy of a repeated signature was verified again. A 16 MiB stream of one signature attached 182,357 times took about 24 minutes in a debug build. | Fixed: repeated signatures, receipts and endorsing signatures are dropped as a stream is read. The same stream now takes about 11 s in debug. |
+| 7 | `cesr_stream` (a timeout) | A field map whose version string states a size of zero (`{"KERI10JSON000000_",oK`, 23 bytes) was framed as a message of no bytes, and the reader read it again for ever. | Fixed: a size short of the version string itself is refused. `regressions/cesr_stream/`, `fuzz_findings.rs`. |
+| 8 | `redb_file` | redb 5.0.1 reaches `unreachable!()` in `btree_cursor.rs:167` while listing the tables of a damaged file (`openkeri_store::File::tables`). This one is in release builds too: a store file damaged on disk stops the process that opens it, where it should get an error. | Upstream (redb), with the reproducer in `findings/redb_file/`. Until it is fixed, `redb_file` is left out of both CI workflows, as it fails within a few hundred runs. Run it by hand to check a new redb. |
+| 9 | limits | A key event escrow full at its limit, 10,000 events delivered newest first, took 23 s to fill and 177 s to drain once the inception came (release, on a machine also fuzzing). Every event received is compared with every one held, and every acceptance tries every held event again, so the cost grows faster than the escrow. Anyone can fill an escrow: the events of an identifier nobody holds wait for its inception. | Reported. The fix, an escrow indexed by identifier and sequence number, changes how escrows work and is left to a change of its own. `the_fullest_escrow_fills_and_drains_in_bounded_time` holds the cost under 600 s meanwhile. |
+
+## CI
+
+- `.github/workflows/fuzz.yml` runs on every push to `main` and every pull request. It replays
+  `regressions/` on stable, runs the property tests with 10,000 cases and the full-size limit
+  tests in release, builds every target with AddressSanitizer on the pinned nightly, and runs
+  each for 60 seconds from the seeds. A failing target uploads its artifacts.
+- `.github/workflows/fuzz-long.yml` runs every target for 24 hours each week, on GitHub's hosted
+  runners (Sundays at 02:00 UTC), and also when started by hand with a number of hours. It never
+  runs on a pull request. A hosted job stops at 6 hours, so each target runs in five stages of
+  4.8 hours, one after another (`fuzz-stage.yml`), each handing its corpus to the next as an
+  artifact. The last stage keeps the corpus in the Actions cache for the next week's run. A
+  target that finds something uploads it as `finding-<target>-stage-<n>`; the stages after go
+  on.
+
+  The run takes about a day of wall-clock time. Its 16 jobs at once use most of the 20 hosted
+  jobs a free account runs together, so pull request checks that start during it wait in the
+  queue. The Actions cache drops an entry not used for 7 days, and the corpus is read again 6
+  days after it is saved; if a week is skipped, the next run starts from the seeds.

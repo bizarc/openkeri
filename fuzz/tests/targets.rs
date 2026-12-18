@@ -1,0 +1,199 @@
+//! On stable Rust, with `cargo test` in `fuzz/`: every finding committed under `regressions/`
+//! replayed through its target, and checks that the "never accepts" targets' oracles would see
+//! a forgery (the world's own inputs pass them, and what they must refuse is refused).
+
+use std::fs;
+use std::path::Path;
+
+use openkeri::kel::{Log, Source};
+use openkeri::routed::{self, Checked};
+use openkeri::verify::{self, Held};
+use openkeri_fuzz::{oracle, targets, world};
+
+type Target = fn(&[u8]);
+
+const TARGETS: &[(&str, Target)] = &[
+    ("cesr_primitive", targets::cesr_primitive),
+    ("cesr_stream", targets::cesr_stream),
+    ("event_body", targets::event_body),
+    ("cesr_native", targets::cesr_native),
+    ("kel", targets::kel),
+    ("tel", targets::tel),
+    ("acdc", targets::acdc),
+    ("schema", targets::schema),
+    ("api_call", targets::api_call),
+    ("http_party", targets::http_party),
+    ("store", targets::store),
+    ("redb_file", targets::redb_file),
+    ("never_accepts_kel", targets::never_accepts_kel),
+    ("never_accepts_acdc", targets::never_accepts_acdc),
+    ("routed", targets::routed),
+    ("never_accepts_reply", targets::never_accepts_reply),
+    ("small_parsers", targets::small_parsers),
+];
+
+#[test]
+fn every_committed_finding_passes_its_target() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions");
+    let mut replayed = 0;
+    for (name, target) in TARGETS {
+        let Ok(entries) = fs::read_dir(root.join(name)) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_some_and(|e| e == "md") {
+                continue;
+            }
+            let data = fs::read(&path).expect("a finding");
+            println!("{name}: {}", path.display());
+            target(&data);
+            replayed += 1;
+        }
+    }
+    println!("{replayed} findings replayed");
+}
+
+#[test]
+fn every_regressions_folder_names_a_target() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions");
+    for entry in fs::read_dir(root).expect("the regressions folder") {
+        let entry = entry.expect("an entry");
+        if entry.path().is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                TARGETS.iter().any(|(t, _)| *t == name),
+                "no target named {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_world_passes_its_own_oracles() {
+    let world = targets::the_world();
+    oracle::log_holds_only_the_world(&world.log, world);
+    oracle::registries_hold_only_the_world(&world.registries, &world.log, world);
+    let mut log = Log::new();
+    log.receive_bytes(&world.kel_stream(), Source::Remote)
+        .unwrap();
+    oracle::log_holds_only_the_world(&log, world);
+    assert_eq!(log.identifiers().count(), 3);
+}
+
+#[test]
+fn the_world_s_credentials_verify_from_its_streams_and_the_revoked_one_does_not() {
+    let world = targets::the_world();
+    let mut stream = world.kel_stream();
+    stream.extend(world.tel_stream());
+    for t in &world.transactions {
+        stream.extend(&t.raw);
+    }
+    let (log, registries, states) = targets::build(&stream);
+    let resolve = |said: &str| world.credentials.iter().find(|c| c.said() == said).cloned();
+    let held = Held {
+        log: &log,
+        registries: &registries,
+        states: &states,
+        credentials: &resolve,
+        schemas: None,
+    };
+    let ok: Vec<bool> = world
+        .credentials
+        .iter()
+        .map(|c| verify::credential_with(c, &held).ok)
+        .collect();
+    // The first is issued; the second revoked in keripy's registry; the third revoked in the
+    // specification's.
+    assert_eq!(ok, vec![true, false, false]);
+}
+
+#[test]
+fn a_changed_credential_is_not_verified() {
+    let world = targets::the_world();
+    let c = &world.credentials[0];
+    let mut changed = c.sad.clone();
+    changed.insert("i".into(), world.a.clone().into());
+    let changed = openkeri::said::saidify(&changed, &["d"]).unwrap();
+    let raw = openkeri::said::serialize(&changed);
+    let Ok(changed) = openkeri::acdc::Credential::parse(&raw) else {
+        return;
+    };
+    let resolve = |_: &str| None;
+    let report = verify::credential(&changed, &world.log, &world.registries, &resolve);
+    assert!(!report.ok);
+}
+
+#[test]
+fn the_world_s_replies_authenticate_and_the_latest_location_holds() {
+    let world = targets::the_world();
+    for m in &world.replies {
+        match routed::authenticate(m, &world.log).unwrap() {
+            Checked::By(authors) => assert_eq!(authors[0].pre, world.b),
+            Checked::Waits(why) => panic!("waits: {why}"),
+        }
+    }
+    // In order, and the newer location first: both end at the newer.
+    targets::never_accepts_reply(&world.reply_stream());
+    let mut backwards = world.replies[1].encode_bytes().unwrap();
+    backwards.extend(world.replies[0].encode_bytes().unwrap());
+    targets::never_accepts_reply(&backwards);
+}
+
+#[test]
+#[should_panic(expected = "never signed")]
+fn the_reply_oracle_sees_a_record_the_world_never_signed() {
+    // A reply signed by B's key but not one of the world's: the oracle must call it a forgery.
+    let world = targets::the_world();
+    let event = openkeri::endpoint::Endpoints::location_reply(
+        routed::Heading {
+            sender: "",
+            dt: world::DT2,
+            route: "",
+        },
+        &world.b,
+        "http",
+        "http://forged.example/",
+        openkeri::event::Format::V1,
+    )
+    .unwrap();
+    let mut m = openkeri::event::Message::new(event.clone(), vec![]);
+    m.endorse(
+        world.b.clone(),
+        Some(world.b_est.clone()),
+        vec![world::signer(30).sign_indexed(&event.raw, 0)],
+    );
+    targets::never_accepts_reply(&m.encode_bytes().unwrap());
+}
+
+#[test]
+#[should_panic(expected = "never made")]
+fn the_log_oracle_sees_an_event_the_world_never_made() {
+    let other = openkeri::event::incept(&openkeri::event::Inception::single(
+        &world::signer(90).public_key(),
+        &openkeri::keys::key_digest(&world::signer(91).public_key()),
+    ))
+    .unwrap();
+    let m = openkeri::event::Message::new(
+        other.clone(),
+        vec![world::signer(90).sign_indexed(&other.raw, 0)],
+    );
+    targets::never_accepts_kel(&m.encode_bytes().unwrap());
+}
+
+#[test]
+fn every_target_takes_the_world_s_streams() {
+    let world = targets::the_world();
+    let inputs = [
+        world.kel_stream(),
+        world.reply_stream(),
+        world.tel_stream(),
+        vec![],
+        vec![0],
+    ];
+    for (_, target) in TARGETS {
+        for input in &inputs {
+            target(input);
+        }
+    }
+}

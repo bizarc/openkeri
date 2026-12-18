@@ -67,6 +67,36 @@ fn table_of(counter: &Counter) -> Result<Table> {
     Table::of_version(counter.version().0)
 }
 
+/// The deepest that groups nest in one frame, the frame's own group counted. The specification
+/// sets no bound. Readers here recurse into nested groups, so a stream that nested without end
+/// would overflow the stack of whatever reads it; a frame nested deeper is refused. Streams in
+/// use nest a few levels: attachments, pathed material, signature groups and their signatures.
+pub const MAX_NESTING: usize = 32;
+
+/// Refuses a group that holds groups nested deeper than [`MAX_NESTING`]. It walks the group
+/// without recursing. A group whose elements cannot be read is left for its reader to refuse.
+fn nesting_within(group: &Group) -> Result<()> {
+    let mut pending: Vec<(Group, usize)> = Vec::new();
+    let held = |group: &Group, depth: usize, pending: &mut Vec<(Group, usize)>| {
+        for element in group.elements().unwrap_or_default() {
+            if let Element::Group(inner) = element {
+                pending.push((inner, depth + 1));
+            }
+        }
+    };
+    held(group, 1, &mut pending);
+    while let Some((inner, depth)) = pending.pop() {
+        if depth > MAX_NESTING {
+            return err(format!(
+                "the group '{}' nests groups deeper than {MAX_NESTING}",
+                group.counter.code
+            ));
+        }
+        held(&inner, depth, &mut pending);
+    }
+    Ok(())
+}
+
 /// How much of `rest` the group under `counter` frames: characters of text, or bytes of binary.
 fn body_size(
     table: Table,
@@ -131,6 +161,15 @@ fn body_size(
             } else {
                 Counter::parse_ascii(next(at))?
             };
+            // The group a signature group ends with is one of controller indexed signatures,
+            // as the reader of attachments requires. Sizing it as any other kind would recurse
+            // as deep as the stream nests, and overflow the stack.
+            if inner.letter() != 'A' {
+                return err(format!(
+                    "a '{}' signature group ends with a group of controller indexed signatures, not '{}'",
+                    counter.code, inner.code
+                ));
+            }
             at += used;
             at += body_size(table, minor, &inner, next(at), binary)?;
         }
@@ -387,9 +426,19 @@ impl Reader {
     fn message(&mut self, kind: Kind) -> Result<Frame> {
         let rest = &self.bytes[self.at..];
         // The version string is the first field's value, a few bytes in whatever the kind.
-        let Some(version) = (0..=12).find_map(|off| Version::at(rest.get(off..)?)) else {
+        let Some((off, version)) =
+            (0..=12).find_map(|off| Some((off, Version::at(rest.get(off..)?)?)))
+        else {
             return err("the field map in the stream does not start with a version string");
         };
+        // The field map holds its own version string. A size short of it would frame a message
+        // that ends before it starts; one of zero would leave the reader where it was, for ever.
+        if version.size < off + 17 {
+            return err(format!(
+                "the version string states a size of {}, and the field map holds the version string itself",
+                version.size
+            ));
+        }
         if version.kind != kind {
             return err(format!(
                 "the version string says {} and the bytes start as {}",
@@ -453,13 +502,15 @@ impl Reader {
             }
             String::from_utf8_lossy(body).into_owned()
         };
-        self.at += used + size;
-        Ok(Frame::Group(Group {
+        let group = Group {
             counter,
             table: self.table,
             text,
             binary,
-        }))
+        };
+        nesting_within(&group)?;
+        self.at += used + size;
+        Ok(Frame::Group(group))
     }
 }
 
@@ -475,10 +526,12 @@ fn native_genus(body: &[u8], binary: bool) -> Option<u8> {
     };
     let head = head.strip_prefix("0J_v").unwrap_or(&head);
     let tag = head.strip_prefix("0O")?.get(..10)?;
-    if !matches!(&tag[..4], "KERI" | "ACDC") {
+    if !matches!(tag.get(..4)?, "KERI" | "ACDC") {
         return None;
     }
-    cesr::b64_to_int(&tag[7..8]).ok().map(|major| major as u8)
+    cesr::b64_to_int(tag.get(7..8)?)
+        .ok()
+        .map(|major| major as u8)
 }
 
 /// Where a stream that is still arriving can be cut: the start of its last message, and the end

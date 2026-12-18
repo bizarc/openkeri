@@ -1,0 +1,1267 @@
+//! The body of each fuzz target. A target in `fuzz_targets/` calls one of these, and so does the
+//! regression test that replays each committed finding on stable Rust.
+//!
+//! A target fails by panicking: a panic in the code under test, or an assertion here that a
+//! round trip or a "never accepts" rule broke.
+
+use std::cell::RefCell;
+
+use openkeri::acdc::{self, Credential, Signed};
+use openkeri::cesr::{self, Counter, Indexed, Primitive};
+use openkeri::endpoint::{self, Endpoints, Oobi, Outcome as EndpointOutcome};
+use openkeri::event::{Event, Message};
+use openkeri::group;
+use openkeri::http::{self, Request, Response, Url};
+use openkeri::ipex::Ipex;
+use openkeri::kel::{Log, Source};
+use openkeri::mailbox::{self, Mailbox};
+use openkeri::notice::Notice;
+use openkeri::observer::Observer;
+use openkeri::registrar::Registrar;
+use openkeri::registry::{self, Blinded, Transaction, TypedMedia};
+use openkeri::routed::{self, Checked, Exchanges};
+use openkeri::said::{self, Kind, Sad};
+use openkeri::schema;
+use openkeri::seal::Seal;
+use openkeri::store::{self, Change, Memory, Store};
+use openkeri::stream::{self, Element, Frame, Group, Reader};
+use openkeri::tel::Registries;
+use openkeri::threshold::Threshold;
+use openkeri::tsn;
+use openkeri::verify::{self, Held};
+use openkeri::watch::Watcher;
+use openkeri::witness::Witness;
+use openkeri::{bada, merkle, native, path};
+use serde_json::Value;
+
+use crate::oracle;
+use crate::world::{self, World, DT1};
+
+thread_local! {
+    static WORLD: RefCell<Option<&'static World>> = const { RefCell::new(None) };
+}
+
+/// The world, made once per process.
+pub fn the_world() -> &'static World {
+    WORLD.with(|w| {
+        *w.borrow_mut()
+            .get_or_insert_with(|| Box::leak(Box::new(World::new())))
+    })
+}
+
+fn text(data: &[u8]) -> Option<&str> {
+    std::str::from_utf8(data).ok()
+}
+
+const KINDS: [Kind; 4] = [Kind::Json, Kind::Cbor, Kind::Mgpk, Kind::Cesr];
+
+fn is_key_event(ilk: &str) -> bool {
+    matches!(ilk, "icp" | "rot" | "ixn" | "dip" | "drt" | "rct")
+}
+
+// ---- F1 ----
+
+/// One primitive, indexed signature or count code at the head of the input, in either domain.
+/// What is read must write back as the characters it was read from, and read the same in the
+/// other domain.
+pub fn cesr_primitive(data: &[u8]) {
+    if let Ok((p, used)) = Primitive::parse_binary(data) {
+        assert!(used <= data.len());
+        primitive_round_trip(&p);
+    }
+    if let Ok((i, used)) = Indexed::parse_binary(data) {
+        assert!(used <= data.len());
+        indexed_round_trip(&i);
+    }
+    if let Ok((c, used)) = Counter::parse_binary(data) {
+        assert!(used <= data.len());
+        counter_round_trip(&c);
+    }
+    let _ = cesr::b64_to_int(text(data).unwrap_or(""));
+    let Some(t) = text(data) else {
+        let _ = cesr::to_text(data);
+        return;
+    };
+    if let Ok((p, used)) = Primitive::parse_text(t) {
+        assert_eq!(p.text().expect("a primitive read writes"), t[..used]);
+        primitive_round_trip(&p);
+    }
+    if let Ok((i, used)) = Indexed::parse_text(t) {
+        assert_eq!(
+            i.text().expect("an indexed signature read writes"),
+            t[..used]
+        );
+        indexed_round_trip(&i);
+    }
+    if let Ok((c, used)) = Counter::parse_text(t) {
+        assert_eq!(c.text().expect("a count code read writes"), t[..used]);
+        counter_round_trip(&c);
+    }
+    if let Ok(binary) = cesr::to_binary(t) {
+        assert_eq!(cesr::to_text(&binary).expect("whole groups"), t);
+    }
+    if let Ok((code, raw)) = cesr::decode(t) {
+        let _ = cesr::encode(code, &raw);
+    }
+    let _ = cesr::b64_decode(t);
+    let _ = cesr::sizes(t);
+    let _ = cesr::number_of(t);
+    let _ = cesr::datetime_of(t);
+    let _ = cesr::instant(t);
+    let _ = cesr::datetime(t);
+    let _ = cesr::parse_counter(t);
+    let _ = openkeri::cesr::IndexedSignature::parse(t);
+}
+
+fn primitive_round_trip(p: &Primitive) {
+    let text = p.text().expect("a primitive read writes as text");
+    let binary = p.binary().expect("a primitive read writes as binary");
+    assert_eq!(cesr::to_binary(&text).expect("whole groups"), binary);
+    let (back, used) = Primitive::parse_binary(&binary).expect("its binary form reads back");
+    assert_eq!((&back, used), (p, binary.len()));
+    let (back, used) = Primitive::parse_text(&text).expect("its text form reads back");
+    assert_eq!((&back, used), (p, text.len()));
+}
+
+fn indexed_round_trip(i: &Indexed) {
+    let text = i.text().expect("writes as text");
+    let binary = i.binary().expect("writes as binary");
+    assert_eq!(cesr::to_binary(&text).expect("whole groups"), binary);
+    let (back, used) = Indexed::parse_binary(&binary).expect("its binary form reads back");
+    assert_eq!((&back, used), (i, binary.len()));
+}
+
+fn counter_round_trip(c: &Counter) {
+    let text = c.text().expect("writes as text");
+    let binary = c.binary().expect("writes as binary");
+    assert_eq!(cesr::to_binary(&text).expect("whole groups"), binary);
+    let (back, used) = Counter::parse_binary(&binary).expect("its binary form reads back");
+    assert_eq!((&back, used), (c, binary.len()));
+}
+
+// ---- F2 ----
+
+/// A whole stream: frames, the groups inside them, cutting a stream that is still arriving,
+/// annotation. The frames of a stream with no annotation write back as the stream.
+pub fn cesr_stream(data: &[u8]) {
+    let (last, end) = stream::cut(data);
+    assert!(last <= end && end <= data.len(), "cut past the stream");
+    if end > 0 {
+        let (_, again) = stream::cut(&data[..end]);
+        assert!(again <= end);
+    }
+    let mut reader = Reader::new(data);
+    let mut written = Vec::new();
+    let mut whole = true;
+    loop {
+        match reader.next_frame() {
+            Ok(Some(frame)) => {
+                match &frame {
+                    Frame::Message(body) => written.extend(&body.bytes),
+                    Frame::Group(group) => {
+                        walk(group, 0);
+                        if group.binary {
+                            written.extend(group.to_binary().expect("a group read writes"));
+                        } else {
+                            written.extend(group.to_text().expect("a group read writes").bytes());
+                        }
+                    }
+                    Frame::GenusVersion(counter) => {
+                        // The domain the code arrived in is the domain of the byte at its head.
+                        let at = written.len();
+                        if data.get(at) == Some(&b'-') {
+                            written.extend(counter.text().expect("writes").bytes());
+                        } else {
+                            written.extend(counter.binary().expect("writes"));
+                        }
+                    }
+                }
+                assert!(reader.position() <= reader.bytes().len());
+            }
+            Ok(None) => break,
+            Err(_) => {
+                whole = false;
+                break;
+            }
+        }
+    }
+    if whole && data.iter().all(|b| b >> 5 != 0) {
+        assert_eq!(written, data, "the frames do not write back as the stream");
+    }
+    let _ = stream::annotate(data);
+    if let Some(t) = text(data) {
+        let _ = stream::deannotate(t);
+    }
+    let _ = Message::parse_bytes(data);
+}
+
+fn walk(group: &Group, depth: usize) {
+    let _ = group.name();
+    if depth > 64 {
+        return;
+    }
+    if let Ok(elements) = group.elements() {
+        for element in elements {
+            if let Element::Group(inner) = element {
+                walk(&inner, depth + 1);
+            }
+        }
+    }
+}
+
+// ---- F3 ----
+
+/// One event body in the kind the first byte names. An event read writes back the same, and
+/// recast into another kind reads back as what was written.
+pub fn event_body(data: &[u8]) {
+    let Some((&first, raw)) = data.split_first() else {
+        return;
+    };
+    let kind = KINDS[first as usize % KINDS.len()];
+    let _ = said::deserialize(kind, raw);
+    let _ = said::Version::at(raw);
+    let _ = Event::body(kind, raw);
+    let _ = Transaction::from_bytes(kind, raw);
+    if let Ok(event) = Event::from_bytes(kind, raw) {
+        assert_eq!(event.raw, raw, "an event read is its bytes");
+        let _ = (
+            event.ilk(),
+            event.pre(),
+            event.said(),
+            event.sn(),
+            event.anchors(),
+        );
+        for k in KINDS {
+            if let Ok(recast) = event.recast(k) {
+                let back = Event::from_bytes(k, &recast.raw).expect("a recast event reads back");
+                assert_eq!(back, recast, "a recast event reads back as something else");
+                let fields = |e: &Event| -> Vec<String> { e.ked.keys().cloned().collect() };
+                assert_eq!(
+                    fields(&recast),
+                    fields(&event),
+                    "recasting changed the fields"
+                );
+            }
+        }
+    }
+    let _ = Message::parse_bytes(raw);
+    if let Some(t) = text(raw) {
+        let _ = Message::parse_stream(t);
+        let _ = Event::parse(t);
+        let _ = said::Version::parse(t);
+        let _ = said::parse_version(t);
+    }
+}
+
+// ---- F4 ----
+
+/// A field map in the CESR-native form. What is read writes back and reads the same.
+pub fn cesr_native(data: &[u8]) {
+    if let Ok(sad) = native::read(data) {
+        if let Ok(written) = native::write(&sad) {
+            let mut again = native::read(written.as_bytes()).expect("native::write reads back");
+            // What is written once is written the same again.
+            assert_eq!(
+                native::write(&again).ok().as_deref(),
+                Some(written.as_str()),
+                "the native writer is not stable"
+            );
+            // The size in the version string is the size of the bytes read. The reader takes
+            // forms the writer does not write (a number as `340000.00`, a weight as `1/1`), and
+            // the writer gives its own, of another size; so the size is not compared. Reported
+            // finding (fuzz/README.md, finding 3): the writer reduces each weight of a threshold
+            // and the reader does not, so weights are compared reduced until that is decided.
+            // Every other field must round trip exactly.
+            let original = Value::Object(sad.clone());
+            if let Some(v) = sad.get("v") {
+                again.insert("v".into(), v.clone());
+            }
+            assert_eq!(
+                reduced(&Value::Object(again)),
+                reduced(&original),
+                "the native form did not round trip"
+            );
+        }
+        let _ = native::map(&sad);
+    }
+    let _ = Event::from_bytes(Kind::Cesr, data);
+    let _ = Credential::from_bytes(data);
+    if let Some(t) = text(data) {
+        let _ = native::route(t);
+    }
+}
+
+/// A value with every weight of every threshold field (`kt`, `nt`, `bt`) written reduced.
+fn reduced(value: &Value) -> Value {
+    fn weight(w: &str) -> String {
+        let Some((n, d)) = w.split_once('/') else {
+            return w.to_string();
+        };
+        let (Ok(n), Ok(d)) = (n.parse::<u128>(), d.parse::<u128>()) else {
+            return w.to_string();
+        };
+        fn gcd(a: u128, b: u128) -> u128 {
+            if b == 0 {
+                a
+            } else {
+                gcd(b, a % b)
+            }
+        }
+        let g = gcd(n, d).max(1);
+        if d / g == 1 {
+            (n / g).to_string()
+        } else {
+            format!("{}/{}", n / g, d / g)
+        }
+    }
+    fn walk(v: &Value) -> Value {
+        match v {
+            Value::String(w) => Value::String(weight(w)),
+            Value::Array(items) => Value::Array(items.iter().map(walk).collect()),
+            Value::Object(map) => {
+                Value::Object(map.iter().map(|(k, v)| (weight(k), walk(v))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    let v = if matches!(k.as_str(), "kt" | "nt" | "bt") {
+                        walk(v)
+                    } else {
+                        v.clone()
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+// ---- F5 ----
+
+/// Key event messages, into a fresh log and into one holding the world. The accepted events
+/// replayed into a fresh log reach the same key states.
+pub fn kel(data: &[u8]) {
+    let mut fresh = Log::new();
+    let _ = fresh.receive_bytes(data, Source::Remote);
+    replay_reaches_the_same_state(&fresh);
+    let mut held = the_world().log.clone();
+    let _ = held.process_bytes(data);
+    let _ = held.receive_bytes(data, Source::Local);
+    replay_reaches_the_same_state(&held);
+}
+
+fn replay_reaches_the_same_state(log: &Log) {
+    let mut messages = Vec::new();
+    for pre in log.identifiers() {
+        let kel = log.kel(pre).expect("listed");
+        messages.extend(kel.messages().cloned());
+    }
+    let mut replayed = Log::new();
+    // Twice over: a delegated event may come before its delegator's log.
+    for _ in 0..2 {
+        for m in &messages {
+            let _ = replayed.receive(m.clone(), Source::Remote);
+        }
+    }
+    for pre in log.identifiers() {
+        let state = log.kel(pre).and_then(|k| k.state().cloned());
+        let again = replayed.kel(pre).and_then(|k| k.state().cloned());
+        assert_eq!(
+            again, state,
+            "replaying the accepted events of {pre} gave another state"
+        );
+    }
+}
+
+// ---- F6 ----
+
+/// Registry events of both kinds and their attachments, over the world's log.
+pub fn tel(data: &[u8]) {
+    let world = the_world();
+    let mut log = world.log.clone();
+    let mut registries = world.registries.clone();
+    let mut states = world.states.clone();
+    if let Ok(messages) = Message::parse_bytes(data) {
+        for m in messages {
+            if is_key_event(m.event.ilk()) {
+                let _ = log.receive(m, Source::Remote);
+                continue;
+            }
+            if let Ok(t) = Transaction::from_sad(m.event.ked.clone()) {
+                let _ = states.process(t, &log);
+            }
+            let _ = registries.receive(m, &log);
+        }
+        registries.retry(&log);
+    }
+    for kind in [Kind::Json, Kind::Cbor, Kind::Mgpk, Kind::Cesr] {
+        if let Ok(t) = Transaction::from_bytes(kind, data) {
+            let _ = (
+                t.ilk(),
+                t.said(),
+                t.registry(),
+                t.sn(),
+                t.seal(),
+                t.anchor(),
+            );
+            let _ = states.process(t, &log);
+        }
+    }
+    if let Some(t) = text(data) {
+        let _ = Blinded::read(t);
+        let _ = TypedMedia::read(t);
+        if let Ok(blocks) = Blinded::read(t) {
+            for b in blocks {
+                let _ = (b.holds(), b.text());
+                for rd in states.identifiers().cloned().collect::<Vec<_>>() {
+                    let _ = states.disclose(&rd, b.clone(), &log);
+                }
+            }
+        }
+    }
+    let registry = world.tel[0].pre();
+    for c in &world.credentials {
+        let _ = registries.status(registry, c.said(), &log);
+        let _ = registries.replay(registry, Some(c.said()), &log);
+    }
+    oracle::registries_hold_only_the_world(&registries, &log, world);
+}
+
+// ---- F7 ----
+
+/// A credential, and what can be asked of one.
+pub fn acdc(data: &[u8]) {
+    let world = the_world();
+    if let Ok(c) = Credential::from_bytes(data) {
+        assert_eq!(c.raw, data, "a credential read is its bytes");
+        let _ = (
+            c.issuer(),
+            c.registry(),
+            c.schema(),
+            c.attributes(),
+            c.recipient(),
+        );
+        let _ = (c.aggregate(), c.aggregate_id(), c.aggregate_is_tree());
+        if let Ok(compact) = c.compact() {
+            assert_eq!(
+                compact.said(),
+                c.said(),
+                "the compact form has another digest"
+            );
+        }
+        let _ = c.fixed();
+        let _ = c.disclose(&["a"]);
+        let _ = c.disclose(&["e", "r"]);
+        let _ = c.expand(&[]);
+        for label in ["a", "e", "r", "A"] {
+            let _ = c.section(label);
+        }
+        let _ = c.rules();
+        let _ = c.edge_group();
+        let _ = c.edges();
+        let _ = c.unread_edges();
+        let _ = c.metadata(false);
+        let _ = c.metadata(true);
+        let _ = (c.is_private(), c.has_private_attributes(), c.is_metadata());
+        let _ = c.block_proof(0);
+        let resolve = |said: &str| world.credentials.iter().find(|w| w.said() == said).cloned();
+        let _ = verify::credential(&c, &world.log, &world.registries, &resolve);
+    }
+    if let Ok(messages) = Message::parse_bytes(data) {
+        for m in messages {
+            if let Ok(Some(signed)) = Signed::of(m.clone()) {
+                let _ = signed.authenticate(&world.log);
+            }
+            let _ = openkeri::ipex::credential(&m.event);
+        }
+    }
+    if let Ok(value) = serde_json::from_slice::<Value>(data) {
+        if let Some(sad) = value.as_object() {
+            let _ = acdc::is_credential_body(sad);
+            let _ = acdc::is_registry_body(sad);
+        }
+    }
+    if let Some(t) = text(data) {
+        let _ = acdc::is_said(t);
+    }
+}
+
+// ---- F8 ----
+
+/// A schema and a value to check against it: the two halves of the input, at its first zero
+/// byte. The schema's own checks, and the value's validation.
+pub fn schema(data: &[u8]) {
+    let (schema_bytes, value_bytes) = match data.iter().position(|b| *b == 0) {
+        Some(at) => (&data[..at], &data[at + 1..]),
+        None => (data, &[][..]),
+    };
+    let Ok(Value::Object(s)) = serde_json::from_slice::<Value>(schema_bytes) else {
+        return;
+    };
+    let _ = schema::check(&s);
+    let _ = schema::check_issued(&s);
+    let _ = schema::said(&s);
+    let _ = schema::saidify(&s);
+    let _ = schema::issue(&s);
+    let _ = schema::references(&Value::Object(s.clone()));
+    let _ = schema::without_compact(&Value::Object(s.clone()));
+    let _ = schema::follows(&s, &s, false);
+    let resolve = |_: &str| None;
+    if let Ok(value) = serde_json::from_slice::<Value>(value_bytes) {
+        let _ = schema::validate_value(&s, &value, &resolve);
+    }
+    if let Ok(c) = Credential::from_bytes(value_bytes) {
+        let _ = schema::validate(&s, &c, &resolve);
+        let _ = schema::validate_full(&s, &c, &resolve);
+    }
+}
+
+// ---- F9 ----
+
+/// Every operation of the JSON interface, in the order of its table.
+pub const OPERATIONS: &[&str] = &[
+    "key",
+    "incept",
+    "rotate",
+    "interact",
+    "seal",
+    "sign",
+    "message",
+    "registry",
+    "issue",
+    "revoke",
+    "credential",
+    "said",
+    "verify",
+    "namespace.split",
+    "salt.new",
+    "salt.nonce",
+    "keep.key",
+    "keep.passcode",
+    "keep.derive",
+    "recovery.key",
+    "recovery.rotate",
+    "schema.said",
+    "schema.check",
+    "schema.follows",
+    "schema.validate",
+    "merkle.root",
+    "merkle.proof",
+    "merkle.verify",
+    "merkle.seal",
+    "bulk.issue",
+    "registry.incept",
+    "registry.update",
+    "registry.rotate",
+    "registry.blind",
+    "registry.block",
+    "registry.unblind",
+    "registry.media",
+    "routed.query",
+    "routed.prod",
+    "routed.reply",
+    "routed.bare",
+    "routed.exchange",
+    "endpoint.role",
+    "endpoint.location",
+    "oobi.parse",
+    "oobi.reply",
+    "group.propose",
+    "ipex.apply",
+    "ipex.offer",
+    "ipex.grant",
+    "ipex.agree",
+    "ipex.admit",
+    "ipex.spurn",
+    "registrar.announce",
+    "stream.annotate",
+    "stream.deannotate",
+    "party.open",
+    "party.close",
+    "party.export",
+    "party.changes",
+    "party.take",
+    "party.state",
+    "party.log",
+    "party.notice",
+    "party.tally",
+    "party.poll",
+    "party.wanted",
+    "party.anchored",
+    "party.proofs",
+    "party.request",
+    "party.stream",
+    "party.due",
+    "party.trim",
+    "party.own",
+    "party.hold",
+    "party.verify",
+    "party.registry",
+    "party.disclose",
+    "party.bulk",
+    "party.endpoints",
+    "party.reach",
+    "party.compare",
+    "party.approve",
+    "party.approval",
+    "party.promulgate",
+    "party.visited",
+    "party.gather",
+    "party.ipex",
+    "party.admit",
+    "party.examine",
+    "party.judge",
+    "party.waiting",
+    "party.keeper",
+    "party.keeper.incept",
+    "party.keeper.rename",
+    "party.keeper.rotate",
+    "party.keeper.sign",
+    "party.keeper.identifiers",
+];
+
+/// Argon2's cost is the caller's to choose, and the higher tiers take seconds by design: every
+/// tier is held to the test tier here so that a slow run is a finding and not the cost asked for.
+fn cheapen(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (name, v) in map.iter_mut() {
+                if name == "tier" {
+                    *v = Value::String("test".into());
+                } else {
+                    cheapen(v);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(cheapen),
+        _ => {}
+    }
+}
+
+/// One call of `api::call`: the first byte picks the operation, the rest are its arguments. An
+/// operation on a party gets a party opened for the call and closed after it, so that no state
+/// is carried from one run to the next.
+pub fn api_call(data: &[u8]) {
+    let Some((&first, rest)) = data.split_first() else {
+        return;
+    };
+    let operation = OPERATIONS[first as usize % OPERATIONS.len()];
+    let mut arguments = String::from_utf8_lossy(rest).into_owned();
+    let mut parsed = serde_json::from_str::<Value>(&arguments).ok();
+    if let Some(value) = parsed.as_mut() {
+        cheapen(value);
+        arguments = value.to_string();
+    }
+    let answer = |text: &str| -> Value {
+        serde_json::from_str(text).expect("api::call always answers JSON")
+    };
+    let opened = if operation.starts_with("party.") && operation != "party.open" {
+        let opened = answer(&openkeri::api::call("party.open", "{}"));
+        let handle = opened["party"].clone();
+        if let Some(Value::Object(map)) = parsed.as_mut() {
+            map.insert("party".into(), handle.clone());
+            arguments = Value::Object(map.clone()).to_string();
+        }
+        Some(handle)
+    } else {
+        None
+    };
+    let reply = answer(&openkeri::api::call(operation, &arguments));
+    assert!(reply["ok"].is_boolean(), "an answer without 'ok': {reply}");
+    let close = |handle: &Value| {
+        let _ = openkeri::api::call(
+            "party.close",
+            &serde_json::json!({ "party": handle }).to_string(),
+        );
+    };
+    if let Some(handle) = opened {
+        close(&handle);
+    }
+    // A party the call itself opened is closed too.
+    if operation == "party.open" {
+        close(&reply["party"]);
+    }
+}
+
+// ---- F10 ----
+
+/// A request as the target reads it from its input: the party, the method, whether the body
+/// comes on a direct connection, the path, the headers and the body, each length before its
+/// bytes. [`encode_request`] writes one.
+#[derive(Debug, Default)]
+pub struct FuzzRequest {
+    pub party: u8,
+    pub method: u8,
+    pub direct: bool,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+pub fn encode_request(r: &FuzzRequest) -> Vec<u8> {
+    let mut out = vec![r.party, r.method, r.direct as u8];
+    out.extend((r.path.len() as u16).to_be_bytes());
+    out.extend(r.path.as_bytes());
+    out.push(r.headers.len() as u8);
+    for (name, value) in &r.headers {
+        out.push(name.len() as u8);
+        out.extend(name.as_bytes());
+        out.extend((value.len() as u16).to_be_bytes());
+        out.extend(value.as_bytes());
+    }
+    out.extend(&r.body);
+    out
+}
+
+fn decode_request(data: &[u8]) -> Option<FuzzRequest> {
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let part = data.get(at..at.checked_add(n)?)?;
+        at += n;
+        Some(part)
+    };
+    let head = take(3)?;
+    let (party, method, direct) = (head[0], head[1], head[2] & 1 == 1);
+    let n = take(2)?;
+    let path =
+        String::from_utf8_lossy(take(u16::from_be_bytes([n[0], n[1]]) as usize)?).into_owned();
+    let count = take(1)?[0];
+    let mut headers = Vec::new();
+    for _ in 0..count {
+        let n = take(1)?[0] as usize;
+        let name = String::from_utf8_lossy(take(n)?).into_owned();
+        let n = take(2)?;
+        let value =
+            String::from_utf8_lossy(take(u16::from_be_bytes([n[0], n[1]]) as usize)?).into_owned();
+        headers.push((name, value));
+    }
+    let body = data[at..].to_vec();
+    Some(FuzzRequest {
+        party,
+        method,
+        direct,
+        path,
+        headers,
+        body,
+    })
+}
+
+const METHODS: [&str; 5] = ["GET", "POST", "PUT", "DELETE", "HEAD"];
+
+fn request(r: &FuzzRequest) -> Request {
+    Request {
+        method: METHODS[r.method as usize % METHODS.len()].into(),
+        path: r.path.clone(),
+        headers: r.headers.clone(),
+        body: r.body.clone(),
+    }
+}
+
+/// A request to each kind of party the HTTP surface serves, or bytes on a direct connection to
+/// it: what `openkeri-net` hands the crate after hyper has read the wire.
+pub fn http_party(data: &[u8]) {
+    let Some(r) = decode_request(data) else {
+        return;
+    };
+    let req = request(&r);
+    let (mut endpoints, mut mailbox) = (Endpoints::new(), Mailbox::new());
+    let witness_key = world::witness_signer(9);
+    match r.party % 4 {
+        0 => {
+            let Ok(mut w) = Witness::new(witness_key) else {
+                return;
+            };
+            if r.direct {
+                let _ = http::witness_stream(&mut w, &mut endpoints, &mut mailbox, &r.body, DT1);
+            } else {
+                let _ = http::witness(&mut w, &mut endpoints, &mut mailbox, &req, DT1);
+            }
+        }
+        1 => {
+            let mut w = Watcher::new();
+            if r.direct {
+                let _ = http::watcher_stream(&mut w, &mut endpoints, &mut mailbox, &r.body, DT1);
+            } else {
+                let _ = http::watcher(&mut w, &mut endpoints, &mut mailbox, &req, DT1);
+            }
+        }
+        2 => {
+            let mut o = Observer::new();
+            if r.direct {
+                let _ = http::observer_stream(&mut o, &mut endpoints, &mut mailbox, &r.body, DT1);
+            } else {
+                let _ = http::observer(&mut o, &mut endpoints, &mut mailbox, &req, DT1);
+            }
+        }
+        _ => {
+            let Ok(mut g) = Registrar::new(&witness_key.public_key()) else {
+                return;
+            };
+            let _ = http::registrar(&mut g, &mut endpoints, &mut mailbox, &req, DT1);
+        }
+    }
+    let _ = req.route();
+    let _ = req.param("pre");
+    let _ = req.header("Content-Type");
+    let _ = http::posted(&req);
+    let _ = http::following(&req);
+    let _ = http::messages(&Response::stream(r.body.clone()));
+    let _ = http::evidence(&Response::stream(r.body.clone()));
+    let _ = Url::parse(&r.path);
+    let _ = mailbox::deliveries(&r.body);
+    let mut topics = Default::default();
+    mailbox::placed(&mut topics, &r.path);
+}
+
+// ---- F11 and F12 ----
+
+/// A store's records written as bytes: for each record, a table name, a key and a value, each
+/// after its length. What the store targets read, and what their seeds are made with.
+pub fn encode_records(records: &[(String, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (table, key, value) in records {
+        out.push(table.len().min(255) as u8);
+        out.extend(&table.as_bytes()[..table.len().min(255)]);
+        out.extend((key.len() as u16).to_be_bytes());
+        out.extend(key);
+        out.extend((value.len() as u32).to_be_bytes());
+        out.extend(value);
+    }
+    out
+}
+
+pub fn decode_records(mut data: &[u8]) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut out = Vec::new();
+    let take = |n: usize, data: &mut &[u8]| -> Option<Vec<u8>> {
+        let (head, rest) = (data.get(..n)?, data.get(n..)?);
+        *data = rest;
+        Some(head.to_vec())
+    };
+    while let Some(n) = take(1, &mut data) {
+        let Some(table) = take(n[0] as usize, &mut data) else {
+            break;
+        };
+        let Some(n) = take(2, &mut data) else { break };
+        let Some(key) = take(u16::from_be_bytes([n[0], n[1]]) as usize, &mut data) else {
+            break;
+        };
+        let Some(n) = take(4, &mut data) else { break };
+        let size = u32::from_be_bytes([n[0], n[1], n[2], n[3]]) as usize;
+        let Some(value) = take(size.min(data.len()), &mut data) else {
+            break;
+        };
+        out.push((String::from_utf8_lossy(&table).into_owned(), key, value));
+    }
+    out
+}
+
+/// The world's state machines, written to a store in memory: what a party's store holds.
+pub fn world_records() -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let world = the_world();
+    let mut memory = Memory::new();
+    let stored = store::Stored::new(
+        (
+            world.log.clone(),
+            world.registries.clone(),
+            world.states.clone(),
+        ),
+        &mut memory,
+    )
+    .expect("the world writes to a store");
+    drop(stored);
+    let mut out = Vec::new();
+    let tables: Vec<String> = memory.tables().map(str::to_string).collect();
+    for table in tables {
+        for (key, value) in memory.range(&table, &[]).expect("memory reads") {
+            out.push((table.clone(), key, value));
+        }
+    }
+    out
+}
+
+/// Everything a party opens from its store, from records the input gives. What opens must hold
+/// only the world's events: a damaged record is refused, never taken as an accepted event.
+fn open_everything(store: &dyn Store) {
+    let world = the_world();
+    let Ok(log) = Log::open(store) else {
+        return;
+    };
+    oracle::log_holds_only_the_world(&log, world);
+    if let Ok(registries) = Registries::open(store, &log) {
+        oracle::registries_hold_only_the_world(&registries, &log, world);
+    }
+    let _ = registry::Registries::open(store, &log);
+    let _ = Endpoints::open(store, &log);
+    let _ = Mailbox::open(store);
+    let _ = Exchanges::open(store, &log);
+    let _ = routed::Escrow::open(store);
+    let _ = Ipex::open(store, &log);
+    let _ = bada::Records::open(store);
+    let _ = Observer::open(store);
+    let _ = Watcher::open(None, store);
+}
+
+pub fn store(data: &[u8]) {
+    let mut memory = Memory::new();
+    let changes: Vec<Change> = decode_records(data)
+        .into_iter()
+        .map(|(table, key, value)| {
+            let _ = store::parts(&key);
+            let _ = store::unpack(&value);
+            Change::put(&table, key, value)
+        })
+        .collect();
+    if memory.apply(&changes).is_err() {
+        return;
+    }
+    open_everything(&memory);
+}
+
+/// The bytes of a redb file, opened as `openkeri-store` opens one.
+pub fn redb_file(data: &[u8]) {
+    thread_local! {
+        static DIR: std::path::PathBuf = {
+            let dir = std::env::temp_dir().join(format!("openkeri-fuzz-redb-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("a temporary folder");
+            dir
+        };
+    }
+    let path = DIR.with(|d| d.join("fuzz.redb"));
+    if std::fs::write(&path, data).is_err() {
+        return;
+    }
+    if let Ok(file) = openkeri_store::File::open(&path) {
+        let _ = file.tables();
+        open_everything(&file);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+// ---- F13 ----
+
+/// The world's key event stream, changed anywhere, events and attachments alike, into a fresh
+/// log: whatever the log accepts must be the world's own events, each with enough valid
+/// signatures and receipts counted again here.
+pub fn never_accepts_kel(data: &[u8]) {
+    let world = the_world();
+    let mut log = Log::new();
+    let _ = log.receive_bytes(data, Source::Remote);
+    oracle::log_holds_only_the_world(&log, world);
+    let mut log = Log::new();
+    let _ = log.process_bytes(data);
+    oracle::log_holds_only_the_world(&log, world);
+}
+
+// ---- F14 ----
+
+/// A credential, then (after its two-byte length) a stream of key and registry events, all of
+/// them changed by the fuzzer. A credential the verifier calls good must be one the world
+/// issued, and the logs and registries built from the stream must hold only the world's events.
+pub fn never_accepts_acdc(data: &[u8]) {
+    let world = the_world();
+    let Some(size) = data
+        .get(..2)
+        .map(|n| u16::from_be_bytes([n[0], n[1]]) as usize)
+    else {
+        return;
+    };
+    let Some(credential) = data.get(2..2 + size) else {
+        return;
+    };
+    let rest = &data[2 + size..];
+    let (log, registries, states) = build(rest);
+    oracle::log_holds_only_the_world(&log, world);
+    oracle::registries_hold_only_the_world(&registries, &log, world);
+    let Ok(c) = Credential::from_bytes(credential) else {
+        return;
+    };
+    let resolve = |said: &str| world.credentials.iter().find(|w| w.said() == said).cloned();
+    let report = verify::credential_with(
+        &c,
+        &Held {
+            log: &log,
+            registries: &registries,
+            states: &states,
+            credentials: &resolve,
+            schemas: None,
+        },
+    );
+    if report.ok {
+        assert!(
+            world.credentials.iter().any(|w| w.raw == c.raw),
+            "verified a credential the world never issued: {}",
+            String::from_utf8_lossy(&c.raw)
+        );
+    }
+}
+
+/// A log and registries of both kinds built from a stream of key and registry events.
+pub fn build(stream: &[u8]) -> (Log, Registries, registry::Registries) {
+    let mut log = Log::new();
+    let mut registries = Registries::new();
+    let mut states = registry::Registries::new();
+    let messages = Message::parse_bytes(stream).unwrap_or_default();
+    // Registry events wait for the key events that anchor them: twice over is enough here.
+    for _ in 0..2 {
+        for m in &messages {
+            if is_key_event(m.event.ilk()) {
+                let _ = log.receive(m.clone(), Source::Remote);
+            } else if let Ok(t) = Transaction::from_sad(m.event.ked.clone()) {
+                let _ = states.process(t, &log);
+            } else {
+                let _ = registries.receive(m.clone(), &log);
+            }
+        }
+    }
+    registries.retry(&log);
+    (log, registries, states)
+}
+
+// ---- F15 ----
+
+/// Routed messages (qry, rpy, pro, bar, exn) over the world's log, through everything that
+/// takes one: authentication, exchanges, the escrow of what waits, IPEX, group proposals,
+/// transaction state and key state replies, the mailbox's forwarding.
+pub fn routed(data: &[u8]) {
+    let world = the_world();
+    let log = &world.log;
+    let mut exchanges = Exchanges::new();
+    let mut escrow = routed::Escrow::new();
+    let mut ipex = Ipex::new();
+    let mut endpoints = Endpoints::new();
+    let mut mailbox = Mailbox::new();
+    let messages = Message::parse_bytes(data).unwrap_or_default();
+    for m in messages {
+        let e = &m.event;
+        let _ = routed::class(e.ilk());
+        let _ = routed::sender(e);
+        let _ = routed::authenticate(&m, log);
+        for pathed in &m.pathed {
+            let _ = routed::authenticate_part(e, pathed, log);
+        }
+        let _ = exchanges.accept(&m, log);
+        let _ = ipex.accept(&m, log);
+        let _ = endpoints.process(&m, log);
+        let _ = Oobi::from_reply(e);
+        let _ = group::proposed(e);
+        if let Ok(state) = tsn::State::in_reply(e) {
+            let _ = tsn::compare(&state, &world.registries, log);
+        }
+        let _ = Notice::in_reply(e);
+        let _ = mailbox::forwarded(&m);
+        let _ = mailbox::asked(e);
+        let _ = mailbox.forward_at(&m, log, DT1);
+        let _ = routed::embedded(e, "a");
+        let _ = routed::embedded(e, "e");
+        if let Some(Value::Object(a)) = e.ked.get("a") {
+            let _ = routed::compact(a);
+            let _ = routed::sealed(a, routed::sender(e), log);
+        }
+        let _ = escrow.offer(m, log);
+    }
+    let _ = escrow.retry(log);
+    let _ = mailbox::deliveries(data);
+}
+
+// ---- F16 ----
+
+/// The world's signed replies and exchange message, changed anywhere. A message that
+/// authenticates must be one of the world's, signed by its author's key as counted here; the
+/// endpoint records it leaves must be the world's, by their author, and the latest of those
+/// taken, never an older one.
+pub fn never_accepts_reply(data: &[u8]) {
+    let world = the_world();
+    let log = &world.log;
+    let messages = Message::parse_bytes(data).unwrap_or_default();
+    let b_key = world::signer(30).public_key();
+    let mut endpoints = Endpoints::new();
+    let mut taken_locations: Vec<usize> = Vec::new();
+    for m in &messages {
+        let original = world
+            .replies
+            .iter()
+            .position(|r| r.event.raw == m.event.raw);
+        if let Ok(Checked::By(authors)) = routed::authenticate(m, log) {
+            // The world's key events are signed too, by their own controllers.
+            if world.kel.iter().any(|k| k.event.raw == m.event.raw) {
+                continue;
+            }
+            let Some(_) = original else {
+                panic!(
+                    "authenticated a message the world never signed: {}",
+                    String::from_utf8_lossy(&m.event.raw)
+                );
+            };
+            for author in &authors {
+                assert_eq!(author.pre, world.b, "authenticated as another author");
+                let valid = m.endorsements.iter().filter(|e| e.pre == world.b).any(|e| {
+                    oracle::valid_indices(std::slice::from_ref(&b_key), &m.event.raw, &e.signatures)
+                        >= 1
+                });
+                assert!(
+                    valid,
+                    "authenticated without a valid signature by its author"
+                );
+            }
+        }
+        match endpoints.process(m, log) {
+            Ok(EndpointOutcome::Accepted) | Ok(EndpointOutcome::Stale(_)) => {
+                let Some(i) = original else {
+                    panic!("an endpoint record was taken from a message the world never signed");
+                };
+                if i < 2 {
+                    taken_locations.push(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (by, _, record) in endpoints.records().all() {
+        assert_eq!(
+            by, world.b,
+            "a record held under another identifier than its author"
+        );
+        assert!(
+            world.replies.iter().any(|r| r.event.said() == record.said),
+            "a record held that the world never signed"
+        );
+    }
+    // The two location replies: DT1's is later than DT0's. Whatever order they came in, the
+    // record holds the latest of those taken.
+    if let Some(&latest) = taken_locations.iter().max() {
+        let want = ["http://old.example/", "http://new.example/"][latest];
+        let urls: Vec<String> = endpoints
+            .locations(&world.b)
+            .into_iter()
+            .map(|e| e.url)
+            .collect();
+        assert_eq!(
+            urls,
+            vec![want.to_string()],
+            "an older location replaced a newer one"
+        );
+    }
+}
+
+// ---- small parsers ----
+
+/// A fixed private key for the cipher: the attacker's ciphertext is opened against it.
+fn private_key() -> String {
+    let seed = cesr::encode("A", &[7u8; 32]).expect("a seed");
+    openkeri::cipher::private_from_seed(&seed)
+        .expect("a private key")
+        .to_string()
+}
+
+/// The small parsers that take strangers' text: the first byte picks one.
+pub fn small_parsers(data: &[u8]) {
+    let Some((&first, rest)) = data.split_first() else {
+        return;
+    };
+    let t = String::from_utf8_lossy(rest);
+    let t = t.as_ref();
+    let json = serde_json::from_slice::<Value>(rest).ok();
+    match first % 9 {
+        0 => {
+            let _ = openkeri::cipher::decrypt(t, &private_key());
+        }
+        1 => {
+            if let Ok(o) = Oobi::parse(t) {
+                let _ = (o.is_blind(), o.is_well_known());
+            }
+            let _ = endpoint::said_of(t);
+            let _ = endpoint::sad_uri(t);
+            let _ = openkeri::namespace::split(t);
+        }
+        2 => {
+            // A reference, then (after a zero byte) the data fetched for it.
+            let (reference, fetched) = match rest.iter().position(|b| *b == 0) {
+                Some(at) => (&rest[..at], &rest[at + 1..]),
+                None => (rest, &[][..]),
+            };
+            if let Ok(Value::Object(sad)) = serde_json::from_slice::<Value>(fetched) {
+                let _ = endpoint::fetched(&String::from_utf8_lossy(reference), &sad);
+            }
+        }
+        3 => {
+            if let Some(v) = &json {
+                let _ = Seal::read(v);
+                let _ = Seal::of(v);
+                let _ = Seal::misordered(v);
+                if let Ok(s) = Seal::read(v) {
+                    let back = Seal::read(&s.to_json()).expect("a seal read writes back");
+                    assert_eq!(back, s);
+                }
+            }
+        }
+        4 => {
+            // A threshold, and the indices that sign.
+            if let Some(Value::Array(parts)) = &json {
+                if let (Some(threshold), Some(Value::Array(indices))) =
+                    (parts.first(), parts.get(1))
+                {
+                    if let Ok(th) = Threshold::from_json(threshold) {
+                        let back = Threshold::from_json(&th.to_json()).expect("writes back");
+                        assert_eq!(back, th);
+                        let indices: Vec<u32> = indices
+                            .iter()
+                            .filter_map(Value::as_u64)
+                            .map(|n| n as u32)
+                            .collect();
+                        let _ = th.fits(indices.len());
+                        let _ = th.satisfied_by(&indices);
+                    }
+                }
+            }
+        }
+        5 => {
+            // A proof, a root and a leaf.
+            if let Some(Value::Array(parts)) = &json {
+                if let (Some(proof), Some(Value::String(root)), Some(Value::String(leaf))) =
+                    (parts.first(), parts.get(1), parts.get(2))
+                {
+                    if let Ok(p) = merkle::Proof::read(proof) {
+                        let _ = p.holds(root, leaf.as_bytes());
+                        let _ = p.root_of(leaf);
+                        let _ = p.root(cesr::DIGEST, leaf.as_bytes());
+                    }
+                }
+            }
+        }
+        6 => {
+            let _ = path::decode(t);
+            if let Ok(decoded) = path::decode(t) {
+                if let Ok(encoded) = path::encode(&decoded) {
+                    assert_eq!(path::decode(&encoded).expect("reads back"), decoded);
+                }
+            }
+            let _ = path::encode(t);
+        }
+        7 => {
+            // A path into a map: the path, then (after a zero byte) the map.
+            if let Some(at) = rest.iter().position(|b| *b == 0) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&rest[at + 1..]) {
+                    let _ = path::resolve(&v, &String::from_utf8_lossy(&rest[..at]));
+                }
+            }
+        }
+        _ => {
+            if let Some(Value::Object(sad)) = &json {
+                let _ = said::saidify(sad, &["d"]);
+                let _ = said::verify(sad, &["d"]);
+                let _ = said::kind_of(sad);
+                let _ = said::bytes_of(sad);
+                for kind in [Kind::Json, Kind::Cbor, Kind::Mgpk, Kind::Cesr] {
+                    let _ = said::serialize_as(kind, sad);
+                    let _ = said::verify_in(kind, sad, &["d"]);
+                }
+                let _: Option<&Sad> = Some(sad);
+            }
+        }
+    }
+}

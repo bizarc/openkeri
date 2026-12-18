@@ -414,7 +414,13 @@ impl Primitive {
         let mut filled = vec![b'A'; pad];
         filled.extend_from_slice(body);
         let padded = b64_decode_ascii(&filled)?;
-        if padded[..pad + z.lead].iter().any(|&b| b != 0) {
+        let Some(lead) = padded.get(..pad + z.lead) else {
+            return err(format!(
+                "a '{code}' primitive of {full} characters is too short to hold its {} lead bytes",
+                z.lead
+            ));
+        };
+        if lead.iter().any(|&b| b != 0) {
             return err("the primitive has non-zero padding bits");
         }
         Ok((

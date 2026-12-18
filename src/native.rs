@@ -440,11 +440,17 @@ fn map_with(map: &Sad, strict: bool) -> Result<String> {
 struct Cursor<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// How many groups hold the cursor's bytes, bounded by [`crate::stream::MAX_NESTING`].
+    depth: usize,
 }
 
 impl<'a> Cursor<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            depth: 0,
+        }
     }
 
     fn rest(&self) -> &'a [u8] {
@@ -482,6 +488,12 @@ impl<'a> Cursor<'a> {
                 counter.code
             ));
         }
+        if self.depth >= crate::stream::MAX_NESTING {
+            return err(format!(
+                "the message nests groups deeper than {}",
+                crate::stream::MAX_NESTING
+            ));
+        }
         let start = self.at + used;
         let end = start + counter.count as usize * 4;
         let Some(body) = self.bytes.get(start..end) else {
@@ -491,7 +503,14 @@ impl<'a> Cursor<'a> {
             ));
         };
         self.at = end;
-        Ok((letter, Cursor::new(body)))
+        Ok((
+            letter,
+            Cursor {
+                bytes: body,
+                at: 0,
+                depth: self.depth + 1,
+            },
+        ))
     }
 
     fn label(&mut self) -> Result<String> {

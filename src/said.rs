@@ -234,11 +234,17 @@ pub fn deserialize(kind: Kind, bytes: &[u8]) -> Result<Sad> {
             ))
         }),
         #[cfg(feature = "msgpack")]
-        Kind::Mgpk => rmp_serde::from_slice(bytes).or_else(|e| {
-            err(format!(
-                "the bytes are not a MessagePack map with text labels: {e}"
-            ))
-        }),
+        Kind::Mgpk => {
+            // Nested no deeper than serde_json reads JSON. rmp-serde's own bound, 1024, is
+            // deeper than the stack of a thread holds, and a map nested that deep overflows it.
+            let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
+            reader.set_max_depth(128);
+            serde::Deserialize::deserialize(&mut reader).or_else(|e| {
+                err(format!(
+                    "the bytes are not a MessagePack map with text labels: {e}"
+                ))
+            })
+        }
         Kind::Cesr => crate::native::read(bytes),
         #[allow(unreachable_patterns)]
         other => err(format!(

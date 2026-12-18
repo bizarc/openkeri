@@ -1,0 +1,129 @@
+name: fuzz-long
+
+# The long fuzz run: every target for 24 hours a week, on GitHub's hosted runners.
+#
+# A hosted job stops at 6 hours, so each target runs in five stages of 4.8 hours, one after
+# another (fuzz-stage.yml). Each stage starts from the corpus the stage before it left, handed on
+# as an artifact. The first stage starts from the corpus the last week's run left in the Actions
+# cache, and from the seeds. The last stage saves the corpus there for next week.
+#
+# It runs on the schedule and when started by hand, never on a pull request. How to reproduce
+# what it finds: fuzz/README.md.
+
+on:
+  schedule:
+    # Sundays at 02:00 UTC.
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Hours each target runs in all, over five stages (at most 27)"
+        default: "24"
+
+# One long run at a time; a second waits for the first rather than cancelling it.
+concurrency:
+  group: fuzz-long
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NIGHTLY: nightly-2026-12-18
+  CARGO_FUZZ: 0.13.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+      seconds: ${{ steps.time.outputs.seconds }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ"
+      - name: Build the targets
+        working-directory: fuzz
+        run: cargo +"$NIGHTLY" fuzz build -O --sanitizer address
+      - name: Seed the corpora
+        working-directory: fuzz
+        run: cargo +"$NIGHTLY" run --locked --release --example seed
+      - id: list
+        working-directory: fuzz
+        # redb_file is left out until redb fixes finding 8 (fuzz/README.md): a damaged file
+        # makes redb panic within a few hundred runs, and would fail every run.
+        run: echo "targets=$(cargo +"$NIGHTLY" fuzz list | grep -vx redb_file | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+      - id: time
+        # Seconds each stage fuzzes: a fifth of the hours, at most 5.4 hours so that a stage
+        # with its setup and corpus merge stays inside the 6-hour limit of a hosted job.
+        env:
+          HOURS: ${{ inputs.hours || '24' }}
+        run: |
+          echo "seconds=$(python3 -c "import os; print(min(int(float(os.environ['HOURS']) * 3600 / 5), 19440))")" >> "$GITHUB_OUTPUT"
+      - name: Keep the targets and seeds
+        run: |
+          mkdir -p out/bin
+          for t in $(cd fuzz && cargo +"$NIGHTLY" fuzz list); do
+            cp "fuzz/target/x86_64-unknown-linux-gnu/release/$t" out/bin/
+          done
+          cp -r fuzz/corpus out/seeds
+          tar -czf fuzz.tar.gz -C out .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-targets
+          path: fuzz.tar.gz
+          retention-days: 7
+
+  stage-1:
+    needs: build
+    uses: ./.github/workflows/fuzz-stage.yml
+    with:
+      stage: 1
+      last: false
+      targets: ${{ needs.build.outputs.targets }}
+      seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  # A stage runs even where one before it found something: the other targets go on, and a
+  # target that stopped goes on from its corpus.
+  stage-2:
+    needs: [build, stage-1]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with:
+      stage: 2
+      last: false
+      targets: ${{ needs.build.outputs.targets }}
+      seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  stage-3:
+    needs: [build, stage-2]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with:
+      stage: 3
+      last: false
+      targets: ${{ needs.build.outputs.targets }}
+      seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  stage-4:
+    needs: [build, stage-3]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with:
+      stage: 4
+      last: false
+      targets: ${{ needs.build.outputs.targets }}
+      seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  stage-5:
+    needs: [build, stage-4]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with:
+      stage: 5
+      last: true
+      targets: ${{ needs.build.outputs.targets }}
+      seconds: ${{ fromJSON(needs.build.outputs.seconds) }}

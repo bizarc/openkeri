@@ -1,0 +1,154 @@
+[package]
+name = "openkeri-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Fuzz targets for openkeri and its sibling crates. Not published."
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the fuzz crate is never part of the crates' build or of what they publish.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+openkeri = { path = ".." }
+openkeri-store = { path = "../openkeri-store" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+# Line tables only: enough for a stack trace, and a smaller build.
+debug = 1
+# Overflow checks and debug assertions in everything built here, so an overflow is a finding.
+# Build with `cargo fuzz build` and no `-a`: these settings take its place.
+debug-assertions = true
+overflow-checks = true
+
+# Except redb's own debug-only checks: they run only in a debug build of redb, never in a
+# service's release build, and one of them panics on a damaged file (fuzz/README.md, finding 4).
+# The file is fuzzed as it is read in production.
+[profile.release.package.redb]
+debug-assertions = false
+
+[[bin]]
+name = "cesr_primitive"
+path = "fuzz_targets/cesr_primitive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cesr_stream"
+path = "fuzz_targets/cesr_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "event_body"
+path = "fuzz_targets/event_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cesr_native"
+path = "fuzz_targets/cesr_native.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kel"
+path = "fuzz_targets/kel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tel"
+path = "fuzz_targets/tel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acdc"
+path = "fuzz_targets/acdc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "schema"
+path = "fuzz_targets/schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_call"
+path = "fuzz_targets/api_call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_party"
+path = "fuzz_targets/http_party.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store"
+path = "fuzz_targets/store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redb_file"
+path = "fuzz_targets/redb_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "never_accepts_kel"
+path = "fuzz_targets/never_accepts_kel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "never_accepts_acdc"
+path = "fuzz_targets/never_accepts_acdc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "routed"
+path = "fuzz_targets/routed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "never_accepts_reply"
+path = "fuzz_targets/never_accepts_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "small_parsers"
+path = "fuzz_targets/small_parsers.rs"
+test = false
+doc = false
+bench = false
+

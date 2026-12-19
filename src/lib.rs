@@ -3,6 +3,8 @@
 //! validates what a caller hands it and holds no network code. See
 //! `README.md` for what is built and what is left out.
 
+#![forbid(unsafe_code)]
+
 pub mod acdc;
 pub mod api;
 pub mod bada;

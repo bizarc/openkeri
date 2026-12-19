@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use openkeri_serve::{new_key, run, Config, Kind};

@@ -136,3 +136,23 @@ fn two_logs_share_a_file_and_come_back_after_a_close() {
     file.apply(&[Change::put("kel.event", key, value)]).unwrap();
     assert!(Log::open(&file).is_err());
 }
+
+/// Finding 8 of the fuzzing (`redb_file`, 18 December 2026): redb reached `unreachable!()` while
+/// listing the tables of a damaged file, and a debug-only check panicked on another, so a store
+/// file damaged on disk stopped the process that opened it. Each open now checks the file, and a
+/// damaged one is refused with an error. The inputs are the fuzzer's own, under `fuzz/findings/`.
+#[test]
+fn a_damaged_file_is_refused_without_a_panic() {
+    let findings =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/findings/redb_file");
+    for name in [
+        "redb-unreachable-in-list-tables-on-a-damaged-file",
+        "redb-debug-check-panics-on-a-damaged-file",
+    ] {
+        let damaged = std::fs::read(findings.join(name)).expect("the reproducer");
+        let path = Temp::new(name);
+        std::fs::write(&path.0, damaged).expect("a copy");
+        let refused = File::open(&path.0).expect_err(name);
+        assert!(refused.0.contains("open its file"), "{name}: {refused}");
+    }
+}

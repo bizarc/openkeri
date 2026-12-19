@@ -79,9 +79,7 @@ jobs:
         run: cargo +"$NIGHTLY" run --locked --release --example seed
       - id: list
         working-directory: fuzz
-        # redb_file is left out until redb fixes finding 8 (fuzz/README.md): a damaged file
-        # makes redb panic within a few hundred runs, and would fail every run.
-        run: echo "targets=$(cargo +"$NIGHTLY" fuzz list | grep -vx redb_file | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+        run: echo "targets=$(cargo +"$NIGHTLY" fuzz list | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
       - name: Keep the targets and corpora for the runs
         run: |
           mkdir -p out/bin

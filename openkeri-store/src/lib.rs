@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use openkeri::store::{Change, Store};
 use openkeri::{Error, Result};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use redb::{Builder, Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 
 fn failed(what: &str, error: impl std::fmt::Display) -> Error {
     Error(format!("the store could not {what}: {error}"))
@@ -53,8 +53,16 @@ impl std::fmt::Debug for File {
 impl File {
     /// Opens the file at `path`, and makes it where there is none. One process holds a file at
     /// a time: a second open of the same file fails while the first is held.
+    ///
+    /// Every open checks the whole file: the checksum of every page, and the allocator state. A
+    /// file altered since it was last written here is refused with an error; without the check,
+    /// redb may panic on such a file. The check reads the whole file, so a large store opens
+    /// more slowly.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let database = Database::create(path).map_err(|e| failed("open its file", e))?;
+        let database = Builder::new()
+            .set_check_integrity_on_open(true)
+            .create(path)
+            .map_err(|e| failed("open its file", e))?;
         Ok(Self {
             database: Arc::new(database),
         })

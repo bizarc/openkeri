@@ -138,9 +138,13 @@ The corpora are not committed. The findings are.
   4.8 hours, one after another (`fuzz-stage.yml`), each handing its corpus to the next as an
   artifact. The last stage keeps the corpus in the Actions cache for the next week's run. A
   target that finds something uploads it as `finding-<target>-stage-<n>`; the stages after go
-  on.
+  on. Beside the stages, two jobs look for undefined behaviour and overflow (test plan 2.6):
+  `careful` runs the whole test suite under `cargo careful`, and `miri` runs Miri on the unit
+  tests and on openkeri-store's tests, the path into redb, with the store's property test at 4
+  cases.
 
-  The run takes about a day of wall-clock time. Its 17 jobs at once use most of the 20 hosted
-  jobs a free account runs together, so pull request checks that start during it wait in the
+  The run takes about a day of wall-clock time. Its 17 stage jobs at once, and for the first
+  stage's first half hour the Miri job too, use most of the 20 hosted jobs a free account runs
+  together, so pull request checks that start during it wait in the
   queue. The Actions cache drops an entry not used for 7 days, and the corpus is read again 6
   days after it is saved; if a week is skipped, the next run starts from the seeds.

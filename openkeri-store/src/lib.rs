@@ -23,6 +23,8 @@
 //! each under a scope of its own (`openkeri::store::Scoped`) where their
 //! tables would otherwise meet.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::sync::Arc;
 

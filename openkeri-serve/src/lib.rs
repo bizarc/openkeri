@@ -14,6 +14,8 @@
 //! [`run`] starts one from a [`Config`]; the binary `openkeri-serve` reads
 //! the configuration from a file and runs until it is interrupted.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod ledger;
 

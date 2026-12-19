@@ -25,6 +25,8 @@
 //! What is not here: configuration, and a binary to run. The sibling crate
 //! `openkeri-serve` has both.
 
+#![forbid(unsafe_code)]
+
 mod client;
 mod clock;
 mod host;

@@ -72,3 +72,33 @@ fn a_field_map_whose_version_states_too_small_a_size_is_refused() {
         assert!(openkeri::event::Message::parse_bytes(text.as_bytes()).is_err());
     }
 }
+
+/// Found by the property P7 in CI on 19 December 2026: a tag that starts with `_`, such as a
+/// value `_` or a label `_a`, read back without its leading underscores, because the native
+/// reader stripped them after the parser had already taken off the tag's pad. A credential with
+/// the attribute `"ba": "_"` did not read back.
+#[test]
+fn a_native_tag_that_starts_with_an_underscore_reads_back() {
+    use openkeri::acdc::{self, Credential, Terms};
+    use openkeri::event::Format;
+    use openkeri::said::Kind;
+    for (label, value) in [("ba", "_"), ("_a", "x"), ("b", "__"), ("_", "_a_b_")] {
+        let mut data = serde_json::Map::new();
+        data.insert(label.into(), serde_json::Value::String(value.into()));
+        let terms = Terms {
+            issuer: "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q".into(),
+            schema: "EBllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q".into(),
+            dt: "2027-03-15T00:00:00.000000+00:00".into(),
+            data,
+            ..Terms::default()
+        };
+        let native = Format {
+            version: 2,
+            kind: Kind::Cesr,
+        };
+        let credential = acdc::credential_as(&terms, native).expect("a native credential");
+        let back = Credential::from_bytes(&credential.raw)
+            .unwrap_or_else(|e| panic!("{label}: {value} did not read back: {e}"));
+        assert_eq!(back, credential);
+    }
+}

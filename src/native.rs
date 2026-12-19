@@ -361,7 +361,7 @@ pub(crate) fn text_of(p: &Primitive) -> Result<Option<String>> {
     };
     Ok(Some(match p.code.as_str() {
         EMPTY => String::new(),
-        code if is_tag(code) => p.soft.trim_start_matches('_').to_string(),
+        code if is_tag(code) => p.soft.clone(),
         "V" | "W" => bytes(&p.raw)?,
         code => match family(code) {
             Some('A') => p.as_base64_text()?,

@@ -7,3 +7,4 @@
 cc e11823059decf9d8e4c236bafaecd9429f972e852c153141a8c1dfd4ce1de340 # shrinks to clauses = [[(0, 1)]], indices = [], added = 0, simple = 1
 cc 07e740f9793c482c24cfc4bd2824b514c6381c193863591af357bca261e72a37 # shrinks to t = Terms4 { keys: [1, 1, 1], threshold: 1, witnesses: [], witness_threshold: 0, anchors: [], self_addressing: true }, signed_by = [2, 2], kind = Json
 cc ac0ffecfefaaf129abdef4b90b29074ee84047dffcf4c02e7493f0466fe36379 # shrinks to data = {"v": String("")}, change = 0, value = "a"
+cc e7b7fe20dac584aecffa71346a30749de8779f37726e2a03ab5ebcf3228f0af0 # shrinks to data = {"ba": String("_")}, format = Format { version: 2, kind: Cesr }

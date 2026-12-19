@@ -32,18 +32,25 @@ fn a_group_whose_version_tag_is_not_ascii_is_refused_without_a_panic() {
     let _ = stream::cut(input);
 }
 
-/// Found by `cesr_native` on 18 December 2026; reported, not fixed (see `fuzz/README.md`). The
-/// native form writes each weight of a weighted threshold reduced (`2/4` as `1s2`, `0/2` as
-/// `0`), and reads one as it is written (`0s2` as `0/2`). So a field map read from native bytes
-/// with an unreduced weight is written back as other bytes, which read as another field map.
-/// Which side should give way is for the specification to say: keripy reduces fractions. Run
-/// with `cargo test --test fuzz_findings -- --ignored`.
+/// Finding 3 (`cesr_native`, 18 December 2026): the native form wrote each weight of a weighted
+/// threshold reduced (`2/4` as `1s2`, `0/2` as `0`) and read one as it was written (`0s2` as
+/// `0/2`), so a field map read from native bytes with an unreduced weight was written back as
+/// other bytes, which read as another field map. The reader now checks and reduces each weight,
+/// as keripy's `Tholder` does.
 #[test]
-#[ignore = "reported finding: native thresholds with unreduced weights do not round trip"]
 fn a_native_threshold_with_an_unreduced_weight_round_trips() {
     let input = include_bytes!("findings/native-unreduced-weight.cesr");
     let read = openkeri::native::read(input).expect("reads");
-    assert_eq!(read["nt"][1], "0/2");
+    assert_eq!(read["nt"][1], "0");
+    // The same bytes with a weight above 1 in place of `1s2` are refused.
+    let text = std::str::from_utf8(input).expect("text");
+    assert_eq!(text.matches("A1s2c0s2c1s2").count(), 1);
+    let over = text.replace("A1s2c0s2c1s2", "A5s3c0s2c1s2");
+    let refused = openkeri::native::read(over.as_bytes()).unwrap_err();
+    assert!(
+        refused.0.contains("is not a weight between 0 and 1"),
+        "{refused}"
+    );
     let written = openkeri::native::write(&read).expect("writes");
     let again = openkeri::native::read(written.as_bytes()).expect("reads back");
     assert_eq!(again, read, "the native form did not round trip");
@@ -63,5 +70,35 @@ fn a_field_map_whose_version_states_too_small_a_size_is_refused() {
             "{refused}"
         );
         assert!(openkeri::event::Message::parse_bytes(text.as_bytes()).is_err());
+    }
+}
+
+/// Found by the property P7 in CI on 19 December 2026: a tag that starts with `_`, such as a
+/// value `_` or a label `_a`, read back without its leading underscores, because the native
+/// reader stripped them after the parser had already taken off the tag's pad. A credential with
+/// the attribute `"ba": "_"` did not read back.
+#[test]
+fn a_native_tag_that_starts_with_an_underscore_reads_back() {
+    use openkeri::acdc::{self, Credential, Terms};
+    use openkeri::event::Format;
+    use openkeri::said::Kind;
+    for (label, value) in [("ba", "_"), ("_a", "x"), ("b", "__"), ("_", "_a_b_")] {
+        let mut data = serde_json::Map::new();
+        data.insert(label.into(), serde_json::Value::String(value.into()));
+        let terms = Terms {
+            issuer: "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q".into(),
+            schema: "EBllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q".into(),
+            dt: "2027-03-15T00:00:00.000000+00:00".into(),
+            data,
+            ..Terms::default()
+        };
+        let native = Format {
+            version: 2,
+            kind: Kind::Cesr,
+        };
+        let credential = acdc::credential_as(&terms, native).expect("a native credential");
+        let back = Credential::from_bytes(&credential.raw)
+            .unwrap_or_else(|e| panic!("{label}: {value} did not read back: {e}"));
+        assert_eq!(back, credential);
     }
 }

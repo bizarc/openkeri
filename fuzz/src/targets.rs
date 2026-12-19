@@ -267,20 +267,13 @@ pub fn cesr_native(data: &[u8]) {
                 "the native writer is not stable"
             );
             // The size in the version string is the size of the bytes read. The reader takes
-            // forms the writer does not write (a number as `340000.00`, a weight as `1/1`), and
-            // the writer gives its own, of another size; so the size is not compared. Reported
-            // finding (fuzz/README.md, finding 3): the writer reduces each weight of a threshold
-            // and the reader does not, so weights are compared reduced until that is decided.
-            // Every other field must round trip exactly.
-            let original = Value::Object(sad.clone());
+            // forms the writer does not write (a number as `340000.00`), and the writer gives its
+            // own, of another size; so the size is not compared. Every other field must round
+            // trip exactly.
             if let Some(v) = sad.get("v") {
                 again.insert("v".into(), v.clone());
             }
-            assert_eq!(
-                reduced(&Value::Object(again)),
-                reduced(&original),
-                "the native form did not round trip"
-            );
+            assert_eq!(again, sad, "the native form did not round trip");
         }
         let _ = native::map(&sad);
     }
@@ -288,56 +281,6 @@ pub fn cesr_native(data: &[u8]) {
     let _ = Credential::from_bytes(data);
     if let Some(t) = text(data) {
         let _ = native::route(t);
-    }
-}
-
-/// A value with every weight of every threshold field (`kt`, `nt`, `bt`) written reduced.
-fn reduced(value: &Value) -> Value {
-    fn weight(w: &str) -> String {
-        let Some((n, d)) = w.split_once('/') else {
-            return w.to_string();
-        };
-        let (Ok(n), Ok(d)) = (n.parse::<u128>(), d.parse::<u128>()) else {
-            return w.to_string();
-        };
-        fn gcd(a: u128, b: u128) -> u128 {
-            if b == 0 {
-                a
-            } else {
-                gcd(b, a % b)
-            }
-        }
-        let g = gcd(n, d).max(1);
-        if d / g == 1 {
-            (n / g).to_string()
-        } else {
-            format!("{}/{}", n / g, d / g)
-        }
-    }
-    fn walk(v: &Value) -> Value {
-        match v {
-            Value::String(w) => Value::String(weight(w)),
-            Value::Array(items) => Value::Array(items.iter().map(walk).collect()),
-            Value::Object(map) => {
-                Value::Object(map.iter().map(|(k, v)| (weight(k), walk(v))).collect())
-            }
-            other => other.clone(),
-        }
-    }
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| {
-                    let v = if matches!(k.as_str(), "kt" | "nt" | "bt") {
-                        walk(v)
-                    } else {
-                        v.clone()
-                    };
-                    (k.clone(), v)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
     }
 }
 

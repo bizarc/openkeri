@@ -32,18 +32,25 @@ fn a_group_whose_version_tag_is_not_ascii_is_refused_without_a_panic() {
     let _ = stream::cut(input);
 }
 
-/// Found by `cesr_native` on 18 December 2026; reported, not fixed (see `fuzz/README.md`). The
-/// native form writes each weight of a weighted threshold reduced (`2/4` as `1s2`, `0/2` as
-/// `0`), and reads one as it is written (`0s2` as `0/2`). So a field map read from native bytes
-/// with an unreduced weight is written back as other bytes, which read as another field map.
-/// Which side should give way is for the specification to say: keripy reduces fractions. Run
-/// with `cargo test --test fuzz_findings -- --ignored`.
+/// Finding 3 (`cesr_native`, 18 December 2026): the native form wrote each weight of a weighted
+/// threshold reduced (`2/4` as `1s2`, `0/2` as `0`) and read one as it was written (`0s2` as
+/// `0/2`), so a field map read from native bytes with an unreduced weight was written back as
+/// other bytes, which read as another field map. The reader now checks and reduces each weight,
+/// as keripy's `Tholder` does.
 #[test]
-#[ignore = "reported finding: native thresholds with unreduced weights do not round trip"]
 fn a_native_threshold_with_an_unreduced_weight_round_trips() {
     let input = include_bytes!("findings/native-unreduced-weight.cesr");
     let read = openkeri::native::read(input).expect("reads");
-    assert_eq!(read["nt"][1], "0/2");
+    assert_eq!(read["nt"][1], "0");
+    // The same bytes with a weight above 1 in place of `1s2` are refused.
+    let text = std::str::from_utf8(input).expect("text");
+    assert_eq!(text.matches("A1s2c0s2c1s2").count(), 1);
+    let over = text.replace("A1s2c0s2c1s2", "A5s3c0s2c1s2");
+    let refused = openkeri::native::read(over.as_bytes()).unwrap_err();
+    assert!(
+        refused.0.contains("is not a weight between 0 and 1"),
+        "{refused}"
+    );
     let written = openkeri::native::write(&read).expect("writes");
     let again = openkeri::native::read(written.as_bytes()).expect("reads back");
     assert_eq!(again, read, "the native form did not round trip");

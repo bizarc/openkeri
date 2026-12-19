@@ -267,27 +267,29 @@ fn threshold_value(p: &Primitive) -> Result<Value> {
         return Ok(Value::String(number_hex(p)?));
     }
     let text = p.as_base64_text()?;
-    let weight = |w: &str| Value::String(w.replace('s', "/"));
-    let mut clauses: Vec<Value> = text
+    // Each weight is checked and reduced as the writer writes it, as keripy's `Tholder` reads a
+    // native threshold: `2s4` reads as `1/2`, `1s1` as `1`, and `5s3` is refused.
+    let fraction =
+        |w: &str| -> Result<String> { Ok(weight(&w.replace('s', "/"))?.replace('s', "/")) };
+    let weight = |w: &str| fraction(w).map(Value::String);
+    let clauses = text
         .split('a')
         .map(|c| {
-            Value::Array(
-                c.split('c')
-                    .map(|e| match e.split_once('k') {
-                        Some((key, nested)) => {
-                            let mut map = Map::new();
-                            map.insert(
-                                key.replace('s', "/"),
-                                Value::Array(nested.split('v').map(weight).collect()),
-                            );
-                            Value::Object(map)
-                        }
-                        None => weight(e),
-                    })
-                    .collect(),
-            )
+            c.split('c')
+                .map(|e| match e.split_once('k') {
+                    Some((key, nested)) => {
+                        let nested = nested.split('v').map(weight).collect::<Result<Vec<_>>>()?;
+                        let mut map = Map::new();
+                        map.insert(fraction(key)?, Value::Array(nested));
+                        Ok(Value::Object(map))
+                    }
+                    None => weight(e),
+                })
+                .collect::<Result<Vec<_>>>()
+                .map(Value::Array)
         })
-        .collect();
+        .collect::<Result<Vec<_>>>();
+    let mut clauses = clauses?;
     Ok(if clauses.len() == 1 {
         clauses.remove(0)
     } else {

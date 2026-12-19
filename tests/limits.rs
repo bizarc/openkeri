@@ -342,8 +342,10 @@ fn a_full_escrow_refuses_the_next_event_and_drains() {
 }
 
 /// At the default limit, 10,000 events. Times are printed for the report. On 18 December 2026,
-/// in release, filling took 23 s and draining 177 s (fuzz/README.md, finding 9): every sweep
-/// tries every waiting event again. The bound here holds that cost from growing.
+/// in release, filling took 23 s and draining 177 s (fuzz/README.md, finding 9): every arrival
+/// was compared with every waiting event, and every sweep tried each again. With the escrow
+/// indexed, on 19 December filling took 0.09 s and draining 0.5 s. The bound holds them there,
+/// with room for a slower machine.
 #[test]
 #[ignore = "10,000 events: run in release"]
 fn the_fullest_escrow_fills_and_drains_in_bounded_time() {
@@ -351,7 +353,7 @@ fn the_fullest_escrow_fills_and_drains_in_bounded_time() {
     assert_eq!(limit, 10_000);
     let (filled, drained) = an_escrow_fills_refuses_and_drains(limit);
     eprintln!("{limit} escrowed in {filled:?}, drained in {drained:?}");
-    assert!(filled + drained < Duration::from_secs(600));
+    assert!(filled + drained < Duration::from_secs(30));
 }
 
 #[test]

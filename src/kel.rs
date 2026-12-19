@@ -121,6 +121,94 @@ pub struct Escrowed {
     pub source: Source,
 }
 
+/// The messages a log holds in escrow, in the order they came, with an index by identifier and
+/// digest: an arrival finds the escrowed copy of its event, and a copy already held, without
+/// reading every message held.
+#[derive(Debug, Clone, Default)]
+struct Escrows {
+    held: Vec<Escrowed>,
+    /// How many held messages have each key.
+    keys: BTreeMap<EscrowKey, usize>,
+}
+
+/// Whether a message is a receipt, its identifier and its digest.
+type EscrowKey = (bool, String, String);
+
+fn escrow_key(message: &Message) -> EscrowKey {
+    let event = &message.event;
+    (
+        event.ilk() == "rct",
+        event.pre().to_string(),
+        event.said().to_string(),
+    )
+}
+
+impl Escrows {
+    fn push(&mut self, held: Escrowed) {
+        *self.keys.entry(escrow_key(&held.message)).or_default() += 1;
+        self.held.push(held);
+    }
+
+    fn forget(&mut self, message: &Message) {
+        let key = escrow_key(message);
+        if let Some(count) = self.keys.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                self.keys.remove(&key);
+            }
+        }
+    }
+
+    fn remove(&mut self, at: usize) -> Escrowed {
+        let held = self.held.remove(at);
+        self.forget(&held.message);
+        held
+    }
+
+    fn replace(&mut self, at: usize, held: Escrowed) {
+        let old = std::mem::replace(&mut self.held[at], held);
+        self.forget(&old.message);
+        *self
+            .keys
+            .entry(escrow_key(&self.held[at].message))
+            .or_default() += 1;
+    }
+
+    fn take(&mut self) -> Vec<Escrowed> {
+        self.keys.clear();
+        std::mem::take(&mut self.held)
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&Escrowed) -> bool) {
+        self.held.retain(keep);
+        self.keys.clear();
+        for held in &self.held {
+            *self.keys.entry(escrow_key(&held.message)).or_default() += 1;
+        }
+    }
+
+    /// Where a held message has this key: none is held when the index has none.
+    fn position(&self, key: &EscrowKey, matches: impl Fn(&Escrowed) -> bool) -> Option<usize> {
+        if !self.keys.contains_key(key) {
+            return None;
+        }
+        self.held.iter().position(matches)
+    }
+
+    fn contains(&self, held: &Escrowed) -> bool {
+        self.position(&escrow_key(&held.message), |e| e == held)
+            .is_some()
+    }
+}
+
+impl std::ops::Deref for Escrows {
+    type Target = [Escrowed];
+
+    fn deref(&self) -> &[Escrowed] {
+        &self.held
+    }
+}
+
 /// What a log did with a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -407,7 +495,7 @@ const DEPTH: usize = 16;
 #[derive(Debug, Clone)]
 pub struct Log {
     kels: Kels,
-    escrows: Vec<Escrowed>,
+    escrows: Escrows,
     own: BTreeSet<String>,
     /// For each identifier of the validator's own: how many acceptances came before it was named.
     own_from: BTreeMap<String, u64>,
@@ -433,7 +521,7 @@ impl Default for Log {
     fn default() -> Self {
         Self {
             kels: Kels::default(),
-            escrows: Vec::new(),
+            escrows: Escrows::default(),
             own: BTreeSet::new(),
             own_from: BTreeMap::new(),
             ledger: BTreeSet::new(),
@@ -599,7 +687,7 @@ impl Log {
     /// entry to look for on that registrar's ledger.
     pub fn wanted(&self) -> Vec<(String, ledger::Entry)> {
         let mut wanted = Vec::new();
-        for held in &self.escrows {
+        for held in self.escrows.iter() {
             if held.reason != Escrow::PartlyWitnessed {
                 continue;
             }
@@ -857,7 +945,12 @@ impl Log {
     /// Where an escrowed key event has this message's digest, the two are joined: the signatures,
     /// receipts and seals of both are tried together. A receipt message joins the event it names.
     fn join_escrowed(&mut self, message: &Message, source: Source) -> Option<Result<Outcome>> {
-        let at = self.escrows.iter().position(|e| {
+        let key = (
+            false,
+            message.event.pre().to_string(),
+            message.event.said().to_string(),
+        );
+        let at = self.escrows.position(&key, |e| {
             e.message.event.ilk() != "rct"
                 && e.message.event.pre() == message.event.pre()
                 && e.message.event.said() == message.event.said()
@@ -882,11 +975,14 @@ impl Log {
             Err(Fail {
                 wait: Some(reason), ..
             }) => {
-                self.escrows[at] = Escrowed {
-                    reason,
-                    message: joined,
-                    source,
-                };
+                self.escrows.replace(
+                    at,
+                    Escrowed {
+                        reason,
+                        message: joined,
+                        source,
+                    },
+                );
                 Ok(Outcome::Escrowed(reason))
             }
             // What was added does not hold: the escrowed event stays as it was.
@@ -894,24 +990,78 @@ impl Log {
         })
     }
 
-    /// Tries every escrowed message again, until a pass takes none.
+    /// Tries every escrowed message again, until a pass takes none. A pass tries them by
+    /// identifier and sequence number, so a run of events that waited for the one before each
+    /// is taken in one pass; those still waiting keep the order they came in.
     fn sweep(&mut self) {
         loop {
             let mut progress = false;
-            for held in std::mem::take(&mut self.escrows) {
+            let mut order: Vec<(String, u128, usize, Escrowed)> = self
+                .escrows
+                .take()
+                .into_iter()
+                .enumerate()
+                .map(|(at, held)| {
+                    let event = &held.message.event;
+                    let sn = event.sn().unwrap_or(u128::MAX);
+                    (event.pre().to_string(), sn, at, held)
+                })
+                .collect();
+            order.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
+            let mut waiting = Vec::new();
+            for (_, _, at, held) in order {
+                if self.still_out_of_order(&held) {
+                    waiting.push((at, held));
+                    continue;
+                }
                 match self.take(held.message.clone(), held.source) {
                     Ok(_) => progress = true,
                     Err(Fail {
                         wait: Some(reason), ..
-                    }) => self.escrows.push(Escrowed { reason, ..held }),
+                    }) => waiting.push((at, Escrowed { reason, ..held })),
                     // An escrowed message that can no longer hold is dropped.
                     Err(_) => progress = true,
                 }
+            }
+            // A message a take escrowed during the pass comes after those that waited before it.
+            let added = self.escrows.take();
+            waiting.sort_by_key(|(at, _)| *at);
+            for (_, held) in waiting {
+                self.escrows.push(held);
+            }
+            for held in added {
+                self.escrows.push(held);
             }
             if !progress || self.escrows.is_empty() {
                 return;
             }
         }
+    }
+
+    /// Whether an event that waits for the one before it would wait again, read without the
+    /// full check: its log is in memory, and holds fewer events than its sequence number. A
+    /// log that may be in the store, or an event the check could hold for another reason, is
+    /// left to the full check.
+    fn still_out_of_order(&self, held: &Escrowed) -> bool {
+        let event = &held.message.event;
+        if held.reason != Escrow::OutOfOrder
+            || !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt")
+        {
+            return false;
+        }
+        let pre = event.pre();
+        if held.source == Source::Remote && self.own.contains(pre) {
+            return false;
+        }
+        let Ok(sn) = event.sn() else {
+            return false;
+        };
+        let length = match self.kels.held.get(pre) {
+            Some(kel) => kel.entries.len() as u128,
+            None if self.kels.through.is_none() => 0,
+            None => return false,
+        };
+        sn > length
     }
 
     fn take(&mut self, mut message: Message, source: Source) -> Taken<Outcome> {
@@ -1961,7 +2111,7 @@ impl Persist for Log {
             changes.extend(saved.diff(LEDGER, records));
         }
         let mut escrows = Vec::new();
-        for held in &self.escrows {
+        for held in self.escrows.iter() {
             let fields = json!({
                 "why": format!("{:?}", held.reason),
                 "from": source_name(held.source),

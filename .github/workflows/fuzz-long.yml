@@ -7,6 +7,10 @@ name: fuzz-long
 # as an artifact. The first stage starts from the corpus the last week's run left in the Actions
 # cache, and from the seeds. The last stage saves the corpus there for next week.
 #
+# Beside the fuzzing, two jobs look for undefined behaviour and overflow in the paths of our
+# dependencies that the tests reach (test plan 2.6): the whole test suite under `cargo careful`,
+# and Miri on the unit tests and on openkeri-store's tests, the path into redb.
+#
 # It runs on the schedule and when started by hand, never on a pull request. How to reproduce
 # what it finds: fuzz/README.md.
 
@@ -31,6 +35,7 @@ permissions:
 env:
   NIGHTLY: nightly-2026-12-18
   CARGO_FUZZ: 0.13.2
+  CARGO_CAREFUL: 0.4.10
 
 jobs:
   build:
@@ -125,3 +130,44 @@ jobs:
       last: true
       targets: ${{ needs.build.outputs.targets }}
       seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  # The test suite with the standard library built with its debug checks on: overflow, and the
+  # preconditions of unsafe functions. About 5 minutes.
+  careful:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: rust-src
+      - name: Install cargo-careful
+        run: cargo install cargo-careful --locked --version "$CARGO_CAREFUL"
+      - name: Test under cargo careful
+        run: cargo +"$NIGHTLY" careful test --locked --workspace
+
+  # Miri on what it can finish in time. The crate's integration tests are left out: their
+  # signature checks would take hours each under Miri. Isolation is off because the one-time
+  # password tests read the clock and the store tests open files. The store's property test runs
+  # 4 cases: each takes about 5 minutes under Miri, and every case reaches the same redb paths.
+  # About 35 minutes.
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: miri, rust-src
+      - name: Set up Miri
+        run: cargo +"$NIGHTLY" miri setup
+      - name: Miri on openkeri's unit tests
+        run: cargo +"$NIGHTLY" miri test --locked --lib
+      - name: Miri on openkeri-store's tests
+        env:
+          PROPTEST_CASES: "4"
+        run: cargo +"$NIGHTLY" miri test --locked -p openkeri-store --tests

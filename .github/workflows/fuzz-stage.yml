@@ -47,13 +47,17 @@ jobs:
           path: corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # Expressions have no arithmetic: the number of the stage before is worked out here.
+      - id: before
+        if: ${{ inputs.stage > 1 }}
+        run: echo "stage=$((STAGE - 1))" >> "$GITHUB_OUTPUT"
       - if: ${{ inputs.stage > 1 }}
         uses: actions/download-artifact@v4
         # A target whose stage before was stopped early may have left none: it starts again
         # from the seeds.
         continue-on-error: true
         with:
-          name: corpus-${{ matrix.target }}-${{ inputs.stage - 1 }}
+          name: corpus-${{ matrix.target }}-${{ steps.before.outputs.stage }}
           path: corpus/${{ matrix.target }}
       - name: Fuzz ${{ matrix.target }}, stage ${{ inputs.stage }}
         run: |

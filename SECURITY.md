@@ -1,0 +1,15 @@
+# Security policy
+
+openkeri verifies key event logs, credentials and the signatures on them, so a flaw in it can
+let a forged or revoked key, event or credential be accepted as genuine. Please report a
+suspected vulnerability privately, through GitHub's
+[private vulnerability reporting](https://github.com/bizarc/openkeri/security/advisories/new),
+not in a public issue.
+
+Include the version or commit, the crate (`openkeri`, `openkeri-store`, `openkeri-net` or
+`openkeri-serve`), what you sent, what it accepted or refused, and what you expected. A stream or
+store file that shows it helps most. We aim to acknowledge a report within three working days.
+
+Only the latest release is supported.
+
+How the crates are fuzzed, and the findings so far, are in [fuzz/README.md](fuzz/README.md).

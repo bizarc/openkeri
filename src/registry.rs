@@ -1034,7 +1034,9 @@ impl Registries {
         };
         for rd in store::names(store, EVENTS)? {
             let Some(registry) = read_back(store, &rd, log)? else {
-                continue;
+                // A key whose first part names no record beneath it is not in its form: the store
+                // was altered, as `open` finds.
+                return err(format!("a registry event of the store has a key of two parts, and the one of {rd} is not"));
             };
             held.registries.insert(&rd, registry);
             held.registries.trim(|_| false);

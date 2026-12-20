@@ -1127,7 +1127,9 @@ impl Registries {
         let mut last = None;
         for id in store::names(store, EVENTS)? {
             let Some((registry, order)) = read_back_with_order(store, &id, log)? else {
-                continue;
+                // A key whose first part names no record beneath it is not in its form: the store
+                // was altered, as `open` finds.
+                return err(format!("a stored registry event is under its registry and its place, and the one of {id} is not"));
             };
             last = last.max(Some(order));
             held.registries.insert(&id, registry);

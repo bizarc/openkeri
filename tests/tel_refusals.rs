@@ -378,11 +378,9 @@ fn a_replay_of_one_credential_leaves_out_the_others() {
 // The store.
 
 #[test]
-fn a_stored_record_with_no_place_is_passed_over_when_read_through_the_store() {
-    // `open_through` names a registry by the first part of a key and reads back its records
-    // under that name and a place: a key of one part is no record of it. `open` refuses the
-    // same store. That the two differ is an open finding: what to do about it is a design
-    // decision.
+fn a_stored_record_with_no_place_is_refused_whether_read_whole_or_through_the_store() {
+    // A key of one part is no record of any registry: the store was altered. Read whole or
+    // read through, the store is refused.
     let (issuer, _, vcp) = plain();
     let mut store = Memory::new();
     store
@@ -395,9 +393,10 @@ fn a_stored_record_with_no_place_is_passed_over_when_read_through_the_store() {
             ),
         ])
         .unwrap();
-    let through = Registries::open_through(&store, &issuer.log, 4).unwrap();
-    assert!(through.registry(vcp.pre(), &issuer.log).is_some());
-    assert!(through.registry("stray", &issuer.log).is_none());
+    refused(
+        Registries::open_through(&store, &issuer.log, 4),
+        "a stored registry event is under its registry and its place, and the one of stray is not",
+    );
     refused(
         Registries::open(&store, &issuer.log),
         "a stored registry event is under its registry and its place",

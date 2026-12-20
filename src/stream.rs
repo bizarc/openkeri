@@ -433,7 +433,9 @@ impl Reader {
         };
         // The field map holds its own version string. A size short of it would frame a message
         // that ends before it starts; one of zero would leave the reader where it was, for ever.
-        if version.size < off + 17 {
+        // A version 1 string is 17 characters; a version 2 string, which states a genus, is 19.
+        let held = off + if version.genus.is_some() { 19 } else { 17 };
+        if version.size < held {
             return err(format!(
                 "the version string states a size of {}, and the field map holds the version string itself",
                 version.size

@@ -102,3 +102,56 @@ fn a_native_tag_that_starts_with_an_underscore_reads_back() {
         assert_eq!(back, credential);
     }
 }
+
+// Finding 10: the sum of a clause's weights overflowed 128 bits when several weights had large
+// denominators that share no factors. The fuzz build panicked; a release build wrapped and could
+// answer wrongly. The sum now goes on exactly past 128 bits.
+
+#[test]
+fn a_threshold_whose_weights_outgrow_128_bits_is_read_without_a_panic() {
+    // The input the first long fuzz run found (target `small_parsers`, 19 December 2026).
+    let threshold = serde_json::json!([[
+        "1/222222",
+        "1/222622222",
+        "1622/22622202026222222",
+        "1/222622222",
+        "1622/2262220200"
+    ]]);
+    // These weights sum to far less than one, so no set of signatures meets the clause.
+    let refused = openkeri::threshold::Threshold::from_json(&threshold).unwrap_err();
+    assert!(refused.0.contains("sum to less than one"), "{}", refused.0);
+}
+
+/// Three weights whose denominators are primes near 2^61, 2^63 and 2^64: their sum's
+/// denominator is near 2^188.
+const P61: u64 = 2_305_843_009_213_693_951;
+const P63: u64 = 9_223_372_036_854_775_783;
+const P64: u64 = 18_446_744_073_709_551_557;
+
+#[test]
+fn weights_past_128_bits_that_fall_short_of_one_are_refused() {
+    // (P61 - 1)/P61 + 1/P63 + 1/P64 = 1 - 1/P61 + 1/P63 + 1/P64, and 1/P63 + 1/P64 < 1/P61.
+    let threshold = serde_json::json!([[
+        format!("{}/{P61}", P61 - 1),
+        format!("1/{P63}"),
+        format!("1/{P64}")
+    ]]);
+    let refused = openkeri::threshold::Threshold::from_json(&threshold).unwrap_err();
+    assert!(refused.0.contains("sum to less than one"), "{}", refused.0);
+}
+
+#[test]
+fn weights_past_128_bits_that_reach_one_are_met_exactly() {
+    // (P63 - 1)/P63 + 1/P61 + 1/P64 = 1 - 1/P63 + 1/P61 + 1/P64, and 1/P61 > 1/P63.
+    let threshold = serde_json::json!([[
+        format!("{}/{P63}", P63 - 1),
+        format!("1/{P61}"),
+        format!("1/{P64}")
+    ]]);
+    let threshold = openkeri::threshold::Threshold::from_json(&threshold).unwrap();
+    assert!(threshold.satisfied_by(&[0, 1, 2]));
+    assert!(threshold.satisfied_by(&[0, 1]));
+    // Without the key worth 1/P61, the sum falls 1/P63 - 1/P64 short of one.
+    assert!(!threshold.satisfied_by(&[0, 2]));
+    assert!(!threshold.satisfied_by(&[1, 2]));
+}

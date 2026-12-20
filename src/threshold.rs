@@ -101,17 +101,105 @@ fn clause(items: &[Value]) -> Result<Vec<Weight>> {
 
 /// Whether the weights at `indices` (positions in this clause) sum to one or more, exactly.
 fn meets(weights: &[(u64, u64)], indices: &mut dyn Iterator<Item = usize>) -> bool {
-    // Sum as a fraction over the least common denominator, in 128 bits.
+    // Sum as a fraction over the least common denominator, in 128 bits while it fits. Weights
+    // whose denominators share no factors can outgrow 128 bits; the sum then goes on exactly in
+    // as many words as it needs, so no weight a controller may state is refused or misread.
     let (mut num, mut den) = (0u128, 1u128);
-    for i in indices {
+    let mut indices = indices.peekable();
+    while let Some(&i) = indices.peek() {
         let (n, d) = (weights[i].0 as u128, weights[i].1 as u128);
-        num = num * d + n * den;
-        den *= d;
-        let g = gcd(num, den);
-        num /= g;
-        den /= g;
+        let (Some(next_num), Some(next_den)) = (
+            num.checked_mul(d)
+                .and_then(|a| n.checked_mul(den).and_then(|b| a.checked_add(b))),
+            den.checked_mul(d),
+        ) else {
+            return meets_exactly(weights, num, den, &mut indices);
+        };
+        indices.next();
+        let g = gcd(next_num, next_den);
+        num = next_num / g;
+        den = next_den / g;
     }
     num >= den
+}
+
+/// The rest of [`meets`], from the sum `num / den` so far, in unsigned integers of any size.
+fn meets_exactly(
+    weights: &[(u64, u64)],
+    num: u128,
+    den: u128,
+    indices: &mut dyn Iterator<Item = usize>,
+) -> bool {
+    let mut num = Big::from(num);
+    let mut den = Big::from(den);
+    for i in indices {
+        let (n, d) = weights[i];
+        num = num.times(d).plus(&den.times(n));
+        den = den.times(d);
+    }
+    num.at_least(&den)
+}
+
+/// An unsigned integer of any size: 64-bit words, least significant first, with no zero words
+/// at the top.
+struct Big(Vec<u64>);
+
+impl From<u128> for Big {
+    fn from(n: u128) -> Self {
+        let mut big = Big(vec![n as u64, (n >> 64) as u64]);
+        big.trim();
+        big
+    }
+}
+
+impl Big {
+    fn trim(&mut self) {
+        while self.0.last() == Some(&0) {
+            self.0.pop();
+        }
+    }
+
+    fn times(&self, m: u64) -> Big {
+        let mut out = Vec::with_capacity(self.0.len() + 1);
+        let mut carry = 0u128;
+        for &w in &self.0 {
+            let t = w as u128 * m as u128 + carry;
+            out.push(t as u64);
+            carry = t >> 64;
+        }
+        out.push(carry as u64);
+        let mut big = Big(out);
+        big.trim();
+        big
+    }
+
+    fn plus(&self, other: &Big) -> Big {
+        let mut out = Vec::with_capacity(self.0.len().max(other.0.len()) + 1);
+        let mut carry = 0u128;
+        for k in 0..self.0.len().max(other.0.len()) {
+            let t = *self.0.get(k).unwrap_or(&0) as u128
+                + *other.0.get(k).unwrap_or(&0) as u128
+                + carry;
+            out.push(t as u64);
+            carry = t >> 64;
+        }
+        out.push(carry as u64);
+        let mut big = Big(out);
+        big.trim();
+        big
+    }
+
+    fn at_least(&self, other: &Big) -> bool {
+        if self.0.len() != other.0.len() {
+            return self.0.len() > other.0.len();
+        }
+        for k in (0..self.0.len()).rev() {
+            if self.0[k] != other.0[k] {
+                return self.0[k] > other.0[k];
+            }
+        }
+        true
+    }
 }
 
 fn gcd(a: u128, b: u128) -> u128 {

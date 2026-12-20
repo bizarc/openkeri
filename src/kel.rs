@@ -463,6 +463,9 @@ struct Through {
     /// The identifier a log read back inside another replays. Its log is built from the
     /// records given, and never read from the store.
     replays: Option<String>,
+    /// For a log read back inside another: the logs of its delegators, read back already and
+    /// handed to it. Unlike `read`, they stay while it takes events.
+    given: BTreeMap<String, Arc<Kel>>,
 }
 
 impl Clone for Through {
@@ -474,6 +477,7 @@ impl Clone for Through {
             read: Mutex::new(read),
             depth: self.depth,
             replays: self.replays.clone(),
+            given: self.given.clone(),
         }
     }
 }
@@ -556,6 +560,9 @@ impl Log {
         }
         if through.replays.as_deref() == Some(pre) {
             return None;
+        }
+        if let Some(given) = through.given.get(pre) {
+            return Some(Arc::clone(given));
         }
         if let Some(read) = through.read.lock().ok()?.get(pre) {
             return Some(Arc::clone(read));
@@ -2135,6 +2142,17 @@ struct Record {
     message: Message,
 }
 
+/// The delegator a stored log names in its inception, where it is delegated.
+fn delegator_stored(store: &dyn Store, pre: &str) -> Result<Option<String>> {
+    let mut prefix = store::key(&[pre]);
+    prefix.push(0);
+    Ok(records(store, &prefix)?
+        .iter()
+        .find(|r| r.message.event.ilk() == "dip")
+        .and_then(|r| said::text(&r.message.event.ked, "di").ok())
+        .map(String::from))
+}
+
 /// The stored events and forks whose keys start with `prefix`, in the order the log took them.
 fn records(store: &dyn Store, prefix: &[u8]) -> Result<Vec<Record>> {
     let mut records = Vec::new();
@@ -2217,6 +2235,7 @@ impl Log {
             read: Mutex::new(BTreeMap::new()),
             depth: 0,
             replays: None,
+            given: BTreeMap::new(),
         });
         for (key, _) in store.range(LEDGER, &[])? {
             let [pre, said, registrar]: [String; 3] = store::parts(&key)?
@@ -2279,7 +2298,56 @@ impl Log {
     }
 
     /// The same, with the place of the last of its records among all the log's acceptances.
+    ///
+    /// A delegated log is verified against its delegator's, which may itself be delegated, to
+    /// any depth. The delegators no log in memory holds are found first, walking up the chain
+    /// without recursion, and read back from the root down, each handed to the next; so a
+    /// delegator's read-back never nests inside its delegate's however long the chain.
     fn read_back_with_order(&self, pre: &str) -> Result<Option<(Kel, u64)>> {
+        let Some(through) = &self.kels.through else {
+            return Ok(None);
+        };
+        let mut given: BTreeMap<String, Arc<Kel>> = BTreeMap::new();
+        let mut chain: Vec<String> = Vec::new();
+        // Only the outermost read-back walks the chain: one nested inside it finds every
+        // delegator already given.
+        let mut next = match through.depth {
+            0 => delegator_stored(&*through.store, pre)?,
+            _ => None,
+        };
+        while let Some(delegator) = next {
+            if delegator == pre || chain.contains(&delegator) {
+                break;
+            }
+            let in_memory = self.kels.held.get(&delegator).cloned().or_else(|| {
+                through
+                    .read
+                    .lock()
+                    .ok()
+                    .and_then(|r| r.get(&delegator).cloned())
+            });
+            if let Some(kel) = in_memory {
+                given.insert(delegator, kel);
+                break;
+            }
+            next = delegator_stored(&*through.store, &delegator)?;
+            chain.push(delegator);
+        }
+        for delegator in chain.iter().rev() {
+            if let Some((kel, _)) = self.replay_alone(delegator, &given)? {
+                given.insert(delegator.clone(), Arc::new(kel));
+            }
+        }
+        self.replay_alone(pre, &given)
+    }
+
+    /// The log of `pre` replayed alone from the store's records, in a log of its own that holds
+    /// the logs `given` and reads any other it needs through the same store.
+    fn replay_alone(
+        &self,
+        pre: &str,
+        given: &BTreeMap<String, Arc<Kel>>,
+    ) -> Result<Option<(Kel, u64)>> {
         let Some(through) = &self.kels.through else {
             return Ok(None);
         };
@@ -2304,6 +2372,7 @@ impl Log {
                     read: Mutex::new(BTreeMap::new()),
                     depth: through.depth + 1,
                     replays: Some(pre.to_string()),
+                    given: given.clone(),
                 }),
                 ..Kels::default()
             },

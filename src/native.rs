@@ -734,7 +734,9 @@ pub fn write(sad: &Sad) -> Result<String> {
                 body += &match l.as_str() {
                     "v" => version_tag(&version)?,
                     "t" => Primitive::tag(ilk)?.text()?,
-                    "x" | "p" if text(v, l)?.is_empty() => EMPTY.to_string(),
+                    // Only a routed message reads the empty code back as empty text; a key event's
+                    // prior is a digest, so an empty one there is refused as no primitive.
+                    "x" | "p" if is_routed(ilk) && text(v, l)?.is_empty() => EMPTY.to_string(),
                     "d" | "i" | "p" | "di" | "u" | "ri" | "x" => verbatim(text(v, l)?)?,
                     "dt" => cesr::datetime(text(v, l)?)?,
                     "r" | "rr" => route(text(v, l)?)?,

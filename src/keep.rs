@@ -957,3 +957,37 @@ impl Keeper {
         Self::import(&stored, seed).map(Some)
     }
 }
+
+/// The stand-ins a build without the operating system's randomness or X25519 has in their place:
+/// each refuses, and says which feature it leaves out. CI runs these with no default features.
+#[cfg(all(test, not(feature = "entropy"), not(feature = "x25519")))]
+mod without_features {
+    use super::*;
+
+    #[test]
+    fn a_build_without_entropy_gives_no_random_bytes() {
+        let mut bytes = [7u8; 4];
+        let refused = entropy(&mut bytes).unwrap_err().to_string();
+        assert!(refused.contains("feature 'entropy'"), "{refused}");
+        assert_eq!(bytes, [7u8; 4]);
+        assert!(new_salt().is_err());
+    }
+
+    #[test]
+    fn a_build_without_x25519_neither_seals_nor_opens() {
+        let mut source: Source = Box::new(|b: &mut [u8]| {
+            b.fill(1);
+            Ok(())
+        });
+        let refused = seal("Cabc", "secret", &mut source).unwrap_err().to_string();
+        assert!(
+            refused.contains("encrypts nothing (feature 'x25519')"),
+            "{refused}"
+        );
+        let refused = open("Aabc", "cipher").unwrap_err().to_string();
+        assert!(
+            refused.contains("decrypts nothing (feature 'x25519')"),
+            "{refused}"
+        );
+    }
+}

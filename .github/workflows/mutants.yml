@@ -1,0 +1,90 @@
+name: mutants
+
+# Mutation testing (test plan 3.2): cargo-mutants changes the code one small piece at a time and
+# runs the tests against each change. A change no test fails on (a "missed" mutant) marks code the
+# tests do not hold to what it does. The goal is no missed mutant in a validation check: each
+# gets a test or a written reason (mutants.md).
+#
+# The workspace has about 6,000 mutants and each takes a build and a test run, a few minutes, so
+# the mutants are split into shards (at most 256, GitHub's limit for one matrix) that run side by
+# side, 20 at a time on the free plan: about a day for the whole run. Started by hand only. A summary job
+# gathers every shard's missed mutants into one artifact, `mutants-missed`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "How many shards to split the mutants into (each must finish inside 6 hours)"
+        default: "200"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - id: list
+        env:
+          N: ${{ inputs.shards }}
+        run: echo "shards=$(python3 -c "import json, os; print(json.dumps(list(range(int(os.environ['N'])))))")" >> "$GITHUB_OUTPUT"
+
+  mutants:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --locked --version 27.1.0
+      # The unmutated tree is built and tested once first, which also sets each mutant's
+      # timeout. A missed mutant is a finding, not a failed job: the summary reports them.
+      - name: Test the mutants of shard ${{ matrix.shard }}
+        run: |
+          cargo mutants --workspace --in-place --no-shuffle \
+            --shard "${{ matrix.shard }}/${{ inputs.shards }}" -o out || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: out/mutants.out/*.txt
+          retention-days: 14
+
+  summary:
+    needs: mutants
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - name: Gather the outcomes
+        run: |
+          mkdir -p all
+          for kind in caught missed timeout unviable; do
+            cat shards/*/"$kind".txt 2>/dev/null | sort > "all/$kind.txt" || true
+          done
+          {
+            echo "### Mutants"
+            for kind in caught missed timeout unviable; do
+              echo "- $kind: $(wc -l < "all/$kind.txt")"
+            done
+            echo
+            echo "Shards that reported: $(ls shards | wc -l) of ${{ inputs.shards }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-missed
+          path: all/
+          retention-days: 30

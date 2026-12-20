@@ -116,6 +116,8 @@ jobs:
           diff "$home/ours" "$home/theirs"
 
       - name: Start a keripy witness
+        # The steps that need this witness report, whatever the step before did.
+        if: ${{ !cancelled() }}
         run: |
           config="$RUNNER_TEMP/keripy"
           mkdir -p "$config/keri/cf/main"
@@ -148,6 +150,7 @@ jobs:
           exit 1
 
       - name: Test against the keripy witness
+        if: ${{ !cancelled() }}
         env:
           KERIPY_WITNESS_HTTP: http://127.0.0.1:5642/
           KERIPY_WITNESS_TCP: tcp://127.0.0.1:5632

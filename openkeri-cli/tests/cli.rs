@@ -549,3 +549,41 @@ fn every_command_has_help() {
     }
     assert!(!store.exists(), "help opens no store");
 }
+
+#[test]
+fn the_alias_is_the_stem_of_the_key_path_as_in_keripy() {
+    let dir = dir();
+    let store = dir.join("controller.redb");
+    // keripy 1.3.6's `kli init --salt 0AAopenkeri-cli-salt-001 --nopasscode` and then
+    // `kli incept --alias same` made this identifier, in this repository's CI.
+    let salt = "0AAopenkeri-cli-salt-001";
+    ok(&run(
+        &store,
+        None,
+        &["keeper", "new", "--no-passcode", "--salt", salt],
+        None,
+    ));
+    let made = json(&run(&store, None, &["id", "new", "same", "--json"], None));
+    assert_eq!(made["pre"], "EOiE6jnwibZeVJChlYgXL169c65T8ygU63N0V6KoNQFE");
+    assert_eq!(
+        made["keys"][0],
+        "DLdozAJG9X3Q3TRko7-JUupESNPEyhGANroZS1dRl2_n"
+    );
+    // Another alias, another path, other keys; --stem names the path instead.
+    let other = json(&run(&store, None, &["id", "new", "other", "--json"], None));
+    assert_ne!(other["keys"], made["keys"]);
+    let second = dir.join("second.redb");
+    ok(&run(
+        &second,
+        None,
+        &["keeper", "new", "--no-passcode", "--salt", salt],
+        None,
+    ));
+    let named = json(&run(
+        &second,
+        None,
+        &["id", "new", "third", "--stem", "same", "--json"],
+        None,
+    ));
+    assert_eq!(named["pre"], made["pre"]);
+}

@@ -70,8 +70,8 @@ pub struct New {
     /// It can never rotate.
     #[arg(long)]
     non_transferable: bool,
-    /// The stem of the key derivation path, in place of the number of the identifier in the
-    /// keeper.
+    /// The stem of the key derivation path. Without it, the alias, as keripy does: one salt
+    /// and one alias make the same keys here and in keripy.
     #[arg(long)]
     stem: Option<String>,
     #[command(flatten)]
@@ -252,8 +252,8 @@ fn new(c: New, global: &Global) -> Result<()> {
         "random": c.random,
         "transferable": !c.non_transferable,
     });
-    if let Some(stem) = &c.stem {
-        terms["stem"] = json!(stem);
+    if !c.random {
+        terms["stem"] = json!(c.stem.as_deref().unwrap_or(&c.alias));
     }
     let keys = session.call("party.keeper.incept", terms)?;
     let made = party::call(

@@ -32,8 +32,9 @@ openkeri --store other.redb log import alice.cesr
   one transaction, or nothing: a command that fails, or is stopped, leaves
   the file as it was.
 - **Keys in the keeper.** The keeper (`openkeri::keep::Keeper`) makes every
-  key from one salt, by keripy's derivation, so the same salt makes the
-  same keys here and in keripy. Its salts and seeds are sealed to a key
+  key from one salt, by keripy's derivation. The path's stem is the
+  identifier's alias, as in keripy, so one salt and one alias make the same
+  keys here and in keripy. Its salts and seeds are sealed to a key
   that the passcode gives. The passcode and that key are never stored. A
   command that signs reads the passcode from `--passcode-file`, then
   `OPENKERI_PASSCODE`, then the terminal; a command that only reads does

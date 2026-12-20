@@ -16,6 +16,9 @@ on:
       shards:
         description: "How many shards to split the mutants into (each must finish inside 6 hours)"
         default: "200"
+      only:
+        description: "Run only this shard (a number below shards), to run one again; empty for all"
+        default: ""
 
 permissions:
   contents: read
@@ -29,7 +32,11 @@ jobs:
       - id: list
         env:
           N: ${{ inputs.shards }}
-        run: echo "shards=$(python3 -c "import json, os; print(json.dumps(list(range(int(os.environ['N'])))))")" >> "$GITHUB_OUTPUT"
+          ONLY: ${{ inputs.only }}
+        run: |
+          echo "shards=$(python3 -c "import json, os
+          only = os.environ['ONLY'].strip()
+          print(json.dumps([int(only)] if only else list(range(int(os.environ['N'])))))")" >> "$GITHUB_OUTPUT"
 
   mutants:
     needs: plan
@@ -49,7 +56,13 @@ jobs:
         run: cargo install cargo-mutants --locked --version 27.1.0
       # The unmutated tree is built and tested once first, which also sets each mutant's
       # timeout. A missed mutant is a finding, not a failed job: the summary reports them.
+      # A mutant can make a loop grow memory without end (`at += 1` made `at *= 1` in
+      # http::unescape does). Each test binary runs under a 6 GB cap on its address space, so
+      # such a mutant fails its allocation and is caught, instead of taking the runner (16 GB)
+      # down with it. The cap is on the tests only, not on the compiler.
       - name: Test the mutants of shard ${{ matrix.shard }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6000000000 --
         run: |
           cargo mutants --workspace --in-place --no-shuffle \
             --shard "${{ matrix.shard }}/${{ inputs.shards }}" -o out || true

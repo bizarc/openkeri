@@ -1100,8 +1100,8 @@ fn a_store_that_records_an_event_twice_is_refused() {
     );
 }
 
-/// A chain of 18 identifiers, each delegated by the one before, in a store.
-fn deep_chain() -> (Memory, Event) {
+/// A chain of `length` identifiers, each delegated by the one before, in a store.
+fn deep_chain(length: u8) -> (Memory, Event) {
     let mut stored = Stored::new(Log::new(), Memory::new()).unwrap();
     let top = incept(&Inception::single(
         &signer(60).public_key(),
@@ -1113,7 +1113,7 @@ fn deep_chain() -> (Memory, Event) {
         .unwrap()
         .unwrap();
     let (mut delegator, mut by) = (top, 60u8);
-    for k in 1..18u8 {
+    for k in 1..length {
         let base = 60 + 2 * k;
         let dip = incept(&Inception {
             delegator: Some(delegator.pre().into()),
@@ -1145,16 +1145,20 @@ fn deep_chain() -> (Memory, Event) {
     (store, delegator)
 }
 
-/// Read back through its store, each log's delegators are read back inside one another, at
-/// most 16 deep. A log read whole holds the chain; one read through its store does not open.
-/// That the two differ, and that the refusal names a delegator "not held" rather than the
-/// depth, is an open finding (A9 in the local open-items list): what to do about it is a
-/// design decision.
+/// KERI sets no limit on how deep delegations chain. Read back through its store, a log's
+/// delegators are read from the root down before it, each handed to the next, so a chain far
+/// deeper than the reads that may nest (16) opens through its store as it opens whole (A9 in the
+/// local open-items list, fixed 19 December 2026). With room for one log in memory, every
+/// delegator is read back from the store.
 #[test]
-fn a_log_whose_delegators_go_too_deep_is_not_read_back_through_its_store() {
-    let (store, deepest) = deep_chain();
-    assert!(Log::open(&store).unwrap().kel(deepest.pre()).is_some());
-    assert!(Log::open_through(&store, 1).is_err());
+fn a_log_whose_delegators_go_deep_is_read_back_through_its_store() {
+    let (store, deepest) = deep_chain(20);
+    let whole = Log::open(&store).unwrap();
+    let through = Log::open_through(&store, 1).unwrap();
+    let held = whole.kel(deepest.pre()).unwrap();
+    let read_back = through.kel(deepest.pre()).unwrap();
+    assert_eq!(read_back.replay_messages(), held.replay_messages());
+    assert_eq!(through.identifiers().count(), 20);
 }
 
 // The branches of `kel` that no test takes, and why no input reaches them (measured on 19

@@ -14,6 +14,8 @@
 //! embedded under its type. The member's signature on the proposed event
 //! rides as a signature on that part of the message.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use crate::cesr::IndexedSignature;
@@ -275,13 +277,33 @@ impl Gathering {
 
 const GATHERINGS: &str = "group.gathering";
 
-impl Persist for Gathering {
-    /// A gathering is one record under the digest of its event: the event with the signatures
+impl Gathering {
+    /// The gathering's record: under the digest of its event, the event with the signatures
     /// gathered so far.
-    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+    fn record(&self) -> Result<(Vec<u8>, Vec<u8>)> {
         let held = Message::new(self.event.clone(), self.signatures.clone());
-        let record = (store::key(&[self.event.said()]), held.encode_bytes()?);
-        Ok(saved.diff(GATHERINGS, vec![record]))
+        Ok((store::key(&[self.event.said()]), held.encode_bytes()?))
+    }
+}
+
+impl Persist for Gathering {
+    /// One gathering, in a store of its own. Gatherings that share a store are saved together
+    /// (the next impl).
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        Ok(saved.diff(GATHERINGS, vec![self.record()?]))
+    }
+}
+
+/// The gatherings of a party, by the digest of each one's event. They are saved together, as
+/// one table: each is one record under the digest of its event, the event with the signatures
+/// gathered so far, and a gathering no longer held is deleted.
+impl Persist for BTreeMap<String, Gathering> {
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let records = self
+            .values()
+            .map(Gathering::record)
+            .collect::<Result<_>>()?;
+        Ok(saved.diff(GATHERINGS, records))
     }
 }
 

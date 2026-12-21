@@ -163,9 +163,7 @@ impl Party {
                 if let Some(keeper) = &mut c.keeper {
                     write(sink, saved, "keeper", keeper)?;
                 }
-                for gathering in c.gatherings.values_mut() {
-                    write(sink, saved, "gathering", gathering)?;
-                }
+                write(sink, saved, "gathering", &mut c.gatherings)?;
                 // The interface's own tables are given whole and written where they differ.
                 let own = saved.entry("api").or_default();
                 let mut changes = own.diff(

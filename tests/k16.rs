@@ -767,6 +767,52 @@ fn two_members_gather_signatures_on_a_group_event() {
 }
 
 #[test]
+fn every_gathering_of_a_party_is_kept_in_its_records() {
+    let (a, a_pre, a_icp) = controller(SALT, &[]);
+    let (b, b_pre, b_icp) = controller("0AAwMTIzNDU2Nzg5YWJjZGVn", &[]);
+    for party in [a, b] {
+        take(party, &format!("{a_icp}{b_icp}"), true);
+    }
+    let key = |pre: &str| {
+        ask("party.state", json!({ "party": a, "pre": pre }))["identifier"]["keys"][0].clone()
+    };
+    let next = |n: u8| ask("key", json!({ "seed": seed(n) }))["digest"].clone();
+    // Two groups of the same members, each with an event in gathering.
+    let events: Vec<Value> = [(61, 62), (63, 64)]
+        .into_iter()
+        .map(|(x, y)| {
+            ask(
+                "incept",
+                json!({
+                    "keys": [key(&a_pre), key(&b_pre)], "threshold": 2,
+                    "next": [next(x), next(y)], "next_threshold": 2,
+                }),
+            )["event"]
+                .clone()
+        })
+        .collect();
+    for event in &events {
+        ask(
+            "party.gather",
+            json!({ "party": a, "event": event, "member": a_pre }),
+        );
+    }
+    let records = ask("party.export", json!({ "party": a }))["records"].clone();
+    let again = open(json!({ "records": records }));
+    for event in &events {
+        let theirs = ask(
+            "party.gather",
+            json!({ "party": b, "event": event, "member": b_pre }),
+        );
+        let resumed = ask(
+            "party.gather",
+            json!({ "party": again, "event": event, "signatures": [theirs["signature"]] }),
+        );
+        assert_eq!(resumed["ready"], true, "{resumed}");
+    }
+}
+
+#[test]
 fn a_credential_is_granted_and_admitted_and_a_message_waits_for_its_signers_log() {
     let (issuer, i_pre, i_icp) = controller(SALT, &[]);
     let (holder, h_pre, h_icp) = controller("0AAwMTIzNDU2Nzg5YWJjZGVn", &[]);

@@ -1184,6 +1184,96 @@ fn a_party_follows_a_registry_of_the_specification_through_a_blinded_update() {
     );
 }
 
+/// A party gives a registry of the specification back as a stream: each event with the place of
+/// its anchor, and each blinded update with the block it holds for it. Named for one credential,
+/// the stream leaves out the blocks of any other.
+#[test]
+fn a_party_gives_a_registry_of_the_specification_with_its_blocks() {
+    let (issuer, pre, inception) = controller(SALT, &[]);
+    take(issuer, &inception, true);
+    let nonce = s(&ask(
+        "salt.nonce",
+        json!({ "salt": SALT, "path": "registry", "tier": "test" }),
+    )["nonce"]);
+    let rip = ask(
+        "registry.incept",
+        json!({ "issuer": pre, "nonce": nonce, "dt": DT, "version": 2 }),
+    );
+    let rd = s(&rip["registry"]);
+    let made = |grade: u64| {
+        s(&ask(
+            "credential",
+            json!({
+                "issuer": pre, "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+                "registry": rd, "dt": DT, "data": { "grade": grade }, "version": 2,
+            }),
+        )["said"])
+    };
+    let (first, second) = (made(86), made(91));
+    // A placeholder, then each credential issued, each event anchored in its own interaction.
+    let mut stream = inception.clone();
+    let (rip_anchor, mut prior_kel) = interaction(issuer, &pre, 1, &pre, json!([rip["seal"]]));
+    take(issuer, &rip_anchor, true);
+    take(issuer, &s(&rip["event"]), true);
+    stream.push_str(&rip_anchor);
+    let mut prior = rd.clone();
+    for (sn, credential) in [(1u64, ""), (2, first.as_str()), (3, second.as_str())] {
+        let blind = s(&ask(
+            "registry.blind",
+            json!({ "salt": SALT, "sn": sn, "tier": "test" }),
+        )["nonce"]);
+        let state = if credential.is_empty() { "" } else { "issued" };
+        let block = ask(
+            "registry.block",
+            json!({ "nonce": blind, "credential": credential, "state": state }),
+        );
+        let bup = ask(
+            "registry.update",
+            json!({ "registry": rd, "sn": sn, "prior": prior, "dt": DT, "block": block["said"], "version": 2 }),
+        );
+        let (anchor, said) = interaction(issuer, &pre, sn + 1, &prior_kel, json!([bup["seal"]]));
+        take(issuer, &anchor, true);
+        take(
+            issuer,
+            &format!("{}{}", s(&bup["event"]), s(&block["attachment"])),
+            true,
+        );
+        stream.push_str(&anchor);
+        prior = s(&bup["said"]);
+        prior_kel = said;
+    }
+    let state = |party: u64, credential: &str| {
+        ask(
+            "party.registry",
+            json!({ "party": party, "registry": rd, "credential": credential }),
+        )["stated"]
+            .clone()
+    };
+
+    // The whole registry, with every block: a verifier reads both credentials.
+    let whole = s(&ask("party.log", json!({ "party": issuer, "registry": rd }))["stream"]);
+    assert_eq!(whole.matches("\"t\":\"bup\"").count(), 3);
+    let verifier = open(json!({}));
+    take(verifier, &format!("{stream}{whole}"), false);
+    assert_eq!(state(verifier, &first)["state"], "issued");
+    assert_eq!(state(verifier, &second)["state"], "issued");
+
+    // For the first credential: the second's block stays with the issuer, so the second's state
+    // is not known, and neither is the first's, since a later event may change it.
+    let one = s(&ask(
+        "party.log",
+        json!({ "party": issuer, "registry": rd, "credential": first }),
+    )["stream"]);
+    assert!(one.len() < whole.len());
+    let other = open(json!({}));
+    take(other, &format!("{stream}{one}"), false);
+    assert_eq!(state(other, &second)["known"], false);
+    assert_eq!(state(other, &first)["known"], false);
+    assert!(
+        refused("party.log", json!({ "party": issuer, "registry": first })).contains("no registry")
+    );
+}
+
 /// The blocks that open a blinded update travel attached to it, in a `-a` group: a party that
 /// takes the update with them reads the state, and the message writes them back as it read them.
 #[test]

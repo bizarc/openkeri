@@ -130,8 +130,7 @@ fn limit(value: &Value, label: &str, default: f64) -> Result<Option<f64>> {
     match &value["mailbox"][label] {
         Value::Null => Ok(Some(default)),
         Value::Number(n) => match n.as_f64() {
-            Some(0.0) => Ok(None),
-            Some(n) if n > 0.0 => Ok(Some(n)),
+            Some(n) if n >= 0.0 => Ok((n > 0.0).then_some(n)),
             _ => Err(wrong(format!("'mailbox.{label}' is a count of 0 or more"))),
         },
         _ => Err(wrong(format!("'mailbox.{label}' is a count of 0 or more"))),
@@ -221,10 +220,8 @@ impl Config {
         if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(wrong(format!("'{unknown}' is not a setting")));
         }
-        let path = |text: &str| match base {
-            Some(base) if Path::new(text).is_relative() => base.join(text),
-            _ => PathBuf::from(text),
-        };
+        // A path that is absolute replaces `base` where it is joined to it.
+        let path = |text: &str| base.map_or_else(|| PathBuf::from(text), |base| base.join(text));
         let text = |label: &str| -> Result<Option<String>> {
             match &value[label] {
                 Value::Null => Ok(None),

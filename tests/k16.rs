@@ -942,7 +942,17 @@ fn a_credential_is_granted_and_admitted_and_a_message_waits_for_its_signers_log(
         &format!("{anchor}{}", signed_by(issuer, &i_pre, &grant)),
         false,
     );
-    assert_eq!(granted["taken"][1]["outcome"], "checked", "{granted}");
+    // The grant's credential is taken as a part of it, before the grant, and is then held.
+    let taken = granted["taken"].as_array().unwrap();
+    assert_eq!(taken[1]["part_of"], grant["said"], "{granted}");
+    assert_eq!(taken[1]["outcome"], "held", "{granted}");
+    assert_eq!(taken[2]["message"]["said"], grant["said"], "{granted}");
+    assert_eq!(taken[2]["outcome"], "checked", "{granted}");
+    let verified = ask(
+        "party.verify",
+        json!({ "party": holder, "credential": made["said"] }),
+    );
+    assert_eq!(verified["report"]["said"], made["said"], "{verified}");
     let held = ask(
         "party.ipex",
         json!({ "party": holder, "said": grant["said"] }),

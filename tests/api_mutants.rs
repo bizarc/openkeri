@@ -667,7 +667,9 @@ fn a_credential_exchange_is_kept_in_the_records() {
         &format!("{anchor}{}", sign(issuer, &i_pre, &s(&grant["message"]))),
         false,
     );
-    assert_eq!(granted["taken"][1]["outcome"], "checked", "{granted}");
+    // The credential the grant embeds is taken first, then the grant.
+    assert_eq!(granted["taken"][1]["part_of"], grant["said"], "{granted}");
+    assert_eq!(granted["taken"][2]["outcome"], "checked", "{granted}");
     let again = reopened(holder);
     let held = ask(
         "party.ipex",

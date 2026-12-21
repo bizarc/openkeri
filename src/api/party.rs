@@ -20,7 +20,7 @@ use crate::error::Result;
 use crate::event::{Event, Message};
 use crate::group::{self, Gathering};
 use crate::http::{self, Request, Response};
-use crate::ipex::Ipex;
+use crate::ipex::{self, Ipex};
 use crate::kel::{Log, Source};
 use crate::keys::Signer;
 use crate::mailbox::{self, Mailbox, Reach, Way};
@@ -435,6 +435,11 @@ fn named(event: &Event) -> Value {
     json!({ "type": event.ilk(), "said": event.said() })
 }
 
+/// Whether an exchange message has this route.
+fn routed_to(event: &Event, route: &str) -> bool {
+    matches!(event.ilk(), "exn" | "xip") && said::text(&event.ked, "r").is_ok_and(|r| r == route)
+}
+
 /// Whether a routed message goes to a state machine of the party's: an endpoint record, the
 /// credential exchange, a group gathering or an exchange transaction.
 fn stateful(event: &Event) -> bool {
@@ -540,6 +545,22 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
     match &mut party.kind {
         Kind::Controller(c) => {
             for message in messages {
+                // A grant's parts are taken first, each with the attachments the grant carries
+                // for it, as keripy takes them: the credential then verifies.
+                if routed_to(&message.event, "/ipex/grant") {
+                    for part in ipex::parts(&message)? {
+                        let name = named(&part.event);
+                        match take_one(c, part, source) {
+                            Ok(Value::Object(mut answer)) => {
+                                answer.insert("message".into(), name);
+                                answer.insert("part_of".into(), json!(message.event.said()));
+                                taken.push(Value::Object(answer));
+                            }
+                            Ok(_) => {}
+                            Err(e) => refused.push(json!({ "message": name, "reason": e.0, "part_of": message.event.said() })),
+                        }
+                    }
+                }
                 let name = named(&message.event);
                 match take_one(c, message, source) {
                     Ok(Value::Object(mut answer)) => {

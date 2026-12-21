@@ -649,6 +649,27 @@ impl Ipex {
     }
 }
 
+/// The parts a `grant` embeds, each as a message of its own with the attachments the grant
+/// carries for it, in the order they are taken: the key event that anchors the issuance, the
+/// registry event that issues the credential, then the credential. A part the grant carries no
+/// attachments for is left out, save the credential, which is a message without them.
+pub fn parts(grant: &Message) -> Result<Vec<Message>> {
+    let mut found = Vec::new();
+    for label in ["anc", "iss", "acdc"] {
+        let Some((_, path)) = routed::embedded(&grant.event, label) else {
+            continue;
+        };
+        match grant.pathed.iter().find(|p| p.path == path) {
+            Some(pathed) => found.push(pathed.message(&grant.event)?),
+            None if label == "acdc" => {
+                found.push(crate::event::Pathed::new(&path).message(&grant.event)?)
+            }
+            None => {}
+        }
+    }
+    Ok(found)
+}
+
 /// The proof of issuance a `grant` embeds, as keripy carries it.
 pub fn issuance(grant: &Event) -> Issuance {
     let part = |label: &str| match routed::embedded(grant, label) {

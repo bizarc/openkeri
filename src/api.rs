@@ -161,7 +161,9 @@
 //! its type names: a key event or a receipt to the log, a registry event of
 //! either kind to its registry, a credential to the credentials held, a reply
 //! about an endpoint to the endpoint records, a message of the credential
-//! exchange or of a group to its state machine. A message whose signer's log
+//! exchange or of a group to its state machine. Before a grant it takes each
+//! part the grant embeds (`anc`, `iss`, `acdc`) with the attachments the grant
+//! carries for it, as keripy does; each is listed with `part_of`, the grant. A message whose signer's log
 //! is not held waits, and `released` lists what a later call let through.
 //!
 //! An event whose backers are ledger registrars waits until enough of their

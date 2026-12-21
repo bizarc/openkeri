@@ -185,6 +185,7 @@
 //! | `party.disclose` | `registry`, `attachment` | `disclosed` |
 //! | `party.bulk` | `credential`, `factor`, and `blinded` or `inclusion`, and optionally `registry` | `anchored_at`, and `state` |
 //! | `party.endpoints` | `cid`, `role` | `endpoints`, `authorized` |
+//! | `party.introduced` | `url` (an introduction), and the answer to its `GET`: `status`, `headers`, `body` | `endpoints` (each with `eid`, `scheme`, `url`), or `more` (introductions to follow, as URLs), or `data` (what the URL names by its digest) |
 //! | `party.reach` | `pre` | `each` (every host that takes a message for `pre`), or `one_of` (its witnesses, of which one is enough); each with `eid`, `forward`, `urls` |
 //! | `party.compare` | `notice` | `standing` |
 //! | `party.approve` | `message`, and optionally `local`, `any_witness_change` | `seal` |

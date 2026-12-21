@@ -158,9 +158,10 @@ pub enum Cred {
 pub struct Issue {
     /// The issuer: one of the controller's identifiers.
     issuer: String,
-    /// The registry to issue from, by name or prefix.
-    #[arg(long)]
-    registry: String,
+    /// The registry to issue from, by name or prefix. With `--copies` it may be left out: the
+    /// set is then sealed in the issuer's log, and cannot be revoked.
+    #[arg(long, required_unless_present = "copies")]
+    registry: Option<String>,
     /// The schema's digest. The schema is held first with `schema add`.
     #[arg(long)]
     schema: String,
@@ -180,6 +181,11 @@ pub struct Issue {
     /// digest gives away what it covers.
     #[arg(long)]
     private: bool,
+    /// Issue a set of this many copies at once, each private and with digests of its own, so
+    /// that showing one copy in each place links none of them. One value anchors the whole
+    /// set: in a registry of the specification, or sealed in the issuer's log.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+    copies: Option<u32>,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -1233,42 +1239,70 @@ fn json_arg(given: Option<&str>, what: &str) -> Result<Option<Value>> {
     }
 }
 
-fn issue(c: Issue, global: &Global) -> Result<()> {
-    let mut session = open_with_keys(global)?;
-    let issuer = own_pre(&session, &c.issuer)?;
-    let (registry_name, mut registry) = registry_named(&session, &c.registry)?;
-    if registry["issuer"] != issuer.as_str() {
+/// The registry a credential is issued from, checked: the issuer's, not given to a credential
+/// already where it is blindable, and held.
+fn issuing_registry(session: &Session, c: &Issue, issuer: &str) -> Result<(String, Value)> {
+    let name = c.registry.clone().unwrap_or_default();
+    let (registry_name, registry) = registry_named(session, &name)?;
+    if registry["issuer"] != issuer {
         return fail(format!(
-            "the registry '{}' is not {}'s: its issuer is {}",
-            c.registry,
+            "the registry '{name}' is not {}'s: its issuer is {}",
             c.issuer,
             plain(&registry["issuer"])
         ));
     }
-    let rd = plain(&registry["pre"]);
-    let spec = registry["kind"].is_string();
     if registry["kind"] == "blindable" && registry["credential"].is_string() {
         return fail(format!(
-            "the blindable registry '{}' already states the credential {}: a blindable registry is for one credential, so make another",
-            c.registry,
+            "the blindable registry '{name}' already states the credential {}: a blindable registry is for one credential, so make another",
             plain(&registry["credential"])
         ));
     }
     if session
-        .call("party.log", json!({ "registry": rd }))
+        .call("party.log", json!({ "registry": registry["pre"] }))
         .is_err()
     {
         return fail(format!(
-            "the registry '{}' is not held yet: its inception waits for its anchor (openkeri receipts gather {})",
-            c.registry, c.issuer
+            "the registry '{name}' is not held yet: its inception waits for its anchor (openkeri receipts gather {})",
+            c.issuer
         ));
     }
-    let Some(schema) = record(&session, SCHEMA, &c.schema)? else {
-        return fail(format!(
-            "the schema {} is not held: add it with 'openkeri schema add'",
-            c.schema
-        ));
-    };
+    Ok((registry_name, registry))
+}
+
+fn held_schema(session: &Session, said: &str) -> Result<Value> {
+    match record(session, SCHEMA, said)? {
+        Some(schema) => Ok(schema),
+        None => fail(format!(
+            "the schema {said} is not held: add it with 'openkeri schema add'"
+        )),
+    }
+}
+
+/// Holds a credential made to its schema, or says where it does not follow it.
+fn follows(schema: &Value, credential: &Value) -> Result<()> {
+    let checked = party::call(
+        "schema.validate",
+        json!({ "schema": schema, "credential": credential }),
+    )?;
+    match checked["valid"] == true {
+        true => Ok(()),
+        false => fail(format!(
+            "the credential does not follow its schema: {}",
+            checked["errors"]
+        )),
+    }
+}
+
+fn issue(c: Issue, global: &Global) -> Result<()> {
+    if let Some(copies) = c.copies {
+        return issue_copies(c, copies, global);
+    }
+    let mut session = open_with_keys(global)?;
+    let issuer = own_pre(&session, &c.issuer)?;
+    let (registry_name, mut registry) = issuing_registry(&session, &c, &issuer)?;
+    let rd = plain(&registry["pre"]);
+    let spec = registry["kind"].is_string();
+    let schema = held_schema(&session, &c.schema)?;
     let data = match json_arg(Some(&c.data), "data")? {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
@@ -1303,16 +1337,7 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
             false => Format::V1,
         },
     )?;
-    let checked = party::call(
-        "schema.validate",
-        json!({ "schema": schema, "credential": given(&credential.raw) }),
-    )?;
-    if checked["valid"] != true {
-        return fail(format!(
-            "the credential does not follow its schema: {}",
-            checked["errors"]
-        ));
-    }
+    follows(&schema, &given(&credential.raw))?;
     let said = credential.said().to_string();
     no_management_waits(&session, &rd)?;
     let recipient = json!(credential.recipient());
@@ -1390,6 +1415,206 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
     Ok(())
 }
 
+// ---- sets issued in bulk ----
+
+/// Issues a set of copies from one template and one salt. The set's aggregate is anchored once:
+/// as the credential a registry of the specification states, or in a digest seal in the
+/// issuer's log where no registry is given. Each copy is kept with what shows it is one of the
+/// set: its blinding factor and the blinded digest of every copy.
+fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let issuer = own_pre(&session, &c.issuer)?;
+    let mut registry = match &c.registry {
+        None => None,
+        Some(_) => {
+            let (name, registry) = issuing_registry(&session, &c, &issuer)?;
+            if !registry["kind"].is_string() {
+                return fail(format!(
+                    "the registry '{name}' is kept as keripy keeps it, and such a registry states each credential by its own digest, not a set's: issue the set from a registry of the specification (--spec or --blindable), or from none"
+                ));
+            }
+            Some((name, registry))
+        }
+    };
+    let schema = held_schema(&session, &c.schema)?;
+    let mut terms = json!({
+        "issuer": issuer, "schema": c.schema, "dt": openkeri_net::now(),
+        "data": json_arg(Some(&c.data), "data")?.unwrap_or_else(|| json!({})),
+        "copies": copies, "salt": party::call("salt.new", json!({}))?["salt"], "version": 2,
+    });
+    if let Some((_, r)) = &registry {
+        terms["registry"] = r["pre"].clone();
+    }
+    if let Some(recipient) = &c.recipient {
+        terms["recipient"] = json!(resolve(session.file(), recipient)?);
+    }
+    for (name, given) in [("edges", &c.edges), ("rules", &c.rules)] {
+        if let Some(value) = json_arg(given.as_deref(), name)? {
+            terms[name] = value;
+        }
+    }
+    let set = party::call("bulk.issue", terms.clone())?;
+    let made: Vec<Value> = set["copies"].as_array().cloned().unwrap_or_default();
+    for copy in &made {
+        follows(&schema, &copy["credential"])?;
+    }
+    let aggregate = plain(&set["aggregate"]);
+    let mut answer = match &mut registry {
+        Some((name, r)) => {
+            let rd = plain(&r["pre"]);
+            no_management_waits(&session, &rd)?;
+            let bound = bound_to(&session, &terms["recipient"]);
+            let (update, sn, blocks) = spec_update(r, &aggregate, "issued", bound)?;
+            let answer = anchored(
+                &mut session,
+                &issuer,
+                &c.issuer,
+                TelEvent {
+                    blocks,
+                    ..TelEvent::of(&update, &rd, sn, &rd)
+                },
+                c.spreading.wait,
+            )?;
+            stated(r, &update, sn, &aggregate, "issued");
+            if r["kind"] == "blindable" {
+                r["credential"] = json!(aggregate);
+            }
+            session.put(REGISTRY, name, &r.to_string());
+            answer
+        }
+        None => {
+            let mut answer = anchor(
+                &mut session,
+                &issuer,
+                &c.issuer,
+                json!([set["seal"]]),
+                c.spreading.wait,
+            )?;
+            answer.insert(
+                "anchor".into(),
+                json!({ "sn": answer["sn"], "said": answer["said"] }),
+            );
+            answer
+        }
+    };
+    let credentials: Vec<Value> = made.iter().map(|m| m["credential"].clone()).collect();
+    session.call(
+        "party.hold",
+        json!({ "credentials": credentials, "schemas": [] }),
+    )?;
+    let mut saids = Vec::new();
+    for (k, copy) in made.iter().enumerate() {
+        let credential = openkeri::acdc::Credential::from_bytes(&bytes_of(&copy["credential"])?)?;
+        let said = credential.said().to_string();
+        let kept = json!({
+            "said": said, "issuer": issuer, "registry": terms["registry"], "schema": c.schema,
+            "recipient": credential.recipient(), "issued": true, "private": true,
+            "set": { "aggregate": aggregate, "copy": k, "factor": copy["factor"], "blinded": set["blinded"] },
+            "signed": given(&Signed::new(credential).encode()?),
+        });
+        session.put(CREDENTIAL, &said, &kept.to_string());
+        saids.push(json!(said));
+    }
+    session.commit()?;
+    answer.insert("copies".into(), Value::Array(saids));
+    answer.insert("aggregate".into(), json!(aggregate));
+    answer.insert("registry".into(), terms["registry"].clone());
+    answer.insert("schema".into(), json!(c.schema));
+    print(global.json, answer, |a| {
+        let mut rows = vec![
+            ("set", plain(&a["aggregate"])),
+            (
+                "registry",
+                match a["registry"].is_string() {
+                    true => plain(&a["registry"]),
+                    false => "none: the set is sealed in the issuer's log".into(),
+                },
+            ),
+            ("schema", plain(&a["schema"])),
+        ];
+        rows.extend(anchored_lines(a));
+        for copy in a["copies"].as_array().into_iter().flatten() {
+            rows.push(("copy", plain(copy)));
+        }
+        lines(&rows)
+    });
+    Ok(())
+}
+
+/// What a set's copy is in its anchor: the state its registry states for the set, or issued
+/// where the issuer's log seals the set. Checked each time against the copy's proof.
+fn copy_state(session: &Session, said: &str, set: &Value) -> Value {
+    let proof = json!({ "credential": said, "factor": set["factor"], "blinded": set["blinded"] });
+    match session.call("party.bulk", proof) {
+        Ok(answer) => match answer.get("state") {
+            Some(state @ Value::String(_)) => state.clone(),
+            _ => json!("issued"),
+        },
+        Err(e) if e.0.contains("not disclosed") => {
+            json!("not known: a blinded update is not disclosed")
+        }
+        Err(_) => json!("not issued"),
+    }
+}
+
+/// A copy verified: the same shape as `verified` gives, from the copy's proof.
+fn verified_copy(session: &Session, said: &str, set: &Value) -> Map<String, Value> {
+    let state = copy_state(session, said, set);
+    let problems: Vec<String> = match state.as_str() {
+        Some("issued") => vec![],
+        Some("revoked") => vec!["The set the copy belongs to is revoked.".into()],
+        _ => vec![format!(
+            "Nothing shows the copy's set issued: its state is {}.",
+            plain(&state)
+        )],
+    };
+    let ok = problems.is_empty();
+    let mut answer = Map::new();
+    answer.insert("said".into(), json!(said));
+    answer.insert("ok".into(), json!(ok));
+    answer.insert(
+        "report".into(),
+        json!({ "said": said, "status": { "state": state }, "problems": problems, "ok": ok, "copy": true }),
+    );
+    answer
+}
+
+/// A credential held, verified: through its proof where it is a copy of a set.
+fn verified_held(session: &Session, said: &str, kept: &Value) -> Result<Map<String, Value>> {
+    match kept["set"].is_object() {
+        true => Ok(verified_copy(session, said, &kept["set"])),
+        false => verified(session, said),
+    }
+}
+
+/// The state of a credential held, in words.
+fn held_state(session: &Session, said: &str, kept: &Value) -> Value {
+    match kept["set"].is_object() {
+        true => copy_state(session, said, &kept["set"]),
+        false => state_in(session, &kept["registry"], said),
+    }
+}
+
+/// A file as `credential export` writes it: a stream, or, for a copy of a set issued in bulk, a
+/// JSON map of the stream and the copy's proof, which CESR has no code for.
+fn read_export(file: &PathBuf) -> Result<(Vec<u8>, Option<Value>)> {
+    let raw = read_in(file)?;
+    if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&raw) {
+        if let (Some(stream), Some(copy)) = (map.get("stream"), map.get("copy")) {
+            let mut set = copy.clone();
+            let blinded: Vec<String> = set["blinded"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(plain)
+                .collect();
+            set["aggregate"] = json!(openkeri::bulk::aggregate(&blinded));
+            return Ok((bytes_of(stream)?, Some(set)));
+        }
+    }
+    Ok((raw, None))
+}
+
 fn revoke(c: Revoke, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let issuer = own_pre(&session, &c.issuer)?;
@@ -1402,9 +1627,15 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             c.issuer, c.said
         ));
     }
+    if kept["set"].is_object() && !kept["registry"].is_string() {
+        return fail(format!(
+            "the credential {} is a copy of a set sealed in the issuer's log, which names no registry: nothing can revoke it",
+            c.said
+        ));
+    }
     let rd = plain(&kept["registry"]);
     let (registry_name, mut registry) = registry_named(&session, &rd)?;
-    let state = state_in(&session, &json!(rd), &c.said);
+    let state = held_state(&session, &c.said, &kept);
     if state != "issued" {
         return fail(format!(
             "the credential {} is not issued in its registry: {state}",
@@ -1414,7 +1645,12 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
     no_management_waits(&session, &rd)?;
     if registry["kind"].is_string() {
         let bound = bound_to(&session, &kept["recipient"]);
-        let (made, sn, blocks) = spec_update(&registry, &c.said, "revoked", bound)?;
+        // A copy of a set: the registry states the set, so revoking one revokes every copy.
+        let td = match kept["set"]["aggregate"].as_str() {
+            Some(aggregate) => aggregate.to_string(),
+            None => c.said.clone(),
+        };
+        let (made, sn, blocks) = spec_update(&registry, &td, "revoked", bound)?;
         let answer = anchored(
             &mut session,
             &issuer,
@@ -1425,7 +1661,7 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             },
             c.spreading.wait,
         )?;
-        stated(&mut registry, &made, sn, &c.said, "revoked");
+        stated(&mut registry, &made, sn, &td, "revoked");
         session.put(REGISTRY, &registry_name, &registry.to_string());
         kept["rev"] = made["said"].clone();
         return revoked(session, kept, answer, &c.said, &rd, global);
@@ -1523,11 +1759,11 @@ fn verified_lines(a: &Map<String, Value>) -> String {
 fn verify(c: Verify, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let path = PathBuf::from(&c.credential);
-    let said = match record(&session, CREDENTIAL, &c.credential)?.is_some() {
-        true => c.credential.clone(),
-        false if c.credential == "-" || path.exists() => {
+    let (said, kept) = match record(&session, CREDENTIAL, &c.credential)? {
+        Some(kept) => (c.credential.clone(), kept),
+        None if c.credential == "-" || path.exists() => {
             // Taken into this session only: nothing is written.
-            let stream = read_in(&path)?;
+            let (stream, set) = read_export(&path)?;
             let found = credentials_in(&stream)?;
             let [one] = found.as_slice() else {
                 return fail(format!(
@@ -1536,16 +1772,20 @@ fn verify(c: Verify, global: &Global) -> Result<()> {
                 ));
             };
             session.call("party.take", json!({ "stream": given(&stream) }))?;
-            one.credential.said().to_string()
+            let kept = match set {
+                Some(set) => json!({ "set": set }),
+                None => json!({}),
+            };
+            (one.credential.said().to_string(), kept)
         }
-        false => {
+        None => {
             return fail(format!(
                 "no credential {} is held, and no such file",
                 c.credential
             ))
         }
     };
-    let answer = verified(&session, &said)?;
+    let answer = verified_held(&session, &said, &kept)?;
     let ok = answer["ok"] == true;
     print(global.json, answer, verified_lines);
     match ok {
@@ -1558,7 +1798,7 @@ fn list(global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let mut all = Vec::new();
     for (said, kept) in records(&session, CREDENTIAL)? {
-        let state = state_in(&session, &kept["registry"], &said);
+        let state = held_state(&session, &said, &kept);
         all.push(json!({
             "said": said, "issuer": kept["issuer"], "schema": kept["schema"],
             "recipient": kept["recipient"], "issued": kept["issued"], "state": state,
@@ -1594,7 +1834,7 @@ fn show(c: Show, global: &Global) -> Result<()> {
     let Some(kept) = record(&session, CREDENTIAL, &c.said)? else {
         return fail(format!("no credential {} is held", c.said));
     };
-    let mut answer = verified(&session, &c.said)?;
+    let mut answer = verified_held(&session, &c.said, &kept)?;
     let signed = credentials_in(&bytes_of(&kept["signed"])?)?;
     let credential = signed
         .first()
@@ -1631,12 +1871,23 @@ fn export(c: Export, global: &Global) -> Result<()> {
     };
     let issuer = plain(&kept["issuer"]);
     let mut stream = bytes_of(&session.call("party.log", json!({ "pre": issuer }))?["stream"])?;
-    stream.extend(registry_stream(
-        &session,
-        &plain(&kept["registry"]),
-        Some(&c.said),
-    )?);
+    if kept["registry"].is_string() {
+        // A copy's registry states its set, by the set's aggregate.
+        let named = kept["set"]["aggregate"].as_str().unwrap_or(&c.said);
+        stream.extend(registry_stream(
+            &session,
+            &plain(&kept["registry"]),
+            Some(named),
+        )?);
+    }
     stream.extend(bytes_of(&kept["signed"])?);
+    if kept["set"].is_object() {
+        let copy = json!({
+            "stream": given(&stream),
+            "copy": { "factor": kept["set"]["factor"], "blinded": kept["set"]["blinded"] },
+        });
+        stream = copy.to_string().into_bytes();
+    }
     write_out(c.out.as_ref(), &stream, global.json)?;
     if global.json || c.out.is_some() {
         let mut answer = Map::new();
@@ -1658,25 +1909,37 @@ fn export(c: Export, global: &Global) -> Result<()> {
 
 fn import(c: Import, global: &Global) -> Result<()> {
     let mut session = open_to_read(global)?;
-    let stream = read_in(&c.file)?;
+    let (stream, set) = read_export(&c.file)?;
     let found = credentials_in(&stream)?;
+    if set.is_some() && found.len() != 1 {
+        return fail(format!(
+            "a copy's export holds one credential, and this one holds {}",
+            found.len()
+        ));
+    }
     let mut answer = session.call("party.take", json!({ "stream": given(&stream) }))?;
     let mut held = Vec::new();
     for signed in found {
         let credential = &signed.credential;
         let said = credential.said().to_string();
-        if session
-            .call("party.verify", json!({ "credential": said }))
-            .is_err()
-        {
+        let checked = match &set {
+            Some(set) => copy_state(&session, &said, set) != "not issued",
+            None => session
+                .call("party.verify", json!({ "credential": said }))
+                .is_ok(),
+        };
+        if !checked {
             continue;
         }
         if record(&session, CREDENTIAL, &said)?.is_none() {
-            let kept = json!({
+            let mut kept = json!({
                 "said": said, "issuer": credential.issuer(), "registry": credential.registry(),
                 "schema": credential.schema(), "recipient": credential.recipient(),
                 "issued": false, "signed": given(&signed.encode()?),
             });
+            if let Some(set) = &set {
+                kept["set"] = set.clone();
+            }
             session.put(CREDENTIAL, &said, &kept.to_string());
         }
         held.push(json!(said));

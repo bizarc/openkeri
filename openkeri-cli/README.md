@@ -221,7 +221,7 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 | `registry refresh <name>` | publishes a blindable registry's state again under a new blind | built |
 | `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential | built |
 | `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes | built |
-| `credential issue ... --copies N` | many copies issued at once, unlinkable to each other | planned |
+| `credential issue <id> --copies N [--registry R] ...` | a set of N copies issued at once, each private and unlinkable to the others, anchored by one value | built |
 | `credential revoke <id> <said>` | revokes it | built |
 | `credential verify <said\|F>` | the credential, its chain, its schema and its state | built |
 | `credential list`, `show`, `export`, `import` | credentials held, as streams | built |
@@ -269,6 +269,22 @@ signs nothing.
 attributes, as keripy's `kli vc create --private` does, so that neither
 digest gives away what it covers. It works with either kind of registry;
 the schema must allow `u` in both places.
+
+`--copies N` issues a set in bulk, as the specification's annex has it.
+Every nonce of every copy comes from one salt, so each copy has digests
+of its own and showing one copy in each place links none of them. One
+value anchors the set: the aggregate of the copies' blinded digests. A
+registry of the specification states it as the set's state (`--spec` or
+`--blindable`); with no `--registry`, a digest seal in the issuer's log
+anchors it, and nothing can revoke it then. A registry as keripy keeps
+it states each credential by its own digest, so it takes no set.
+Revoking any copy revokes the set.
+
+A copy is shown with its blinding factor and the blinded digest of every
+copy; the other copies' digests cannot be worked out from these. CESR has no code for
+that proof, so `credential export` writes a copy as a JSON map of the
+stream and the proof (`stream`, `copy`), and `credential import` and
+`credential verify` take that map. keripy has no bulk issuance.
 
 `credential export` writes what `kli vc export --full` writes, and
 `credential import` takes that: the issuer's log, the registry's events,

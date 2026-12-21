@@ -607,6 +607,15 @@ fn every_command_has_help() {
         vec!["credential", "show", "--help"],
         vec!["credential", "export", "--help"],
         vec!["credential", "import", "--help"],
+        vec!["exchange", "--help"],
+        vec!["exchange", "apply", "--help"],
+        vec!["exchange", "offer", "--help"],
+        vec!["exchange", "agree", "--help"],
+        vec!["exchange", "grant", "--help"],
+        vec!["exchange", "admit", "--help"],
+        vec!["exchange", "spurn", "--help"],
+        vec!["exchange", "list", "--help"],
+        vec!["exchange", "show", "--help"],
     ] {
         let text = ok(&openkeri(&store, &args));
         assert!(text.contains("Usage: openkeri"), "{args:?}: {text}");

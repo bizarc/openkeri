@@ -97,6 +97,19 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "next": format!("openkeri receipts gather {name}"),
         }));
     }
+    for m in crate::exchange::held_messages(&session)? {
+        if m["turn"] != "yours" {
+            continue;
+        }
+        items.push(json!({
+            "kind": "exchange",
+            "type": format!("{} {}", plain(&m["step"]), plain(&m["said"])),
+            "said": m["said"],
+            "pre": m["to"],
+            "waits_for": "an answer of the controller's own",
+            "next": m["next"].as_array().into_iter().flatten().map(plain).collect::<Vec<_>>().join(", or "),
+        }));
+    }
     for message in waiting["waiting"].as_array().into_iter().flatten() {
         items.push(json!({
             "kind": "message",

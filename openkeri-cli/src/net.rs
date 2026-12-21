@@ -65,9 +65,18 @@ pub fn send(url: &str, request: &Value) -> Result<Option<Map<String, Value>>> {
     Ok(block(client().send(url, &request))?.ok().map(answered))
 }
 
-/// Posts one message to an endpoint's `/`, naming the host it is for. Gives the status.
-pub fn post(url: &str, message: &openkeri::event::Message, destination: &str) -> Result<u16> {
-    Ok(block(client().post(url, message, Some(destination)))??.status)
+/// Posts one message to an endpoint's `/`, naming the host it is for. Gives the status, and
+/// the reason the host gave where it refused.
+pub fn post(
+    url: &str,
+    message: &openkeri::event::Message,
+    destination: &str,
+) -> Result<(u16, String)> {
+    let response = block(client().post(url, message, Some(destination)))??;
+    Ok((
+        response.status,
+        String::from_utf8_lossy(&response.body).trim().to_string(),
+    ))
 }
 
 /// Hands a whole stream, such as a key event log with its receipts, to an endpoint.

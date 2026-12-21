@@ -322,7 +322,7 @@ fn schema_list(global: &Global) -> Result<()> {
 }
 
 /// The records of one of the command line's tables, each a JSON value under its key.
-fn records(session: &Session, table: &str) -> Result<Vec<(String, Value)>> {
+pub(crate) fn records(session: &Session, table: &str) -> Result<Vec<(String, Value)>> {
     Ok(session
         .file()
         .range(table, &[])?
@@ -334,7 +334,7 @@ fn records(session: &Session, table: &str) -> Result<Vec<(String, Value)>> {
         .collect())
 }
 
-fn record(session: &Session, table: &str, key: &str) -> Result<Option<Value>> {
+pub(crate) fn record(session: &Session, table: &str, key: &str) -> Result<Option<Value>> {
     Ok(session
         .get(table, key)?
         .and_then(|v| serde_json::from_slice(&v).ok()))
@@ -1715,7 +1715,7 @@ fn revoked(
 }
 
 /// The credentials a stream holds, each with the place of its anchor where it names one.
-fn credentials_in(stream: &[u8]) -> Result<Vec<Signed>> {
+pub(crate) fn credentials_in(stream: &[u8]) -> Result<Vec<Signed>> {
     let mut found = Vec::new();
     for message in Message::parse_bytes(stream)? {
         if let Some(signed) = Signed::of(message)? {

@@ -1291,6 +1291,87 @@ jobs:
           kli vc list --name holder --alias holder --said | tee "$home/cli-private-held"
           grep -q "$said" "$home/cli-private-held"
 
+      # The credential exchange (IPEX) from this crate's command line, both ways, through
+      # mailboxes at keripy's witness. carol grants keripy's holder a credential and
+      # `kli ipex admit` admits it; then keripy's issuer grants carol one, and carol reads its
+      # mailbox and admits it, and keripy's issuer holds the admit.
+      - name: keripy admits a credential this crate's command line grants, and the reverse
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/cli-witness/controller.redb"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' \
+            "$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json")"
+          holder="$(kli aid --name holder --alias holder)"
+          issuer="$(kli aid --name issuer --alias issuer)"
+          test -n "$holder" && test -n "$issuer"
+          carol_oobi="$("$cli" oobi make carol --json | jq -r '.urls[0]')"
+          carol="$(echo "$carol_oobi" | cut -d/ -f5)"
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$holder/witness/$wan" --alias holder
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$issuer/witness/$wan" --alias keripy-issuer
+          timeout 60 kli oobi resolve --name holder --oobi-alias carol --oobi "$carol_oobi"
+          timeout 60 kli oobi resolve --name issuer --oobi-alias carol --oobi "$carol_oobi"
+
+          # carol grants.
+          made="$("$cli" credential issue carol --registry licences --schema "$schema_said" \
+            --data '{"LEI": "5493001KJTIIGC8Y1R17"}' --recipient "$holder" --wait 10 --json)"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          said="$(echo "$made" | jq -r .credential)"
+          "$cli" exchange grant carol "$said" --json | tee "$home/cli-grant" \
+            | jq -e '.hosts | length == 1'
+          grant="$(jq -r .said "$home/cli-grant")"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name holder --alias holder --poll --said --type grant \
+              > "$home/cli-grants" 2>&1 || true
+            if grep -q "$grant" "$home/cli-grants"; then break; fi
+            sleep 2
+          done
+          cat "$home/cli-grants"
+          grep -q "$grant" "$home/cli-grants"
+          timeout 120 kli ipex admit --name holder --alias holder --said "$grant"
+          kli vc list --name holder --alias holder --said | tee "$home/cli-granted-held"
+          grep -q "$said" "$home/cli-granted-held"
+          for _ in $(seq 1 10); do
+            "$cli" mailbox read carol --wait 2 > /dev/null
+            if "$cli" exchange show "$grant" --json | jq -e '.message.turn == "answered"'; then
+              break
+            fi
+          done
+          "$cli" exchange show "$grant"
+          "$cli" exchange show "$grant" --json | jq -e '.message.turn == "answered"'
+
+          # keripy's issuer grants.
+          timeout 120 kli vc create --name issuer --alias issuer --registry-name checks \
+            --schema "$schema_said" --recipient "$carol" --data '{"LEI": "5493001KJTIIGC8Y1R17"}' \
+            | tee "$home/for-carol"
+          theirs="$(sed -n 's/^\(E[A-Za-z0-9_-]\{43\}\) has been created\.$/\1/p' "$home/for-carol")"
+          test -n "$theirs"
+          timeout 120 kli ipex grant --name issuer --alias issuer --said "$theirs" --recipient "$carol"
+          granted=""
+          for _ in $(seq 1 10); do
+            "$cli" mailbox read carol --wait 2 > /dev/null
+            granted="$("$cli" exchange list --json | jq -r --arg s "$theirs" \
+              '.messages[] | select(.step == "grant" and .credential == $s and .sent == false) | .said')"
+            if [ -n "$granted" ]; then break; fi
+          done
+          "$cli" exchange list
+          test -n "$granted"
+          admitted="$("$cli" exchange admit carol "$granted" --json)"
+          echo "$admitted"
+          echo "$admitted" | jq -e '.verified'
+          "$cli" credential verify "$theirs" --json | jq -e '.ok'
+          admit="$(echo "$admitted" | jq -r .said)"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name issuer --alias issuer --poll --said --type admit \
+              > "$home/carol-admits" 2>&1 || true
+            if grep -q "$admit" "$home/carol-admits"; then break; fi
+            sleep 2
+          done
+          cat "$home/carol-admits"
+          grep -q "$admit" "$home/carol-admits"
+
       - name: This crate's witness's log
         if: always()
         run: cat "$RUNNER_TEMP/openkeri-witness.log" || true

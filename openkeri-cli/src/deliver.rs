@@ -89,10 +89,13 @@ pub fn deliver(
         let mut all = true;
         for message in &sent {
             match net::post(&url, message, &eid) {
-                Ok(status) if status < 300 => {}
-                Ok(status) => {
+                Ok((status, _)) if status < 300 => {}
+                Ok((status, reason)) => {
                     all = false;
-                    why = Some(format!("{eid} answered {status}"));
+                    why = Some(match reason.is_empty() {
+                        true => format!("{eid} answered {status}"),
+                        false => format!("{eid} answered {status}: {reason}"),
+                    });
                 }
                 Err(e) => {
                     all = false;

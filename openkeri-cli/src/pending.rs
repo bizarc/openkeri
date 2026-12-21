@@ -90,7 +90,10 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "type": format!("registry event of {}", plain(&event["registry"])),
             "said": said,
             "pre": event["registry"],
-            "waits_for": format!("witness receipts on its anchor, sn {} of {name}", plain(&event["anchor_sn"])),
+            "waits_for": match crate::credential::holds(&session, &issuer, &plain(&event["anchor_said"])) {
+                true => format!("its backers' signatures: {} of its backers must sign", plain(&event["threshold"])),
+                false => format!("witness receipts on its anchor, sn {} of {name}", plain(&event["anchor_sn"])),
+            },
             "next": format!("openkeri receipts gather {name}"),
         }));
     }

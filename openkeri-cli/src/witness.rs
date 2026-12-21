@@ -426,6 +426,16 @@ fn gather(c: Gather, global: &Global) -> Result<()> {
                 }
             ));
         }
+        for event in a["registry_events"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "registry event {}  {}\n",
+                plain(&event["said"]),
+                match event["accepted"] == true {
+                    true => "let through, and given to the witnesses",
+                    false => "waits for its backers' signatures",
+                }
+            ));
+        }
         if !a["unreached"].as_array().is_none_or(Vec::is_empty) {
             out.push_str(&format!("no URL for {}\n", plain(&a["unreached"])));
         }

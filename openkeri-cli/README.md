@@ -214,7 +214,8 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 | `schema add <F>`, `schema check <F>`, `schema list` | schemas held, and their digests | built |
 | `registry new <id> <name>` | a registry as keripy keeps it, with no backers (`vcp`, `iss`, `rev`) | built |
 | `registry list`, `registry show <name>` | the registries held, and the credentials each states | built |
-| `registry new <id> <name> --backers B... --threshold N` | a registry as keripy keeps it, with backers (`bis`, `brv`) | planned |
+| `registry new <id> <name> --backer B... [--backer-threshold N]` | a registry as keripy keeps it, with backers that sign each event (`vcp` without `NB`, `bis`, `brv`) | built |
+| `registry rotate <name> [--add B...] [--cut B...] [--backer-threshold N]` | changes the backers of a registry with backers (`vrt`) | built |
 | `registry new <id> <name> --blindable` | a registry of the ACDC specification (`rip`, `upd`), its state blindable | planned |
 | `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential | built |
 | `credential issue ... --private`, `--copies N` | a credential with blinded attributes, or many copies issued at once | planned |
@@ -229,6 +230,16 @@ witnessed: `--wait` waits for that, `pending` lists what still waits, and
 `receipts gather <id>` lets it through. The issuer's log and the
 registry's events then go to each of its witnesses, as keripy's issuer
 sends them.
+
+A registry made with `--backer` has each event signed by its backers:
+witnesses, named by prefix, whose introductions are held. Once the anchor
+holds, the event goes to each backer with the issuer's log and the
+registry's events; a backer signs it, and it counts when the signatures
+reach the threshold. Until then it waits: `pending` says so, and
+`receipts gather <id>` asks the backers again. While a registry's
+rotation waits, no other event of the registry is made, since each names
+the management event in force. keripy 1.3.6 has no service that signs as
+a backer; this crate's witness does.
 
 `credential export` writes what `kli vc export --full` writes, and
 `credential import` takes that: the issuer's log, the registry's events,

@@ -1255,9 +1255,11 @@ fn serve<P: Party>(
                 }
                 None => return Response::refused(400, "'typ' query param is required"),
             }
-            let sn = match request.param("sn").map(|sn| sn.parse::<u128>()) {
-                Some(Ok(sn)) => sn,
-                Some(Err(_)) => return Response::refused(400, "'sn' is not a number"),
+            let sn = match request.param("sn").map(|sn| crate::decimal::<u128>(&sn)) {
+                Some(Some(sn)) => sn,
+                Some(None) => {
+                    return Response::refused(400, "'sn' is not a sequence number in decimal")
+                }
                 None => 0,
             };
             match replayed(party.log(), &pre, sn) {
@@ -1590,7 +1592,12 @@ fn witness_answer(
                 return Response::refused(404, format!("no log of {pre} is held"));
             };
             let sn = match (request.param("sn"), request.param("said")) {
-                (Some(sn), _) => sn.parse::<u128>().ok(),
+                (Some(sn), _) => match crate::decimal::<u128>(&sn) {
+                    Some(sn) => Some(sn),
+                    None => {
+                        return Response::refused(400, "'sn' is not a sequence number in decimal")
+                    }
+                },
                 (None, Some(said)) => kel
                     .messages()
                     .find(|m| m.event.said() == said)

@@ -288,6 +288,12 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
     assert_eq!(hosts[0].answer(&by_said).body, response.body);
     assert_eq!(hosts[0].answer(&http::receipt_query(&pre, 4)).status, 404);
     assert_eq!(hosts[0].answer(&Request::get("/receipts")).status, 400);
+    // A sequence number is decimal digits alone: anything else is refused, not looked for.
+    let by_sn = |sn: &str| Request::get(&format!("/receipts?pre={pre}&sn={sn}"));
+    for bad in ["x", "", "%2B0", "-0", "0x0", "%200"] {
+        assert_eq!(hosts[0].answer(&by_sn(bad)).status, 400, "{bad}");
+    }
+    assert_eq!(hosts[0].answer(&by_sn("00")).body, response.body);
 
     // Another version of an event is not signed.
     let ixn = interact(&pre, 1, icp.said(), vec![]).unwrap();
@@ -697,6 +703,15 @@ fn a_refused_message_does_not_stop_the_rest_of_a_stream() {
     let events = Message::parse_bytes(&held.body).unwrap();
     let saids: Vec<_> = events.iter().map(|m| m.event.said()).collect();
     assert_eq!(saids, [icp.said(), ixn.said()]);
+    let mut from = |sn: &str| {
+        let query = format!("/query?typ=kel&pre={}&sn={sn}", icp.pre());
+        host.answer(&Request::get(&query))
+    };
+    for bad in ["x", "", "%2B1", "-1", "0x1", "%201"] {
+        assert_eq!(from(bad).status, 400, "{bad}");
+    }
+    let later = Message::parse_bytes(&from("1").body).unwrap();
+    assert_eq!(later[0].event.said(), ixn.said());
 
     // Every message refused: the request is, with the first message's reason.
     let mut refused = unsigned(icp.pre()).encode_bytes().unwrap();

@@ -402,6 +402,21 @@ fn an_answer_that_is_still_arriving_gives_only_its_whole_events() {
     assert!(mailbox::deliveries(b"").is_empty());
 }
 
+#[test]
+fn a_place_in_a_mailbox_is_decimal_digits_alone() {
+    // An event whose place is not decimal digits alone lacks its place, and is left out.
+    let event = |id: &str| format!("id: {id}\nevent: /receipt\ndata: x\n\n").into_bytes();
+    assert_eq!(mailbox::deliveries(&event("7"))[0].place, 7);
+    for bad in ["+7", "-7", "0x7", "7.0", ""] {
+        assert!(mailbox::deliveries(&event(bad)).is_empty(), "{bad}");
+    }
+    // A header's place that is not decimal digits alone leaves its topic where it is.
+    let mut places = BTreeMap::new();
+    mailbox::placed(&mut places, "/reply=+3, /receipt=4, /credential=-1");
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places.values().copied().collect::<Vec<u64>>(), [4]);
+}
+
 // ---- registrars and observers ----
 
 mod registries {

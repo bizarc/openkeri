@@ -190,7 +190,8 @@ Limits of what is built:
   peers, and gives the evidence to whoever asks. It reports only on the
   identifiers it follows, and it publishes nothing by itself: a
   validator asks, and judges the evidence against logs of its own.
-- **Checks against keripy.** CI runs this crate against keripy 1.3.6 in
+- **Checks against keripy.** CI runs this crate against keripy 1.3.6
+  and the newest keripy release, on each pull request and weekly, in
   both directions. This crate's client against a keripy witness: its
   introduction, receipts for an inception, an interaction and a rotation
   over HTTP and for an inception over TCP, the log it replays, its

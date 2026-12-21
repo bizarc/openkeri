@@ -1,0 +1,73 @@
+# Flows against keripy
+
+The `keripy` job in `.github/workflows/ci.yml` runs this crate against keripy 1.3.6
+from PyPI: keripy's command line (`kli`), this crate's command line (`openkeri`,
+from `openkeri-cli`), this crate's witness (`openkeri-serve`), and the ignored
+tests in `openkeri-net/tests/keripy.rs`. Each flow below is run in both
+directions:
+
+- **keripy → this crate**: keripy makes it, and this crate takes it and
+  verifies it.
+- **this crate → keripy**: this crate makes it, and keripy takes it and
+  verifies it.
+
+A step fails where the two disagree. Where a direction is not run, the reason is
+written down under "Decisions".
+
+The job has two halves. The first uses one keripy witness (`wan`, on port 5642),
+which keeps the mailboxes; the second uses this crate's witness (port 5652). The
+step names below are the names in the job.
+
+## The flows
+
+| Flow | keripy → this crate | this crate → keripy |
+|---|---|---|
+| Single-signature log | **Run.** "keripy and this crate's command line make the same log": `openkeri log import` takes the log `kli export` writes, event for event. "A keripy controller uses this crate's witness": the witness takes keripy's inception, rotation and interaction and receipts each. | **Run.** The same step: one salt makes the same identifier and the same three events on both sides. "This crate's command line uses a keripy witness, and keripy takes the logs": keripy resolves the introduction and holds the log. |
+| Multi-signature group | **Run.** "Two keripy controllers form a group through this crate's witness": `kli multisig incept` by both members; this crate's witness verifies and receipts the inception, and the command line, resolving the group's introduction, holds it with both keys. | **Run.** "This crate's command line uses a keripy witness, and keripy takes the logs": the command line proposes a group of carol and keripy's kim, `kli multisig join` signs it, then the same for the group's rotation; `kli status` shows each. |
+| Delegation | **Run.** "A keripy delegator approves a delegate through this crate's witness" (inception) and "A keripy delegate rotates through this crate's witness" (rotation): the delegate asks through a proxy, `kli delegate confirm` anchors, this crate's witness holds the event and the command line holds it with its delegator. Also keripy as delegator of the command line's erin, in "This crate's command line uses a keripy witness": the command line takes keripy's anchor. | **Run.** "This crate's command line uses a keripy witness" (carol delegates dave's inception) and "keripy takes a delegated rotation this crate's command line makes" (dave's rotation): keripy, resolving both introductions, holds dave's log as anchored. |
+| Partial rotation | **Run.** "A keripy group rotates with one member's key through this crate's witness": a group of two whose next threshold is one; `kli multisig rotate` with one signing member reveals one of the two next keys, from place 1 to place 0. This crate's witness receipts it and the command line holds it. | **Run.** "keripy takes a group rotation that reveals one of two next keys": the command line's group of kim and carol, next threshold one, rotates with carol's key alone (`group rotate --signing carol`), from place 1 to place 0. keripy's witness receipts it, and keripy holds it. |
+| Recovery (a rotation that supersedes interactions) | **Not run: keripy cannot.** See "Decisions". | **Run.** "keripy takes a recovery rotation this crate's command line makes": `openkeri id rotate --recover` rotates over two interactions keripy already holds; `kli import` takes the log again and keripy holds the rotation in their place. |
+| Registries with backers | **Partly run.** "This crate verifies a credential keripy issues from a registry that can have backers": a registry without the `NB` trait and with no backers, so its issuance is a `bis`. A registry with a backer: **not run: keripy cannot.** See "Decisions". | **Run.** "keripy takes a credential this crate issues from a registry with a backer": one backer, threshold one, whose signatures go with the registry's inception and the issuance; `kli vc import` takes them and `kli vc list` shows the credential. |
+| Registries with no backers | **Run.** "This crate verifies a credential keripy issues" and "A keripy issuer publishes a registry to this crate's witness". | **Run.** "keripy takes a credential this crate issues". |
+| IPEX grant and admit | **Run.** "This crate admits a credential keripy grants": `kli ipex grant` sends the grant to this crate's issuer and writes it to a file; this crate takes the grant and each part it embeds (`acdc`, `iss`, `anc`) with that part's attachments, verifies the credential, admits, and sends the admit to the keripy issuer's mailbox; `kli ipex list --type admit` shows it. | **Run.** "keripy admits a credential this crate grants": this crate's issuer grants keripy's holder the credential it issued, each embedded part carrying its attachments as keripy's do; `kli ipex list --type grant` shows the grant, `kli ipex admit` admits it, and this crate takes the admit from its mailbox. |
+
+Besides the job, `cargo test` holds keripy's published vectors (see the
+README's "Tests"): signed logs with weighted thresholds and with delegation
+(`tests/keripy_logs.rs`), and registry events with backers byte for byte
+(`tests/k9.rs`). Two tests in `openkeri-net/tests/keripy.rs` run with no keripy
+and check what the job sends first: a grant made as `kli ipex grant` makes one,
+taken and admitted, and a registry with a backer read back from its stream.
+
+## Decisions
+
+**Recovery, keripy → this crate: not run.** keripy 1.3.6's command line has no
+way to make a rotation over interactions. `kli rotate` always makes the event
+after the last one, and `kli rollback` takes back an interaction only while no
+witness has receipted it, which no one else has then seen. keripy's library can
+make one, through a script against `keri.core.eventing.rotate`, but that tests
+code no keripy user runs from the command line. This crate's own tests hold the
+rule (`tests/rules.rs`, `tests/k8.rs` for a witness that takes a superseding
+rotation), and keripy's handling of one this crate makes is run.
+
+**Registry with a backer, keripy → this crate: not run.** keripy 1.3.6 makes a
+registry with backers (`kli vc registry incept --no-backers "" --backers B`),
+but nothing in it signs as a registry's backer: there is no backer service, and
+the issuer's registrar sends registry events to its key event log's witnesses
+and collects no backer signatures. keripy's issuer takes its own events without
+them. This crate counts a backer's signatures toward the registry's threshold
+(the README's `tel` row) and holds an event that lacks them, so it would hold
+every event of such a registry; that difference is this crate's rule, not a
+fault on either side. What is run: keripy's registry of the backer kind with no
+backers, and keripy taking this crate's registry with a signing backer.
+
+**`--no-backers` in `kli vc registry incept`.** The option is stored as given
+and defaults to true, so any value but an empty string (`--no-backers False`
+included) makes a registry with no backers. The job passes an empty string.
+
+## When adding a flow
+
+Give each new step `if: ${{ !cancelled() }}`, a `timeout` on every `kli` call
+that talks to a witness or waits for another party, and a check that fails the
+step when the two sides disagree. In bash run with `-e`, `! command` never
+stops the script: check that something is absent with
+`if command; then exit 1; fi`.

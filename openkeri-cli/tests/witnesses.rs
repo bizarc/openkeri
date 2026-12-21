@@ -222,6 +222,82 @@ fn an_event_waits_while_its_witness_is_down_and_holds_after_a_gather() {
 }
 
 #[test]
+fn a_recovery_rotation_is_receipted_and_others_take_it_from_the_witness() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let store = controller(&dir, &services);
+    let made = json(&openkeri(
+        &store,
+        &[
+            "id",
+            "new",
+            "alice",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(made["outcome"], "accepted", "{made}");
+    let pre = text(&made["pre"]);
+    let oobi = text(
+        &json(&run(
+            &store,
+            None,
+            &["oobi", "make", "alice", "--json"],
+            None,
+        ))["urls"][0],
+    );
+    let interacted = json(&openkeri(
+        &store,
+        &[
+            "id", "interact", "alice", "--data", "{}", "--wait", "5", "--json",
+        ],
+    ));
+    assert_eq!(interacted["outcome"], "accepted", "{interacted}");
+
+    // Another controller holds the interaction before the recovery.
+    let other = dir.join("other.redb");
+    ok(&run(
+        &other,
+        None,
+        &["oobi", "resolve", &oobi, "--alias", "alice"],
+        None,
+    ));
+    let held = json(&run(&other, None, &["id", "show", &pre, "--json"], None));
+    assert_eq!(held["sn"], 1);
+
+    let recovered = json(&openkeri(
+        &store,
+        &[
+            "id",
+            "rotate",
+            "alice",
+            "--recover",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(recovered["outcome"], "accepted", "{recovered}");
+    assert_eq!(recovered["sn"], 1);
+    assert_eq!(recovered["receipts"]["receipts"], 1, "{recovered}");
+
+    // What the witness replays brings the other controller the rotation over the interaction.
+    ok(&run(
+        &other,
+        None,
+        &["oobi", "resolve", &oobi, "--alias", "alice"],
+        None,
+    ));
+    let held = json(&run(&other, None, &["id", "show", &pre, "--json"], None));
+    assert_eq!(held["sn"], 1, "{held}");
+    assert_eq!(held["keys"], recovered["keys"], "{held}");
+    assert_eq!(held["events"][1]["type"], "rot", "{held}");
+}
+
+#[test]
 fn witness_terms_that_cannot_hold_are_refused() {
     let witnesses = Services::witnesses(2);
     let dir = dir();

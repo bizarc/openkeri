@@ -135,6 +135,12 @@ pub struct Rotate {
     /// witnesses do not change, and keripy's default for their number where they do.
     #[arg(long)]
     toad: Option<u64>,
+    /// Recover: put the rotation at the sequence number after the latest establishment event,
+    /// so that it supersedes every interaction event since, as a controller does when a key in
+    /// use may have signed what it did not mean to. The next keys come into use as in any
+    /// rotation.
+    #[arg(long)]
+    recover: bool,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -601,11 +607,40 @@ pub fn sn_of(state: &Map<String, Value>) -> Result<u64> {
         .ok_or_else(|| crate::Error("the sequence number is past 64 bits".into()))
 }
 
+/// Where a recovery rotation goes: the sequence number after the latest establishment event,
+/// and that event's digest. Refused where no interaction event follows it.
+fn recovery_point(state: &Map<String, Value>, name: &str) -> Result<(u64, String)> {
+    let events = state["events"].as_array().cloned().unwrap_or_default();
+    let Some(at) = events
+        .iter()
+        .rposition(|e| matches!(e["type"].as_str(), Some("icp" | "rot" | "dip" | "drt")))
+    else {
+        return fail(format!("the log of '{name}' has no establishment event"));
+    };
+    if at + 1 == events.len() {
+        return fail(format!(
+            "no interaction event follows the latest establishment event of '{name}': there is \
+             nothing to recover from, so rotate without --recover"
+        ));
+    }
+    let established = &events[at];
+    let sn = established["sn"]
+        .as_u64()
+        .ok_or_else(|| crate::Error("the sequence number is past 64 bits".into()))?;
+    Ok((
+        sn + 1,
+        text(established.as_object().unwrap_or(&Map::new()), "said"),
+    ))
+}
+
 fn rotate(c: Rotate, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let pre = own_pre(&session, &c.name)?;
     let held = ready(&session, &pre, &c.name)?;
-    let sn = sn_of(&held)? + 1;
+    let (sn, prior) = match c.recover {
+        true => recovery_point(&held, &c.name)?,
+        false => (sn_of(&held)? + 1, last_said(&held)),
+    };
     let (version, kind) = format_of(&session, &pre)?;
     let (cuts, adds, toad) = witness_change(&session, &held, &c.name, &c.cuts, &c.adds, c.toad)?;
     let after: Vec<Value> = held["witnesses"]
@@ -626,7 +661,7 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
         json!({
             "pre": pre,
             "sn": sn,
-            "prior": last_said(&held),
+            "prior": prior,
             "keys": keys["keys"],
             "next": keys["next"],
             "threshold": threshold(c.threshold.as_deref(), count)?,

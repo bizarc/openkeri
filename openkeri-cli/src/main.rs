@@ -24,6 +24,7 @@ mod oobi;
 mod out;
 mod party;
 mod pending;
+mod stream;
 mod watcher;
 mod witness;
 
@@ -130,6 +131,10 @@ enum Command {
     /// A recovery code: the key an identifier commits to, and the exit rotation it signs.
     #[command(subcommand)]
     Recovery(keys::Recovery),
+    /// CESR streams as files: name each code, make the stream again, and verify every log,
+    /// registry and credential in one.
+    #[command(subcommand)]
+    Stream(stream::Stream),
 }
 
 /// What a command needs from the command line as a whole.
@@ -171,6 +176,7 @@ fn main() -> ExitCode {
         Command::Salt(c) => keys::run_salt(c, &global),
         Command::Key(c) => keys::run_key(c, &global),
         Command::Recovery(c) => keys::run_recovery(c, &global),
+        Command::Stream(c) => stream::run(c, &global),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

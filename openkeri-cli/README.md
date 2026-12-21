@@ -357,8 +357,16 @@ with the group's alias.
 
 | command | does | status |
 |---|---|---|
-| `stream annotate <F>`, `stream deannotate <F>` | a CESR stream with its codes named, and back | planned |
-| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified | planned |
+| `stream annotate <F> [--out F]`, `stream deannotate <F> [--out F]` | a CESR stream with its codes named, one per line, and the stream again from that text | built |
+| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified | built |
+
+A stream is read from a file, or from standard input where the file is
+`-`. `stream verify` takes the stream in for the length of the command
+only, alongside what the controller holds (a schema, say), and writes
+nothing. It lists what became of each event, and each credential's
+report and state. It fails if any event is refused or any credential
+does not verify. A copy of a set, exported with its proof, is read as
+`credential verify` reads it. It needs no passcode.
 
 ## Tests
 

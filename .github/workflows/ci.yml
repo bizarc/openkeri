@@ -454,8 +454,19 @@ jobs:
           # group's apply to kim's mailbox (`/multisig/exn`), `kli ipex join` verifies carol's
           # signature, signs, and sends its own back. Once carol reads it, the apply holds
           # both, and carol, whose key signs first, is the member keripy elects to send it, to
-          # kim's own identifier, where keripy takes it with both signatures.
-          made="$("$cli" exchange apply team --to kim \
+          # vic in a keystore of its own (kim's keystore holds the group, and keripy lists a
+          # message from one of a keystore's own identifiers as sent, not received). vic takes
+          # it with both signatures.
+          kli init --name cli-verifier --nopasscode --salt 0AAopenkeri-ci-salt-0009
+          timeout 60 kli oobi resolve --name cli-verifier --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name cli-verifier --alias vic --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          vic="$(kli aid --name cli-verifier --alias vic)"
+          timeout 60 kli oobi resolve --name cli-verifier --oobi-alias team \
+            --oobi "http://127.0.0.1:5642/oobi/$team/witness/$wan"
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$vic/witness/$wan" --alias vic
+          made="$("$cli" exchange apply team --to vic \
             --schema EAJUzx2s17wuQMiOi1M-9bRXYp8ZJqWMc-S8k_p7GH4Q --json)"
           echo "$made"
           echo "$made" | jq -e --arg kim "$kim" '.waiting == true and .members[$kim] == [$wan]' \
@@ -485,7 +496,7 @@ jobs:
           cat "$home/ipex-join"
           grep -q "$apply" "$home/ipex-join"
           for _ in $(seq 1 10); do
-            timeout 60 kli ipex list --name cli-member --alias kim --poll --said --type apply \
+            timeout 60 kli ipex list --name cli-verifier --alias vic --poll --said --type apply \
               > "$home/applies" 2>&1 || true
             if grep -q "$apply" "$home/applies"; then break; fi
             sleep 2

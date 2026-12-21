@@ -438,6 +438,14 @@ impl Endpoints {
                 }
                 if !url.is_empty() {
                     Oobi::parse(url)?;
+                    // The record is the location for this scheme: a URL of another scheme
+                    // would send a client that asked for one, `https` say, to another.
+                    let named = url.split_once("://").map_or("", |(s, _)| s);
+                    if !named.eq_ignore_ascii_case(scheme) {
+                        return err(format!(
+                            "the URL '{url}' is not of the scheme '{scheme}' the reply names"
+                        ));
+                    }
                 }
                 let value = (!url.is_empty()).then(|| Value::String(url.into()));
                 (eid, format!("loc/{scheme}"), value)

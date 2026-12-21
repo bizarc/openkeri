@@ -1,0 +1,70 @@
+# The rules a log enforces, each with its test
+
+Each rule of the README's "The rules a log enforces", and each case of the
+escrow paragraph after it, split into its separate checks. Each test starts
+from a case the log accepts and changes only the one thing its rule covers,
+then expects the rule's own error or outcome. A test named twice covers two
+rules, each with a change of its own.
+
+## The rules
+
+| Rule | Test | What the test changes |
+|---|---|---|
+| **Inception.** The identifier is the event's digest | `kel_refusals::a_digest_identifier_that_is_not_the_digest_of_its_inception_is_refused` | The identifier is another inception's digest |
+| **Inception.** ... or its one key | `kel_refusals::a_key_identifier_that_is_not_the_events_one_key_is_refused` | A key identifier that is another key than the event's one key |
+| **Inception.** The signatures meet the event's own threshold | `rules::rule_inception_the_signatures_meet_the_events_own_threshold` | One signature of two, under a threshold of two |
+| **Rotation.** The keys revealed are the ones the prior establishment event committed to by digest | `rules::a_rotation_to_a_key_that_was_not_committed_to_is_refused` | The rotation names and is signed by a key nothing committed to |
+| **Rotation.** ... enough of them to meet that event's next threshold | `rules::rule_rotation_the_keys_revealed_meet_the_prior_next_threshold` | One of two committed keys signs, where the prior next threshold is two; the rotation's own threshold is met either way |
+| **Rotation.** The current signing key cannot rotate; only a committed key can | `rules::rule_rotation_the_current_signing_key_cannot_rotate` | The rotation names and is signed by the current key instead of the committed one |
+| **Interaction.** The signatures meet the current threshold | `rules::rule_interaction_the_signatures_meet_the_current_threshold` | One signature of two, under a threshold of two |
+| **Order.** The sequence number continues the log | `rules::events_out_of_order_or_with_a_wrong_prior_are_refused` | An interaction at sequence number 2 where the log holds 1 event |
+| **Order.** The prior digest continues the log | `rules::events_out_of_order_or_with_a_wrong_prior_are_refused` | An interaction at sequence number 1 whose prior digest is another digest |
+| **Witnesses.** Enough of the identifier's witnesses signed the event | `rules::an_event_needs_receipts_from_enough_of_its_witnesses` | One receipt where the threshold is two |
+| **Witnesses.** A witness is named by a key that cannot rotate | `k1::a_witness_with_a_transferable_key_is_refused` | One witness is named by a transferable key |
+| **Witnesses.** A receipt message adds its receipts to the event it names | `rules::rule_witnesses_a_receipt_message_adds_its_receipts_to_the_event_it_names` | The receipt names another event's digest |
+| **Endorsements.** A signature by an identifier that is neither the controller nor a witness names its signer | `rules::rule_endorsements_name_their_signer` | The endorsement names another identifier than the one whose key signed |
+| **Endorsements.** ... and is checked against the keys of the signer's establishment event it names | `rules::rule_endorsements_are_checked_against_the_establishment_event_they_name` | The signature by the inception's key names the signer's rotation |
+| **Endorsements.** ... or of the latest one | `rules::rule_endorsements_that_name_no_event_are_checked_against_the_latest` | Naming no event, the signature is by the inception's key, not the latest rotation's |
+| **Seals.** A seal has the labels of its kind | `rules::rule_seals_have_the_labels_of_their_kind`, `rules::rule_seals_have_the_labels_of_their_kind_in_a_registrys_anchor` | The anchor of a delegated event, or of a registry event, has one label more than a key event seal |
+| **Seals.** ... in their order | `rules::rule_seals_have_their_labels_in_order` | A key event seal's labels `s`, `i`, `d` instead of `i`, `s`, `d` |
+| **Traits.** `EO` refuses interactions | `rules::rule_traits_eo_refuses_interactions` | The inception states `EO` |
+| **Traits.** `DND` refuses delegated events | `rules::rule_traits_dnd_refuses_delegated_events` | The delegator's inception states `DND` |
+| **Traits.** `RB` asks for a registrar backer seal for each backer | `kel_refusals::a_rotation_that_adds_a_registrar_backer_without_its_seal_is_refused` | A rotation of a log under `RB` adds a backer and anchors no seal for it |
+| **Traits.** Of `RB` and `NRB` the later holds | `rules::rule_traits_of_rb_and_nrb_the_later_holds` | The inception states `NRB`, `RB` instead of `RB`, `NRB` |
+| **Fields.** An event has the fields of its type | `rules::rule_fields_an_event_has_the_fields_of_its_type` | The inception without `c` |
+| **Fields.** ... in their order | `rules::rule_fields_an_event_has_its_fields_in_their_order` | `kt` and `k` swapped |
+| **Fields.** ... and no others | `rules::rule_fields_an_event_has_no_other_fields` | A field `x` added |
+| **Delegation.** The delegator's log anchors a delegated event in a seal | `rules::rule_delegation_the_delegators_log_anchors_the_event_in_a_seal` | The delegator has not anchored the delegated inception |
+| **Forks.** A second validly signed event at a sequence number the log holds makes the log duplicitous | `rules::two_valid_events_at_one_sequence_number_are_a_fork` | The second interaction unsigned (refused, no fork), then signed (a fork) |
+| **Forks.** The log keeps the event it saw first and holds the other as evidence | `rules::two_valid_events_at_one_sequence_number_are_a_fork` | Which event the log holds at sequence number 1, and which in its forks |
+| **Recovery.** A rotation supersedes an interaction at its sequence number, and every event after it | `rules::a_rotation_supersedes_interactions_and_recovers_the_log` | A rotation at sequence number 1 over interactions at 1 and 2 |
+| **Recovery.** ... when no rotation has been accepted there or later | `rules::rule_recovery_only_where_no_rotation_is_accepted_there_or_later` | A rotation accepted at sequence number 2, or at 1, before the same recovering rotation comes |
+| **Recovery.** An interaction offered where the log holds a rotation is refused | `kel_refusals::an_interaction_where_the_log_holds_a_rotation_is_refused` | An interaction at sequence number 1 after a rotation there |
+| **Recovery.** A delegated rotation supersedes the latest delegated rotation at its sequence number | `k5::a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation` | After another rotation follows, a third version at sequence number 1 is a fork, whatever the delegator anchors |
+| **Recovery.** ... when the delegator anchored it later: in a later event | `k5::a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation` | The delegator anchors the delegate's own rotation in a later event than the taken one |
+| **Recovery.** ... later in one event's seal list | `k5::of_two_rotations_one_event_delegates_the_later_seal_holds` | Both seals in one event: the later seal supersedes, the earlier one is a fork |
+| **Recovery.** ... or in an event that superseded the one that anchored the other | `k5::recovery_reaches_down_from_the_log_where_a_rule_is_met` | The delegator's recovery rotation anchors the delegate's own rotation |
+| **First seen.** Each accepted event gets a first-seen number | `rules::rule_first_seen_each_accepted_event_gets_a_number` | A refused interaction gets none; accepted, it gets the next number |
+| **First seen.** Superseded events stay | `rules::rule_first_seen_superseded_events_stay` | A recovery rotation over an interaction: the interaction stays, with its number |
+| **First seen.** The log replays every event in the order it saw them | `rules::rule_first_seen_the_log_replays_every_event_in_the_order_it_saw_them` | The replay holds the interaction before the rotation at the same sequence number |
+| **Local and remote.** A validator takes an event of an identifier it controls from a local source only | `rules::rule_local_an_identifier_the_validator_controls` | The same inception from a remote source |
+| **Local and remote.** ... that it witnesses ... | `rules::rule_local_an_identifier_the_validator_witnesses` | The same inception from a remote source, at its witness |
+| **Local and remote.** ... or that it delegates ... | `rules::rule_local_an_identifier_the_validator_delegates` | The same delegated inception from a remote source, at its delegator |
+
+## The escrow
+
+Each test shows `Log::process` refusing the event, `Log::receive` holding
+it, and the cure taking it in.
+
+| Rule | Test | What the test changes |
+|---|---|---|
+| `Log::process` refuses what it cannot accept now; `Log::receive` holds in escrow what a later arrival may cure, and tries it again after each acceptance | `rules::rule_escrow_an_event_that_arrived_before_the_one_it_follows` | The interaction refused by `process`, held by `receive`, and taken when its inception is accepted |
+| Held: an event that arrived before the one it follows | `rules::rule_escrow_an_event_that_arrived_before_the_one_it_follows` | The interaction comes before the inception |
+| Held: an event with too few signatures | `rules::rule_escrow_an_event_with_too_few_signatures` | One signature of two; the second comes later |
+| Held: an event with too few witness receipts | `rules::rule_escrow_an_event_with_too_few_witness_receipts` | No receipt; it comes later in a receipt message |
+| Held: a delegated event its delegator has not yet anchored | `rules::rule_escrow_a_delegated_event_its_delegator_has_not_yet_anchored` | The delegator anchors it after it came |
+| Held: a receipt for an event not yet held | `rules::rule_escrow_a_receipt_for_an_event_not_yet_held` | The receipt comes before its event |
+| Held: an endorsement whose signer's log is not yet held | `rules::rule_escrow_an_endorsement_whose_signers_log_is_not_yet_held` | The endorser's inception comes after the endorsement |
+| Held: a remote event that must come from a local source | `rules::rule_escrow_a_remote_event_that_must_come_from_a_local_source` | The validator's own inception from a remote source; then from a local one |
+| The escrow has a limit | `rules::rule_escrow_has_a_limit` | The same second event, under a limit of one instead of two |
+| The caller drops what has waited too long: the crate reads no clock | `rules::rule_escrow_the_caller_drops_what_has_waited_too_long` | The caller drops the held event before its cure comes; kept, it is taken |

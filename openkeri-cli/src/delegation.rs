@@ -354,7 +354,7 @@ fn fetch_delegator(session: &Session, delegator: &str, from: Option<&PathBuf>) -
 }
 
 /// Whether the controller's log holds an identifier's event.
-fn holds(session: &Session, pre: &str, said: &str) -> bool {
+pub fn holds(session: &Session, pre: &str, said: &str) -> bool {
     state(session, pre).is_ok_and(|s| {
         s["events"]
             .as_array()

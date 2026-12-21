@@ -284,6 +284,46 @@ jobs:
           kli status --name cli-member --alias team | tee "$home/status"
           grep -q "$team" "$home/status"
 
+          # The group rotates: each member rotates its own identifier, each takes in the other's
+          # log again, the command line proposes the rotation, and keripy joins it.
+          "$cli" id rotate carol --wait 10 --json | jq -e '.outcome == "accepted"'
+          timeout 120 kli rotate --name cli-member --alias kim
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$kim/witness/$wan" --alias kim
+          carol="$("$cli" id show carol --json | jq -r .pre)"
+          timeout 60 kli query --name cli-member --alias kim --prefix "$carol"
+          made="$("$cli" group rotate team --json)"
+          echo "$made"
+          said="$(echo "$made" | jq -r .said)"
+          PYTHONUNBUFFERED=1 timeout 120 kli multisig join --name cli-member --group team \
+            --auto > "$home/join" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            "$cli" group list --json > "$home/proposals"
+            if jq -e --arg kim "$kim" --arg said "$said" \
+              '[.proposals[] | select(.said == $said and (.signed | index($kim)))] | length > 0' \
+              "$home/proposals" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/proposals"
+          "$cli" group finish "$said" --wait 30 --json > "$home/team" || true
+          cat "$home/team"
+          if ! jq -e '.outcome == "accepted"' "$home/team"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/join"
+            exit 1
+          fi
+          if ! wait "$joiner"; then
+            cat "$home/join"
+            exit 1
+          fi
+          cat "$home/join"
+          "$cli" group show team --json | jq -e '.state.sn == 1'
+          kli status --name cli-member --alias team | tee "$home/status"
+          grep -q "Seq No:.*1" "$home/status"
+
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer
       # on each side has keripy's witness as its witness.

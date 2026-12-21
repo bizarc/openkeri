@@ -147,6 +147,9 @@ pub struct Gathering {
     event: Event,
     keys: Vec<String>,
     threshold: Threshold,
+    /// For a rotation: the next key digests the prior establishment event committed to, and
+    /// their threshold, which the keys that sign it must also meet.
+    prior_next: Option<(Vec<String>, Threshold)>,
     signatures: Vec<IndexedSignature>,
 }
 
@@ -156,10 +159,19 @@ impl Gathering {
     pub fn new(event: Event, log: &Log) -> Result<Self> {
         label(&event)?;
         let state = log.state_after(&Message::new(event.clone(), vec![]))?;
+        let prior_next = match event.ilk() {
+            "rot" | "drt" => event.sn()?.checked_sub(1).and_then(|at| {
+                let kel = log.kel(event.pre())?;
+                let prior = kel.state_at(at)?;
+                Some((prior.next.clone(), prior.next_threshold.clone()))
+            }),
+            _ => None,
+        };
         Ok(Self {
             event,
             keys: state.keys,
             threshold: state.threshold,
+            prior_next,
             signatures: vec![],
         })
     }
@@ -168,14 +180,27 @@ impl Gathering {
         &self.event
     }
 
-    /// A member's own signature, at the place of its key among the group's keys. It is added to
-    /// those gathered and given back, to send to the other members.
+    /// A member's own signature, at the place of its key among the group's keys. For a
+    /// rotation it also names the place of the key's digest among the prior event's next key
+    /// digests, or none where the prior event did not commit to the key: a member the rotation
+    /// brings in, say. It is added to those gathered and given back, to send to the other
+    /// members.
     pub fn sign(&mut self, signer: &Signer) -> Result<IndexedSignature> {
         let key = signer.public_key();
         let Some(index) = self.keys.iter().position(|k| *k == key) else {
             return err("the key is not one of the group's keys for this event");
         };
-        let signature = signer.sign_indexed(&self.event.raw, index as u32);
+        let mut signature = signer.sign_indexed(&self.event.raw, index as u32);
+        if let Some((next, _)) = &self.prior_next {
+            let mut ondex = None;
+            for (place, digest) in next.iter().enumerate() {
+                if crate::digest::holds(digest, key.as_bytes())? {
+                    ondex = Some(place as u32);
+                    break;
+                }
+            }
+            signature.ondex = ondex;
+        }
         self.add(signature.clone())?;
         Ok(signature)
     }
@@ -261,10 +286,16 @@ impl Gathering {
         Ok(checked)
     }
 
-    /// Whether the signatures gathered meet the event's signing threshold.
+    /// Whether the signatures gathered meet the event's signing threshold and, for a rotation,
+    /// the prior event's next threshold with the keys it committed to.
     pub fn ready(&self) -> bool {
         let signed: Vec<u32> = self.signatures.iter().map(|s| s.index).collect();
+        let revealed: Vec<u32> = self.signatures.iter().filter_map(|s| s.ondex).collect();
         self.threshold.satisfied_by(&signed)
+            && self
+                .prior_next
+                .as_ref()
+                .is_none_or(|(_, threshold)| threshold.satisfied_by(&revealed))
     }
 
     /// The group event with the signatures gathered, to give to a log once [`Gathering::ready`].

@@ -767,6 +767,51 @@ fn two_members_gather_signatures_on_a_group_event() {
 }
 
 #[test]
+fn a_group_rotation_brings_in_a_key_the_prior_event_did_not_commit_to() {
+    let party = open(json!({}));
+    let key = |n: u8| ask("key", json!({ "seed": seed(n) }))["key"].clone();
+    let next = |n: u8| ask("key", json!({ "seed": seed(n) }))["digest"].clone();
+    let gather = |event: &Value, n: u8| {
+        ask(
+            "party.gather",
+            json!({ "party": party, "event": event, "seed": seed(n) }),
+        )
+    };
+    // Two keys now; the next threshold is met by one committed key alone.
+    let group = ask(
+        "incept",
+        json!({
+            "keys": [key(71), key(72)], "threshold": 2,
+            "next": [next(73)], "next_threshold": 1,
+        }),
+    );
+    gather(&group["event"], 71);
+    let complete = gather(&group["event"], 72)["complete"].clone();
+    ask("party.own", json!({ "party": party, "pre": group["pre"] }));
+    take(party, &s(&complete), true);
+
+    // The rotation puts a key the inception never committed to first, and the committed one
+    // second: one signature meets the new threshold, but only the committed key meets the
+    // prior next threshold.
+    let rotation = ask(
+        "rotate",
+        json!({
+            "pre": group["pre"], "sn": 1, "prior": group["said"],
+            "keys": [key(74), key(73)], "threshold": 1,
+            "next": [next(75)], "next_threshold": 1,
+        }),
+    );
+    let brought_in = gather(&rotation["event"], 74);
+    assert_eq!(brought_in["ready"], false, "{brought_in}");
+    let committed = gather(&rotation["event"], 73);
+    assert_eq!(committed["ready"], true, "{committed}");
+    let taken = take(party, &s(&committed["complete"]), true);
+    assert_eq!(taken["taken"][0]["outcome"], "accepted", "{taken}");
+    let state = ask("party.state", json!({ "party": party, "pre": group["pre"] }));
+    assert_eq!(state["identifier"]["sn"], 1, "{state}");
+}
+
+#[test]
 fn every_gathering_of_a_party_is_kept_in_its_records() {
     let (a, a_pre, a_icp) = controller(SALT, &[]);
     let (b, b_pre, b_icp) = controller("0AAwMTIzNDU2Nzg5YWJjZGVn", &[]);

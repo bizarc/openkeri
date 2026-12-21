@@ -468,6 +468,17 @@ fn every_command_has_help() {
         vec!["receipts", "show", "--help"],
         vec!["oobi", "--help"],
         vec!["oobi", "resolve", "--help"],
+        vec!["oobi", "make", "--help"],
+        vec!["endpoint", "--help"],
+        vec!["endpoint", "add", "--help"],
+        vec!["endpoint", "show", "--help"],
+        vec!["location", "add", "--help"],
+        vec!["contact", "list", "--help"],
+        vec!["contact", "rename", "--help"],
+        vec!["mailbox", "read", "--help"],
+        vec!["watcher", "add", "--help"],
+        vec!["watcher", "ask", "--help"],
+        vec!["duplicity", "show", "--help"],
     ] {
         let text = ok(&openkeri(&store, &args));
         assert!(text.contains("Usage: openkeri"), "{args:?}: {text}");

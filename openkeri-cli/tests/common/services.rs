@@ -1,0 +1,144 @@
+//! openkeri's own services, run in the test process as the binary `openkeri-serve` runs them,
+//! each on a port of its own, until they are dropped.
+
+use std::path::PathBuf;
+
+use openkeri_serve::{new_key, run as serve, Config, Kind, Running};
+use serde_json::{json, Value};
+
+struct Service {
+    kind: Kind,
+    dir: PathBuf,
+    port: u16,
+    pre: String,
+    settings: Value,
+    running: Option<Running>,
+}
+
+pub struct Services {
+    runtime: tokio::runtime::Runtime,
+    items: Vec<Service>,
+}
+
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+impl Services {
+    pub fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        Self {
+            runtime,
+            items: Vec::new(),
+        }
+    }
+
+    /// Witnesses, `count` of them.
+    pub fn witnesses(count: usize) -> Self {
+        let mut services = Self::new();
+        for _ in 0..count {
+            services.start(Kind::Witness, json!({}));
+        }
+        services
+    }
+
+    /// Starts a service with a key of its own, and gives its place among these.
+    pub fn start(&mut self, kind: Kind, settings: Value) -> usize {
+        let dir = super::dir();
+        let pre = new_key(dir.join("service.key")).unwrap();
+        self.items.push(Service {
+            kind,
+            dir,
+            port: free_port(),
+            pre,
+            settings,
+            running: None,
+        });
+        let n = self.items.len() - 1;
+        self.again(n);
+        n
+    }
+
+    fn config(&self, n: usize) -> Config {
+        let item = &self.items[n];
+        let port = item.port;
+        let mut settings = item.settings.clone();
+        settings["key"] = json!("service.key");
+        settings["store"] = json!("state.redb");
+        settings["http"] = json!(format!("127.0.0.1:{port}"));
+        settings["urls"] = json!([format!("http://127.0.0.1:{port}/")]);
+        Config::parse(&settings.to_string(), Some(&item.dir)).unwrap()
+    }
+
+    /// Starts service `n` again, on its port and over its store.
+    pub fn again(&mut self, n: usize) {
+        let config = self.config(n);
+        let kind = self.items[n].kind;
+        let running = self.runtime.block_on(serve(kind, &config)).unwrap();
+        self.items[n].running = Some(running);
+    }
+
+    pub fn stop(&mut self, n: usize) {
+        if let Some(running) = self.items[n].running.take() {
+            self.runtime.block_on(running.stop());
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn pre(&self, n: usize) -> String {
+        self.items[n].pre.clone()
+    }
+
+    pub fn pres(&self) -> Vec<String> {
+        self.items.iter().map(|i| i.pre.clone()).collect()
+    }
+
+    pub fn url(&self, n: usize) -> String {
+        format!("http://127.0.0.1:{}/", self.items[n].port)
+    }
+
+    pub fn oobi(&self, n: usize) -> String {
+        format!("{}oobi/{}/controller", self.url(n), self.items[n].pre)
+    }
+}
+
+impl Services {
+    /// Posts one message to service `n`'s `/`, as keripy's controller posts its events to a
+    /// witness, which leaves its receipt in the controller's mailbox.
+    pub fn post(&self, n: usize, message: &[u8]) {
+        let message = openkeri::event::Message::parse_bytes(message)
+            .unwrap()
+            .remove(0);
+        let client = openkeri_net::Client::new();
+        let response = self
+            .runtime
+            .block_on(client.post(&self.url(n), &message, None))
+            .unwrap();
+        assert!(response.status < 300, "{}", response.status);
+    }
+
+    /// Hands service `n` a stream, as anyone may.
+    pub fn publish(&self, n: usize, stream: &[u8]) {
+        let client = openkeri_net::Client::new();
+        self.runtime
+            .block_on(client.publish(&self.url(n), stream))
+            .unwrap();
+    }
+}
+
+impl Drop for Services {
+    fn drop(&mut self) {
+        for n in 0..self.items.len() {
+            self.stop(n);
+        }
+    }
+}

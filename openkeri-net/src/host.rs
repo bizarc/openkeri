@@ -541,12 +541,16 @@ impl Handler for RegistrarHost {
             let (Some(pre), Some(said)) = (request.param("pre"), request.param("said")) else {
                 return Response::refused(400, "'pre' and 'said' query params are required");
             };
-            let sn = request.param("sn").and_then(|sn| sn.parse::<u128>().ok());
-            let entry = Entry {
-                pre,
-                sn: sn.unwrap_or(0),
-                said,
+            // A sequence number in decimal digits, as the client writes it; none is 0. Anything
+            // else is refused, not read as 0: `parse` alone also takes a sign.
+            let sn = match request.param("sn") {
+                None => 0,
+                Some(text) => match text.parse::<u128>() {
+                    Ok(sn) if text.bytes().all(|b| b.is_ascii_digit()) => sn,
+                    _ => return Response::refused(400, "'sn' is not a sequence number in decimal"),
+                },
             };
+            let entry = Entry { pre, sn, said };
             let found = locked(&self.ledger).find(&entry);
             let own = self.signer.public_key();
             return match found.map(|found| ledger_answer(&own, &entry, &found)) {

@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::keeper::open_to_read;
 use crate::out::{lines, plain, print};
-use crate::party::{self, ALIAS, CONTACT};
+use crate::party::{self, ALIAS, CONTACT, OOBI};
 use crate::{fail, net, Global, Result};
 
 /// The introductions followed from one: an answer that is itself introductions is followed,
@@ -20,6 +20,19 @@ pub enum Oobi {
     /// Fetch an introduction and take in what it gives, verified: the identifier's log, and the
     /// endpoints and URLs it signed for. Needs no passcode.
     Resolve(Resolve),
+    /// Give the introduction URLs of an identifier: one for each endpoint that plays the role
+    /// for it, at each URL the endpoint signed for. Needs no passcode.
+    Make(Make),
+}
+
+#[derive(Args)]
+pub struct Make {
+    /// The identifier's alias or prefix.
+    name: String,
+    /// The role of the endpoints: witness (its witnesses), controller, mailbox, watcher, or
+    /// another role an endpoint record names.
+    #[arg(long, default_value = "witness")]
+    role: String,
 }
 
 #[derive(Args)]
@@ -35,6 +48,7 @@ pub struct Resolve {
 pub fn run(command: Oobi, global: &Global) -> Result<()> {
     match command {
         Oobi::Resolve(c) => resolve(c, global),
+        Oobi::Make(c) => make(c, global),
     }
 }
 
@@ -74,7 +88,11 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
                 next.extend(more.iter().filter_map(|u| u.as_str().map(str::to_string)));
             }
             if let Some(found) = introduced.get("endpoints").and_then(Value::as_array) {
-                endpoints.extend(found.iter().cloned());
+                for endpoint in found {
+                    if !endpoints.contains(endpoint) {
+                        endpoints.push(endpoint.clone());
+                    }
+                }
             }
             if let Some(found) = introduced.get("data") {
                 data = Some(found.clone());
@@ -84,6 +102,9 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
     }
     if let (Some(alias), Some(id)) = (&c.alias, &id) {
         session.put(CONTACT, alias, id);
+    }
+    if let Some(id) = &id {
+        session.put(OOBI, id, &c.url);
     }
     session.commit()?;
     let mut answer = Map::new();
@@ -119,6 +140,42 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
             out.push_str("data       taken, its digest checked\n");
         }
         out
+    });
+    Ok(())
+}
+
+fn make(c: Make, global: &Global) -> Result<()> {
+    let session = open_to_read(global)?;
+    let pre = crate::id::resolve(session.file(), &c.name)?;
+    let found = session.call("party.endpoints", json!({ "cid": pre, "role": c.role }))?;
+    let urls: Vec<Value> = found["endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| matches!(e["scheme"].as_str(), Some("http" | "https")))
+        .map(|e| {
+            let base = e["url"].as_str().unwrap_or_default().trim_end_matches('/');
+            let eid = e["eid"].as_str().unwrap_or_default();
+            json!(format!("{base}/oobi/{pre}/{}/{eid}", c.role))
+        })
+        .collect();
+    if urls.is_empty() {
+        return fail(format!(
+            "no endpoint with a known URL plays the role {} for {}",
+            c.role, c.name
+        ));
+    }
+    let mut answer = Map::new();
+    answer.insert("pre".into(), json!(pre));
+    answer.insert("role".into(), json!(c.role));
+    answer.insert("urls".into(), Value::Array(urls));
+    print(global.json, answer, |a| {
+        a["urls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|u| format!("{}\n", plain(u)))
+            .collect()
     });
     Ok(())
 }

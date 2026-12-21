@@ -25,6 +25,14 @@ pub const SETTING: &str = "cli/setting";
 pub const OUTBOX: &str = "cli/outbox";
 /// Aliases of identifiers that are not the controller's own: witnesses and other parties.
 pub const CONTACT: &str = "cli/contact";
+/// The introduction each identifier was resolved from, by prefix.
+pub const OOBI: &str = "cli/oobi";
+/// Where the controller's mailbox reads are up to: by host and recipient, the next place in
+/// each topic.
+pub const MAILBOX: &str = "cli/mailbox";
+/// The watchers asked to watch each identifier: by the identifier and the watcher, the
+/// controller's identifier that asked.
+pub const WATCHER: &str = "cli/watcher";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {

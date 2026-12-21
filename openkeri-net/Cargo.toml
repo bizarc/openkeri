@@ -27,4 +27,4 @@ webpki-roots = "1"
 
 [dev-dependencies]
 openkeri = { path = ".." }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

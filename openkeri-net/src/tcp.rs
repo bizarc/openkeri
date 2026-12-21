@@ -25,6 +25,7 @@ pub const IDLE: Duration = Duration::from_secs(300);
 
 /// Sends a stream to a `tcp` URL and gives what comes back: the bytes that arrive until the
 /// connection closes, or has been quiet for three times [`QUIET`] after an answer started.
+/// An answer larger than [`MAX_BODY`] is an error.
 /// `wait` is the longest to wait for an answer to start. With no wait nothing is read, and the
 /// connection is held open for three times [`QUIET`] so that the other end takes the stream.
 pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>> {
@@ -52,10 +53,14 @@ pub async fn exchange(url: &str, bytes: &[u8], wait: Duration) -> Result<Vec<u8>
             false => QUIET * 3,
         };
         match timeout(patience, connection.read(&mut buffer)).await {
-            Ok(Ok(n)) if n > 0 && back.len() + n <= MAX_BODY => {
-                back.extend_from_slice(&buffer[..n])
+            Ok(Ok(n)) if n > 0 => {
+                // An answer cut short at the limit would read as a whole one.
+                if back.len() + n > MAX_BODY {
+                    return failed("the answer is larger than is read", MAX_BODY);
+                }
+                back.extend_from_slice(&buffer[..n]);
             }
-            // Closed, failed, too large, or quiet.
+            // Closed, failed, or quiet.
             Ok(_) => break,
             Err(_) => {
                 // Quiet inside a frame is a stream still on its way.
@@ -91,6 +96,10 @@ pub async fn serve_for(
 async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>, idle: Duration) {
     let (mut held, mut buffer) = (Vec::new(), [0u8; 8192]);
     let mut last = Instant::now();
+    // Cutting reads all that is held, so it is done again only once what is held has doubled
+    // since the last cut, or on a quiet spell after more has come: over a connection the cuts
+    // read a few times what arrives, not that over again for every read.
+    let (mut mark, mut fresh, mut whole) = (0, false, false);
     loop {
         let read = timeout(QUIET, connection.read(&mut buffer)).await;
         let take = match read {
@@ -100,8 +109,15 @@ async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>, idle: D
                 if held.len() > MAX_BODY {
                     return;
                 }
-                // Every message with another behind it is whole.
-                stream::cut(&held).0
+                fresh = true;
+                if held.len() >= 2 * mark {
+                    // Every message with another behind it is whole.
+                    let (before, end) = stream::cut(&held);
+                    (fresh, whole) = (false, end == held.len());
+                    before
+                } else {
+                    0
+                }
             }
             // Closed or failed: what is held is all there will be.
             Ok(_) => {
@@ -109,15 +125,31 @@ async fn connected(mut connection: TcpStream, handler: Arc<dyn Handler>, idle: D
                 return;
             }
             // Quiet: the last message is whole where the stream ends on a frame.
-            Err(_) if stream::cut(&held).1 == held.len() => held.len(),
-            Err(_) => 0,
+            Err(_) => {
+                let mut before = 0;
+                if fresh {
+                    let end;
+                    (before, end) = stream::cut(&held);
+                    (fresh, whole) = (false, end == held.len());
+                }
+                if whole {
+                    held.len()
+                } else {
+                    before
+                }
+            }
         };
         if take > 0 {
             let back = handler.stream(&held[..take]);
             held.drain(..take);
+            whole &= !held.is_empty();
             if connection.write_all(&back).await.is_err() {
                 return;
             }
+        }
+        if !fresh {
+            // What is held now was all cut through.
+            mark = held.len();
         }
         if last.elapsed() > idle {
             return;

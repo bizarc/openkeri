@@ -23,6 +23,7 @@ mod oobi;
 mod out;
 mod party;
 mod pending;
+mod stream;
 mod watcher;
 mod witness;
 
@@ -120,6 +121,10 @@ enum Command {
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
+    /// CESR streams as files: name each code, make the stream again, and verify every log,
+    /// registry and credential in one.
+    #[command(subcommand)]
+    Stream(stream::Stream),
 }
 
 /// What a command needs from the command line as a whole.
@@ -158,6 +163,7 @@ fn main() -> ExitCode {
         Command::Credential(c) => credential::run(c, &global),
         Command::Exchange(c) => exchange::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
+        Command::Stream(c) => stream::run(c, &global),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

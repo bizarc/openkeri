@@ -865,6 +865,20 @@ jobs:
           "$cli" credential import "$home/keripy-stream.cesr" --json | tee "$home/cli-taken" \
             | jq -e --arg s "$keripy_said" '.credentials | index($s) != null'
           "$cli" credential verify "$keripy_said" --json | jq -e '.ok'
+          # Streams as files: keripy's `denot` reads what `stream annotate` writes, and
+          # `stream deannotate` reads what keripy's `annot` writes, each back to the same bytes.
+          # A store that holds only the schema verifies keripy's stream whole.
+          "$cli" stream annotate "$home/cli.cesr" --out "$home/cli.annotated"
+          python3 -c 'import sys; from keri.core.streaming import denot; a = open(sys.argv[1]).read(); b = open(sys.argv[2], "rb").read(); assert bytes(denot(a)) == b, "denot differs"' \
+            "$home/cli.annotated" "$home/cli.cesr"
+          python3 -c 'import sys; from keri.core.streaming import annot; open(sys.argv[2], "w").write(annot(open(sys.argv[1], "rb").read()))' \
+            "$home/keripy-stream.cesr" "$home/keripy.annotated"
+          "$cli" stream deannotate "$home/keripy.annotated" --out "$home/keripy-again.cesr"
+          cmp "$home/keripy-again.cesr" "$home/keripy-stream.cesr"
+          looker="$RUNNER_TEMP/cli-witness/looker.redb"
+          OPENKERI_STORE="$looker" "$cli" schema add "$schema"
+          OPENKERI_STORE="$looker" "$cli" stream verify "$home/keripy-stream.cesr" --check "$keripy_said" --json \
+            | jq -e --arg s "$keripy_said" '.ok and .credentials[0].said == $s'
 
       # The credential exchange (IPEX), keripy granting: keripy's issuer grants the credential
       # it issued to this crate's issuer of the steps before, through that issuer's mailbox at

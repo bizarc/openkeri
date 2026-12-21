@@ -1580,7 +1580,11 @@ fn verified_copy(session: &Session, said: &str, set: &Value) -> Map<String, Valu
 }
 
 /// A credential held, verified: through its proof where it is a copy of a set.
-fn verified_held(session: &Session, said: &str, kept: &Value) -> Result<Map<String, Value>> {
+pub(crate) fn verified_held(
+    session: &Session,
+    said: &str,
+    kept: &Value,
+) -> Result<Map<String, Value>> {
     match kept["set"].is_object() {
         true => Ok(verified_copy(session, said, &kept["set"])),
         false => verified(session, said),
@@ -1588,7 +1592,7 @@ fn verified_held(session: &Session, said: &str, kept: &Value) -> Result<Map<Stri
 }
 
 /// The state of a credential held, in words.
-fn held_state(session: &Session, said: &str, kept: &Value) -> Value {
+pub(crate) fn held_state(session: &Session, said: &str, kept: &Value) -> Value {
     match kept["set"].is_object() {
         true => copy_state(session, said, &kept["set"]),
         false => state_in(session, &kept["registry"], said),
@@ -1597,7 +1601,7 @@ fn held_state(session: &Session, said: &str, kept: &Value) -> Value {
 
 /// A file as `credential export` writes it: a stream, or, for a copy of a set issued in bulk, a
 /// JSON map of the stream and the copy's proof, which CESR has no code for.
-fn read_export(file: &PathBuf) -> Result<(Vec<u8>, Option<Value>)> {
+pub(crate) fn read_export(file: &PathBuf) -> Result<(Vec<u8>, Option<Value>)> {
     let raw = read_in(file)?;
     if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&raw) {
         if let (Some(stream), Some(copy)) = (map.get("stream"), map.get("copy")) {

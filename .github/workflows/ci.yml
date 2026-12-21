@@ -97,6 +97,80 @@ jobs:
       - name: The vectors are what keripy makes
         run: python tools/acdc-vectors/acdc_v2_keripy.py --check
 
+  # Test plan item 6.1, the same keys everywhere. tests/same_keys.rs makes every vector in
+  # tests/data/same-keys/ again, the costly Argon2id tiers too. Then the crate's WebAssembly,
+  # built as the release builds it, and WebCrypto make the same keys in Node and in
+  # Playwright's Chromium, Firefox and WebKit (tools/same-keys/, pinned by its
+  # package-lock.json). `same-keys-safari` runs the Safari app.
+  same-keys:
+    runs-on: ubuntu-latest
+    # bash with pipefail: a failing command before `| tee` fails its step.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: The vectors are what the crate makes
+        run: cargo test --locked --release --test same_keys -- --include-ignored
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+
+      - name: Build to WebAssembly
+        run: wasm-pack build --release --target web --out-dir target/same-keys/web --out-name openkeri -- --locked --features wasm
+
+      - name: The same keys in Node
+        run: node tools/same-keys/node.mjs
+
+      - name: Install Playwright and its browsers
+        working-directory: tools/same-keys
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox webkit
+
+      - name: The same keys in Chromium, Firefox and WebKit
+        run: node tools/same-keys/browsers.mjs chromium firefox webkit
+
+  same-keys-safari:
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+
+      - name: Build to WebAssembly
+        run: wasm-pack build --release --target web --out-dir target/same-keys/web --out-name openkeri -- --locked --features wasm
+
+      # The Safari app, not Playwright's WebKit: safaridriver drives it once enabled.
+      - name: The same keys in Safari
+        run: |
+          sw_vers
+          sudo safaridriver --enable
+          node tools/same-keys/browsers.mjs safari
+
   # The keripy versions the `keripy` job runs against: the pinned 1.3.6, which the comments
   # in that job describe, and the newest release on PyPI where it is another version.
   # Pre-releases (keripy 2's `.dev` versions) are left out; a release is taken up within a

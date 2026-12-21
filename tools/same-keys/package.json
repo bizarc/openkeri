@@ -1,0 +1,14 @@
+{
+  "name": "openkeri-same-keys",
+  "private": true,
+  "type": "module",
+  "description": "Test plan item 6.1: the same keys in Node and in browsers.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "node": "node node.mjs",
+    "browsers": "node browsers.mjs chromium firefox webkit"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

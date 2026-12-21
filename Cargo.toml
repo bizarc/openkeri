@@ -9,9 +9,10 @@ readme = "README.md"
 keywords = ["keri", "cesr", "acdc", "identity", "credentials"]
 categories = ["cryptography", "authentication"]
 # What is not the crate: the website and the workflows. The keri-kel fixtures (1.7 MB), the
-# ACDC vectors keripy makes (tests/data/acdc-v2-keripy/), and the tests that read them stay in
+# ACDC vectors keripy makes (tests/data/acdc-v2-keripy/), the same-keys vectors
+# (tests/data/same-keys/), and the tests that read them stay in
 # the repository.
-exclude = ["site/", ".github/", "tools/", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs"]
+exclude = ["site/", ".github/", "tools/", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs"]
 
 [workspace]
 members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store"]

@@ -348,14 +348,20 @@ impl Kel {
     }
 
     fn anchor_place(&self, pre: &str, sn: u128, said: &str) -> Option<Anchor> {
-        let s = format!("{sn:x}");
-        let names = |a: &Value| {
-            a.get("i").and_then(Value::as_str) == Some(pre)
-                && a.get("s").and_then(Value::as_str) == Some(&s)
-                && a.get("d").and_then(Value::as_str) == Some(said)
+        // A key event seal: the labels `i`, `s` and `d` and no others. A field map with more is
+        // data, and anchors nothing.
+        let names = Seal::Event {
+            i: pre.to_string(),
+            s: sn,
+            d: said.to_string(),
         };
         self.entries.iter().find_map(|e| {
-            let place = e.message.event.anchors().iter().position(names)?;
+            let place = e
+                .message
+                .event
+                .anchors()
+                .iter()
+                .position(|a| Seal::of(a).as_ref() == Some(&names))?;
             Some(Anchor {
                 sn: e.state.sn,
                 said: e.state.said.clone(),

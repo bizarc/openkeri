@@ -901,7 +901,12 @@ async fn this_crate_admits_a_grant_keripy_made() {
         .expect("the grant parses")
         .remove(0);
     assert_eq!(said::text(&grant.event.ked, "r").unwrap(), "/ipex/grant");
-    assert_eq!(said::text(&grant.event.ked, "rp").unwrap(), us);
+    // keripy 1.3.6 names the party a grant goes to in its attributes (`a.i`) and leaves `rp`
+    // empty: `protocoling.ipexGrantExn` passes the recipient in the payload only, and
+    // `exchanging.exchange` sets `rp` to "" when given no recipient.
+    assert_eq!(grant.event.ked["a"]["i"].as_str(), Some(us.as_str()));
+    let rp = said::text(&grant.event.ked, "rp").unwrap();
+    assert!(rp.is_empty() || rp == us, "rp names {rp}");
     let mut ipex = take_grant(&grant, &mut log, &mut registries, &course);
     assert_eq!(
         ipex::credential(&grant.event).unwrap().0.said(),

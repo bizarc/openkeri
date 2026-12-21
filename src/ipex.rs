@@ -496,9 +496,18 @@ impl Ipex {
             }
             let before = &answered.event.ked;
             let party = |label: &str| before.get(label).and_then(Value::as_str).unwrap_or("");
-            let sent_to = match party("ri") {
-                "" => party("rp"),
-                ri => ri,
+            let sent_to = match (party("ri"), party("rp")) {
+                ("", "") if matches!(answered.step, Step::Apply | Step::Grant) => {
+                    // An apply or a grant names the party it goes to in its attributes as
+                    // well; keripy 1.3.6 names it there only, and leaves `rp` empty.
+                    before
+                        .get("a")
+                        .and_then(|a| a.get("i"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                }
+                ("", rp) => rp,
+                (ri, _) => ri,
             };
             if (!sent_to.is_empty() && sent_to != from) || (!to.is_empty() && to != party("i")) {
                 return err("the message does not answer the party that sent the one before it");

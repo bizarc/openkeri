@@ -1202,6 +1202,11 @@ impl Log {
             endorsements,
             pending,
         } = valid;
+        // A delegated event is kept with the place of the delegator's event that anchors it, as
+        // a seal source couple, so that whoever takes the log from here can find its anchor.
+        if let (None, Some(anchor)) = (&message.seal_source, &delegation) {
+            message.seal_source = Some((anchor.sn, anchor.said.clone()));
+        }
         message.endorsements.clear();
         for e in endorsements {
             message.endorse(e.pre, e.at, e.signatures);

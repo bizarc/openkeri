@@ -252,18 +252,34 @@ jobs:
           echo "$made" | jq -e --arg kim "$kim" --arg wan "$wan" '.sent[$kim] == [$wan]'
           said="$(echo "$made" | jq -r .said)"
           team="$(echo "$made" | jq -r .pre)"
-          if ! timeout 120 kli multisig join --name cli-member --group team --auto \
-            > "$home/join" 2>&1; then
+          # kim's signature comes back to carol's mailbox while `kli multisig join` waits for
+          # the group's inception to hold.
+          PYTHONUNBUFFERED=1 timeout 120 kli multisig join --name cli-member --group team \
+            --auto > "$home/join" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            "$cli" group list --json > "$home/proposals"
+            if jq -e --arg kim "$kim" \
+              '[.proposals[] | select(.signed | index($kim))] | length > 0' \
+              "$home/proposals" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/proposals"
+          "$cli" group finish "$said" --wait 30 --json > "$home/team" || true
+          cat "$home/team"
+          if ! jq -e '.outcome == "accepted"' "$home/team"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/join"
+            exit 1
+          fi
+          if ! wait "$joiner"; then
             cat "$home/join"
             exit 1
           fi
           cat "$home/join"
-          "$cli" mailbox read carol --json
-          "$cli" group finish "$said" --wait 30 --json > "$home/team" || true
-          if ! jq -e '.outcome == "accepted"' "$home/team"; then
-            cat "$home/team"
-            exit 1
-          fi
           "$cli" group show team --json | jq -e '.state.sn == 0'
           kli status --name cli-member --alias team | tee "$home/status"
           grep -q "$team" "$home/status"

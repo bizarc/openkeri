@@ -1,0 +1,111 @@
+name: repeatable
+
+# Builds what a release publishes twice, and fails unless both builds are the
+# same bytes: the WebAssembly package, its JavaScript, the tarball and the
+# recovery page. The two builds run on two runners, from checkouts at two
+# different paths, each with its own CARGO_HOME, so neither reuses the other's
+# build and a path that reaches the output is a difference.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: repeatable-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: a
+            path: a
+          - name: b
+            path: elsewhere/deeper/b
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ${{ matrix.path }}
+
+      - name: Rust version
+        id: rust
+        run: echo "version=$(tr -d '[:space:]' < '${{ matrix.path }}/tools/repeatable/rust-version')" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Rust (pinned, wasm32)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+
+      - name: Build
+        working-directory: ${{ matrix.path }}
+        run: |
+          # A CARGO_HOME of this build's own: crates are fetched again, to a path the other build does not have.
+          export CARGO_HOME="${RUNNER_TEMP}/cargo-${{ matrix.name }}"
+          tools/repeatable/build.sh "${RUNNER_TEMP}/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          include-hidden-files: true
+          if-no-files-found: error
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-a
+          path: a
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-b
+          path: b
+
+      - name: Compare
+        run: |
+          hashes() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum); }
+          hashes a > a.sha256
+          hashes b > b.sha256
+          {
+            echo '### Repeatable build'
+            echo
+            echo '```'
+            cat a.sha256
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if diff -u a.sha256 b.sha256; then
+            echo "The two builds are the same bytes:"
+            cat a.sha256
+            exit 0
+          fi
+          echo "The two builds differ." >&2
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends diffoscope
+          # Each file whose hash differs, or that one build has and the other does not.
+          diff <(cut -c67- a.sha256) <(cut -c67- b.sha256) || true
+          join -j 2 <(sort -k2 a.sha256) <(sort -k2 b.sha256) | awk '$2 != $3 { print $1 }' | while read -r file; do
+            echo "::group::diffoscope ${file}"
+            diffoscope --text - "a/${file}" "b/${file}" || true
+            echo "::endgroup::"
+          done
+          exit 1

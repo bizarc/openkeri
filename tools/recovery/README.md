@@ -29,9 +29,14 @@ The recovery key is at `keri-recovery-v1/0/0`.
 ## Build
 
 ```sh
-wasm-pack build --release --target no-modules --out-dir stage/nomodules --out-name openkeri -- --features wasm
-python3 tools/recovery/build.py stage/nomodules <version> openkeri-recovery-<version>.html
+tools/repeatable/build.sh dist
 ```
+
+The page is `dist/openkeri-recovery-<version>.html`. The script builds the
+crate with wasm-pack for `--target no-modules`, and `build.py` puts the
+result in the page. Two builds of one commit are the same bytes, so the page
+can be built again and checked against a release.
+[`tools/repeatable/README.md`](../repeatable/README.md) says how.
 
 Check a published page against the release's `SHA256SUMS.txt` before using
 it.

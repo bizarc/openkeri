@@ -371,8 +371,15 @@ fn finish(c: Finish, global: &Global) -> Result<()> {
     let said = plain(&record["said"]);
     let delegator = plain(&record["delegator"]);
     let until = Instant::now() + Duration::from_secs(c.wait);
+    let mut fetch_error: Option<String>;
     loop {
-        fetch_delegator(&session, &delegator, c.from.as_ref())?;
+        // A fetch that fails is tried again while there is time: the delegator's witness may
+        // not answer yet.
+        match fetch_delegator(&session, &delegator, c.from.as_ref()) {
+            Ok(()) => fetch_error = None,
+            Err(e) if Instant::now() < until => fetch_error = Some(e.0),
+            Err(e) => return Err(e),
+        }
         // The event waits in the log's escrow; given again, it is checked against the
         // delegator's log as it now stands.
         session.call(
@@ -417,6 +424,9 @@ fn finish(c: Finish, global: &Global) -> Result<()> {
         }),
     );
     answer.insert("witnesses".into(), Value::Array(given_to));
+    if let (false, Some(why)) = (done, fetch_error) {
+        answer.insert("fetch_error".into(), json!(why));
+    }
     print(global.json, answer, |a| {
         let mut out = lines(&[
             ("identifier", plain(&a["pre"])),
@@ -433,6 +443,12 @@ fn finish(c: Finish, global: &Global) -> Result<()> {
                     true => "given the delegator's log",
                     false => "not reached",
                 }
+            ));
+        }
+        if let Some(why) = a.get("fetch_error") {
+            out.push_str(&format!(
+                "the delegator's log was not fetched: {}\n",
+                plain(why)
             ));
         }
         if a["outcome"] != "accepted" {

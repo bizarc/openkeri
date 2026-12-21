@@ -224,8 +224,11 @@ jobs:
           timeout 120 kli delegate confirm --name cli-delegator --alias boss --auto --interact \
             > "$home/confirm" 2>&1 &
           confirm=$!
-          "$cli" delegation finish erin --wait 100 --json | tee "$home/erin" \
-            | jq -e '.outcome == "accepted"'
+          "$cli" delegation finish erin --wait 100 --json > "$home/erin" || true
+          if ! jq -e '.outcome == "accepted"' "$home/erin"; then
+            cat "$home/erin" "$home/confirm"
+            exit 1
+          fi
           "$cli" id show boss --json | jq -e '.sn == 1 and .events[1].type == "ixn"'
           kill "$confirm" 2>/dev/null || true
           wait "$confirm" 2>/dev/null || true

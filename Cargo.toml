@@ -12,7 +12,7 @@ categories = ["cryptography", "authentication"]
 exclude = ["site/", ".github/", "tools/", "fuzz/", "*.proptest-regressions"]
 
 [workspace]
-members = ["openkeri-net", "openkeri-serve", "openkeri-store"]
+members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store"]
 # The fuzz targets are a crate of their own, never built with these or published.
 exclude = ["fuzz"]
 

@@ -5,7 +5,7 @@ one binary, with a subcommand for each service.
 
 | service | what it does |
 |---|---|
-| `witness` | signs the events of the identifiers that name it, tells the other witnesses of an event, and keeps a mailbox for its controllers |
+| `witness` | signs the events of the identifiers that name it, tells the other witnesses of an event, and keeps a mailbox for its controllers. It signs as a backer the events of a registry of keripy's kind that names it, once the issuer's log anchors them |
 | `watcher` | follows identifiers by their introductions, keeps the first version it sees of each log, and answers for what it holds |
 | `registrar` | takes credential registries from their issuers and serves them |
 | `observer` | keeps a copy of the registries it follows at registrars, so a verifier checks a credential's state without reaching its issuer |

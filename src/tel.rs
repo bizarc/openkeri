@@ -618,6 +618,45 @@ impl Registries {
         self.registries.trim(|id| owed.contains(id));
     }
 
+    /// The issuer of an event's registry and the backers whose signatures the event is
+    /// checked against: for an inception the list it makes, for a rotation the list after it,
+    /// and for an event of a credential the list of the management event its `ra` names.
+    /// Nothing for an event of a registry with no backers, or one whose registry or named
+    /// management event is not held.
+    pub fn backers_of(&self, event: &Event, log: &Log) -> Option<(String, Vec<String>)> {
+        let ked = &event.ked;
+        match event.ilk() {
+            "vcp" => Some((
+                said::text(ked, "ii").ok()?.to_string(),
+                said::texts(ked, "b").ok()?,
+            )),
+            "vrt" => {
+                let registry = self.registry(event.pre(), log)?;
+                let sn = usize::try_from(event.sn().ok()?).ok()?;
+                let backers = match registry.management.get(sn) {
+                    Some(held) if held.event.said() == event.said() => held.backers.clone(),
+                    Some(_) => return None,
+                    None if sn == registry.management.len() => rotated(
+                        &registry.latest().backers,
+                        &said::texts(ked, "br").ok()?,
+                        &said::texts(ked, "ba").ok()?,
+                    )
+                    .ok()?,
+                    None => return None,
+                };
+                Some((registry.issuer.clone(), backers))
+            }
+            "bis" | "ibs" | "brv" | "ibr" => {
+                let (id, at, said) = registry_anchor_of(event).ok()?;
+                let registry = self.registry(&id, log)?;
+                let managed = registry.management.get(usize::try_from(at).ok()?)?;
+                (managed.event.said() == said)
+                    .then(|| (registry.issuer.clone(), managed.backers.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// The events held waiting, each with what it waits for.
     pub fn escrowed(&self) -> impl Iterator<Item = (Wait, &Message)> {
         self.escrows.iter().map(|(w, m)| (*w, m))

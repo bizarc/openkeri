@@ -147,10 +147,53 @@ impl Witness {
     /// Takes an event of keripy's credential registry (`vcp`, `vrt`, `iss`, `rev`, `bis`,
     /// `brv`), which an issuer sends to each of its witnesses after the key event that
     /// anchors it. The witness holds it as any validator does: it counts once the issuer's
-    /// log, as the witness holds it, anchors it, and waits until then. The witness signs
-    /// nothing for it; a registry event has no receipt.
+    /// log, as the witness holds it, anchors it, and waits until then. A witness that is
+    /// one of the registry's backers also signs it, as [`Witness::back_registry`] says.
     pub fn take_registry(&mut self, message: Message) -> Result<tel::Outcome> {
-        self.tel.receive(message, &self.log)
+        self.back_registry(message).map(|(outcome, _)| outcome)
+    }
+
+    /// Takes a registry event as [`Witness::take_registry`] does and, where the witness is
+    /// one of the backers the event is checked against, signs it as that backer and gives
+    /// the event with its signature, to send back to the issuer.
+    ///
+    /// It signs only an event that lacks nothing but backers' signatures, or is held
+    /// already: the issuer's log, as the witness holds it, anchors it, and its registry and
+    /// the events before it are held. An event that waits for more is held unsigned, and is
+    /// signed when it is sent again after that arrives. A witness that serves a list of
+    /// identifiers, or requires codes, backs only the registries of issuers it would sign
+    /// key events for.
+    pub fn back_registry(&mut self, message: Message) -> Result<(tel::Outcome, Option<Message>)> {
+        let event = message.event.clone();
+        let outcome = self.tel.receive(message, &self.log)?;
+        if !matches!(
+            outcome,
+            tel::Outcome::Accepted | tel::Outcome::Waits(tel::Wait::Backers)
+        ) {
+            return Ok((outcome, None));
+        }
+        let Some((issuer, backers)) = self.tel.backers_of(&event, &self.log) else {
+            return Ok((outcome, None));
+        };
+        let Some(index) = backers.iter().position(|b| *b == self.pre) else {
+            return Ok((outcome, None));
+        };
+        if !self.serves(&issuer) {
+            return Ok((outcome, None));
+        }
+        #[cfg(feature = "codes")]
+        if self.codes.required() && !self.vouched(&issuer) {
+            return Ok((outcome, None));
+        }
+        let mut signed = Message::new(event, vec![]);
+        signed
+            .witness_signatures
+            .push(self.signer.sign_indexed(&signed.event.raw, index as u32));
+        let outcome = match outcome {
+            tel::Outcome::Accepted => outcome,
+            _ => self.tel.receive(signed.clone(), &self.log)?,
+        };
+        Ok((outcome, Some(signed)))
     }
 
     /// Tries the registry events that wait, after the logs grew.

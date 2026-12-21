@@ -400,6 +400,130 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
 }
 
 #[test]
+fn a_witness_backs_a_registry_that_names_it() {
+    let mut w = witness::Witness::new(backer(0)).unwrap();
+    let mut issuer = Issuer::new(&mut w.log);
+    let [b0, b1] = [0, 1].map(|n| backer(n).public_key());
+    assert_eq!(w.pre(), b0);
+    let vcp = tel::registry_incept_backed(&issuer.pre, NONCE, &[b0.clone(), b1.clone()], Some(2))
+        .unwrap();
+    let registry = vcp.pre().to_string();
+
+    // Before the issuer's log anchors it, the witness holds the inception and signs nothing.
+    assert_eq!(
+        w.back_registry(backed(&vcp, &[])).unwrap(),
+        (tel::Outcome::Waits(Wait::Anchor), None)
+    );
+    issuer.anchor(&vcp, &mut w.log);
+    w.retry_registries();
+    // Anchored, it lacks only its backers: the witness signs at its place in the list.
+    let (outcome, signed) = w.back_registry(backed(&vcp, &[])).unwrap();
+    assert_eq!(outcome, tel::Outcome::Waits(Wait::Backers));
+    let signed = signed.unwrap();
+    assert_eq!(signed.event, vcp);
+    let [signature] = &signed.witness_signatures[..] else {
+        panic!("one signature")
+    };
+    assert_eq!(signature.index, 0);
+    assert!(openkeri::keys::verify(&b0, &vcp.raw, &signature.raw).unwrap());
+    // The other backer's signature, sent to the witness, completes the event; sent again, the
+    // witness gives its signature again.
+    let (outcome, again) = w.back_registry(backed(&vcp, &[(1, 1)])).unwrap();
+    assert_eq!(outcome, tel::Outcome::Accepted);
+    assert_eq!(again.unwrap().witness_signatures, signed.witness_signatures);
+    assert_eq!(
+        w.back_registry(backed(&vcp, &[])).unwrap().1.unwrap(),
+        signed
+    );
+    assert_eq!(
+        w.tel.registry(&registry, &w.log).unwrap().management()[0]
+            .signatures
+            .len(),
+        2
+    );
+
+    // An issuance is signed against the backers of the management event its 'ra' names.
+    let bis = tel::backed_issue(CREDENTIAL, &registry, 0, vcp.said(), DT).unwrap();
+    assert_eq!(w.back_registry(backed(&bis, &[])).unwrap().1, None);
+    issuer.anchor(&bis, &mut w.log);
+    let (outcome, signed) = w.back_registry(backed(&bis, &[])).unwrap();
+    assert_eq!(outcome, tel::Outcome::Waits(Wait::Backers));
+    assert_eq!(signed.unwrap().witness_signatures[0].index, 0);
+    assert_eq!(
+        w.back_registry(backed(&bis, &[(1, 1)])).unwrap().0,
+        tel::Outcome::Accepted
+    );
+
+    // A rotation that cuts the witness is not signed by it, and one that adds it back is,
+    // at its new place.
+    let cut = tel::registry_rotate(
+        &registry,
+        vcp.said(),
+        1,
+        &[b0.clone(), b1.clone()],
+        std::slice::from_ref(&b0),
+        &[],
+        Some(1),
+    )
+    .unwrap();
+    issuer.anchor(&cut, &mut w.log);
+    assert_eq!(
+        w.back_registry(backed(&cut, &[])).unwrap(),
+        (tel::Outcome::Waits(Wait::Backers), None)
+    );
+    assert_eq!(
+        w.back_registry(backed(&cut, &[(1, 0)])).unwrap().0,
+        tel::Outcome::Accepted
+    );
+    let add = tel::registry_rotate(
+        &registry,
+        cut.said(),
+        2,
+        std::slice::from_ref(&b1),
+        &[],
+        std::slice::from_ref(&b0),
+        Some(2),
+    )
+    .unwrap();
+    issuer.anchor(&add, &mut w.log);
+    let (_, signed) = w.back_registry(backed(&add, &[])).unwrap();
+    assert_eq!(signed.unwrap().witness_signatures[0].index, 1);
+
+    // A registry that does not name the witness is held and not signed.
+    let other = tel::registry_incept_backed(
+        &issuer.pre,
+        "0AAAAAAAAAAAAAAAAAAAAAAA",
+        std::slice::from_ref(&b1),
+        Some(1),
+    )
+    .unwrap();
+    issuer.anchor(&other, &mut w.log);
+    assert_eq!(
+        w.back_registry(backed(&other, &[])).unwrap(),
+        (tel::Outcome::Waits(Wait::Backers), None)
+    );
+    // A witness that serves a list backs only the registries of the issuers on it.
+    w.serve_only(Some(vec!["Enot-this-issuer".into()]));
+    let third = tel::registry_incept_backed(
+        &issuer.pre,
+        "0ABAAAAAAAAAAAAAAAAAAAAA",
+        std::slice::from_ref(&b0),
+        Some(1),
+    )
+    .unwrap();
+    issuer.anchor(&third, &mut w.log);
+    assert_eq!(
+        w.back_registry(backed(&third, &[])).unwrap(),
+        (tel::Outcome::Waits(Wait::Backers), None)
+    );
+    w.serve_only(None);
+    assert_eq!(
+        w.back_registry(backed(&third, &[])).unwrap().0,
+        tel::Outcome::Accepted
+    );
+}
+
+#[test]
 fn registry_rotation_and_backed_events_keep_their_rules() {
     let (mut log, mut registries) = (Log::new(), Registries::new());
     let mut issuer = Issuer::new(&mut log);

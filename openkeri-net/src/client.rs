@@ -281,6 +281,21 @@ impl Client {
         }
     }
 
+    /// Sends a stream as [`Client::publish`] does and gives the messages the party answered
+    /// with. A witness that is one of a registry's backers answers each event of the registry
+    /// it signs with the event and its signature.
+    pub async fn submit(&self, url: &str, stream: &[u8]) -> Result<Vec<Message>> {
+        let response = self.send(url, &http::put(stream, "/")).await?;
+        match response.status {
+            204 => Ok(Vec::new()),
+            200..=299 => http::messages(&response),
+            status => failed(
+                "the stream was refused",
+                format!("{status} {}", response.reason()),
+            ),
+        }
+    }
+
     /// Sends a witness that requires codes an operator's signed admission or withdrawal of a
     /// controller ([`openkeri::endpoint::Endpoints::admission_reply`]), after the operator's
     /// log, with its receipts, so the witness can check the signature. This is the admission

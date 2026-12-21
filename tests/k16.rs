@@ -996,6 +996,56 @@ fn a_credential_is_granted_and_admitted_and_a_message_waits_for_its_signers_log(
 }
 
 #[test]
+fn a_grant_carries_the_attachments_of_each_part_it_embeds() {
+    let (issuer, i_pre, i_icp) = controller(SALT, &[]);
+    let (_, h_pre, _) = controller("0AAwMTIzNDU2Nzg5YWJjZGVn", &[]);
+    take(issuer, &i_icp, true);
+    let made = ask(
+        "credential",
+        json!({
+            "issuer": i_pre, "recipient": h_pre, "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+            "dt": DT, "data": { "grade": 86 },
+        }),
+    );
+    let (anchor, _) = interaction(issuer, &i_pre, 1, &i_pre, json!([{ "d": made["said"] }]));
+
+    // The anchor is given as it travels, signed; the credential has no attachments.
+    let grant = ask(
+        "ipex.grant",
+        json!({ "from": i_pre, "to": h_pre, "dt": DT, "credential": made["credential"], "anchor": anchor }),
+    );
+    assert_eq!(
+        grant["parts"],
+        json!([{ "path": "-e-anc", "message": anchor }])
+    );
+    let signed = ask(
+        "party.keeper.sign",
+        json!({ "party": issuer, "pre": i_pre, "text": grant["message"] }),
+    );
+    let sent = ask(
+        "message",
+        json!({ "event": grant["message"], "signatures": signed["signatures"], "signer": i_pre, "parts": grant["parts"] }),
+    );
+    let read = openkeri::event::Message::parse_bytes(s(&sent["message"]).as_bytes())
+        .unwrap()
+        .remove(0);
+    let anchored = openkeri::event::Message::parse_bytes(anchor.as_bytes())
+        .unwrap()
+        .remove(0);
+    assert_eq!(read.pathed.len(), 1);
+    assert_eq!(read.pathed[0].path, "-e-anc");
+    assert_eq!(read.pathed[0].signatures, anchored.signatures);
+    assert_eq!(read.pathed[0].message(&read.event).unwrap(), anchored);
+
+    // A part with no message is refused.
+    let bare = refused(
+        "message",
+        json!({ "event": grant["message"], "signatures": signed["signatures"], "parts": [{ "path": "-e-anc" }] }),
+    );
+    assert!(bare.contains("'path' and its 'message'"), "{bare}");
+}
+
+#[test]
 fn a_delegator_approves_a_bulk_copy_is_proved_and_an_observer_serves_a_registry() {
     let (delegator, d_pre, d_icp) = controller(SALT, &[]);
     take(delegator, &d_icp, true);

@@ -77,6 +77,28 @@ fn a_private_credential_with_a_recipient_matches_byte_for_byte() {
     );
 }
 
+/// keripy gives a private credential two nonces, one at its top and one in its attributes
+/// (`private_credential_nonce`, `private_subject_nonce`); version 1 writes each where it goes.
+#[test]
+fn a_private_credential_holds_a_nonce_of_its_own_in_its_attributes() {
+    let top = cesr::encode(cesr::NUMBER, b"0123456789abcdef").unwrap();
+    let inner = cesr::encode(cesr::NUMBER, b"fedcba9876543210").unwrap();
+    let terms = Terms {
+        issuer: "EYNHFK056fqNSG_MDE7d_Eqk0bazefvd4eeQLMPPNBnM".into(),
+        schema: "EZllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q".into(),
+        registry: Some("ETQoH02zJRCTNz-Wl3nnkUD_RVSzSwcoNvmfa18AWt3M".into()),
+        nonce: Some(top.clone()),
+        attribute_nonce: Some(inner.clone()),
+        dt: "2021-06-27T21:26:21.233257+00:00".into(),
+        data: map(json!({ "LEI": "254900OPPU84GM83MG36" })),
+        ..Terms::default()
+    };
+    let made = credential(&terms).unwrap();
+    assert_eq!(made.sad["u"], json!(top));
+    assert_eq!(made.sad["a"]["u"], json!(inner));
+    assert_eq!(Credential::parse(made.text().unwrap()).unwrap(), made);
+}
+
 #[test]
 fn a_credential_with_a_changed_attribute_is_refused() {
     let v = vectors();

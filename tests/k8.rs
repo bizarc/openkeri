@@ -693,6 +693,92 @@ fn a_group_gathers_its_members_signatures_through_exchange_messages() {
         group::propose_other("a", T0, "/ipex/grant", Sad::new(), vec![], "", Format::V1),
         "not a group coordination route",
     );
+
+    // An exchange message the group sends, under `/multisig/exn`: each member's signature on
+    // it rides as an endorsement by the group, under its latest establishment event, and the
+    // message complete carries the signatures as the group's endorsement.
+    let envelope = Envelope {
+        from: icp.pre(),
+        to: &members[0].pre,
+        dt: T0,
+        note: "",
+        format: Format::V1,
+        nonce: "",
+    };
+    let apply = ipex::apply(
+        &envelope,
+        json!("EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q"),
+        json!({}),
+    )
+    .unwrap();
+    let mut gathering = Gathering::new(apply.clone(), &log).unwrap();
+    let mine = gathering.sign(&members[0].key()).unwrap();
+    let mut a = Sad::new();
+    a.insert("gid".into(), json!(icp.pre()));
+    let exn = group::propose_other(
+        &members[0].pre,
+        T0,
+        "/multisig/exn",
+        a,
+        vec![("exn", Value::Object(apply.ked.clone()))],
+        "",
+        Format::V1,
+    )
+    .unwrap();
+    assert_eq!(group::proposed(&exn).unwrap().1, "-e-exn");
+    let sent = gathering
+        .message(
+            exn.clone(),
+            members[0].key().sign_indexed(&exn.raw, 0),
+            mine,
+        )
+        .unwrap();
+    let sent = Message::parse_stream(&sent.encode().unwrap())
+        .unwrap()
+        .remove(0);
+    let endorsed = &sent.pathed[0].endorsements[0];
+    assert_eq!(endorsed.pre, icp.pre());
+    assert_eq!(endorsed.at, Some((0, icp.said().to_string())));
+    assert!(sent.pathed[0].signatures.is_empty());
+    let mut other = Gathering::new(apply.clone(), &log).unwrap();
+    other.accept(&sent, &log).unwrap();
+    assert!(!other.ready());
+    other.sign(&members[1].key()).unwrap();
+    assert!(other.ready());
+    let complete = other.complete();
+    assert!(complete.signatures.is_empty());
+    assert_eq!(complete.endorsements[0].signatures.len(), 2);
+    assert!(matches!(
+        routed::authenticate(&complete, &log).unwrap(),
+        Checked::By(_)
+    ));
+    // One whose key is not among the group's is no member.
+    let stranger = group::propose_other(
+        &outsider.pre,
+        T0,
+        "/multisig/exn",
+        {
+            let mut a = Sad::new();
+            a.insert("gid".into(), json!(icp.pre()));
+            a
+        },
+        vec![("exn", Value::Object(apply.ked.clone()))],
+        "",
+        Format::V1,
+    )
+    .unwrap();
+    let mut from_stranger = outsider.sign(stranger);
+    from_stranger.pathed.push(Pathed::new("-e-exn"));
+    refused(
+        Gathering::new(apply.clone(), &log)
+            .unwrap()
+            .accept(&from_stranger, &log),
+        "not one of the members",
+    );
+    refused(
+        Gathering::new(apply, &Log::new()).map(|_| ()),
+        "is not held",
+    );
 }
 
 // ---- IPEX ----

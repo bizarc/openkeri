@@ -1173,8 +1173,8 @@ impl Credential {
             ));
         };
         let absent = || crate::Error(format!("the credential holds nothing at {reference}"));
-        let section = match first.parse::<usize>() {
-            Ok(place) if reference.starts_with('-') => self.sad.values().nth(place),
+        let section = match crate::decimal::<usize>(&first) {
+            Some(place) if reference.starts_with('-') => self.sad.values().nth(place),
             _ => self.sad.get(&first),
         }
         .ok_or_else(absent)?;

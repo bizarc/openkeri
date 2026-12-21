@@ -57,3 +57,11 @@ pub use error::{Error, Result};
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+/// A whole number written in decimal digits alone, as KERI's interfaces write one: no sign,
+/// space or other mark, which `str::parse` would also take. Nothing where `text` is not one, or
+/// is too large for `T`.
+pub(crate) fn decimal<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}

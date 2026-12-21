@@ -25,7 +25,7 @@ fn components(path: &str) -> Result<Vec<&str>> {
 pub fn resolve<'a>(sad: &'a Value, path: &str) -> Result<&'a Value> {
     let mut at = sad;
     for component in components(path)? {
-        let place = component.parse::<usize>().ok();
+        let place = crate::decimal::<usize>(component);
         let next = match (at, place) {
             (Value::Object(map), Some(n)) => map.values().nth(n),
             (Value::Object(map), None) => map.get(component),

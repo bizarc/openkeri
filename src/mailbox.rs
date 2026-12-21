@@ -568,7 +568,7 @@ pub fn places(topics: &BTreeMap<String, u64>) -> String {
 pub fn placed(topics: &mut BTreeMap<String, u64>, header: &str) {
     for each in header.split(',') {
         if let Some((topic, next)) = each.trim().rsplit_once('=') {
-            if let Ok(next) = next.parse::<u64>() {
+            if let Some(next) = crate::decimal::<u64>(next) {
                 topics.insert(topic_name(topic), next);
             }
         }
@@ -762,7 +762,7 @@ pub fn deliveries(stream: &[u8]) -> Vec<Delivery> {
         let (mut place, mut topic, mut message) = (None, None, None);
         for line in event.lines() {
             match line.split_once(": ") {
-                Some(("id", value)) => place = value.trim().parse::<u64>().ok(),
+                Some(("id", value)) => place = crate::decimal::<u64>(value.trim()),
                 Some(("event", value)) => topic = Some(value.trim().to_string()),
                 Some(("data", value)) => message = Some(value.as_bytes().to_vec()),
                 _ => {}

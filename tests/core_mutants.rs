@@ -759,6 +759,19 @@ fn a_label_into_a_list_is_refused_as_not_a_number() {
     );
 }
 
+/// A place in a path is decimal digits alone, as keripy reads one: a part with a sign is a
+/// label, so it names a field and is refused where a list is pointed into.
+#[test]
+fn a_place_in_a_path_is_decimal_digits_alone() {
+    let sad = json!({ "a": { "x": 1, "+1": 2 }, "b": [3, 4] });
+    assert_eq!(path::resolve(&sad, "-a-+1").unwrap(), &json!(2));
+    assert_eq!(path::resolve(&sad, "-b-1").unwrap(), &json!(4));
+    refused(
+        path::resolve(&sad, "-b-+1"),
+        "'+1' in the path '-b-+1' points into a list and is not a number",
+    );
+}
+
 // ---- bada ----
 
 /// An update sealed at the same place as the one held is not later.

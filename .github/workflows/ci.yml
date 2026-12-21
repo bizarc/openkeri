@@ -264,8 +264,9 @@ jobs:
           made="$("$cli" id new erin --delegator boss --witness wan --proxy carol --wait 10 --json)"
           echo "$made"
           echo "$made" | jq -e --arg wan "$wan" '.request.sent == [$wan]'
-          # After anchoring, `kli delegate confirm` waits to hold erin's log itself; it is
-          # stopped once erin holds. What is checked is keripy's anchor: erin's event holds only
+          # After anchoring, `kli delegate confirm` asks erin's witness for erin's log and waits
+          # to hold it; it does not end within the step, and is stopped once erin holds (see
+          # tests/KERIPY.md). What is checked is keripy's anchor: erin's event holds here only
           # where boss's log, as keripy wrote it and its witness receipted it, anchors it.
           timeout 120 kli delegate confirm --name cli-delegator --alias boss --auto --interact \
             > "$home/confirm" 2>&1 &
@@ -279,6 +280,17 @@ jobs:
           kill "$confirm" 2>/dev/null || true
           wait "$confirm" 2>/dev/null || true
           cat "$home/confirm"
+          # What erin's witness serves of erin's inception: with the seal source couple that
+          # names boss's anchor (-G), or without. Printed, not checked: keripy 1.3.6's witness
+          # serves the copy it receipted before the anchor, without the couple.
+          erin="$("$cli" id show erin --json | jq -r .pre)"
+          curl -s "http://127.0.0.1:5642/oobi/$erin/witness/$wan" > "$home/erin-served" || true
+          if grep -q -- "-GAB" "$home/erin-served"; then
+            echo "keripy's witness serves erin's inception with its couple"
+          else
+            echo "keripy's witness serves erin's inception without its couple"
+          fi
+          head -c 2000 "$home/erin-served"; echo
 
           # A group of carol and a keripy member, kim: the command line proposes the group's
           # inception to kim's mailbox at the witness, `kli multisig join` signs it and sends
@@ -417,8 +429,9 @@ jobs:
           # carol's own rotation brings into use the key the group committed to for her.
           "$cli" id rotate carol --wait 10 --json | jq -e '.outcome == "accepted"'
           key="$("$cli" id show carol --json | jq -r '.keys[0]')"
+          # Either member's next key stays enough to rotate, for the rotations after this one.
           made="$("$cli" group rotate pair --signing carol --rotating kim --rotating carol \
-            --wait 10 --json)"
+            --next-threshold 1 --wait 10 --json)"
           echo "$made"
           echo "$made" | jq -e '.outcome == "accepted"'
           "$cli" group show pair --json | jq -e --arg key "$key" \
@@ -430,6 +443,122 @@ jobs:
           grep -Eq "^Seq No:[[:space:]]+1$" "$home/pair-kevers"
           grep -Eq "1\. $key" "$home/pair-kevers"
           test "$(grep -Ec '^[[:space:]]+[0-9]+\. ' "$home/pair-kevers")" -eq 1
+
+      # The pair's members change: a rotation by carol alone commits to her next key only and
+      # so drops kim, and a later one commits to kim's next key again. keripy's witness
+      # receipts each, and keripy, resolving the group's introduction again, holds both.
+      - name: keripy takes group rotations that drop a member and bring it back
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          kim="$(kli aid --name cli-member --alias kim)"
+          carol="$("$cli" id show carol --json | jq -r .pre)"
+          pair="$("$cli" group show pair --json | jq -r .pre)"
+          # Each group rotation uses the key the last one committed to for carol, so carol
+          # rotates her own identifier first.
+          "$cli" id rotate carol --wait 10 --json | jq -e '.outcome == "accepted"'
+          made="$("$cli" group rotate pair --signing carol --rotating carol --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          "$cli" group show pair --json | tee "$home/pair-dropped" \
+            | jq -e --arg carol "$carol" \
+              '.state.sn == 2 and .smids == [$carol] and .rmids == [$carol]'
+          "$cli" id rotate carol --wait 10 --json | jq -e '.outcome == "accepted"'
+          made="$("$cli" group rotate pair --signing carol --rotating carol --rotating kim \
+            --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          "$cli" group show pair --json | tee "$home/pair-back" \
+            | jq -e --arg carol "$carol" --arg kim "$kim" \
+              '.state.sn == 3 and .smids == [$carol] and .rmids == [$carol, $kim]'
+          timeout 60 kli oobi resolve --name partial-looker --oobi-alias pair \
+            --oobi "http://127.0.0.1:5642/oobi/$pair/witness/$wan" --force
+          kli kevers --name partial-looker --prefix "$pair" | tee "$home/pair-kevers"
+          grep -Eq "^Seq No:[[:space:]]+3$" "$home/pair-kevers"
+          # kim's keystore has the notice of the rotation that brought kim back, which kim does
+          # not sign; `kli multisig join` asks whether to delete it, and is told yes, so that the
+          # next join finds the next notice.
+          printf 'y\n' | PYTHONUNBUFFERED=1 timeout 30 kli multisig join --name cli-member \
+            --group pair --auto > "$home/join-pair-back" 2>&1 || true
+          cat "$home/join-pair-back"
+
+      # A delegated group: frank, another identifier of the command line, is the delegator of
+      # a group of carol and keripy's kim. `kli multisig join` signs the inception and waits
+      # for frank's anchor; the command line approves as frank and finishes the group; kim's
+      # keystore and a fresh one hold the group with its delegator.
+      - name: keripy joins a delegated group this crate's command line proposes
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          kim="$(kli aid --name cli-member --alias kim)"
+          carol="$("$cli" id show carol --json | jq -r .pre)"
+          made="$("$cli" id new frank --witness wan --wait 10 --json)"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          frank="$(echo "$made" | jq -r .pre)"
+          frank_oobi="$("$cli" oobi make frank --json | jq -r '.urls[0]')"
+          timeout 60 kli oobi resolve --name cli-member --oobi-alias frank --oobi "$frank_oobi"
+          timeout 60 kli query --name cli-member --alias kim --prefix "$carol"
+          made="$("$cli" group new crew --member carol --participant carol --participant kim \
+            --delegator frank --witness wan --json)"
+          echo "$made"
+          said="$(echo "$made" | jq -r .said)"
+          crew="$(echo "$made" | jq -r .pre)"
+          PYTHONUNBUFFERED=1 timeout 180 kli multisig join --name cli-member --group crew \
+            --auto > "$home/join-crew" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            "$cli" group list --json > "$home/proposals"
+            if jq -e --arg kim "$kim" --arg said "$said" \
+              '[.proposals[] | select(.said == $said and (.signed | index($kim)))] | length > 0' \
+              "$home/proposals" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/proposals"
+          # Complete, the inception waits for frank; the command line approves it as frank and
+          # gives the anchored group to the witness.
+          "$cli" group finish "$said" --json > "$home/crew" || true
+          cat "$home/crew"
+          if ! jq -e '.ready' "$home/crew"; then
+            kill "$joiner" 2>/dev/null || true
+            wait "$joiner" 2>/dev/null || true
+            cat "$home/join-crew"
+            exit 1
+          fi
+          "$cli" delegation request crew --out "$home/crew.cesr"
+          "$cli" delegation approve frank "$home/crew.cesr" --wait 10 --json | jq -e '.approved'
+          "$cli" delegation finish crew --wait 30 --json > "$home/crew" || true
+          cat "$home/crew"
+          if ! jq -e '.outcome == "accepted" and .witnesses[0].given' "$home/crew"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/join-crew"
+            exit 1
+          fi
+          "$cli" group show crew --json | jq -e --arg frank "$frank" \
+            '.state.sn == 0 and .state.delegator == $frank'
+          if ! wait "$joiner"; then
+            cat "$home/join-crew"
+            exit 1
+          fi
+          cat "$home/join-crew"
+          kli status --name cli-member --alias crew | tee "$home/status-crew"
+          grep -q "$crew" "$home/status-crew"
+          kli init --name crew-looker --nopasscode --salt 0AAopenkeri-ci-salt-0060
+          timeout 60 kli oobi resolve --name crew-looker --oobi-alias frank --oobi "$frank_oobi"
+          timeout 60 kli oobi resolve --name crew-looker --oobi-alias crew \
+            --oobi "http://127.0.0.1:5642/oobi/$crew/witness/$wan"
+          kli kevers --name crew-looker --prefix "$crew" | tee "$home/crew-kevers"
+          grep -Eq "^Seq No:[[:space:]]+0$" "$home/crew-kevers"
+          grep -q "Delegator:  $frank" "$home/crew-kevers"
+          if grep -q "Not Anchored" "$home/crew-kevers"; then exit 1; fi
 
       # A delegated rotation: dave, carol's delegate, rotates; carol approves from the request
       # the command line writes; keripy, resolving carol's and dave's introductions again,

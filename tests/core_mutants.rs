@@ -370,6 +370,21 @@ fn a_hex_field_is_lowercase_without_leading_zeros() {
     }
 }
 
+/// An event's sequence number has one form: a receipt whose `s` is hex in capitals is refused,
+/// since its other serializations read it back in lowercase.
+#[test]
+fn an_events_sequence_number_in_capitals_is_refused() {
+    let d = cesr::digest(b"event");
+    let text = receipt(&d, 10, &d).unwrap().text();
+    assert!(Event::parse(&text).is_ok());
+    let capitals = text.replace("\"s\":\"a\"", "\"s\":\"A\"");
+    assert_ne!(capitals, text);
+    refused(
+        Event::parse(&capitals),
+        "is not a lowercase hex number without leading zeros",
+    );
+}
+
 // ---- seal ----
 
 /// A seal's sequence number is lowercase hex, with no leading zeros.

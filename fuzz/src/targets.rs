@@ -1042,10 +1042,19 @@ pub fn never_accepts_reply(data: &[u8]) {
             };
             for author in &authors {
                 assert_eq!(author.pre, world.b, "authenticated as another author");
-                let valid = m.endorsements.iter().filter(|e| e.pre == world.b).any(|e| {
-                    oracle::valid_indices(std::slice::from_ref(&b_key), &m.event.raw, &e.signatures)
+                let by_b = |signatures: &[_]| {
+                    oracle::valid_indices(std::slice::from_ref(&b_key), &m.event.raw, signatures)
                         >= 1
-                });
+                };
+                // Signatures with no reference are the sender's, and B sends the exchange
+                // message.
+                let bare = m.event.ked.get("i").and_then(Value::as_str) == Some(world.b.as_str())
+                    && by_b(&m.signatures);
+                let valid = bare
+                    || m.endorsements
+                        .iter()
+                        .filter(|e| e.pre == world.b)
+                        .any(|e| by_b(&e.signatures));
                 assert!(
                     valid,
                     "authenticated without a valid signature by its author"

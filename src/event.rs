@@ -156,6 +156,11 @@ impl Event {
                         ked.keys().map(String::as_str).collect::<Vec<_>>().join(" ")
                     ));
                 }
+                // A sequence number has one form: lowercase hex without leading zeros, which is
+                // what every other serialization of the event reads back as.
+                if fields.contains(&"s") {
+                    said::hex(&ked, "s")?;
+                }
             }
             None if format.version == 2 => {
                 return err(format!(

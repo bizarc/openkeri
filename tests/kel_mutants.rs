@@ -696,11 +696,8 @@ fn a_log_backed_by_registrars_is_read_back_through_its_store() {
     assert!(log.kel(icp.pre()).is_some());
 }
 
-/// A log read back from its store is checked under the log's own escrow limit, as an arriving
-/// event is: with no room in escrow, an endorsement that waits for its endorser's log (here the
-/// log being read back) is left out.
-#[test]
-fn a_log_read_back_from_its_store_keeps_to_the_escrow_limit() {
+/// The stored log of two identifiers, each of whose events its own controller endorsed.
+fn self_endorsed_store() -> (Memory, [Event; 2]) {
     let events = [incept(&terms()).unwrap(), sealer(vec![])];
     let mut stored = Stored::new(Log::new(), Memory::new()).unwrap();
     for event in &events {
@@ -715,14 +712,37 @@ fn a_log_read_back_from_its_store_keeps_to_the_escrow_limit() {
         assert_eq!(stored.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
     }
     let (_, store) = stored.into_parts();
+    (store, events)
+}
+
+/// A log read back from its store keeps every endorsement the store holds, whatever the escrow
+/// limit: an endorsement that waits for its endorser's log (here the log being read back) was
+/// verified when it was taken, so the limit on escrow does not apply to it.
+#[test]
+fn a_log_read_back_from_its_store_keeps_its_endorsements_whatever_the_escrow_limit() {
+    let (store, events) = self_endorsed_store();
     let mut log = Log::open_through(&store, 1).unwrap();
     log.escrow_limit = 0;
     // One log is in memory, as it was read when the log opened; the other is read back now.
-    let endorsements: usize = events
-        .iter()
-        .map(|e| log.kel(e.pre()).unwrap().endorsements_at(0).len())
-        .sum();
-    assert_eq!(endorsements, 1);
+    for event in &events {
+        assert_eq!(log.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
+    }
+    assert_eq!(log.escrow_limit, 0);
+}
+
+/// The same for a log loaded whole from its store.
+#[test]
+fn a_log_loaded_from_its_store_keeps_its_endorsements_whatever_the_escrow_limit() {
+    let (store, events) = self_endorsed_store();
+    let mut log = Log::new();
+    log.escrow_limit = 0;
+    log.load(&store).unwrap();
+    for event in &events {
+        assert_eq!(log.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
+    }
+    // The limit holds again once the store is taken in.
+    assert_eq!(log.escrow_limit, 0);
+    assert!(log.escrowed().is_empty());
 }
 
 // Mutants of src/kel.rs that no test can catch, and why (cargo-mutants 27.1.0, 20 December 2026; line numbers at main dd7a51b).

@@ -124,24 +124,17 @@ fn build(
     mut a: Sad,
     embeds: Vec<(&str, Value)>,
 ) -> Result<Event> {
-    match prior {
-        None if !step.may_start() => {
+    // Only `apply`, `offer` and `grant` are built with no prior message, and each may start an
+    // exchange; `Ipex::accept` holds a message that is read to the same rule.
+    if let Some(prior) = prior {
+        let answered = said::text(&prior.ked, "r").ok().and_then(Step::of_route);
+        if !answered.is_some_and(|s| step.answers().contains(&s)) {
             return err(format!(
-                "'{}' answers a message, and never starts an exchange",
-                step.route()
-            ))
+                "'{}' does not answer '{}'",
+                step.route(),
+                said::text(&prior.ked, "r").unwrap_or("")
+            ));
         }
-        Some(prior) => {
-            let answered = said::text(&prior.ked, "r").ok().and_then(Step::of_route);
-            if !answered.is_some_and(|s| step.answers().contains(&s)) {
-                return err(format!(
-                    "'{}' does not answer '{}'",
-                    step.route(),
-                    said::text(&prior.ked, "r").unwrap_or("")
-                ));
-            }
-        }
-        None => {}
     }
     let heading = Heading {
         sender: envelope.from,
@@ -282,18 +275,29 @@ pub fn credential(message: &Event) -> Result<(Credential, String)> {
 /// Whether `onward` carries the terms of use of `received`: the same rule section, by its
 /// digest. Under chain-link confidentiality a disclosee that discloses in turn applies the
 /// original terms to the next disclosee; a metadata form made from the credential does so by
-/// construction, and this checks any other form.
+/// construction, and this checks any other form. An empty rule section, as the form with fixed
+/// fields writes one that is absent, carries no terms. A rule section with no digest of its own
+/// cannot be compared by its digest, and is an error.
 pub fn carries_terms(received: &Credential, onward: &Credential) -> Result<bool> {
     fn rules(credential: &Credential) -> Result<Option<String>> {
         Ok(match credential.sad.get("r") {
             None => None,
             Some(Value::String(said)) if said.is_empty() => None,
             Some(Value::String(said)) => Some(said.clone()),
+            Some(Value::Object(block)) if block.is_empty() => None,
             // Version 1 has no compact form of a section: the section's digest is its own `d`.
             Some(Value::Object(block)) if version_of(credential)? == 1 => {
                 Some(said::text(block, "d")?.to_string())
             }
-            Some(_) => Some(credential.section("r")?.section_said()?),
+            Some(_) => {
+                let said = credential.section("r")?.section_said()?;
+                if said.is_empty() {
+                    return err(
+                        "the rule section has no digest of its own, so its terms are not compared",
+                    );
+                }
+                Some(said)
+            }
         })
     }
     Ok(rules(received)? == rules(onward)?)

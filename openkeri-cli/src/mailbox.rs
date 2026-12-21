@@ -132,6 +132,14 @@ fn read(c: Read, global: &Global) -> Result<()> {
         let mut topics: BTreeMap<String, u64> = BTreeMap::new();
         for delivery in &deliveries {
             *topics.entry(delivery.topic.clone()).or_default() += 1;
+            // A request for approval waits for the delegator's operator, who approves it with
+            // 'openkeri delegation approve': it is kept, not taken into the log.
+            if delivery.topic == "/delegate"
+                && crate::delegation::note_request(&mut session, &delivery.message, &host)?
+            {
+                taken += 1;
+                continue;
+            }
             let answer =
                 session.call("party.take", json!({ "stream": given(&delivery.message) }))?;
             taken += answer["taken"].as_array().map_or(0, Vec::len);

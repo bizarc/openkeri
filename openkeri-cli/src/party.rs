@@ -36,6 +36,9 @@ pub const WATCHER: &str = "cli/watcher";
 /// Delegated events of the controller's own identifiers that wait for their delegator's
 /// approval: by the event's digest, the event as signed, with the receipts gathered.
 pub const DELEGATED: &str = "cli/delegated";
+/// Requests for approval that reached a delegator of the controller's own through its mailbox:
+/// by the delegated event's digest, the event as it came, and who sent it.
+pub const REQUESTS: &str = "cli/requests";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
@@ -197,6 +200,24 @@ impl Session {
     pub fn remove(&mut self, table: &str, key: &str) {
         self.own
             .push(Change::delete(table, key.as_bytes().to_vec()));
+    }
+
+    /// A command-line record as this command leaves it: its own writes first, then the file.
+    pub fn get(&self, table: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        for change in self.own.iter().rev() {
+            match change {
+                Change::Put {
+                    table: t,
+                    key: k,
+                    value,
+                } if t == table && k == key.as_bytes() => return Ok(Some(value.clone())),
+                Change::Delete { table: t, key: k } if t == table && k == key.as_bytes() => {
+                    return Ok(None)
+                }
+                _ => {}
+            }
+        }
+        self.file.get(table, key.as_bytes())
     }
 
     pub fn file(&self) -> &File {

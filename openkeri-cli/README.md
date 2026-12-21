@@ -134,10 +134,10 @@ watcher is trusted for it.
 | `id new <alias> --delegator D` | a delegated inception; it waits for the delegator's approval | built |
 | `id rotate <id>` of a delegated identifier | a delegated rotation; it waits in the same way | built |
 | `delegation request <id> [--out FILE]` | the request for the delegator: the delegate's log and the event, with its witnesses' receipts | built |
-| `delegation approve <delegator> <FILE> [--any-witness-change] [--out FILE] [--wait S]` | checks the request, anchors the event's seal in an interaction event, and takes the delegate's events in | built |
+| `id new <alias> --delegator D --proxy P`, `delegation request <id> --proxy P` | sends the request to the delegator's mailbox, signed by a proxy identifier, as keripy does | built |
+| `delegation list [<delegator>]` | requests that reached the delegator's mailbox, kept by `mailbox read` | built |
+| `delegation approve <delegator> <said or FILE> [--any-witness-change] [--out FILE] [--wait S]` | checks the request, anchors the event's seal in an interaction event, and takes the delegate's events in | built |
 | `delegation finish <id> [--from FILE] [--wait S]` | takes in the delegator's log, from its introduction or a file, and gives it to the delegate's witnesses | built |
-| `id new <alias> --delegator D --proxy P` | sends the request to the delegator's mailbox, signed by a proxy identifier, as keripy does | planned |
-| `delegation list <delegator>` | requests that reached the delegator's mailbox | planned |
 
 The delegate's witnesses receipt a delegated event while it waits. The
 delegator approves only an event its operator handed it: the request is a
@@ -150,6 +150,17 @@ otherwise move the identifier to witnesses of their own. Once the
 delegator's log anchors the event, `delegation finish` takes that log in
 and gives it, with the delegate's log, to the delegate's witnesses, which
 hold the event from then on.
+
+A delegate cannot sign anything until its event holds, so a request sent
+over the network is signed by a proxy: another identifier of the same
+controller. As keripy does, the command line sends two messages to each
+host that keeps the delegator's mailbox (or to one of its witnesses), each
+wrapped in a forwarding message the proxy signs: keripy's
+`/delegate/request` notice, and the event itself with its receipts. The
+proxy's log goes first, so the host can check the signature. The
+delegator's `mailbox read` keeps both and takes neither into its log, and
+`delegation approve` takes the event by its digest only when the operator
+names it.
 
 ### Groups
 
@@ -198,7 +209,10 @@ anchors with an identifier that witness receipts. It reads the identifier's
 mailbox at that witness, and keripy, resolving the introduction `oobi make`
 gives, holds its log at sequence number 2. That identifier then approves a
 delegated identifier witnessed by the same witness, and keripy holds the
-delegated log with its anchor.
+delegated log with its anchor. Last, keripy is the delegator: the command
+line sends a request to its mailbox at the witness, by way of a proxy,
+`kli delegate confirm` finds it there and anchors it, and the delegated
+event holds once the command line takes in keripy's log.
 
 The witness, introduction, watcher and delegation tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of

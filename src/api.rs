@@ -224,6 +224,11 @@
 //! | `party.keeper.identifiers` | | `identifiers` |
 //! | `party.keeper.decrypt` | `pre`, `cipher` | `plain` |
 //!
+//! `party.gather` gathers the members' signatures on a key event of a group,
+//! or on an exchange message the group sends (proposed under `/multisig/exn`):
+//! for that, `complete` is the message with the signatures as the group's
+//! endorsement, ready to send.
+//!
 //! A visit that `party.promulgate` and `party.visited` give is a request to
 //! send to the witness it names: its `method`, `path`, `headers` and `body`.
 //! Nothing here opens a connection.

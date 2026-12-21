@@ -385,7 +385,7 @@ fn gather(c: Gather, global: &Global) -> Result<()> {
         .into_iter()
         .filter(|s| !s.done())
         .collect();
-    if waiting.is_empty() {
+    if waiting.is_empty() && crate::credential::waiting(&session)?.is_empty() {
         return fail(format!(
             "every event of '{}' has a receipt from each of its witnesses",
             c.name
@@ -402,10 +402,13 @@ fn gather(c: Gather, global: &Global) -> Result<()> {
             }
         }
     }
+    // Registry events anchored by events now witnessed go in, and out to the witnesses.
+    let released = crate::credential::release(&mut session)?;
     session.commit()?;
     let mut answer = Map::new();
     answer.insert("pre".into(), json!(pre));
     answer.insert("events".into(), Value::Array(gathered));
+    answer.insert("registry_events".into(), Value::Array(released));
     answer.insert("unreached".into(), json!(unreached));
     print(global.json, answer, |a| {
         let mut out = String::new();

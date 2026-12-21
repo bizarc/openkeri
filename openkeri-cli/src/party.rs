@@ -45,6 +45,15 @@ pub const GROUP: &str = "cli/group";
 /// Group events proposed to the controller's members or by them: by the event's digest, the
 /// event, its group, its members, and who has sent a signature.
 pub const PROPOSALS: &str = "cli/proposals";
+/// Schemas held, by digest: the schema as JSON.
+pub const SCHEMA: &str = "cli/schema";
+/// Registries of the controller's identifiers, by name: prefix, issuer and nonce.
+pub const REGISTRY: &str = "cli/registry";
+/// Credentials held, by digest: issuer, registry, schema, recipient, and the credential with
+/// the place of its anchor.
+pub const CREDENTIAL: &str = "cli/credential";
+/// Registry events that wait for their anchoring event to hold, by digest.
+pub const TEL: &str = "cli/tel";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
@@ -245,6 +254,25 @@ impl Session {
 
     pub fn file(&self) -> &File {
         &self.file
+    }
+
+    /// The keys of a table this command wrote and has not removed since.
+    pub fn written(&self, table: &str) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for change in &self.own {
+            let (t, k) = match change {
+                Change::Put {
+                    table: t, key: k, ..
+                }
+                | Change::Delete { table: t, key: k } => (t, k),
+            };
+            let key = String::from_utf8_lossy(k).into_owned();
+            if t == table && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys.retain(|k| matches!(self.get(table, k), Ok(Some(_))));
+        keys
     }
 
     /// Writes what the command changed, in one transaction, and closes the party.

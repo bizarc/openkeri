@@ -589,6 +589,22 @@ fn every_command_has_help() {
         vec!["group", "finish", "--help"],
         vec!["group", "list", "--help"],
         vec!["group", "show", "--help"],
+        vec!["schema", "--help"],
+        vec!["schema", "add", "--help"],
+        vec!["schema", "check", "--help"],
+        vec!["schema", "list", "--help"],
+        vec!["registry", "--help"],
+        vec!["registry", "new", "--help"],
+        vec!["registry", "list", "--help"],
+        vec!["registry", "show", "--help"],
+        vec!["credential", "--help"],
+        vec!["credential", "issue", "--help"],
+        vec!["credential", "revoke", "--help"],
+        vec!["credential", "verify", "--help"],
+        vec!["credential", "list", "--help"],
+        vec!["credential", "show", "--help"],
+        vec!["credential", "export", "--help"],
+        vec!["credential", "import", "--help"],
     ] {
         let text = ok(&openkeri(&store, &args));
         assert!(text.contains("Usage: openkeri"), "{args:?}: {text}");

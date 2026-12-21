@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod contact;
+mod credential;
 mod delegation;
 mod deliver;
 mod endpoint;
@@ -102,6 +103,15 @@ enum Command {
     /// Multi-signature groups: propose, join, rotate and finish a group's events.
     #[command(subcommand)]
     Group(group::Group),
+    /// Schemas: the shapes credentials take, held under their digests.
+    #[command(subcommand)]
+    Schema(credential::Schema),
+    /// Registries: where an issuer states which credentials it issued and revoked.
+    #[command(subcommand)]
+    Registry(credential::Registry),
+    /// Credentials (ACDCs): issue, revoke, verify, and pass them on as streams.
+    #[command(subcommand)]
+    Credential(credential::Cred),
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
@@ -138,6 +148,9 @@ fn main() -> ExitCode {
         Command::Duplicity(c) => watcher::run_duplicity(c, &global),
         Command::Delegation(c) => delegation::run(c, &global),
         Command::Group(c) => group::run(c, &global),
+        Command::Schema(c) => credential::run_schema(c, &global),
+        Command::Registry(c) => credential::run_registry(c, &global),
+        Command::Credential(c) => credential::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

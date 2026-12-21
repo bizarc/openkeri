@@ -13,6 +13,13 @@
 //! that sign) and `rmids` (the members that rotate), and the proposed event
 //! embedded under its type. The member's signature on the proposed event
 //! rides as a signature on that part of the message.
+//!
+//! An exchange message the group sends, such as a grant or an admit of the
+//! credential exchange, is proposed the same way under `/multisig/exn`. It is
+//! signed by the group as a routed message is, under the group's latest
+//! establishment event, so a member's signature on it rides as an endorsement
+//! by the group on that part, as keripy's does, and the message complete
+//! carries the signatures gathered as one endorsement.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::cesr::IndexedSignature;
 use crate::error::{err, Result};
-use crate::event::{Event, Format, Message, Pathed};
+use crate::event::{Endorsement, Event, Format, Message, Pathed};
 use crate::kel::Log;
 use crate::keys::{self, Signer};
 use crate::routed::{self, Checked, Heading};
@@ -48,6 +55,7 @@ fn label(event: &Event) -> Result<&'static str> {
         "icp" | "dip" => "icp",
         "rot" | "drt" => "rot",
         "ixn" => "ixn",
+        "exn" | "xip" => "exn",
         other => {
             return err(format!(
                 "'{other}' is not an event a group signs as a key event"
@@ -150,6 +158,8 @@ pub struct Gathering {
     /// For a rotation: the next key digests the prior establishment event committed to, and
     /// their threshold, which the keys that sign it must also meet.
     prior_next: Option<(Vec<String>, Threshold)>,
+    /// For an exchange message: the group's establishment event its signatures are made under.
+    endorsed_at: Option<(u128, String)>,
     signatures: Vec<IndexedSignature>,
 }
 
@@ -157,7 +167,24 @@ impl Gathering {
     /// Starts gathering for an event. The keys that sign it are its own for an establishment
     /// event, and the group's keys as the log holds them for an interaction.
     pub fn new(event: Event, log: &Log) -> Result<Self> {
-        label(&event)?;
+        if label(&event)? == "exn" {
+            // An exchange message is signed with the group's keys as the log holds them.
+            let group = routed::sender(&event).to_string();
+            let Some(kel) = log.kel(&group) else {
+                return err(format!("the log of the group {group} is not held"));
+            };
+            let (Some(state), Some(established)) = (kel.state(), kel.last_establishment()) else {
+                return err(format!("the log of the group {group} holds no events"));
+            };
+            return Ok(Self {
+                keys: state.keys.clone(),
+                threshold: state.threshold.clone(),
+                prior_next: None,
+                endorsed_at: Some((state.last_establishment, established.said().to_string())),
+                signatures: vec![],
+                event,
+            });
+        }
         let state = log.state_after(&Message::new(event.clone(), vec![]))?;
         let prior_next = match event.ilk() {
             "rot" | "drt" => event.sn()?.checked_sub(1).and_then(|at| {
@@ -172,6 +199,7 @@ impl Gathering {
             keys: state.keys,
             threshold: state.threshold,
             prior_next,
+            endorsed_at: None,
             signatures: vec![],
         })
     }
@@ -242,7 +270,14 @@ impl Gathering {
         }
         let mut message = Message::new(exn, vec![member_signature]);
         let mut part = Pathed::new(&path);
-        part.signatures.push(group_signature);
+        match &self.endorsed_at {
+            Some(at) => part.endorsements.push(Endorsement {
+                pre: self.event.pre().to_string(),
+                at: Some(at.clone()),
+                signatures: vec![group_signature],
+            }),
+            None => part.signatures.push(group_signature),
+        }
         message.pathed.push(part);
         Ok(message)
     }
@@ -266,11 +301,19 @@ impl Gathering {
                 .unwrap_or_default()
         };
         let sender = routed::sender(exn);
-        if !listed("smids")
-            .iter()
-            .chain(&listed("rmids"))
-            .any(|m| m == sender)
-        {
+        // keripy's `/multisig/exn` names only the group: there a member is one whose current
+        // key is among the group's keys.
+        let member = match self.endorsed_at.is_some() && listed("smids").is_empty() {
+            true => log
+                .kel(sender)
+                .and_then(|kel| kel.state().map(|state| state.keys.clone()))
+                .is_some_and(|keys| keys.iter().any(|k| self.keys.contains(k))),
+            false => listed("smids")
+                .iter()
+                .chain(&listed("rmids"))
+                .any(|m| m == sender),
+        };
+        if !member {
             return err(format!(
                 "{sender} sent the message and is not one of the members it lists"
             ));
@@ -278,8 +321,14 @@ impl Gathering {
         if a.and_then(|a| a.get("gid")).and_then(Value::as_str) != Some(self.event.pre()) {
             return err("the message names another group than the event's");
         }
+        let group = self.event.pre().to_string();
         for part in message.pathed.iter().filter(|p| p.path == path) {
-            for signature in &part.signatures {
+            let endorsed = part
+                .endorsements
+                .iter()
+                .filter(|e| e.pre == group)
+                .flat_map(|e| &e.signatures);
+            for signature in part.signatures.iter().chain(endorsed) {
                 self.add(signature.clone())?;
             }
         }
@@ -298,9 +347,21 @@ impl Gathering {
                 .is_none_or(|(_, threshold)| threshold.satisfied_by(&revealed))
     }
 
-    /// The group event with the signatures gathered, to give to a log once [`Gathering::ready`].
+    /// The group event with the signatures gathered, to give to a log once [`Gathering::ready`];
+    /// an exchange message with them as the group's endorsement, to send.
     pub fn complete(&self) -> Message {
-        Message::new(self.event.clone(), self.signatures.clone())
+        match &self.endorsed_at {
+            Some(at) => {
+                let mut message = Message::new(self.event.clone(), vec![]);
+                message.endorsements.push(Endorsement {
+                    pre: self.event.pre().to_string(),
+                    at: Some(at.clone()),
+                    signatures: self.signatures.clone(),
+                });
+                message
+            }
+            None => Message::new(self.event.clone(), self.signatures.clone()),
+        }
     }
 }
 

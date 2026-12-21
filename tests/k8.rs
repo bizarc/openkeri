@@ -866,6 +866,35 @@ fn an_exchange_runs_apply_offer_agree_grant_admit() {
 /// attributes only (`a.i`; `protocoling.ipexGrantExn` and `exchanging.exchange`). The admit
 /// must still come from that party.
 #[test]
+fn a_grant_carries_attributes_of_the_disclosers_besides_keripys() {
+    let x = Exchange::new();
+    let to_holder = x.envelope(&x.issuer, &x.holder, Format::V1);
+    let mut extra = Sad::new();
+    extra.insert("salt".into(), json!("1AAHsealed"));
+    let grant =
+        ipex::grant_with(&to_holder, &x.credential, &Issuance::default(), None, extra).unwrap();
+    assert_eq!(
+        grant.ked["a"],
+        json!({ "m": "", "i": x.holder.pre, "salt": "1AAHsealed" })
+    );
+    let mut held = Ipex::new();
+    held.accept(&x.issuer.sign(grant.clone()), &x.log).unwrap();
+    assert_eq!(held.step(grant.said()), Some(Step::Grant));
+    let mut keripys = Sad::new();
+    keripys.insert("i".into(), json!(x.verifier.pre));
+    refused(
+        ipex::grant_with(
+            &to_holder,
+            &x.credential,
+            &Issuance::default(),
+            None,
+            keripys,
+        ),
+        "is keripy's",
+    );
+}
+
+#[test]
 fn an_admit_answers_the_party_a_grant_names_in_its_attributes() {
     let x = Exchange::new();
     let (i, h, v) = (&x.issuer, &x.holder, &x.verifier);

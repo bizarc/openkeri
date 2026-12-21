@@ -140,13 +140,18 @@
 //! | `party.changes` | `party` | `changes`: the writes since the last ask, each a `table`, a `key` and, unless it was removed, a `value` |
 //! | `party.take` | `stream`, and optionally `local`, `proofs` (Merkle proofs of registry events in the stream: by registry, then by sequence number in hex) | `taken`, `refused`, `released` |
 //! | `party.state` | optionally `pre` | `identifier`, or `identifiers` |
-//! | `party.log` | `pre` | `stream` |
+//! | `party.log` | `pre`, or `registry` (one of keripy's kind) and optionally `credential` | `stream` |
 //! | `party.notice` | `pre`, `dt` | `notice` |
 //! | `party.tally` | `pre`, `sn` | `held`, `receipts`, `threshold`, `witnesses`, `agreed` |
 //! | `party.poll` | `parties` (watchers), `pre`, `quorum` | `agreement`, and what it found |
 //! | `party.wanted` | | `wanted`: the ledger entries the party's log waits on, each with its `registrar`, `pre`, `sn`, `said` |
 //! | `party.anchored` | `registrar`, `pre`, `said` (an entry a ledger was read to hold for good) | `wanted` (how many entries are still waited on) |
 //! | `party.proofs` | `registry` | `held`, `proofs` (by sequence number in hex) |
+//!
+//! `party.log` with `registry` gives a registry's events in the order a verifier takes
+//! them: its management events, then those of the credential named, or of every
+//! credential. Each carries the place of the key event that anchors it and the backers'
+//! signatures held for it. A controller, a witness and an observer hold such registries.
 //!
 //! `party.take` gives each message of a stream to the part of the party that
 //! its type names: a key event or a receipt to the log, a registry event of

@@ -223,6 +223,16 @@ impl Party {
             Kind::Observer(o) => &o.log,
         }
     }
+
+    /// The registries of keripy's kind the party holds, where it holds any.
+    fn tel(&self) -> Option<&tel::Registries> {
+        match &self.kind {
+            Kind::Controller(c) => Some(&c.registries),
+            Kind::Witness(w) => Some(&w.tel),
+            Kind::Observer(o) => Some(&o.tel),
+            Kind::Watcher(_) | Kind::Registrar(_) => None,
+        }
+    }
 }
 
 /// The store a host kept, from the JSON `party.export` gave: each table with its records, a
@@ -1218,6 +1228,22 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                     json!({ "identifiers": log.identifiers().map(|pre| identifier(log, pre)).collect::<Vec<_>>() })
                 }
             })
+        }),
+        "log" if args.contains_key("registry") => with(args, |party| {
+            let rd = text(args, "registry")?;
+            let credential = optional_text(args, "credential")?;
+            let Some(registries) = party.tel() else {
+                return err("this party holds no registries of keripy's kind");
+            };
+            let messages = registries.replay(&rd, credential.as_deref(), party.log());
+            if messages.is_empty() {
+                return err(format!("the party holds no registry {rd}"));
+            }
+            let mut stream = Vec::new();
+            for message in messages {
+                stream.extend(message.encode_bytes()?);
+            }
+            Ok(json!({ "stream": given(&stream) }))
         }),
         "log" => with(args, |party| {
             let pre = text(args, "pre")?;

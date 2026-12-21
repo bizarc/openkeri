@@ -423,7 +423,7 @@ fn a_registry_with_backers_counts_each_event_once_its_backers_sign() {
 }
 
 const SPEC_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/spec.json");
-const SPEC_SAID: &str = "EJi14NuPzQUcZ-1mBFjYBkJ3Mt8WJzxlBI1MYBwpRY3C";
+const SPEC_SAID: &str = "EGDRvIE61qpQkqOY2m5zbVmzld4TkeH-3a5LCb-zRyaW";
 const PRIVATE_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/private.json");
 const PRIVATE_SAID: &str = "ELkYgkpsUUBoSzv-ZSiWJkptpd_qNBnFXnc8Fvuq7FKb";
 
@@ -692,4 +692,157 @@ fn registries_of_the_specification_state_credentials_in_the_open_and_blinded() {
     let file = dir.join("private.cesr");
     exported(&acme, &said, &file);
     assert_eq!(verify_file(&file)["ok"], true);
+}
+
+#[test]
+fn a_set_issued_in_bulk_shows_one_copy_at_a_time_and_falls_together() {
+    let dir = dir();
+    let acme = issuer(&dir, "acme", None);
+    ok(&run(&acme, None, &["schema", "add", SPEC_SCHEMA], None));
+    let holder = dir.join("holder.redb");
+    ok(&openkeri(&holder, &["keeper", "new", "--tier", "test"]));
+    let bob = text(&json(&openkeri(&holder, &["id", "new", "bob", "--json"]))["pre"]);
+    let looker = dir.join("looker.redb");
+    ok(&openkeri(&looker, &["keeper", "new", "--tier", "test"]));
+    let copies = |registry: Option<&str>, n: &str| {
+        let mut args = vec![
+            "credential",
+            "issue",
+            "acme",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+            "--copies",
+            n,
+            "--recipient",
+            &bob,
+            "--json",
+        ];
+        if let Some(registry) = registry {
+            args.extend_from_slice(&["--registry", registry]);
+        }
+        openkeri(&acme, &args)
+    };
+
+    // A registry as keripy keeps it states credentials by their own digests: no set.
+    ok(&openkeri(&acme, &["registry", "new", "acme", "main"]));
+    let no = copies(Some("main"), "3");
+    assert!(!no.status.success() && ok_or_err(&no).contains("registry of the specification"));
+    // A registry, or copies sealed in the log: one or the other is given.
+    refused(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+        ],
+    ));
+
+    // Through a blindable registry: one update states the set by its aggregate.
+    ok(&openkeri(
+        &acme,
+        &["registry", "new", "acme", "bulk", "--blindable"],
+    ));
+    let set = json(&copies(Some("bulk"), "3"));
+    assert_eq!(set["outcome"], "accepted", "{set}");
+    let made: Vec<String> = set["copies"].as_array().unwrap().iter().map(text).collect();
+    assert_eq!(made.len(), 3);
+    assert!(made[0] != made[1] && made[1] != made[2] && made[0] != made[2]);
+    for said in &made {
+        assert_eq!(state_at(&acme, said), "issued");
+    }
+    let no = copies(Some("bulk"), "2");
+    assert!(!no.status.success() && ok_or_err(&no).contains("for one credential"));
+
+    // One copy goes out with its proof beside the stream; the verifier and the holder see
+    // that copy only.
+    let file = dir.join("copy.json");
+    let written = exported(&acme, &made[1], &file);
+    let envelope: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(envelope["copy"]["blinded"].as_array().unwrap().len(), 3);
+    for other in [&made[0], &made[2]] {
+        assert!(
+            !written.contains(other.as_str()),
+            "another copy's digest went out"
+        );
+    }
+    let checked = json(&run(
+        &looker,
+        None,
+        &["credential", "verify", path(&file), "--json"],
+        None,
+    ));
+    assert_eq!(checked["ok"], true, "{checked}");
+    let taken = json(&run(
+        &holder,
+        None,
+        &["credential", "import", path(&file), "--json"],
+        None,
+    ));
+    assert_eq!(
+        taken["credentials"],
+        serde_json::json!([made[1]]),
+        "{taken}"
+    );
+    assert_eq!(state_at(&holder, &made[1]), "issued");
+
+    // A copy with another copy's factor is no copy of the set.
+    let other = dir.join("other.json");
+    let theirs: Value = serde_json::from_str(&exported(&acme, &made[0], &other)).unwrap();
+    let mut forged = envelope.clone();
+    forged["copy"]["factor"] = theirs["copy"]["factor"].clone();
+    let forged_file = dir.join("forged.json");
+    std::fs::write(&forged_file, forged.to_string()).unwrap();
+    let failed = run(
+        &looker,
+        None,
+        &["credential", "verify", path(&forged_file)],
+        None,
+    );
+    assert!(
+        ok_or_err(&failed).contains("not issued"),
+        "{}",
+        ok_or_err(&failed)
+    );
+
+    // Revoking one copy revokes the set, every copy with it.
+    let revoked = json(&openkeri(
+        &acme,
+        &["credential", "revoke", "acme", &made[2], "--json"],
+    ));
+    assert_eq!(revoked["outcome"], "accepted", "{revoked}");
+    for said in &made {
+        assert_eq!(state_at(&acme, said), "revoked");
+    }
+    exported(&acme, &made[1], &file);
+    ok(&run(
+        &holder,
+        None,
+        &["credential", "import", path(&file)],
+        None,
+    ));
+    assert_eq!(state_at(&holder, &made[1]), "revoked");
+
+    // With no registry the set is sealed in the issuer's log, and nothing revokes it.
+    let sealed = json(&copies(None, "2"));
+    let first = text(&sealed["copies"][0]);
+    assert_eq!(state_at(&acme, &first), "issued");
+    let file = dir.join("sealed.json");
+    exported(&acme, &first, &file);
+    let checked = json(&run(
+        &looker,
+        None,
+        &["credential", "verify", path(&file), "--json"],
+        None,
+    ));
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert!(
+        refused(&openkeri(&acme, &["credential", "revoke", "acme", &first]))
+            .contains("nothing can revoke it")
+    );
 }

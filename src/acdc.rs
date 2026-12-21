@@ -741,6 +741,19 @@ fn structure(sad: &Sad) -> Result<()> {
             blocks_in_order(value, what)?;
         }
     }
+    // A section given in full is a block with its own digest, by which its most compact form
+    // names it; one that is empty is absent.
+    for (label, what) in [
+        ("a", "the attribute section"),
+        ("e", "the edge section"),
+        ("r", "the rule section"),
+    ] {
+        if let Some(Value::Object(block)) = sad.get(label) {
+            if !block.is_empty() && !block.contains_key("d") {
+                return err(format!("{what} has no digest 'd' of its own"));
+            }
+        }
+    }
     if let Some(Value::String(u)) = sad.get("u") {
         if !u.is_empty() && !crate::salt::is_nonce(u) {
             return err("the credential's 'u' is not a nonce of 128 bits or more");
@@ -1000,11 +1013,21 @@ pub fn credential_as(terms: &Terms, format: Format) -> Result<Credential> {
             sad.insert("A".into(), Value::Array(list))
         }
     };
+    // A section given in full has its own digest first, as the attribute section does.
+    let digested = |section: &Value| match section {
+        Value::Object(given) if !given.is_empty() && !given.contains_key("d") => {
+            let mut ordered = Sad::new();
+            ordered.insert("d".into(), text(""));
+            ordered.extend(given.clone());
+            Value::Object(ordered)
+        }
+        other => other.clone(),
+    };
     if let Some(edges) = &terms.edges {
-        sad.insert("e".into(), edges.clone());
+        sad.insert("e".into(), digested(edges));
     }
     if let Some(rules) = &terms.rules {
-        sad.insert("r".into(), rules.clone());
+        sad.insert("r".into(), digested(rules));
     }
     let (sad, _) = version_2(&sad, format.kind, false)?;
     structure(&sad)?;

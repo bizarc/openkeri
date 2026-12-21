@@ -318,19 +318,25 @@ fn label(text: &str) -> Result<String> {
 }
 
 /// Text that is not a primitive: a tag or Base64 text where its characters allow, bytes otherwise.
+///
+/// Base64 text with no lead bytes reads a leading 'A' as filler, so text that starts with 'A' is
+/// written with the escape '-' before it, where it would otherwise have no filler or one 'A' of
+/// it; text that starts with '-' is escaped too, so that a reader strips exactly one. This is
+/// keripy's rule (`Bexter._rawify`, which `Labeler` uses for labels and text); the CESR
+/// specification gives none.
 pub(crate) fn text_value(text: &str) -> Result<String> {
     if text.is_empty() {
         return Ok(EMPTY.into());
     }
-    // Base64 text of a whole number of quadlets that starts with 'A' does not read back the same.
-    let ambiguous = text.starts_with('A') && text.len().is_multiple_of(4);
     if is_base64(text) {
         if text.len() <= 11 {
             return Primitive::tag(text)?.text();
         }
-        if !ambiguous {
-            return Primitive::base64_text(text)?.text();
+        let filler = (4 - text.len() % 4) % 4;
+        if (text.starts_with('A') && filler <= 1) || text.starts_with('-') {
+            return Primitive::base64_text(&format!("-{text}"))?.text();
         }
+        return Primitive::base64_text(text)?.text();
     }
     match text.len() {
         1 => Primitive::new("V", text.as_bytes()).text(),
@@ -364,7 +370,14 @@ pub(crate) fn text_of(p: &Primitive) -> Result<Option<String>> {
         code if is_tag(code) => p.soft.clone(),
         "V" | "W" => bytes(&p.raw)?,
         code => match family(code) {
-            Some('A') => p.as_base64_text()?,
+            // A leading '-' is the escape `text_value` writes, not part of the text.
+            Some('A') => {
+                let text = p.as_base64_text()?;
+                match text.strip_prefix('-') {
+                    Some(escaped) => escaped.to_string(),
+                    None => text,
+                }
+            }
             Some('B') => bytes(&p.raw)?,
             _ => return Ok(None),
         },

@@ -266,7 +266,8 @@ fn a_credential_of_a_registry_of_the_specification_is_granted_in_version_2() {
     read(&acme, "acme");
     assert_eq!(the(&acme, "grant")["turn"], "answered");
 
-    // A blindable registry's blocks would pass through bob's mailbox host: not granted.
+    // A blindable registry: its blocks stay with acme, and the grant carries the registry's
+    // salt sealed to bob's key, which opens the state for bob alone.
     ok(&openkeri(
         &acme,
         &[
@@ -299,6 +300,249 @@ fn a_credential_of_a_registry_of_the_specification_is_granted_in_version_2() {
         ],
     ));
     let hidden = text(&made["credential"]);
-    let no = openkeri(&acme, &["exchange", "grant", "acme", &hidden]);
-    assert!(refused(&no).contains("blindable"));
+    let sent = json(&openkeri(
+        &acme,
+        &["exchange", "grant", "acme", &hidden, "--json"],
+    ));
+    assert_eq!(sent["sealed_salt"], true, "{sent}");
+    let grant = text(&sent["said"]);
+    read(&bob, "bob");
+    let admitted = json(&openkeri(
+        &bob,
+        &["exchange", "admit", "bob", &grant, "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+    assert!(admitted["disclosed"].as_u64().unwrap() >= 1, "{admitted}");
+    let state_at = |store: &Path| {
+        json(&openkeri(store, &["credential", "list", "--json"]))["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["said"] == hidden.as_str())
+            .map(|c| c["state"].clone())
+            .unwrap()
+    };
+    assert_eq!(state_at(&bob), "issued");
+
+    // bob passes it on to carol: the salt, opened with bob's keeper, goes sealed to carol's.
+    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    ok(&openkeri(
+        &bob,
+        &["oobi", "resolve", &carol_oobi, "--alias", "carol"],
+    ));
+    ok(&openkeri(
+        &carol,
+        &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
+    ));
+    ok(&openkeri(&carol, &["schema", "add", SPEC_SCHEMA]));
+    let onward = send(&bob, &["grant", "bob", &hidden, "--to", "carol"]);
+    read(&carol, "carol");
+    let admitted = json(&openkeri(
+        &carol,
+        &["exchange", "admit", "carol", &onward, "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+    assert_eq!(state_at(&carol), "issued");
+
+    // A grant to an identifier whose log is not held cannot seal the salt to its key.
+    let no = openkeri(
+        &acme,
+        &["exchange", "grant", "acme", &hidden, "--to", "carol"],
+    );
+    assert!(refused(&no).contains("not held"), "{}", refused(&no));
+}
+
+/// Gives one controller's log of an identifier to another.
+fn pass_log(from: &Path, to: &Path, name: &str, dir: &Path) {
+    let file = dir.join(format!(
+        "{name}-{}.cesr",
+        to.file_stem().unwrap().to_string_lossy()
+    ));
+    ok(&openkeri(
+        from,
+        &["log", "export", name, "--out", file.to_str().unwrap()],
+    ));
+    ok(&openkeri(to, &["log", "import", file.to_str().unwrap()]));
+}
+
+fn pending(store: &Path) -> Value {
+    json(&openkeri(store, &["pending", "--json"]))
+}
+
+#[test]
+fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (acme, _, acme_oobi) = party(&dir, "acme", &services);
+    let (alice, _, alice_oobi) = party(&dir, "alice", &services);
+    let (bob, _, bob_oobi) = party(&dir, "bob", &services);
+    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    ok(&openkeri(
+        &alice,
+        &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
+    ));
+    ok(&openkeri(
+        &bob,
+        &["oobi", "resolve", &alice_oobi, "--alias", "alice"],
+    ));
+    for store in [&alice, &bob] {
+        ok(&openkeri(
+            store,
+            &["oobi", "resolve", &acme_oobi, "--alias", "acme"],
+        ));
+        ok(&openkeri(
+            store,
+            &["oobi", "resolve", &carol_oobi, "--alias", "carol"],
+        ));
+    }
+
+    // alice and bob make the group 'team': both sign each of its events.
+    let proposed = json(&openkeri(
+        &alice,
+        &[
+            "group",
+            "new",
+            "team",
+            "--member",
+            "alice",
+            "--participant",
+            "alice",
+            "--participant",
+            "bob",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let icp = text(&proposed["said"]);
+    let team = text(&proposed["pre"]);
+    read(&bob, "bob");
+    ok(&openkeri(
+        &bob,
+        &[
+            "group", "join", &icp, "--member", "bob", "--alias", "team", "--wait", "5",
+        ],
+    ));
+    read(&alice, "alice");
+    ok(&openkeri(&alice, &["group", "finish", &icp, "--wait", "5"]));
+    for store in [&acme, &carol] {
+        pass_log(&alice, store, "team", &dir);
+    }
+    for store in [&acme, &alice, &bob, &carol] {
+        ok(&openkeri(store, &["schema", "add", SCHEMA]));
+    }
+
+    // acme grants a credential to the group: a member reads the group's mailbox.
+    ok(&openkeri(
+        &acme,
+        &["registry", "new", "acme", "main", "--wait", "5"],
+    ));
+    let made = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "main",
+            "--schema",
+            SCHEMA_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &team,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let said = text(&made["credential"]);
+    let grant = send(&acme, &["grant", "acme", &said]);
+    read(&alice, "team");
+    read(&bob, "team");
+    assert_eq!(the(&alice, "grant")["turn"], "yours");
+
+    // alice admits for the group: it waits for bob, who joins. His signature makes enough,
+    // and alice's key signs first, so, as keripy elects, alice sends it at her next read.
+    let admit = json(&openkeri(
+        &alice,
+        &["exchange", "admit", "team", &grant, "--json"],
+    ));
+    assert_eq!(admit["verified"], true, "{admit}");
+    assert_eq!(admit["waiting"], true, "{admit}");
+    assert_eq!(admit["hosts"], serde_json::json!([]), "{admit}");
+    let admit_said = text(&admit["said"]);
+    let alice_waits = pending(&alice);
+    assert!(
+        alice_waits
+            .to_string()
+            .contains("the signatures of the group's other members"),
+        "{alice_waits}"
+    );
+    read(&bob, "bob");
+    let bob_waits = pending(&bob);
+    assert!(
+        bob_waits
+            .to_string()
+            .contains(&format!("openkeri exchange join team {admit_said}")),
+        "{bob_waits}"
+    );
+    let joined = json(&openkeri(
+        &bob,
+        &["exchange", "join", "team", &admit_said, "--json"],
+    ));
+    assert_eq!(joined["waiting"], false, "{joined}");
+    assert_eq!(joined["lead"], false, "{joined}");
+    assert_eq!(joined["hosts"], serde_json::json!([]), "{joined}");
+    let again = openkeri(&bob, &["exchange", "join", "team", &admit_said]);
+    assert!(
+        refused(&again).contains("signed the message"),
+        "{}",
+        refused(&again)
+    );
+    assert!(!pending(&bob).to_string().contains(&admit_said));
+    read(&alice, "alice");
+    read(&acme, "acme");
+    assert_eq!(the(&acme, "grant")["turn"], "answered");
+    assert_eq!(the(&acme, "admit")["from"], team.as_str());
+    assert!(
+        !pending(&alice).to_string().contains(&admit_said),
+        "{}",
+        pending(&alice)
+    );
+    let again = openkeri(&alice, &["exchange", "admit", "team", &grant]);
+    assert!(
+        refused(&again).contains("answered already"),
+        "{}",
+        refused(&again)
+    );
+
+    // The group grants the credential on to carol. bob, who never held it, verifies what he
+    // signs with what alice sent him with her proposal; alice sends it once he has.
+    let onward = json(&openkeri(
+        &alice,
+        &[
+            "exchange", "grant", "team", &said, "--to", "carol", "--json",
+        ],
+    ));
+    assert_eq!(onward["waiting"], true, "{onward}");
+    let onward = text(&onward["said"]);
+    read(&bob, "bob");
+    assert!(pending(&bob).to_string().contains(&onward));
+    ok(&openkeri(&bob, &["exchange", "join", "team", &onward]));
+    read(&alice, "alice");
+    read(&carol, "carol");
+    let admitted = json(&openkeri(
+        &carol,
+        &["exchange", "admit", "carol", &onward, "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+
+    // Not a group of this controller's, and nothing proposed.
+    let no = openkeri(&carol, &["exchange", "join", "team", &onward]);
+    assert!(refused(&no).contains("not a group"), "{}", refused(&no));
+    let no = openkeri(&bob, &["exchange", "join", "team", &said]);
+    assert!(refused(&no).contains("no message"), "{}", refused(&no));
 }

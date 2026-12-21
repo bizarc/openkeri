@@ -807,7 +807,10 @@ fn a_group_rotation_brings_in_a_key_the_prior_event_did_not_commit_to() {
     assert_eq!(committed["ready"], true, "{committed}");
     let taken = take(party, &s(&committed["complete"]), true);
     assert_eq!(taken["taken"][0]["outcome"], "accepted", "{taken}");
-    let state = ask("party.state", json!({ "party": party, "pre": group["pre"] }));
+    let state = ask(
+        "party.state",
+        json!({ "party": party, "pre": group["pre"] }),
+    );
     assert_eq!(state["identifier"]["sn"], 1, "{state}");
 }
 

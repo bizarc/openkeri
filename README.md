@@ -306,7 +306,7 @@ Limits of what is built:
 
 ## Tests
 
-`cargo test` runs five kinds of test. CI also runs this crate against keripy
+`cargo test` runs six kinds of test. CI also runs this crate against keripy
 1.3.6 itself; [`tests/KERIPY.md`](tests/KERIPY.md) lists each flow it runs in each
 direction, and why any is not run.
 
@@ -330,6 +330,12 @@ disclosure, and JSON, CBOR, MessagePack and CESR-native. `tests/acdc_v2_keripy.r
 reads each vector and writes it back byte for byte. CI makes the vectors again
 and fails if they change. The README beside them lists where keripy differs
 from the specification.
+
+**The same keys everywhere.** `tests/data/same-keys/` holds the keys a salt, a
+passkey's secret and a recovery code give. `tests/same_keys.rs` makes each
+again. CI checks that the WebAssembly build in Node, and WebCrypto in
+Chromium, Firefox, WebKit and Safari, make the same keys
+(`tools/same-keys/`).
 
 **The crate's own rules**, each with the failure it exists to catch: a key
 that was not committed to, too few receipts, a fork, recovery, an abandoned

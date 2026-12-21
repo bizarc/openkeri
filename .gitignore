@@ -2,4 +2,5 @@
 .DS_Store
 /interop/signify/node_modules
 /interop/signify/package-lock.json
+/tools/same-keys/node_modules
 /dist

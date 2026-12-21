@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Same keys</title>
+</head>
+<body>
+<p>Test plan item 6.1: the crate's WebAssembly and this browser's WebCrypto over every vector in
+tests/data/same-keys/vectors.json. The result is in <code>window.sameKeys</code>.</p>
+<pre id="out">running</pre>
+<script type="module">
+import init, { call } from "/wasm/openkeri.js";
+import { check } from "/check.mjs";
+
+try {
+  await init({ module_or_path: "/wasm/openkeri_bg.wasm" });
+  const vectors = await (await fetch("/vectors.json")).json();
+  const started = performance.now();
+  const result = await check(vectors, { call, subtle: crypto.subtle });
+  result.seconds = Math.round(performance.now() - started) / 1000;
+  result.engine = navigator.userAgent;
+  window.sameKeys = result;
+} catch (e) {
+  window.sameKeys = { error: String(e?.stack ?? e) };
+}
+document.getElementById("out").textContent = JSON.stringify(window.sameKeys, null, 2);
+</script>
+</body>
+</html>

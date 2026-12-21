@@ -306,7 +306,7 @@ Limits of what is built:
 
 ## Tests
 
-`cargo test` runs four kinds of test. CI also runs this crate against keripy
+`cargo test` runs five kinds of test. CI also runs this crate against keripy
 1.3.6 itself; [`tests/KERIPY.md`](tests/KERIPY.md) lists each flow it runs in each
 direction, and why any is not run.
 
@@ -321,6 +321,15 @@ this crate's tests: the vectors are text.
 - Signed logs as keripy wrote them, read and validated here with none of
   the keys: a single-key log, a log with weighted thresholds through three
   rotations, and a delegated identifier with its delegator.
+
+**ACDC version 2 vectors made with keripy.** A script of this crate's,
+`tools/acdc-vectors/acdc_v2_keripy.py`, makes them with keripy 2.1.0.dev3,
+pinned with hashes. They are in `tests/data/acdc-v2-keripy/`. They cover each
+message type, the expanded and most compact forms, partial and selective
+disclosure, and JSON, CBOR, MessagePack and CESR-native. `tests/acdc_v2_keripy.rs`
+reads each vector and writes it back byte for byte. CI makes the vectors again
+and fails if they change. The README beside them lists where keripy differs
+from the specification.
 
 **The crate's own rules**, each with the failure it exists to catch: a key
 that was not committed to, too few receipts, a fork, recovery, an abandoned

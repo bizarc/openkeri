@@ -305,15 +305,33 @@ fn long_text_is_written_as_base64_where_it_reads_back_the_same() {
         native::value(&json!("bcdefghijklm")).unwrap(),
         "4AADbcdefghijklm"
     );
-    // Starting with `A`, the same would lose its `A` on reading; it is written as bytes.
-    let ambiguous = native::value(&json!("Abcdefghijkl")).unwrap();
-    assert!(ambiguous.starts_with("4B"), "{ambiguous}");
-    for text in ["bcdefghijklm", "Abcdefghijkl", "abcdefghijklmn"] {
+    // Text that starts with `A` and has no filler, or one 'A' of it, would lose its `A` on
+    // reading, and text that starts with `-` would lose that: each is written with the escape
+    // `-` before it, as keripy writes them (the values are keripy's `Labeler(text=...)`).
+    for (text, keripy) in [
+        ("Abcdefghijkl", "6AAEAAA-Abcdefghijkl"),
+        ("Abcdefghijklmno", "4AAE-Abcdefghijklmno"),
+        ("Abcdefghijklmn", "5AAEAAAbcdefghijklmn"),
+        ("-bcdefghijklm", "5AAEAA--bcdefghijklm"),
+    ] {
+        assert_eq!(native::value(&json!(text)).unwrap(), keripy, "{text}");
+    }
+    for text in [
+        "bcdefghijklm",
+        "Abcdefghijkl",
+        "abcdefghijklmn",
+        "Abcdefghijklmno",
+    ] {
         assert_eq!(
             map_round(json!({ "x": text, text: 1 })),
             json!({ "x": text, text: 1 })
         );
     }
+    // A label holds no '-', so this one is a value only.
+    assert_eq!(
+        map_round(json!({ "x": "-bcdefghijklm" })),
+        json!({ "x": "-bcdefghijklm" })
+    );
 }
 
 #[test]

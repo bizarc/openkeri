@@ -134,7 +134,7 @@ fn held_log(session: &Session, pre: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn write_out(path: Option<&PathBuf>, stream: &[u8], json: bool) -> Result<()> {
+pub fn write_out(path: Option<&PathBuf>, stream: &[u8], json: bool) -> Result<()> {
     match (path, json) {
         (Some(path), _) => std::fs::write(path, stream)
             .or_else(|e| fail(format!("could not write {}: {e}", path.display()))),
@@ -145,7 +145,7 @@ fn write_out(path: Option<&PathBuf>, stream: &[u8], json: bool) -> Result<()> {
     }
 }
 
-fn read_in(path: &PathBuf) -> Result<Vec<u8>> {
+pub fn read_in(path: &PathBuf) -> Result<Vec<u8>> {
     let mut stream = Vec::new();
     let read = match path.as_os_str() == "-" {
         true => std::io::stdin().read_to_end(&mut stream),

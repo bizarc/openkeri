@@ -709,6 +709,41 @@ jobs:
           kli vc list --name holder --alias holder --said | tee "$home/backed-held"
           grep -q "$said" "$home/backed-held"
 
+      # This crate's command line as issuer and as holder. carol, witnessed by keripy's
+      # witness, makes a registry and issues keripy's holder a credential; `kli vc import`
+      # takes the stream `credential export` writes. The command line then takes in the
+      # credential keripy's issuer made in the steps before and verifies it.
+      - name: keripy takes a credential this crate's command line issues, and the reverse
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/cli-witness/controller.redb"
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          holder="$(kli aid --name holder --alias holder)"
+          test -n "$holder"
+          "$cli" schema add "$schema" --json | jq -e --arg s "$schema_said" '.said == $s'
+          "$cli" registry new carol licences --wait 10 --json | tee "$home/cli-registry" \
+            | jq -e '.outcome == "accepted" and .witnesses[0].given'
+          made="$("$cli" credential issue carol --registry licences --schema "$schema_said" \
+            --data '{"LEI": "5493001KJTIIGC8Y1R17"}' --recipient "$holder" --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          said="$(echo "$made" | jq -r .credential)"
+          "$cli" credential export "$said" --out "$home/cli.cesr"
+          grep -q '"t":"iss"' "$home/cli.cesr"
+          timeout 60 kli vc import --name holder --file "$home/cli.cesr" || true
+          kli vc list --name holder --alias holder --said | tee "$home/cli-held"
+          grep -q "$said" "$home/cli-held"
+          # `kli vc export` may print before the stream; the stream starts at its first message.
+          python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(b[b.index(b"{"):])' \
+            "$home/keripy.cesr" "$home/keripy-stream.cesr"
+          keripy_said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issued" | tail -n 1)"
+          "$cli" credential import "$home/keripy-stream.cesr" --json | tee "$home/cli-taken" \
+            | jq -e --arg s "$keripy_said" '.credentials | index($s) != null'
+          "$cli" credential verify "$keripy_said" --json | jq -e '.ok'
+
       # The credential exchange (IPEX), keripy granting: keripy's issuer grants the credential
       # it issued to this crate's issuer of the steps before, through that issuer's mailbox at
       # keripy's witness, and writes the grant to a file. This crate takes the grant, with

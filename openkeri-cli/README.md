@@ -210,8 +210,9 @@ mailbox at that witness, and keripy, resolving the introduction `oobi make`
 gives, holds its log at sequence number 2. That identifier then approves a
 delegated identifier witnessed by the same witness, and keripy holds the
 delegated log with its anchor. Last, keripy is the delegator: the command
-line sends a request to its mailbox at the witness, by way of a proxy, and
-`kli delegate confirm` finds it there and approves it.
+line sends a request to its mailbox at the witness, by way of a proxy,
+`kli delegate confirm` finds it there and anchors it, and the delegated
+event holds once the command line takes in keripy's log.
 
 The witness, introduction, watcher and delegation tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of

@@ -207,23 +207,28 @@ jobs:
           ! grep -q "Not Anchored" "$home/dave"
           # keripy as the delegator: the command line sends erin's request to boss's mailbox at
           # the witness, signed by carol as proxy, as keripy's delegate does, and
-          # `kli delegate confirm` finds it there and approves it.
-          kli init --name delegator --nopasscode --salt 0AAopenkeri-ci-salt-0004
-          timeout 60 kli oobi resolve --name delegator --oobi-alias wan \
+          # `kli delegate confirm` finds it there and anchors it.
+          kli init --name cli-delegator --nopasscode --salt 0AAopenkeri-ci-salt-0005
+          timeout 60 kli oobi resolve --name cli-delegator --oobi-alias wan \
             --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
-          timeout 120 kli incept --name delegator --alias boss --transferable \
+          timeout 120 kli incept --name cli-delegator --alias boss --transferable \
             --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
-          boss="$(kli aid --name delegator --alias boss)"
+          boss="$(kli aid --name cli-delegator --alias boss)"
           "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$boss/witness/$wan" --alias boss
           made="$("$cli" id new erin --delegator boss --witness wan --proxy carol --wait 10 --json)"
           echo "$made"
           echo "$made" | jq -e --arg wan "$wan" '.request.sent == [$wan]'
-          timeout 120 kli delegate confirm --name delegator --alias boss --auto --interact \
+          # After anchoring, `kli delegate confirm` waits to hold erin's log itself; it is
+          # stopped once erin holds. What is checked is keripy's anchor: erin's event holds only
+          # where boss's log, as keripy wrote it and its witness receipted it, anchors it.
+          timeout 120 kli delegate confirm --name cli-delegator --alias boss --auto --interact \
             > "$home/confirm" 2>&1 &
           confirm=$!
           "$cli" delegation finish erin --wait 100 --json | tee "$home/erin" \
             | jq -e '.outcome == "accepted"'
-          wait "$confirm" || { cat "$home/confirm"; exit 1; }
+          "$cli" id show boss --json | jq -e '.sn == 1 and .events[1].type == "ixn"'
+          kill "$confirm" 2>/dev/null || true
+          wait "$confirm" 2>/dev/null || true
           cat "$home/confirm"
 
       # Credentials, both ways, as one stream of key events, registry events and the

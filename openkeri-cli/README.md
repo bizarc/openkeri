@@ -296,8 +296,28 @@ and keeps nothing.
 
 | command | does | status |
 |---|---|---|
-| `exchange apply\|offer\|agree\|grant\|admit\|spurn <id> --to P ...` | one step of the credential exchange, sent to the other party | planned |
-| `exchange list`, `exchange show <said>` | threads, and whose turn it is | planned |
+| `exchange apply <id> --to P --schema S [--attributes JSON]` | asks another party for a credential of a schema | built |
+| `exchange offer <id> <credential> [--to P] [--answers APPLY] [--metadata]` | offers a credential held; `--metadata` offers its metadata form, for a credential of version 2 | built |
+| `exchange agree <id> <offer>` | agrees to an offer, which commits the identifier to its rules | built |
+| `exchange grant <id> <credential> [--to P] [--answers AGREE]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry | built |
+| `exchange admit <id> <grant>` | admits a grant once the credential verifies, and holds the credential | built |
+| `exchange spurn <id> <said>` | refuses a message, which ends the exchange | built |
+| `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is | built |
+| `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers | built |
+| `exchange join` | a group's member signs a step of the exchange for the group | planned |
+
+Each step is one message, signed by the identifier and sent to the other
+party's mailbox, as keripy sends it. What the other party sends back
+arrives with `mailbox read`, which keeps each message for `exchange list`
+and takes the parts a grant embeds. `pending` lists every message whose
+answer is the controller's, with the commands that answer it. A message
+is answered once.
+
+Two kinds of credential are not granted. A copy of a set is shown with its
+proof, which the exchange has no place for, so it goes with `credential
+export`. A credential of a blindable registry would send the blocks that
+open its state through the other party's mailbox host, which would then
+learn the state, so it goes with `credential export` as well.
 
 ### Streams
 

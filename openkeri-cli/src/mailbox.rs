@@ -145,6 +145,9 @@ fn read(c: Read, global: &Global) -> Result<()> {
             if delivery.topic == "/multisig" {
                 crate::group::note_proposal(&mut session, &delivery.message)?;
             }
+            // A message of the credential exchange is kept for 'openkeri exchange', and the
+            // parts a grant embeds are taken before it.
+            crate::exchange::note(&mut session, &delivery.message)?;
             let answer =
                 session.call("party.take", json!({ "stream": given(&delivery.message) }))?;
             taken += answer["taken"].as_array().map_or(0, Vec::len);

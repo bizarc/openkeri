@@ -12,6 +12,7 @@ mod credential;
 mod delegation;
 mod deliver;
 mod endpoint;
+mod exchange;
 mod group;
 mod id;
 mod keeper;
@@ -112,6 +113,10 @@ enum Command {
     /// Credentials (ACDCs): issue, revoke, verify, and pass them on as streams.
     #[command(subcommand)]
     Credential(credential::Cred),
+    /// The credential exchange (IPEX): apply, offer, agree, grant, admit and spurn, each sent
+    /// to the other party's mailbox.
+    #[command(subcommand)]
+    Exchange(exchange::Exchange),
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
@@ -151,6 +156,7 @@ fn main() -> ExitCode {
         Command::Schema(c) => credential::run_schema(c, &global),
         Command::Registry(c) => credential::run_registry(c, &global),
         Command::Credential(c) => credential::run(c, &global),
+        Command::Exchange(c) => exchange::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

@@ -54,6 +54,9 @@ pub const REGISTRY: &str = "cli/registry";
 pub const CREDENTIAL: &str = "cli/credential";
 /// Registry events that wait for their anchoring event to hold, by digest.
 pub const TEL: &str = "cli/tel";
+/// Messages of the credential exchange sent and received, by digest: the step, who sent it to
+/// whom, what it answers, the credential it carries, and the message.
+pub const EXCHANGE: &str = "cli/exchange";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {

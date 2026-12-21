@@ -209,6 +209,16 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             Ok(json!({ "pre": split.prefix, "rest": split.rest }))
         })(),
         "salt.new" => keep::new_salt().map(|salt| json!({ "salt": salt })),
+        // A secret sealed to the X25519 key that goes with an identifier's signing key: only
+        // the holder of that key opens it (`party.keeper.decrypt`).
+        #[cfg(feature = "x25519")]
+        "cipher.encrypt" => (|| {
+            let mut once = [0u8; 32];
+            keep::entropy(&mut once)?;
+            let public = crate::cipher::public_from_signing_key(&text(args, "key")?)?;
+            let cipher = crate::cipher::encrypt_secret(&public, &text(args, "secret")?, &once)?;
+            Ok(json!({ "cipher": cipher }))
+        })(),
         "salt.nonce" => (|| {
             let raw = salt::raw(&text(args, "salt")?)?;
             let nonce = salt::nonce(&raw, &text(args, "path")?, tier(args)?)?;

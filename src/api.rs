@@ -55,6 +55,7 @@
 //! | `namespace.split` | `id` | `pre`, `rest` |
 //! | `salt.new` | | `salt` |
 //! | `salt.nonce` | `salt`, `path`, `tier` | `nonce` |
+//! | `cipher.encrypt` | `key` (a signing key), `secret` (a salt or seed primitive) | `cipher`, which only the key's holder opens (`party.keeper.decrypt`) |
 //! | `keep.key` | `salt`, and optionally `stem`, `tier`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `path` |
 //! | `keep.passcode` | `passcode`, `tier` | `seed`, `key` |
 //! | `keep.derive` | `secret`, and optionally `stem`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `digest`, `path` |
@@ -191,7 +192,7 @@
 //! | `party.hold` | `credentials`, `schemas` | how many of each are held |
 //! | `party.verify` | `credential` (a digest held, or the text), and optionally `schema` | `report` |
 //! | `party.registry` | `registry`, `credential` | `status`, `stated` |
-//! | `party.disclose` | `registry`, `attachment` | `disclosed` |
+//! | `party.disclose` | `registry`, and `attachment`, or `salt` with `credentials` and optionally `states`, `tier`, `bound_sn`, `bound_said` | `disclosed` |
 //! | `party.bulk` | `credential`, `factor`, and `blinded` or `inclusion`, and optionally `registry` | `anchored_at`, and `state` |
 //! | `party.endpoints` | `cid`, `role` | `endpoints`, `authorized` |
 //! | `party.introduced` | `url` (an introduction), and the answer to its `GET`: `status`, `headers`, `body` | `endpoints` (each with `eid`, `scheme`, `url`), or `more` (introductions to follow, as URLs), or `data` (what the URL names by its digest) |
@@ -213,6 +214,7 @@
 //! | `party.keeper.rotate` | `pre`, and optionally `next_count` | `keys`, `next` |
 //! | `party.keeper.sign` | `pre`, `text` | `signatures` |
 //! | `party.keeper.identifiers` | | `identifiers` |
+//! | `party.keeper.decrypt` | `pre`, `cipher` | `plain` |
 //!
 //! A visit that `party.promulgate` and `party.visited` give is a request to
 //! send to the witness it names: its `method`, `path`, `headers` and `body`.

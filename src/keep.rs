@@ -788,6 +788,22 @@ impl Keeper {
         self.sign_with(&record.new.keys, message)
     }
 
+    /// Opens a sealed box made to one of the keys in use of an identifier
+    /// ([`crate::cipher`]), as another party seals a secret to it. The plaintext is wiped when
+    /// dropped.
+    #[cfg(feature = "x25519")]
+    pub fn decrypt(&self, pre: &str, cipher: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let Some(record) = self.records.get(pre) else {
+            return err(format!("the keeper does not hold the identifier {pre}"));
+        };
+        for key in &record.new.keys {
+            if let Ok(plain) = self.signer(key)?.decrypt(cipher) {
+                return Ok(plain);
+            }
+        }
+        err(format!("no key in use of {pre} opens the cipher"))
+    }
+
     /// Signs with these public keys, each signature with its key's place in the list.
     pub fn sign_with(&self, keys: &[String], message: &[u8]) -> Result<Vec<IndexedSignature>> {
         keys.iter()

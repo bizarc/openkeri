@@ -75,6 +75,12 @@ pub fn publish(url: &str, stream: &[u8]) -> Result<()> {
     block(client().publish(url, stream))?
 }
 
+/// Hands a stream to an endpoint and gives the messages it answers with: a witness that is
+/// one of a registry's backers answers each event of the registry it signs.
+pub fn submit(url: &str, stream: &[u8]) -> Result<Vec<openkeri::event::Message>> {
+    block(client().submit(url, stream))?
+}
+
 /// Reads a mailbox with a signed query. The answer is taken once a message has come and nothing
 /// more has for a second, or after `wait` where nothing comes.
 pub fn mailbox(

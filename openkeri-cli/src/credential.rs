@@ -7,6 +7,12 @@
 //! registry event waits until the anchoring event is witnessed; `receipts gather` lets it
 //! through, and the issuer's log and the registry's events then go to each witness, as
 //! keripy's issuer sends them.
+//!
+//! A registry made with backers (`vcp` without `NB`, and `vrt`, `bis`, `brv`) has each event
+//! signed by its backers, witnesses that sign as backers. Once its anchor holds, an event goes
+//! to each backer with the issuer's log and the registry's events, and counts when the
+//! signatures that come back reach the threshold; until then it waits, and `receipts gather`
+//! asks the backers again.
 
 use std::path::PathBuf;
 
@@ -53,6 +59,8 @@ pub enum Registry {
     List,
     /// One registry: its issuer, its events and the credentials it states.
     Show(RegistryShow),
+    /// Change the backers of a registry made with backers: cut some, add others.
+    Rotate(RegistryRotate),
 }
 
 #[derive(Args)]
@@ -61,6 +69,32 @@ pub struct RegistryNew {
     issuer: String,
     /// The local name of the registry, used in later commands.
     name: String,
+    /// A backer of the registry: a witness, by its prefix, whose introduction is held. Repeat
+    /// it for each backer. Without it the registry states `NB`: it has no backers, ever.
+    #[arg(long = "backer", value_name = "PREFIX")]
+    backers: Vec<String>,
+    /// How many backers sign each event before it counts. Without it, keripy's default for
+    /// the number of backers.
+    #[arg(long, requires = "backers")]
+    backer_threshold: Option<u64>,
+    #[command(flatten)]
+    spreading: Spreading,
+}
+
+#[derive(Args)]
+pub struct RegistryRotate {
+    /// The registry's name, or its prefix.
+    name: String,
+    /// A backer to add: a witness, by its prefix, whose introduction is held. Repeatable.
+    #[arg(long = "add", value_name = "PREFIX")]
+    adds: Vec<String>,
+    /// A backer to cut. Repeatable.
+    #[arg(long = "cut", value_name = "PREFIX")]
+    cuts: Vec<String>,
+    /// How many of the backers after the rotation sign each event. Without it, keripy's
+    /// default for their number.
+    #[arg(long)]
+    backer_threshold: Option<u64>,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -169,6 +203,7 @@ pub fn run_registry(command: Registry, global: &Global) -> Result<()> {
         Registry::New(c) => registry_new(c, global),
         Registry::List => registry_list(global),
         Registry::Show(c) => registry_show(c, global),
+        Registry::Rotate(c) => registry_rotate(c, global),
     }
 }
 
@@ -278,6 +313,26 @@ struct TelEvent<'a> {
     pre: &'a str,
     sn: u64,
     registry: &'a str,
+    /// The backers that sign the event, and how many must, in a registry with backers.
+    backing: Option<Backing>,
+}
+
+/// The backers that sign a registry event, and how many must.
+#[derive(Clone)]
+struct Backing {
+    backers: Vec<String>,
+    threshold: u64,
+}
+
+impl Backing {
+    /// The backing a registry's record states for its events now, if it has backers.
+    fn of(registry: &Value) -> Option<Self> {
+        let backers = registry["backers"].as_array()?;
+        Some(Self {
+            backers: backers.iter().map(plain).collect(),
+            threshold: registry["threshold"].as_u64().unwrap_or(0),
+        })
+    }
 }
 
 fn anchored(
@@ -292,6 +347,7 @@ fn anchored(
         pre,
         sn,
         registry,
+        backing,
     } = event;
     let said = plain(&made["said"]);
     let seal = party::call("seal", json!({ "pre": pre, "sn": sn, "said": said }))?;
@@ -305,16 +361,22 @@ fn anchored(
             "source_said": answer["said"],
         }),
     )?;
-    let waiting = json!({
+    let mut waiting = json!({
         "said": said, "pre": pre, "sn": sn, "registry": registry, "issuer": issuer,
         "anchor_sn": answer["sn"], "anchor_said": answer["said"],
         "message": message["message"],
     });
+    if let Some(Backing { backers, threshold }) = backing {
+        waiting["backers"] = json!(backers);
+        waiting["threshold"] = json!(threshold);
+    }
     session.put(TEL, &said, &waiting.to_string());
     let released = release(session)?;
-    let outcome = match released.iter().any(|r| r["said"] == said.as_str()) {
-        true => "accepted",
-        false => "waits for witness receipts on its anchor",
+    let this = released.iter().find(|r| r["said"] == said.as_str());
+    let outcome = match this {
+        Some(r) if r["accepted"] == true => "accepted",
+        Some(_) => "waits for its backers' signatures",
+        None => "waits for witness receipts on its anchor",
     };
     answer.insert(
         "anchor".into(),
@@ -322,14 +384,17 @@ fn anchored(
     );
     answer.insert("event".into(), json!(said));
     answer.insert("outcome".into(), json!(outcome));
-    if let Some(r) = released.iter().find(|r| r["said"] == said.as_str()) {
+    if let Some(r) = this {
         answer.insert("witnesses".into(), r["witnesses"].clone());
+        if !r["backers"].is_null() {
+            answer.insert("backers".into(), r["backers"].clone());
+        }
     }
     Ok(answer)
 }
 
 /// Whether the log holds an event of an identifier.
-fn holds(session: &Session, pre: &str, said: &str) -> bool {
+pub fn holds(session: &Session, pre: &str, said: &str) -> bool {
     state(session, pre).is_ok_and(|s| {
         s["events"]
             .as_array()
@@ -337,15 +402,29 @@ fn holds(session: &Session, pre: &str, said: &str) -> bool {
     })
 }
 
-/// Takes in each registry event whose anchoring event the log now holds, and gives the
-/// issuer's log and the registry's events to each of the issuer's witnesses. Gives the events
-/// let through. The caller commits.
+/// Takes in each registry event whose anchoring event the log now holds, once its backers,
+/// where it has any, have signed it; and gives the issuer's log and the registry's events to
+/// each of the issuer's witnesses. Gives each event whose anchor holds: whether it was let
+/// through (`accepted`), the witnesses given it, and what each backer did. The caller commits.
 pub fn release(session: &mut Session) -> Result<Vec<Value>> {
     let mut released = Vec::new();
-    for (said, waiting) in session_records(session, TEL)? {
+    for (said, mut waiting) in session_records(session, TEL)? {
         let issuer = plain(&waiting["issuer"]);
         if !holds(session, &issuer, &plain(&waiting["anchor_said"])) {
             continue;
+        }
+        let mut backed = Value::Null;
+        if waiting["backers"].is_array() {
+            let (message, asked, enough) = ask_backers(session, &waiting)?;
+            waiting["message"] = given(&message);
+            session.put(TEL, &said, &waiting.to_string());
+            backed = asked;
+            if !enough {
+                released.push(json!({
+                    "said": said, "accepted": false, "witnesses": [], "backers": backed,
+                }));
+                continue;
+            }
         }
         let taken = session.call(
             "party.take",
@@ -361,9 +440,73 @@ pub fn release(session: &mut Session) -> Result<Vec<Value>> {
         let registry = plain(&waiting["registry"]);
         let credential = (waiting["pre"] != waiting["registry"]).then(|| plain(&waiting["pre"]));
         let witnesses = publish(session, &issuer, &registry, credential.as_deref())?;
-        released.push(json!({ "said": said, "witnesses": witnesses }));
+        released.push(json!({
+            "said": said, "accepted": true, "witnesses": witnesses, "backers": backed,
+        }));
     }
     Ok(released)
+}
+
+/// Gives a registry event that waits for its backers to each backer, with the issuer's log and
+/// the registry's events held, and joins the signatures that come back to the event. Gives
+/// the event with every signature it has, what each backer did, and whether the signatures
+/// reach the threshold.
+fn ask_backers(session: &Session, waiting: &Value) -> Result<(Vec<u8>, Value, bool)> {
+    let said = plain(&waiting["said"]);
+    let mut message = Message::parse_bytes(&bytes_of(&waiting["message"])?)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| crate::Error("a waiting registry event holds no message".into()))?;
+    let issuer = plain(&waiting["issuer"]);
+    let registry = plain(&waiting["registry"]);
+    let credential = (waiting["pre"] != waiting["registry"]).then(|| plain(&waiting["pre"]));
+    let backers: Vec<String> = waiting["backers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(plain)
+        .collect();
+    let threshold = waiting["threshold"].as_u64().unwrap_or(0);
+    let mut stream = bytes_of(&session.call("party.log", json!({ "pre": issuer }))?["stream"])?;
+    // The registry's events held: an event after the inception is checked against them.
+    if let Ok(held) = registry_stream(session, &registry, credential.as_deref()) {
+        stream.extend(held);
+    }
+    stream.extend(message.encode_bytes()?);
+    let mut asked = Vec::new();
+    for (index, backer) in backers.iter().enumerate() {
+        let signed_before = message
+            .witness_signatures
+            .iter()
+            .any(|s| s.index as usize == index);
+        let what = match (signed_before, place(session, backer)?) {
+            (true, _) => "signed",
+            (false, None) => "no place is known for it",
+            (false, Some(url)) => match net::submit(&url, &stream) {
+                Err(_) => "not reached",
+                Ok(answers) => {
+                    let signatures: Vec<_> = answers
+                        .into_iter()
+                        .filter(|m| m.event.said() == said)
+                        .flat_map(|m| m.witness_signatures)
+                        .filter(|s| s.index as usize == index)
+                        .collect();
+                    match signatures.is_empty() {
+                        true => "reached, and gave no signature",
+                        false => {
+                            message.witness_signatures.extend(signatures);
+                            "signed"
+                        }
+                    }
+                }
+            },
+        };
+        asked.push(json!({ "backer": backer, "outcome": what }));
+    }
+    message.witness_signatures.sort_by_key(|s| s.index);
+    message.witness_signatures.dedup_by_key(|s| s.index);
+    let enough = message.witness_signatures.len() as u64 >= threshold;
+    Ok((message.encode_bytes()?, Value::Array(asked), enough))
 }
 
 /// The registry events that wait for their anchoring event to hold.
@@ -435,7 +578,23 @@ fn anchored_lines(a: &Map<String, Value>) -> Vec<(&'static str, String)> {
         ),
         ("outcome", plain(&a["outcome"])),
     ];
-    for w in a["witnesses"].as_array().into_iter().flatten() {
+    for b in a
+        .get("backers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        rows.push((
+            "backer",
+            format!("{}  {}", plain(&b["backer"]), plain(&b["outcome"])),
+        ));
+    }
+    for w in a
+        .get("witnesses")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         rows.push((
             "witness",
             format!(
@@ -471,8 +630,23 @@ fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
         return fail(format!("a registry is already named '{}'", c.name));
     }
     let nonce = party::call("salt.new", json!({}))?["salt"].clone();
-    let made = party::call("registry", json!({ "issuer": issuer, "nonce": nonce }))?;
+    let mut terms = json!({ "issuer": issuer, "nonce": nonce });
+    if !c.backers.is_empty() {
+        terms["backers"] = json!(c.backers);
+        if let Some(threshold) = c.backer_threshold {
+            terms["threshold"] = json!(threshold);
+        }
+    }
+    let made = party::call("registry", terms)?;
     let pre = plain(&made["pre"]);
+    let backing = (!c.backers.is_empty())
+        .then(|| -> Result<Backing> {
+            Ok(Backing {
+                backers: c.backers.clone(),
+                threshold: threshold_of(&made)?,
+            })
+        })
+        .transpose()?;
     let mut answer = anchored(
         &mut session,
         &issuer,
@@ -482,12 +656,18 @@ fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
             pre: &pre,
             sn: 0,
             registry: &pre,
+            backing: backing.clone(),
         },
         c.spreading.wait,
     )?;
-    let kept = json!({
+    let mut kept = json!({
         "name": c.name, "pre": pre, "issuer": issuer, "said": made["said"], "nonce": nonce,
     });
+    if let Some(Backing { backers, threshold }) = backing {
+        kept["backers"] = json!(backers);
+        kept["threshold"] = json!(threshold);
+        kept["management"] = json!({ "sn": 0, "said": made["said"] });
+    }
     session.put(REGISTRY, &c.name, &kept.to_string());
     session.commit()?;
     answer.insert("name".into(), json!(c.name));
@@ -498,6 +678,113 @@ fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
             ("registry", plain(&a["registry"])),
             ("name", plain(&a["name"])),
             ("issuer", plain(&a["issuer"])),
+        ];
+        rows.extend(anchored_lines(a));
+        lines(&rows)
+    });
+    Ok(())
+}
+
+/// The backer threshold `bt` of a registry event made.
+fn threshold_of(made: &Map<String, Value>) -> Result<u64> {
+    let event: Value = serde_json::from_slice(&bytes_of(&made["event"])?)
+        .map_err(|e| crate::Error(format!("the registry event is not JSON: {e}")))?;
+    let bt = plain(&event["bt"]);
+    u64::from_str_radix(&bt, 16).map_or_else(
+        |_| fail(format!("the backer threshold '{bt}' is not a number")),
+        Ok,
+    )
+}
+
+/// Refuses a new event of a registry while one of its management events waits, since a new
+/// event names the management event in force.
+fn no_management_waits(session: &Session, registry: &str) -> Result<()> {
+    for (said, waiting) in waiting(session)? {
+        if waiting["registry"] == registry && waiting["pre"] == registry {
+            return fail(format!(
+                "the registry's management event {said} waits; let it through first with 'openkeri receipts gather {}'",
+                plain(&waiting["issuer"])
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The arguments that make an event of a credential name the registry's management event in
+/// force, in a registry with backers.
+fn management_terms(registry: &Value, terms: &mut Value) {
+    if registry["management"].is_object() {
+        terms["management"] = registry["management"]["said"].clone();
+        terms["management_sn"] = registry["management"]["sn"].clone();
+    }
+}
+
+fn registry_rotate(c: RegistryRotate, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let (name, mut kept) = registry_named(&session, &c.name)?;
+    let Some(before) = Backing::of(&kept) else {
+        return fail(format!(
+            "the registry '{name}' states 'NB': it has no backers to change"
+        ));
+    };
+    let issuer = plain(&kept["issuer"]);
+    let rd = plain(&kept["pre"]);
+    no_management_waits(&session, &rd)?;
+    if session
+        .call("party.log", json!({ "registry": rd }))
+        .is_err()
+    {
+        return fail(format!(
+            "the registry '{name}' is not held yet: its inception waits"
+        ));
+    }
+    let sn = kept["management"]["sn"].as_u64().unwrap_or(0) + 1;
+    let mut terms = json!({
+        "registry": rd, "prior": kept["management"]["said"], "sn": sn,
+        "backers": before.backers, "cuts": c.cuts, "adds": c.adds,
+    });
+    if let Some(threshold) = c.backer_threshold {
+        terms["threshold"] = json!(threshold);
+    }
+    let made = party::call("registry.rotate", terms)?;
+    let mut after: Vec<String> = before
+        .backers
+        .iter()
+        .filter(|b| !c.cuts.contains(b))
+        .cloned()
+        .collect();
+    after.extend(c.adds.iter().cloned());
+    let backing = Backing {
+        backers: after,
+        threshold: threshold_of(&made)?,
+    };
+    let alias = alias_of(session.file(), &issuer)?.unwrap_or(issuer.clone());
+    let mut answer = anchored(
+        &mut session,
+        &issuer,
+        &alias,
+        TelEvent {
+            made: &made,
+            pre: &rd,
+            sn,
+            registry: &rd,
+            backing: Some(backing.clone()),
+        },
+        c.spreading.wait,
+    )?;
+    kept["backers"] = json!(backing.backers);
+    kept["threshold"] = json!(backing.threshold);
+    kept["management"] = json!({ "sn": sn, "said": made["said"] });
+    session.put(REGISTRY, &name, &kept.to_string());
+    session.commit()?;
+    answer.insert("name".into(), json!(name));
+    answer.insert("registry".into(), json!(rd));
+    answer.insert("event".into(), made["said"].clone());
+    print(global.json, answer, |a| {
+        let mut rows = vec![
+            ("registry", plain(&a["registry"])),
+            ("name", plain(&a["name"])),
+            ("rotation", plain(&a["event"])),
         ];
         rows.extend(anchored_lines(a));
         lines(&rows)
@@ -560,6 +847,8 @@ fn registry_show(c: RegistryShow, global: &Global) -> Result<()> {
     answer.insert("pre".into(), json!(pre));
     answer.insert("issuer".into(), r["issuer"].clone());
     answer.insert("held".into(), json!(held));
+    answer.insert("backers".into(), r["backers"].clone());
+    answer.insert("threshold".into(), r["threshold"].clone());
     answer.insert("credentials".into(), Value::Array(credentials));
     print(global.json, answer, |a| {
         let mut out = lines(&[
@@ -570,10 +859,23 @@ fn registry_show(c: RegistryShow, global: &Global) -> Result<()> {
                 "held",
                 match a["held"] == true {
                     true => "yes".into(),
-                    false => "no: its inception waits for its anchor".into(),
+                    false => "no: its inception waits (openkeri pending)".into(),
                 },
             ),
         ]);
+        match a["backers"].as_array() {
+            None => out.push_str("backers   none: the registry states NB\n"),
+            Some(backers) => {
+                out.push_str(&format!(
+                    "backers   {} of {} sign each event\n",
+                    plain(&a["threshold"]),
+                    backers.len()
+                ));
+                for b in backers {
+                    out.push_str(&format!("backer    {}\n", plain(b)));
+                }
+            }
+        }
         for cr in a["credentials"].as_array().into_iter().flatten() {
             out.push_str(&format!(
                 "credential {}  {}\n",
@@ -652,10 +954,10 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
         ));
     }
     let said = plain(&made["said"]);
-    let iss = party::call(
-        "issue",
-        json!({ "credential": said, "registry": rd, "dt": openkeri_net::now() }),
-    )?;
+    no_management_waits(&session, &rd)?;
+    let mut iss_terms = json!({ "credential": said, "registry": rd, "dt": openkeri_net::now() });
+    management_terms(&registry, &mut iss_terms);
+    let iss = party::call("issue", iss_terms)?;
     let mut answer = anchored(
         &mut session,
         &issuer,
@@ -665,6 +967,7 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
             pre: &said,
             sn: 0,
             registry: &rd,
+            backing: Backing::of(&registry),
         },
         c.spreading.wait,
     )?;
@@ -730,13 +1033,14 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             c.said, status["status"]["state"]
         ));
     }
-    let rev = party::call(
-        "revoke",
-        json!({
-            "credential": c.said, "registry": rd, "prior": kept["iss"],
-            "dt": openkeri_net::now(),
-        }),
-    )?;
+    let (_, registry) = registry_named(&session, &rd)?;
+    no_management_waits(&session, &rd)?;
+    let mut rev_terms = json!({
+        "credential": c.said, "registry": rd, "prior": kept["iss"],
+        "dt": openkeri_net::now(),
+    });
+    management_terms(&registry, &mut rev_terms);
+    let rev = party::call("revoke", rev_terms)?;
     let mut answer = anchored(
         &mut session,
         &issuer,
@@ -746,6 +1050,7 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             pre: &c.said,
             sn: 1,
             registry: &rd,
+            backing: Backing::of(&registry),
         },
         c.spreading.wait,
     )?;

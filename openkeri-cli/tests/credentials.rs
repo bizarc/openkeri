@@ -274,3 +274,150 @@ fn a_witnessed_issuer_waits_for_its_anchor_and_gives_its_witness_the_registry() 
     let pending = ok(&run(&acme, None, &["pending"], None));
     assert!(pending.contains("nothing is pending"), "{pending}");
 }
+
+#[test]
+fn a_registry_with_backers_counts_each_event_once_its_backers_sign() {
+    // w0 witnesses the issuer; w1 and w2 back the registry.
+    let mut services = Services::witnesses(3);
+    let dir = dir();
+    let acme = issuer(&dir, "acme", Some(&services));
+    for n in [1, 2] {
+        ok(&run(
+            &acme,
+            None,
+            &[
+                "oobi",
+                "resolve",
+                &services.oobi(n),
+                "--alias",
+                &format!("b{n}"),
+            ],
+            None,
+        ));
+    }
+    let (b1, b2) = (services.pre(1), services.pre(2));
+    let made = json(&openkeri(
+        &acme,
+        &[
+            "registry",
+            "new",
+            "acme",
+            "main",
+            "--backer",
+            &b1,
+            "--backer",
+            &b2,
+            "--backer-threshold",
+            "2",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(made["outcome"], "accepted", "{made}");
+    assert_eq!(made["backers"][0]["outcome"], "signed", "{made}");
+    assert_eq!(made["backers"][1]["outcome"], "signed", "{made}");
+    assert_eq!(made["witnesses"][0]["given"], true, "{made}");
+    let shown = ok(&run(&acme, None, &["registry", "show", "main"], None));
+    assert!(shown.contains("2 of 2 sign each event"), "{shown}");
+    assert!(shown.contains(&b2), "{shown}");
+
+    // With a backer away, the issuance waits for its signature.
+    services.stop(2);
+    let issued = issue(&acme, "acme", "main", LEI, &[]);
+    assert_eq!(
+        issued["outcome"], "waits for its backers' signatures",
+        "{issued}"
+    );
+    assert_eq!(issued["backers"][0]["outcome"], "signed", "{issued}");
+    assert_eq!(issued["backers"][1]["outcome"], "not reached", "{issued}");
+    let said = text(&issued["credential"]);
+    let pending = ok(&run(&acme, None, &["pending"], None));
+    assert!(pending.contains("backers' signatures"), "{pending}");
+    // The credential cannot be revoked while its issuance waits.
+    let refused = openkeri(&acme, &["credential", "revoke", "acme", &said]);
+    let why = ok_or_err(&refused);
+    assert!(why.contains("not issued"), "{why}");
+    services.again(2);
+    let gathered = json(&openkeri(
+        &acme,
+        &["receipts", "gather", "acme", "--wait", "5", "--json"],
+    ));
+    assert_eq!(
+        gathered["registry_events"][0]["accepted"], true,
+        "{gathered}"
+    );
+    let held = json(&run(&acme, None, &["credential", "list", "--json"], None));
+    assert_eq!(held["credentials"][0]["state"], "issued", "{held}");
+
+    // The export carries the backers' signatures: a store that takes nothing in verifies it.
+    let file = dir.join("backed.cesr");
+    ok(&run(
+        &acme,
+        None,
+        &[
+            "credential",
+            "export",
+            &said,
+            "--out",
+            file.to_str().unwrap(),
+        ],
+        None,
+    ));
+    let looker = dir.join("looker.redb");
+    ok(&openkeri(&looker, &["keeper", "new", "--tier", "test"]));
+    let checked = json(&run(
+        &looker,
+        None,
+        &["credential", "verify", file.to_str().unwrap(), "--json"],
+        None,
+    ));
+    assert_eq!(checked["ok"], true, "{checked}");
+
+    // A rotation cuts a backer; the events after it need the one left.
+    let rotated = json(&openkeri(
+        &acme,
+        &[
+            "registry",
+            "rotate",
+            "main",
+            "--cut",
+            &b2,
+            "--backer-threshold",
+            "1",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(rotated["outcome"], "accepted", "{rotated}");
+    let shown = ok(&run(&acme, None, &["registry", "show", "main"], None));
+    assert!(shown.contains("1 of 1 sign each event"), "{shown}");
+    services.stop(2);
+    let revoked = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "revoke",
+            "acme",
+            &said,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(revoked["outcome"], "accepted", "{revoked}");
+    assert_eq!(revoked["backers"].as_array().unwrap().len(), 1, "{revoked}");
+    let held = json(&run(&acme, None, &["credential", "list", "--json"], None));
+    assert_eq!(held["credentials"][0]["state"], "revoked", "{held}");
+
+    // A registry that states NB has no backers to change.
+    ok(&openkeri(
+        &acme,
+        &["registry", "new", "acme", "plain", "--wait", "5"],
+    ));
+    let refused = openkeri(&acme, &["registry", "rotate", "plain", "--add", &b1]);
+    assert!(!refused.status.success());
+    let why = ok_or_err(&refused);
+    assert!(why.contains("states 'NB'"), "{why}");
+}

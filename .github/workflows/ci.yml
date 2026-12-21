@@ -1198,6 +1198,34 @@ jobs:
             | jq -e --arg d "$delegator" --arg key "$key" \
               '.sn == 1 and .delegator == $d and .events[1].type == "drt" and .keys == [$key]'
 
+      # A registry with a backer, from the command line: this crate's witness backs it and
+      # signs each event once carol's log anchors it, and keripy's holder takes the credential
+      # with the backer's signatures.
+      - name: keripy takes a credential from a registry with a backer this crate's command line makes
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/cli-witness/controller.redb"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' \
+            "$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json")"
+          backer="$(cat "$RUNNER_TEMP/openkeri/identifier")"
+          "$cli" oobi resolve "http://127.0.0.1:5652/oobi/$backer/controller" --alias backer
+          "$cli" registry new carol backed --backer "$backer" --wait 10 --json \
+            | tee "$home/cli-backed" \
+            | jq -e '.outcome == "accepted" and .backers[0].outcome == "signed"'
+          holder="$(kli aid --name holder --alias holder)"
+          made="$("$cli" credential issue carol --registry backed --schema "$schema_said" \
+            --data '{"LEI": "5493001KJTIIGC8Y1R17"}' --recipient "$holder" --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted" and .backers[0].outcome == "signed"'
+          said="$(echo "$made" | jq -r .credential)"
+          "$cli" credential export "$said" --out "$home/cli-backed.cesr"
+          grep -q '"t":"bis"' "$home/cli-backed.cesr"
+          timeout 60 kli vc import --name holder --file "$home/cli-backed.cesr" || true
+          kli vc list --name holder --alias holder --said | tee "$home/cli-backed-held"
+          grep -q "$said" "$home/cli-backed-held"
+
       - name: This crate's witness's log
         if: always()
         run: cat "$RUNNER_TEMP/openkeri-witness.log" || true

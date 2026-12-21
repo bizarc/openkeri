@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use crate::cesr::{self, Primitive};
 use crate::digest;
 use crate::error::{err, Result};
-use crate::event::Format;
+use crate::event::{Event, Format, Message};
 use crate::kel::Log;
 use crate::merkle;
 use crate::native;
@@ -860,6 +860,36 @@ impl Registries {
             self.disclose(rd, block, log)?;
         }
         Ok(count)
+    }
+
+    /// The registry's events in order, as messages to send: each with the place of the key
+    /// event of its issuer that anchors it, and each blinded update with the block disclosed
+    /// for it, where one was. With `credential`, a block goes with its update only where it
+    /// names that credential or is a placeholder, so the state of any other credential stays
+    /// hidden. Nothing where the registry is not held.
+    pub fn replay(&self, rd: &str, credential: Option<&str>, log: &Log) -> Result<Vec<Message>> {
+        let Some(registry) = self.registry(rd, log) else {
+            return Ok(Vec::new());
+        };
+        let kel = log.kel(&registry.issuer);
+        let mut out = Vec::new();
+        for (event, at) in &registry.events {
+            let mut message =
+                Message::new(Event::body(said::kind_of(&event.sad)?, &event.raw)?, vec![]);
+            message.seal_source = kel
+                .as_ref()
+                .and_then(|kel| kel.event_at(*at).cloned())
+                .map(|anchor| (*at, anchor.said().to_string()));
+            if event.ilk() == "bup" {
+                let block = registry
+                    .disclosed
+                    .get(event.field("b"))
+                    .filter(|b| credential.is_none_or(|named| b.td.is_empty() || b.td == named));
+                message.blinded.extend(block.cloned());
+            }
+            out.push(message);
+        }
+        Ok(out)
     }
 
     /// What the registry says about the credential (or the aggregate of a bulk-issued set) with

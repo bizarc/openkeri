@@ -233,6 +233,15 @@ impl Party {
             Kind::Watcher(_) | Kind::Registrar(_) => None,
         }
     }
+
+    /// The registries of the specification the party holds, where it holds any.
+    fn states(&self) -> Option<&registry::Registries> {
+        match &self.kind {
+            Kind::Controller(c) => Some(&c.states),
+            Kind::Observer(o) => Some(&o.registries),
+            Kind::Witness(_) | Kind::Watcher(_) | Kind::Registrar(_) => None,
+        }
+    }
 }
 
 /// The store a host kept, from the JSON `party.export` gave: each table with its records, a
@@ -1232,10 +1241,18 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "log" if args.contains_key("registry") => with(args, |party| {
             let rd = text(args, "registry")?;
             let credential = optional_text(args, "credential")?;
-            let Some(registries) = party.tel() else {
-                return err("this party holds no registries of keripy's kind");
-            };
-            let messages = registries.replay(&rd, credential.as_deref(), party.log());
+            if party.tel().is_none() && party.states().is_none() {
+                return err("this party holds no registries");
+            }
+            let mut messages = party
+                .tel()
+                .map(|r| r.replay(&rd, credential.as_deref(), party.log()))
+                .unwrap_or_default();
+            if messages.is_empty() {
+                if let Some(states) = party.states() {
+                    messages = states.replay(&rd, credential.as_deref(), party.log())?;
+                }
+            }
             if messages.is_empty() {
                 return err(format!("the party holds no registry {rd}"));
             }

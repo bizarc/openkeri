@@ -28,9 +28,15 @@
 //! also takes `signer` (with `signer_sn` and `signer_said`, or neither for the
 //! signer's latest keys) for signatures that name an identifier whose keys
 //! rotate, `receipts` (each a `key` and a `signature`) and `source_sn` with
-//! `source_said`. `registry` takes `backers` and `threshold`; `issue` and
-//! `revoke` take `management` with `management_sn` for a registry with
-//! backers, and `digest` for a credential named by another identifier.
+//! `source_said`, and `parts`: the parts an exchange message embeds, each a
+//! `path` and the part's `message` with its own attachments, as `ipex.offer` and
+//! `ipex.grant` give them, which go with the message as keripy sends a grant.
+//! `ipex.offer` and `ipex.grant` take `credential`, `issuance` and `anchor` as
+//! each travels: a part given with attachments of its own (a credential's seal
+//! source, a key event's signatures) is listed in `parts` at its path.
+//! `registry` takes `backers` and `threshold`; `issue` and `revoke` take
+//! `management` with `management_sn` for a registry with backers, and `digest`
+//! for a credential named by another identifier.
 //! `credential`, `incept`, `rotate` and `interact` take `version` and `kind`, as
 //! the operations below do.
 //!
@@ -85,7 +91,7 @@
 //! | `oobi.reply` | `sender`, `dt`, `cid`, `role`, `urls` | `message`, `said` |
 //! | `group.propose` | `member`, `dt`, `signing`, `rotating`, `event`, and optionally `receiver` | `message`, `said` |
 //! | `ipex.apply` | `from`, `to`, `dt`, `schema`, `attributes` | `message`, `said` |
-//! | `ipex.offer`, `ipex.grant` | `from`, `to`, `dt`, `credential`, and optionally `answers`; a grant also `issuance`, `anchor` | `message`, `said` |
+//! | `ipex.offer`, `ipex.grant` | `from`, `to`, `dt`, `credential`, and optionally `answers`; a grant also `issuance`, `anchor` | `message`, `said`, `parts` |
 //! | `ipex.agree`, `ipex.admit`, `ipex.spurn` | `from`, `to`, `dt`, `answers` | `message`, `said` |
 //! | `registrar.announce` | `sender`, `dt`, `route`, `metadata` | `message`, `said`, `metadata` |
 //! | `stream.annotate` | `stream` | `text` |
@@ -677,6 +683,18 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             }
             if let Some(said) = optional_text(args, "source_said")? {
                 message.seal_source = Some((number(args, "source_sn", None)?.into(), said));
+            }
+            // The parts an exchange message embeds, each with its own attachments at its path.
+            for part in list(args, "parts") {
+                let (Some(Value::String(path)), Some(Value::String(stream))) =
+                    (part.get("path"), part.get("message"))
+                else {
+                    return err("a part gives its 'path' and its 'message' as text");
+                };
+                let Some(held) = Message::parse_bytes(stream.as_bytes())?.into_iter().next() else {
+                    return err(format!("the part at {path} holds no message"));
+                };
+                message.pathed.push(event::Pathed::of(path, &held));
             }
             Ok(json!({ "message": encoded(&message)? }))
         }

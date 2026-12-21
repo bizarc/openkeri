@@ -10,7 +10,7 @@ use crate::acdc::Credential;
 use crate::cesr;
 use crate::endpoint::{Endpoints, Oobi};
 use crate::error::Result;
-use crate::event::Event;
+use crate::event::{Event, Message};
 use crate::group::{self, Proposal};
 use crate::ipex::{self, Envelope, Issuance};
 use crate::keys::Algorithm;
@@ -160,12 +160,31 @@ fn prior(args: &Args, name: &str) -> Result<Option<Event>> {
         .transpose()
 }
 
+/// A part a message embeds, given as it travels: its body, then any attachments of its own.
+fn travelling(args: &Args, name: &str) -> Result<Option<Message>> {
+    let Some(raw) = optional_bytes(args, name)? else {
+        return Ok(None);
+    };
+    match Message::parse_bytes(&raw)?.into_iter().next() {
+        Some(message) => Ok(Some(message)),
+        None => err(format!("'{name}' holds no message")),
+    }
+}
+
 fn exchange_step(step: &str, args: &Args) -> Result<Value> {
     let (from, to, dt) = (text(args, "from")?, text(args, "to")?, text(args, "dt")?);
     let note = optional_text(args, "note")?.unwrap_or_default();
     let nonce = optional_text(args, "nonce")?.unwrap_or_default();
     let envelope = envelope_of(&from, &to, &dt, &note, &nonce, args)?;
-    let credential = || Credential::from_bytes(&bytes(args, "credential")?);
+    let given_credential = travelling(args, "credential")?;
+    let credential = || match &given_credential {
+        Some(message) => Credential::from_bytes(&message.event.raw),
+        None => Credential::from_bytes(&bytes(args, "credential")?),
+    };
+    let (issuance_given, anchor_given) = match step {
+        "grant" => (travelling(args, "issuance")?, travelling(args, "anchor")?),
+        _ => (None, None),
+    };
     let answered = prior(args, "answers")?;
     let needed = || {
         answered
@@ -181,12 +200,9 @@ fn exchange_step(step: &str, args: &Args) -> Result<Value> {
         "offer" => ipex::offer(&envelope, &credential()?, answered.as_ref())?,
         "agree" => ipex::agree(&envelope, needed()?)?,
         "grant" => {
-            let part = |name: &str| -> Result<Option<crate::said::Sad>> {
-                Ok(prior(args, name)?.map(|event| event.ked))
-            };
             let issuance = Issuance {
-                iss: part("issuance")?,
-                anc: part("anchor")?,
+                iss: issuance_given.as_ref().map(|m| m.event.ked.clone()),
+                anc: anchor_given.as_ref().map(|m| m.event.ked.clone()),
             };
             ipex::grant(&envelope, &credential()?, &issuance, answered.as_ref())?
         }
@@ -198,7 +214,26 @@ fn exchange_step(step: &str, args: &Args) -> Result<Value> {
             ))
         }
     };
-    Ok(written(made))
+    // Each part given with attachments of its own goes with the message at its path, for the
+    // `message` operation to attach once the message is signed.
+    let mut parts = Vec::new();
+    for (label, given_part) in [
+        ("acdc", &given_credential),
+        ("iss", &issuance_given),
+        ("anc", &anchor_given),
+    ] {
+        let Some(part) = given_part else { continue };
+        let travels = part.encode_bytes()?;
+        if travels == part.event.raw {
+            continue;
+        }
+        if let Some((_, path)) = routed::embedded(&made, label) {
+            parts.push(json!({ "path": path, "message": given(&travels) }));
+        }
+    }
+    let mut answer = written(made);
+    answer["parts"] = Value::Array(parts);
+    Ok(answer)
 }
 
 pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {

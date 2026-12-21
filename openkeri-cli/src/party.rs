@@ -39,6 +39,12 @@ pub const DELEGATED: &str = "cli/delegated";
 /// Requests for approval that reached a delegator of the controller's own through its mailbox:
 /// by the delegated event's digest, the event as it came, and who sent it.
 pub const REQUESTS: &str = "cli/requests";
+/// Groups the controller's identifiers are members of: by the group's alias, its prefix, the
+/// member of the controller's own that signs for it, and the members that sign and rotate.
+pub const GROUP: &str = "cli/group";
+/// Group events proposed to the controller's members or by them: by the event's digest, the
+/// event, its group, its members, and who has sent a signature.
+pub const PROPOSALS: &str = "cli/proposals";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
@@ -143,6 +149,18 @@ pub fn aliases(file: &File) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
+/// The groups the controller's identifiers are members of, by alias.
+pub fn groups(file: &File) -> Result<Vec<(String, Value)>> {
+    Ok(file
+        .range(GROUP, &[])?
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let record = serde_json::from_slice::<Value>(&v).ok()?;
+            Some((String::from_utf8_lossy(&k).into_owned(), record))
+        })
+        .collect())
+}
+
 pub fn setting(file: &File, name: &str) -> Result<Option<String>> {
     Ok(file
         .get(SETTING, name.as_bytes())?
@@ -166,7 +184,12 @@ impl Session {
                 .collect();
             tables.insert(table, Value::Array(held));
         }
-        let own: Vec<String> = aliases(&file)?.into_iter().map(|(_, pre)| pre).collect();
+        let mut own: Vec<String> = aliases(&file)?.into_iter().map(|(_, pre)| pre).collect();
+        own.extend(
+            groups(&file)?
+                .into_iter()
+                .filter_map(|(_, g)| g["pre"].as_str().map(str::to_string)),
+        );
         let mut args = json!({ "records": tables, "own": own, "changes": true });
         if let Keys::With(Some(seed)) = &keys {
             args["keeper_seed"] = json!(seed.as_str());

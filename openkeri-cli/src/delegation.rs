@@ -517,19 +517,6 @@ pub fn note_request(session: &mut Session, stream: &[u8], host: &str) -> Result<
     Ok(true)
 }
 
-/// Signs a forwarding message as the proxy, under its latest establishment event.
-fn sign_forward(session: &Session, proxy: &str, mut forward: Message) -> Result<Message> {
-    let signed = crate::id::endorse(session, proxy, &given(&forward.event.raw))?;
-    let Some(signed) = Message::parse_bytes(&bytes_of(&signed)?)?
-        .into_iter()
-        .next()
-    else {
-        return fail("the signed forwarding message holds no message");
-    };
-    forward.endorsements = signed.endorsements;
-    Ok(forward)
-}
-
 /// Sends a request for approval to the delegator as keripy does: a `/delegate/request` notice
 /// and the event with its witnesses' receipts, signed by the proxy and wrapped for each host
 /// that keeps the delegator's mailbox, or for one of its witnesses; as they are to an endpoint
@@ -557,76 +544,7 @@ pub fn send_request(session: &mut Session, record: &Value, proxy: &str) -> Resul
     else {
         return fail("the signed request holds no message");
     };
-    let reach = session.call("party.reach", json!({ "pre": delegator }))?;
-    let (hosts, one_is_enough) = match (reach.get("each"), reach.get("one_of")) {
-        (Some(Value::Array(each)), _) => (each.clone(), false),
-        (_, Some(Value::Array(witnesses))) => (witnesses.clone(), true),
-        _ => {
-            return fail(format!(
-                "no endpoint, mailbox or witness of the delegator {delegator} is known: \
-                 resolve its introduction first"
-            ))
-        }
-    };
-    let proxy_log = held_log(session, proxy)?;
-    let mut took = Vec::new();
-    let mut why = None;
-    for host in hosts {
-        let eid = plain(&host["eid"]);
-        let urls: Vec<String> = host["urls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|u| u.as_str().map(str::to_string))
-            .collect();
-        let Some(url) = ["https://", "http://"]
-            .iter()
-            .find_map(|s| urls.iter().find(|u| u.starts_with(s)).cloned())
-        else {
-            continue;
-        };
-        let forward = host["forward"] == true || one_is_enough;
-        let messages = match forward {
-            true => {
-                let _ = net::publish(&url, &proxy_log);
-                let mut wrapped = Vec::new();
-                for message in [&notice, &event] {
-                    let forwarding = openkeri::mailbox::forwarding(
-                        proxy, &now, &delegator, "delegate", message,
-                    )?;
-                    wrapped.push(sign_forward(session, proxy, forwarding)?);
-                }
-                wrapped
-            }
-            false => vec![notice.clone(), event.clone()],
-        };
-        let mut all = true;
-        for message in &messages {
-            match net::post(&url, message, &eid) {
-                Ok(status) if status < 300 => {}
-                Ok(status) => {
-                    all = false;
-                    why = Some(format!("{eid} answered {status}"));
-                }
-                Err(e) => {
-                    all = false;
-                    why = Some(format!("{eid}: {}", e.0));
-                }
-            }
-        }
-        if all {
-            took.push(eid);
-            if one_is_enough {
-                break;
-            }
-        }
-    }
-    if took.is_empty() {
-        return fail(format!(
-            "no host took the request: {}",
-            why.unwrap_or_else(|| "no URL over http is known".into())
-        ));
-    }
+    let took = crate::deliver::deliver(session, proxy, &delegator, "delegate", &[notice, event])?;
     Ok(json!(took))
 }
 

@@ -9,7 +9,9 @@ use clap::{Parser, Subcommand};
 
 mod contact;
 mod delegation;
+mod deliver;
 mod endpoint;
+mod group;
 mod id;
 mod keeper;
 mod log;
@@ -97,6 +99,9 @@ enum Command {
     /// Delegated identifiers: request, approve and finish a delegated event.
     #[command(subcommand)]
     Delegation(delegation::Delegation),
+    /// Multi-signature groups: propose, join, rotate and finish a group's events.
+    #[command(subcommand)]
+    Group(group::Group),
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
@@ -132,6 +137,7 @@ fn main() -> ExitCode {
         Command::Watcher(c) => watcher::run(c, &global),
         Command::Duplicity(c) => watcher::run_duplicity(c, &global),
         Command::Delegation(c) => delegation::run(c, &global),
+        Command::Group(c) => group::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

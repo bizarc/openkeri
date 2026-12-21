@@ -530,6 +530,54 @@ impl Witnessing {
 }
 
 #[test]
+fn a_witness_answers_a_registry_event_it_backs_with_its_signature() {
+    let mut host = Witnessing {
+        witness: Witness::new(backer(0)).unwrap(),
+        endpoints: Endpoints::new(),
+        mailbox: Mailbox::new(),
+    };
+    let own = host.witness.pre().to_string();
+    let mut issuer = Controller::new(
+        1,
+        Inception {
+            witnesses: vec![own.clone()],
+            witness_threshold: 1,
+            ..Controller::terms(1)
+        },
+    );
+    assert!(host.post(&issuer.sent[0]).status < 300);
+    let vcp = tel::registry_incept_backed(
+        &issuer.pre,
+        "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U",
+        std::slice::from_ref(&own),
+        Some(1),
+    )
+    .unwrap();
+    let seal = json!({"i": vcp.pre(), "s": "0", "d": vcp.said()});
+    // Sent before its anchor, the inception is held and the answer carries nothing.
+    let unsigned = Message::new(vcp.clone(), vec![]);
+    assert_eq!(host.post(&unsigned).status, 204);
+    let anchoring = issuer.anchor(vec![seal]);
+    assert!(host.post(&anchoring).status < 300);
+    // Sent again after it, the answer is the inception with the witness's signature as
+    // backer, and the witness holds the registry.
+    let answered = host.post(&unsigned);
+    assert_eq!(answered.status, 200, "{}", answered.reason());
+    let [signed] = &Message::parse_bytes(&answered.body).unwrap()[..] else {
+        panic!("one message")
+    };
+    assert_eq!(signed.event, vcp);
+    assert_eq!(signed.witness_signatures.len(), 1);
+    assert_eq!(signed.witness_signatures[0].index, 0);
+    let held = host
+        .witness
+        .tel
+        .registry(vcp.pre(), &host.witness.log)
+        .unwrap();
+    assert_eq!(held.management()[0].signatures, signed.witness_signatures);
+}
+
+#[test]
 fn a_witness_takes_the_registry_events_its_issuer_sends() {
     let mut host = Witnessing {
         witness: Witness::new(backer(0)).unwrap(),

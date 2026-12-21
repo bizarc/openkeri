@@ -639,8 +639,9 @@ trait Party {
         self.log().receive(message, Source::Remote).map(|_| None)
     }
     fn receipt(&mut self, receipt: Message) -> Result<()>;
-    /// Takes a message of a kind only this party takes. Nothing where it takes none such.
-    fn other(&mut self, _message: &Message) -> Option<Result<()>> {
+    /// Takes a message of a kind only this party takes, and gives what answers it, if
+    /// anything. Nothing where it takes none such.
+    fn other(&mut self, _message: &Message) -> Option<Result<Option<Message>>> {
         None
     }
     /// The events of a registry of keripy's kind as a stream, where the party holds
@@ -676,9 +677,9 @@ impl Party for Observer {
     fn receipt(&mut self, receipt: Message) -> Result<()> {
         self.log.receive(receipt, Source::Remote).map(|_| ())
     }
-    fn other(&mut self, message: &Message) -> Option<Result<()>> {
+    fn other(&mut self, message: &Message) -> Option<Result<Option<Message>>> {
         observer::is_registry_event(message.event.ilk())
-            .then(|| self.take(message.clone()).map(|_| ()))
+            .then(|| self.take(message.clone()).map(|_| None))
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         Some(self.replay(registry, credential))
@@ -751,10 +752,13 @@ impl Party for Witness {
         self.retry_registries();
         taken
     }
-    /// An issuer sends its registry events to its witnesses, as keripy does.
-    fn other(&mut self, message: &Message) -> Option<Result<()>> {
-        observer::is_registry_event(message.event.ilk())
-            .then(|| self.take_registry(message.clone()).map(|_| ()))
+    /// An issuer sends its registry events to its witnesses, as keripy does. A witness that
+    /// is one of the registry's backers answers with the event and its signature.
+    fn other(&mut self, message: &Message) -> Option<Result<Option<Message>>> {
+        observer::is_registry_event(message.event.ilk()).then(|| {
+            self.back_registry(message.clone())
+                .map(|(_, signed)| signed)
+        })
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         Some(self.registry_replay(registry, credential))
@@ -1058,7 +1062,11 @@ fn take<P: Party>(
             }
         }
         other => match party.other(&message) {
-            Some(taken) => taken.map_err(bad)?,
+            Some(taken) => {
+                if let Some(answer) = taken.map_err(bad)? {
+                    out.extend(answer.encode_bytes().map_err(bad)?);
+                }
+            }
             None => {
                 return Err(Response::refused(
                     400,

@@ -430,9 +430,13 @@ fn gather(c: Gather, global: &Global) -> Result<()> {
             out.push_str(&format!(
                 "registry event {}  {}\n",
                 plain(&event["said"]),
-                match event["accepted"] == true {
-                    true => "let through, and given to the witnesses",
-                    false => "waits for its backers' signatures",
+                match (
+                    event["accepted"] == true,
+                    event["witnesses"].as_array().is_some_and(|w| !w.is_empty()),
+                ) {
+                    (true, true) => "let through, and given to the witnesses",
+                    (true, false) => "let through",
+                    (false, _) => "waits for its backers' signatures",
                 }
             ));
         }

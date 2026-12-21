@@ -1267,6 +1267,30 @@ jobs:
           kli vc list --name holder --alias holder --said | tee "$home/cli-backed-held"
           grep -q "$said" "$home/cli-backed-held"
 
+      - name: keripy takes a private credential this crate's command line issues
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/cli-witness/controller.redb"
+          schema="$GITHUB_WORKSPACE/openkeri-cli/tests/data/private.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          "$cli" schema add "$schema" --json | jq -e --arg s "$schema_said" '.said == $s'
+          kli vc schema import --name holder --schema "$schema"
+          "$cli" registry new carol private --wait 10 --json | jq -e '.outcome == "accepted"'
+          holder="$(kli aid --name holder --alias holder)"
+          made="$("$cli" credential issue carol --registry private --schema "$schema_said" \
+            --data '{"LEI": "5493001KJTIIGC8Y1R17"}' --recipient "$holder" --private --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted" and .private == true'
+          said="$(echo "$made" | jq -r .credential)"
+          "$cli" credential show "$said" --json \
+            | jq -e '(.credential.u | type) == "string" and (.credential.a.u | type) == "string" and .credential.u != .credential.a.u'
+          "$cli" credential export "$said" --out "$home/cli-private.cesr"
+          timeout 60 kli vc import --name holder --file "$home/cli-private.cesr" || true
+          kli vc list --name holder --alias holder --said | tee "$home/cli-private-held"
+          grep -q "$said" "$home/cli-private-held"
+
       - name: This crate's witness's log
         if: always()
         run: cat "$RUNNER_TEMP/openkeri-witness.log" || true

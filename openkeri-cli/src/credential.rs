@@ -13,12 +13,21 @@
 //! to each backer with the issuer's log and the registry's events, and counts when the
 //! signatures that come back reach the threshold; until then it waits, and `receipts gather`
 //! asks the backers again.
+//!
+//! A registry of the ACDC specification (`rip`, `upd`, `bup`) is written in version 2, and so
+//! are the credentials issued from it. Its events are anchored by a seal of their sequence
+//! number and digest, and they do not go to the issuer's witnesses. A blindable one belongs to
+//! one credential: a placeholder update follows its inception, and every update after hides
+//! the state in a block whose nonce comes from a salt kept with the registry. Whoever is given
+//! the block reads the state; a credential's export carries the blocks of its registry.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use openkeri::acdc::{Credential, Signed};
-use openkeri::event::Message;
+use openkeri::acdc::{credential_as, Signed, Terms};
+use openkeri::event::{Event, Format, Message};
+use openkeri::registry::Blinded;
+use openkeri::said::Kind;
 use openkeri::seal::Seal;
 use openkeri::store::Store;
 use serde_json::{json, Map, Value};
@@ -61,6 +70,9 @@ pub enum Registry {
     Show(RegistryShow),
     /// Change the backers of a registry made with backers: cut some, add others.
     Rotate(RegistryRotate),
+    /// Publish a blindable registry's state again under a new blind, so that its use and its
+    /// disuse are not seen.
+    Refresh(RegistryRefresh),
 }
 
 #[derive(Args)]
@@ -77,6 +89,22 @@ pub struct RegistryNew {
     /// the number of backers.
     #[arg(long, requires = "backers")]
     backer_threshold: Option<u64>,
+    /// A registry of the ACDC specification (`rip`, `upd`): each update states a credential's
+    /// state in the open. Its credentials are written in version 2.
+    #[arg(long, conflicts_with_all = ["backers", "blindable"])]
+    spec: bool,
+    /// A blindable registry of the ACDC specification (`rip`, `bup`) for one credential: each
+    /// update hides the state, and only whoever is given its block reads it.
+    #[arg(long, conflicts_with = "backers")]
+    blindable: bool,
+    #[command(flatten)]
+    spreading: Spreading,
+}
+
+#[derive(Args)]
+pub struct RegistryRefresh {
+    /// The registry's name, or its prefix.
+    name: String,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -148,6 +176,10 @@ pub struct Issue {
     /// The credential's rules, a JSON object.
     #[arg(long, value_name = "JSON")]
     rules: Option<String>,
+    /// A private credential: a nonce at its top and another in its attributes, so that neither
+    /// digest gives away what it covers.
+    #[arg(long)]
+    private: bool,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -204,6 +236,7 @@ pub fn run_registry(command: Registry, global: &Global) -> Result<()> {
         Registry::List => registry_list(global),
         Registry::Show(c) => registry_show(c, global),
         Registry::Rotate(c) => registry_rotate(c, global),
+        Registry::Refresh(c) => registry_refresh(c, global),
     }
 }
 
@@ -303,9 +336,6 @@ fn record(session: &Session, table: &str, key: &str) -> Result<Option<Value>> {
 
 // ---- registry events, anchored and released ----
 
-/// A registry event made for one of the controller's identifiers: anchors a seal of it in the
-/// issuer's log, and keeps it until the anchoring event holds. Gives what the anchoring
-/// reported, with the registry event's outcome.
 /// A registry event as made: the operation's answer, the prefix and sequence number its seal
 /// names (the registry's own, or a credential's), and the registry.
 struct TelEvent<'a> {
@@ -315,6 +345,27 @@ struct TelEvent<'a> {
     registry: &'a str,
     /// The backers that sign the event, and how many must, in a registry with backers.
     backing: Option<Backing>,
+    /// For a blinded update of a registry of the specification: its block, as an attachment.
+    blocks: Option<String>,
+}
+
+impl<'a> TelEvent<'a> {
+    fn of(made: &'a Map<String, Value>, pre: &'a str, sn: u64, registry: &'a str) -> Self {
+        Self {
+            made,
+            pre,
+            sn,
+            registry,
+            backing: None,
+            blocks: None,
+        }
+    }
+
+    /// Whether the event is one of a registry of the specification, whose answer gives its
+    /// own seal.
+    fn spec(&self) -> bool {
+        self.made.contains_key("seal")
+    }
 }
 
 /// The backers that sign a registry event, and how many must.
@@ -335,6 +386,9 @@ impl Backing {
     }
 }
 
+/// A registry event made for one of the controller's identifiers: anchors a seal of it in the
+/// issuer's log, and keeps it until the anchoring event holds. Gives what the anchoring
+/// reported, with the registry event's outcome.
 fn anchored(
     session: &mut Session,
     issuer: &str,
@@ -342,55 +396,105 @@ fn anchored(
     event: TelEvent,
     wait: u64,
 ) -> Result<Map<String, Value>> {
-    let TelEvent {
-        made,
-        pre,
-        sn,
-        registry,
-        backing,
-    } = event;
-    let said = plain(&made["said"]);
-    let seal = party::call("seal", json!({ "pre": pre, "sn": sn, "said": said }))?;
-    let mut answer = anchor(session, issuer, name, json!([seal["seal"]]), wait)?;
-    let message = party::call(
-        "message",
-        json!({
-            "event": made["event"],
-            "signatures": [],
-            "source_sn": answer["sn"],
-            "source_said": answer["said"],
-        }),
-    )?;
-    let mut waiting = json!({
-        "said": said, "pre": pre, "sn": sn, "registry": registry, "issuer": issuer,
-        "anchor_sn": answer["sn"], "anchor_said": answer["said"],
-        "message": message["message"],
-    });
-    if let Some(Backing { backers, threshold }) = backing {
-        waiting["backers"] = json!(backers);
-        waiting["threshold"] = json!(threshold);
+    let (mut answer, outcomes) = anchored_all(session, issuer, name, vec![event], wait)?;
+    let this = &outcomes[0];
+    for key in ["event", "outcome", "witnesses", "backers"] {
+        if !this[key].is_null() {
+            answer.insert(key.into(), this[key].clone());
+        }
     }
-    session.put(TEL, &said, &waiting.to_string());
+    Ok(answer)
+}
+
+/// Registry events anchored together, in one interaction event of the issuer and in the order
+/// given. Gives what the anchoring reported, and each event's digest and outcome.
+fn anchored_all(
+    session: &mut Session,
+    issuer: &str,
+    name: &str,
+    events: Vec<TelEvent>,
+    wait: u64,
+) -> Result<(Map<String, Value>, Vec<Value>)> {
+    let mut seals = Vec::new();
+    for event in &events {
+        seals.push(match event.made.get("seal") {
+            Some(seal) => seal.clone(),
+            None => party::call(
+                "seal",
+                json!({ "pre": event.pre, "sn": event.sn, "said": event.made["said"] }),
+            )?["seal"]
+                .clone(),
+        });
+    }
+    let mut answer = anchor(session, issuer, name, Value::Array(seals), wait)?;
+    for event in &events {
+        let said = plain(&event.made["said"]);
+        let message = match event.spec() {
+            true => spec_message(event, &answer)?,
+            false => party::call(
+                "message",
+                json!({
+                    "event": event.made["event"],
+                    "signatures": [],
+                    "source_sn": answer["sn"],
+                    "source_said": answer["said"],
+                }),
+            )?["message"]
+                .clone(),
+        };
+        let mut waiting = json!({
+            "said": said, "pre": event.pre, "sn": event.sn, "registry": event.registry,
+            "issuer": issuer, "anchor_sn": answer["sn"], "anchor_said": answer["said"],
+            "message": message,
+        });
+        if event.spec() {
+            waiting["spec"] = json!(true);
+        }
+        if let Some(Backing { backers, threshold }) = &event.backing {
+            waiting["backers"] = json!(backers);
+            waiting["threshold"] = json!(threshold);
+        }
+        session.put(TEL, &said, &waiting.to_string());
+    }
     let released = release(session)?;
-    let this = released.iter().find(|r| r["said"] == said.as_str());
-    let outcome = match this {
-        Some(r) if r["accepted"] == true => "accepted",
-        Some(_) => "waits for its backers' signatures",
-        None => "waits for witness receipts on its anchor",
-    };
+    let outcomes = events
+        .iter()
+        .map(|event| {
+            let said = plain(&event.made["said"]);
+            let this = released.iter().find(|r| r["said"] == said.as_str());
+            let outcome = match this {
+                Some(r) if r["accepted"] == true => "accepted",
+                Some(_) => "waits for its backers' signatures",
+                None => "waits for witness receipts on its anchor",
+            };
+            let mut out = json!({ "event": said, "outcome": outcome });
+            if let Some(r) = this {
+                out["witnesses"] = r["witnesses"].clone();
+                out["backers"] = r["backers"].clone();
+            }
+            out
+        })
+        .collect();
     answer.insert(
         "anchor".into(),
         json!({ "sn": answer["sn"], "said": answer["said"] }),
     );
-    answer.insert("event".into(), json!(said));
-    answer.insert("outcome".into(), json!(outcome));
-    if let Some(r) = this {
-        answer.insert("witnesses".into(), r["witnesses"].clone());
-        if !r["backers"].is_null() {
-            answer.insert("backers".into(), r["backers"].clone());
-        }
+    Ok((answer, outcomes))
+}
+
+/// An event of a registry of the specification as a message: with the place of the key event
+/// that anchors it and, for a blinded update, its block.
+fn spec_message(event: &TelEvent, anchor: &Map<String, Value>) -> Result<Value> {
+    let raw = bytes_of(&event.made["event"])?;
+    let mut message = Message::new(Event::body(Kind::Json, &raw)?, vec![]);
+    message.seal_source = Some((
+        anchor["sn"].as_u64().unwrap_or(0).into(),
+        plain(&anchor["said"]),
+    ));
+    if let Some(blocks) = &event.blocks {
+        message.blinded = Blinded::read(blocks)?;
     }
-    Ok(answer)
+    Ok(given(&message.encode_bytes()?))
 }
 
 /// Whether the log holds an event of an identifier.
@@ -405,10 +509,15 @@ pub fn holds(session: &Session, pre: &str, said: &str) -> bool {
 /// Takes in each registry event whose anchoring event the log now holds, once its backers,
 /// where it has any, have signed it; and gives the issuer's log and the registry's events to
 /// each of the issuer's witnesses. Gives each event whose anchor holds: whether it was let
-/// through (`accepted`), the witnesses given it, and what each backer did. The caller commits.
+/// through (`accepted`), the witnesses given it, and what each backer did. Events go in the
+/// order they were anchored, and in a registry's order where one interaction anchors several.
+/// An event of a registry of the specification goes to no witness: witnesses keep no such
+/// registry. The caller commits.
 pub fn release(session: &mut Session) -> Result<Vec<Value>> {
     let mut released = Vec::new();
-    for (said, mut waiting) in session_records(session, TEL)? {
+    let mut all = session_records(session, TEL)?;
+    all.sort_by_key(|(_, w)| (w["anchor_sn"].as_u64(), w["sn"].as_u64()));
+    for (said, mut waiting) in all {
         let issuer = plain(&waiting["issuer"]);
         if !holds(session, &issuer, &plain(&waiting["anchor_said"])) {
             continue;
@@ -439,7 +548,10 @@ pub fn release(session: &mut Session) -> Result<Vec<Value>> {
         session.remove(TEL, &said);
         let registry = plain(&waiting["registry"]);
         let credential = (waiting["pre"] != waiting["registry"]).then(|| plain(&waiting["pre"]));
-        let witnesses = publish(session, &issuer, &registry, credential.as_deref())?;
+        let witnesses = match waiting["spec"] == true {
+            true => Vec::new(),
+            false => publish(session, &issuer, &registry, credential.as_deref())?,
+        };
         released.push(json!({
             "said": said, "accepted": true, "witnesses": witnesses, "backers": backed,
         }));
@@ -629,6 +741,9 @@ fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
     if record(&session, REGISTRY, &c.name)?.is_some() {
         return fail(format!("a registry is already named '{}'", c.name));
     }
+    if c.spec || c.blindable {
+        return spec_registry_new(session, c, issuer, global);
+    }
     let nonce = party::call("salt.new", json!({}))?["salt"].clone();
     let mut terms = json!({ "issuer": issuer, "nonce": nonce });
     if !c.backers.is_empty() {
@@ -657,6 +772,7 @@ fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
             sn: 0,
             registry: &pre,
             backing: backing.clone(),
+            blocks: None,
         },
         c.spreading.wait,
     )?;
@@ -701,8 +817,12 @@ fn threshold_of(made: &Map<String, Value>) -> Result<u64> {
 fn no_management_waits(session: &Session, registry: &str) -> Result<()> {
     for (said, waiting) in waiting(session)? {
         if waiting["registry"] == registry && waiting["pre"] == registry {
+            let what = match waiting["spec"] == true {
+                true => "event",
+                false => "management event",
+            };
             return fail(format!(
-                "the registry's management event {said} waits; let it through first with 'openkeri receipts gather {}'",
+                "the registry's {what} {said} waits; let it through first with 'openkeri receipts gather {}'",
                 plain(&waiting["issuer"])
             ));
         }
@@ -769,6 +889,7 @@ fn registry_rotate(c: RegistryRotate, global: &Global) -> Result<()> {
             sn,
             registry: &rd,
             backing: Some(backing.clone()),
+            blocks: None,
         },
         c.spreading.wait,
     )?;
@@ -785,6 +906,213 @@ fn registry_rotate(c: RegistryRotate, global: &Global) -> Result<()> {
             ("registry", plain(&a["registry"])),
             ("name", plain(&a["name"])),
             ("rotation", plain(&a["event"])),
+        ];
+        rows.extend(anchored_lines(a));
+        lines(&rows)
+    });
+    Ok(())
+}
+
+// ---- registries of the specification ----
+
+/// The next update of a registry of the specification, stating `ts` for the credential `td`
+/// (both empty for a placeholder): in the open, or in a blindable registry behind a block
+/// whose nonce the registry's salt gives at the update's sequence number, bound to the
+/// recipient's key event where one is given. Gives the update made, its sequence number, and
+/// the block as an attachment.
+fn spec_update(
+    registry: &Value,
+    td: &str,
+    ts: &str,
+    bound: Option<(u64, String)>,
+) -> Result<(Map<String, Value>, u64, Option<String>)> {
+    let sn = registry["last"]["sn"].as_u64().unwrap_or(0) + 1;
+    let mut terms = json!({
+        "registry": registry["pre"], "sn": sn, "prior": registry["last"]["said"],
+        "dt": openkeri_net::now(), "version": 2,
+    });
+    let mut blocks = None;
+    match registry["kind"] == "blindable" {
+        true => {
+            let nonce = party::call(
+                "registry.blind",
+                json!({ "salt": registry["salt"], "sn": sn }),
+            )?["nonce"]
+                .clone();
+            let mut block = json!({ "nonce": nonce, "credential": td, "state": ts });
+            if let Some((bn, bd)) = bound {
+                block["bound_sn"] = json!(bn);
+                block["bound_said"] = json!(bd);
+            }
+            let block = party::call("registry.block", block)?;
+            terms["block"] = block["said"].clone();
+            blocks = Some(plain(&block["attachment"]));
+        }
+        false => {
+            terms["credential"] = json!(td);
+            terms["state"] = json!(ts);
+        }
+    }
+    Ok((party::call("registry.update", terms)?, sn, blocks))
+}
+
+/// The key event a blinded update of a credential is bound to: the recipient's latest, where
+/// the credential names a recipient whose log is held.
+fn bound_to(session: &Session, recipient: &Value) -> Option<(u64, String)> {
+    let held = state(session, recipient.as_str()?).ok()?;
+    let latest = held["events"].as_array()?.last()?;
+    Some((held["sn"].as_u64()?, plain(&latest["said"])))
+}
+
+/// Notes in a registry's record the update it made last and the state that update states.
+fn stated(registry: &mut Value, made: &Map<String, Value>, sn: u64, td: &str, ts: &str) {
+    registry["last"] = json!({ "sn": sn, "said": made["said"] });
+    registry["state"] = json!({ "credential": td, "state": ts });
+}
+
+/// The state a registry of either kind gives a credential, in words; nothing where the
+/// registry is not held.
+fn state_in(session: &Session, registry: &Value, said: &str) -> Value {
+    let Ok(answer) = session.call(
+        "party.registry",
+        json!({ "registry": registry, "credential": said }),
+    ) else {
+        return Value::Null;
+    };
+    let stated = &answer["stated"];
+    match (stated["known"] == false, stated["state"].as_str()) {
+        (true, _) => json!("not known: a blinded update is not disclosed"),
+        (false, Some(state)) => json!(state),
+        (false, None) => answer["status"]["state"].clone(),
+    }
+}
+
+fn spec_registry_new(
+    mut session: Session,
+    c: RegistryNew,
+    issuer: String,
+    global: &Global,
+) -> Result<()> {
+    let kind = match c.blindable {
+        true => "blindable",
+        false => "spec",
+    };
+    let nonce = party::call("salt.new", json!({}))?["salt"].clone();
+    let rip = party::call(
+        "registry.incept",
+        json!({ "issuer": issuer, "nonce": nonce, "dt": openkeri_net::now(), "version": 2 }),
+    )?;
+    let pre = plain(&rip["registry"]);
+    let mut kept = json!({
+        "name": c.name, "pre": pre, "issuer": issuer, "said": rip["said"], "nonce": nonce,
+        "kind": kind, "last": { "sn": 0, "said": rip["said"] },
+    });
+    // A blindable registry is in use before its credential is: a placeholder update follows
+    // its inception, under the same anchor.
+    let placeholder = match c.blindable {
+        true => {
+            kept["salt"] = party::call("salt.new", json!({}))?["salt"].clone();
+            Some(spec_update(&kept, "", "", None)?)
+        }
+        false => None,
+    };
+    let mut events = vec![TelEvent::of(&rip, &pre, 0, &pre)];
+    if let Some((made, sn, blocks)) = &placeholder {
+        events.push(TelEvent {
+            blocks: blocks.clone(),
+            ..TelEvent::of(made, &pre, *sn, &pre)
+        });
+    }
+    let (mut answer, outcomes) =
+        anchored_all(&mut session, &issuer, &c.issuer, events, c.spreading.wait)?;
+    if let Some((made, sn, _)) = &placeholder {
+        stated(&mut kept, made, *sn, "", "");
+    }
+    session.put(REGISTRY, &c.name, &kept.to_string());
+    session.commit()?;
+    answer.insert("name".into(), json!(c.name));
+    answer.insert("registry".into(), json!(pre));
+    answer.insert("issuer".into(), json!(issuer));
+    answer.insert("kind".into(), json!(kind));
+    answer.insert("outcome".into(), outcomes[0]["outcome"].clone());
+    if outcomes.len() > 1 {
+        answer.insert("placeholder".into(), outcomes[1].clone());
+    }
+    print(global.json, answer, |a| {
+        let mut rows = vec![
+            ("registry", plain(&a["registry"])),
+            ("name", plain(&a["name"])),
+            ("issuer", plain(&a["issuer"])),
+            ("kind", kind_words(&a["kind"]).into()),
+        ];
+        rows.extend(anchored_lines(a));
+        if let Some(p) = a.get("placeholder") {
+            rows.push((
+                "placeholder",
+                format!("{}  {}", plain(&p["event"]), plain(&p["outcome"])),
+            ));
+        }
+        lines(&rows)
+    });
+    Ok(())
+}
+
+/// A registry's kind, in words.
+fn kind_words(kind: &Value) -> &'static str {
+    match kind.as_str() {
+        Some("blindable") => "of the ACDC specification, blindable, for one credential",
+        Some("spec") => "of the ACDC specification, its updates in the open",
+        _ => "as keripy keeps it",
+    }
+}
+
+fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let (name, mut kept) = registry_named(&session, &c.name)?;
+    if kept["kind"] != "blindable" {
+        return fail(format!(
+            "the registry '{name}' is not blindable: only a blindable registry's state is published again under a new blind"
+        ));
+    }
+    let issuer = plain(&kept["issuer"]);
+    let rd = plain(&kept["pre"]);
+    no_management_waits(&session, &rd)?;
+    let td = plain(&kept["state"]["credential"]);
+    let ts = plain(&kept["state"]["state"]);
+    let bound = match record(&session, CREDENTIAL, &td)? {
+        Some(credential) => bound_to(&session, &credential["recipient"]),
+        None => None,
+    };
+    let (made, sn, blocks) = spec_update(&kept, &td, &ts, bound)?;
+    let alias = alias_of(session.file(), &issuer)?.unwrap_or(issuer.clone());
+    let mut answer = anchored(
+        &mut session,
+        &issuer,
+        &alias,
+        TelEvent {
+            blocks,
+            ..TelEvent::of(&made, &rd, sn, &rd)
+        },
+        c.spreading.wait,
+    )?;
+    stated(&mut kept, &made, sn, &td, &ts);
+    session.put(REGISTRY, &name, &kept.to_string());
+    session.commit()?;
+    answer.insert("name".into(), json!(name));
+    answer.insert("registry".into(), json!(rd));
+    answer.insert(
+        "state".into(),
+        match ts.is_empty() {
+            true => json!("placeholder"),
+            false => json!(ts),
+        },
+    );
+    print(global.json, answer, |a| {
+        let mut rows = vec![
+            ("registry", plain(&a["registry"])),
+            ("name", plain(&a["name"])),
+            ("update", plain(&a["event"])),
+            ("state", plain(&a["state"])),
         ];
         rows.extend(anchored_lines(a));
         lines(&rows)
@@ -832,14 +1160,8 @@ fn registry_show(c: RegistryShow, global: &Global) -> Result<()> {
         .into_iter()
         .filter(|(_, cr)| cr["registry"] == pre.as_str())
         .map(|(said, _)| {
-            let status = session
-                .call(
-                    "party.registry",
-                    json!({ "registry": pre, "credential": said }),
-                )
-                .map(|s| s["status"]["state"].clone())
-                .unwrap_or(Value::Null);
-            json!({ "said": said, "state": status })
+            let state = state_in(&session, &json!(pre), &said);
+            json!({ "said": said, "state": state })
         })
         .collect();
     let mut answer = Map::new();
@@ -849,6 +1171,8 @@ fn registry_show(c: RegistryShow, global: &Global) -> Result<()> {
     answer.insert("held".into(), json!(held));
     answer.insert("backers".into(), r["backers"].clone());
     answer.insert("threshold".into(), r["threshold"].clone());
+    answer.insert("kind".into(), r["kind"].clone());
+    answer.insert("last".into(), r["last"].clone());
     answer.insert("credentials".into(), Value::Array(credentials));
     print(global.json, answer, |a| {
         let mut out = lines(&[
@@ -863,7 +1187,16 @@ fn registry_show(c: RegistryShow, global: &Global) -> Result<()> {
                 },
             ),
         ]);
+        out.push_str(&format!("kind      {}\n", kind_words(&a["kind"])));
+        if a["kind"].is_string() {
+            out.push_str(&format!(
+                "updates   {}, the last {}\n",
+                plain(&a["last"]["sn"]),
+                plain(&a["last"]["said"])
+            ));
+        }
         match a["backers"].as_array() {
+            None if a["kind"].is_string() => {}
             None => out.push_str("backers   none: the registry states NB\n"),
             Some(backers) => {
                 out.push_str(&format!(
@@ -903,7 +1236,7 @@ fn json_arg(given: Option<&str>, what: &str) -> Result<Option<Value>> {
 fn issue(c: Issue, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let issuer = own_pre(&session, &c.issuer)?;
-    let (_, registry) = registry_named(&session, &c.registry)?;
+    let (registry_name, mut registry) = registry_named(&session, &c.registry)?;
     if registry["issuer"] != issuer.as_str() {
         return fail(format!(
             "the registry '{}' is not {}'s: its issuer is {}",
@@ -913,6 +1246,14 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
         ));
     }
     let rd = plain(&registry["pre"]);
+    let spec = registry["kind"].is_string();
+    if registry["kind"] == "blindable" && registry["credential"].is_string() {
+        return fail(format!(
+            "the blindable registry '{}' already states the credential {}: a blindable registry is for one credential, so make another",
+            c.registry,
+            plain(&registry["credential"])
+        ));
+    }
     if session
         .call("party.log", json!({ "registry": rd }))
         .is_err()
@@ -928,24 +1269,43 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
             c.schema
         ));
     };
-    let data = json_arg(Some(&c.data), "data")?.unwrap_or_default();
-    let mut terms = json!({
-        "issuer": issuer, "schema": c.schema, "registry": rd,
-        "dt": openkeri_net::now(), "data": data,
-    });
-    if let Some(recipient) = &c.recipient {
-        terms["recipient"] = json!(resolve(session.file(), recipient)?);
-    }
-    if let Some(edges) = json_arg(c.edges.as_deref(), "edges")? {
-        terms["edges"] = edges;
-    }
-    if let Some(rules) = json_arg(c.rules.as_deref(), "rules")? {
-        terms["rules"] = rules;
-    }
-    let made = party::call("credential", terms)?;
+    let data = match json_arg(Some(&c.data), "data")? {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    let nonce = || -> Result<Option<String>> {
+        match c.private {
+            true => Ok(Some(plain(&party::call("salt.new", json!({}))?["salt"]))),
+            false => Ok(None),
+        }
+    };
+    let recipient = match &c.recipient {
+        Some(recipient) => Some(resolve(session.file(), recipient)?),
+        None => None,
+    };
+    let terms = Terms {
+        issuer: issuer.clone(),
+        schema: c.schema.clone(),
+        registry: Some(rd.clone()),
+        recipient,
+        nonce: nonce()?,
+        attribute_nonce: nonce()?,
+        dt: openkeri_net::now(),
+        data,
+        edges: json_arg(c.edges.as_deref(), "edges")?,
+        rules: json_arg(c.rules.as_deref(), "rules")?,
+        ..Default::default()
+    };
+    let credential = credential_as(
+        &terms,
+        match spec {
+            true => Format::v2(Kind::Json),
+            false => Format::V1,
+        },
+    )?;
     let checked = party::call(
         "schema.validate",
-        json!({ "schema": schema, "credential": made["credential"] }),
+        json!({ "schema": schema, "credential": given(&credential.raw) }),
     )?;
     if checked["valid"] != true {
         return fail(format!(
@@ -953,61 +1313,81 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
             checked["errors"]
         ));
     }
-    let said = plain(&made["said"]);
+    let said = credential.said().to_string();
     no_management_waits(&session, &rd)?;
-    let mut iss_terms = json!({ "credential": said, "registry": rd, "dt": openkeri_net::now() });
-    management_terms(&registry, &mut iss_terms);
-    let iss = party::call("issue", iss_terms)?;
-    let mut answer = anchored(
-        &mut session,
-        &issuer,
-        &c.issuer,
-        TelEvent {
-            made: &iss,
-            pre: &said,
-            sn: 0,
-            registry: &rd,
-            backing: Backing::of(&registry),
-        },
-        c.spreading.wait,
-    )?;
-    let raw = bytes_of(&made["credential"])?;
+    let recipient = json!(credential.recipient());
+    let mut answer;
+    let mut kept = json!({
+        "said": said, "issuer": issuer, "registry": rd, "schema": c.schema,
+        "recipient": recipient, "issued": true, "private": c.private,
+    });
+    if spec {
+        let (made, sn, blocks) =
+            spec_update(&registry, &said, "issued", bound_to(&session, &recipient))?;
+        answer = anchored(
+            &mut session,
+            &issuer,
+            &c.issuer,
+            TelEvent {
+                blocks,
+                ..TelEvent::of(&made, &rd, sn, &rd)
+            },
+            c.spreading.wait,
+        )?;
+        stated(&mut registry, &made, sn, &said, "issued");
+        if registry["kind"] == "blindable" {
+            registry["credential"] = json!(said);
+        }
+        session.put(REGISTRY, &registry_name, &registry.to_string());
+        kept["kind"] = registry["kind"].clone();
+        kept["signed"] = given(&Signed::new(credential.clone()).encode()?);
+    } else {
+        let mut iss_terms =
+            json!({ "credential": said, "registry": rd, "dt": openkeri_net::now() });
+        management_terms(&registry, &mut iss_terms);
+        let iss = party::call("issue", iss_terms)?;
+        answer = anchored(
+            &mut session,
+            &issuer,
+            &c.issuer,
+            TelEvent {
+                backing: Backing::of(&registry),
+                ..TelEvent::of(&iss, &said, 0, &rd)
+            },
+            c.spreading.wait,
+        )?;
+        let mut signed = Signed::new(credential.clone());
+        signed.message.seals.push(Seal::Event {
+            i: issuer.clone(),
+            s: answer["anchor"]["sn"].as_u64().unwrap_or(0).into(),
+            d: plain(&answer["anchor"]["said"]),
+        });
+        kept["iss"] = iss["said"].clone();
+        kept["signed"] = given(&signed.encode()?);
+    }
     session.call(
         "party.hold",
-        json!({ "credentials": [made["credential"]], "schemas": [] }),
+        json!({ "credentials": [given(&credential.raw)], "schemas": [] }),
     )?;
-    let mut signed = Signed::new(Credential::from_bytes(&raw)?);
-    signed.message.seals.push(Seal::Event {
-        i: issuer.clone(),
-        s: answer["anchor"]["sn"].as_u64().unwrap_or(0).into(),
-        d: plain(&answer["anchor"]["said"]),
-    });
-    let kept = json!({
-        "said": said, "issuer": issuer, "registry": rd, "schema": c.schema,
-        "recipient": terms_recipient(&made)?, "issued": true, "iss": iss["said"],
-        "signed": given(&signed.encode()?),
-    });
     session.put(CREDENTIAL, &said, &kept.to_string());
     session.commit()?;
     answer.insert("credential".into(), json!(said));
     answer.insert("registry".into(), json!(rd));
     answer.insert("schema".into(), json!(c.schema));
+    answer.insert("private".into(), json!(c.private));
     print(global.json, answer, |a| {
         let mut rows = vec![
             ("credential", plain(&a["credential"])),
             ("registry", plain(&a["registry"])),
             ("schema", plain(&a["schema"])),
         ];
+        if a["private"] == true {
+            rows.push(("private", "yes: its digests are blinded by nonces".into()));
+        }
         rows.extend(anchored_lines(a));
         lines(&rows)
     });
     Ok(())
-}
-
-/// The recipient a credential names in its attributes, if it names one.
-fn terms_recipient(made: &Map<String, Value>) -> Result<Value> {
-    let credential = Credential::from_bytes(&bytes_of(&made["credential"])?)?;
-    Ok(json!(credential.recipient()))
 }
 
 fn revoke(c: Revoke, global: &Global) -> Result<()> {
@@ -1023,25 +1403,40 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
         ));
     }
     let rd = plain(&kept["registry"]);
-    let status = session.call(
-        "party.registry",
-        json!({ "registry": rd, "credential": c.said }),
-    )?;
-    if status["status"]["state"] != "issued" {
+    let (registry_name, mut registry) = registry_named(&session, &rd)?;
+    let state = state_in(&session, &json!(rd), &c.said);
+    if state != "issued" {
         return fail(format!(
-            "the credential {} is not issued in its registry: {}",
-            c.said, status["status"]["state"]
+            "the credential {} is not issued in its registry: {state}",
+            c.said
         ));
     }
-    let (_, registry) = registry_named(&session, &rd)?;
     no_management_waits(&session, &rd)?;
+    if registry["kind"].is_string() {
+        let bound = bound_to(&session, &kept["recipient"]);
+        let (made, sn, blocks) = spec_update(&registry, &c.said, "revoked", bound)?;
+        let answer = anchored(
+            &mut session,
+            &issuer,
+            &c.issuer,
+            TelEvent {
+                blocks,
+                ..TelEvent::of(&made, &rd, sn, &rd)
+            },
+            c.spreading.wait,
+        )?;
+        stated(&mut registry, &made, sn, &c.said, "revoked");
+        session.put(REGISTRY, &registry_name, &registry.to_string());
+        kept["rev"] = made["said"].clone();
+        return revoked(session, kept, answer, &c.said, &rd, global);
+    }
     let mut rev_terms = json!({
         "credential": c.said, "registry": rd, "prior": kept["iss"],
         "dt": openkeri_net::now(),
     });
     management_terms(&registry, &mut rev_terms);
     let rev = party::call("revoke", rev_terms)?;
-    let mut answer = anchored(
+    let answer = anchored(
         &mut session,
         &issuer,
         &c.issuer,
@@ -1051,13 +1446,26 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             sn: 1,
             registry: &rd,
             backing: Backing::of(&registry),
+            blocks: None,
         },
         c.spreading.wait,
     )?;
     kept["rev"] = rev["said"].clone();
-    session.put(CREDENTIAL, &c.said, &kept.to_string());
+    revoked(session, kept, answer, &c.said, &rd, global)
+}
+
+/// Keeps a credential revoked and says so.
+fn revoked(
+    mut session: Session,
+    kept: Value,
+    mut answer: Map<String, Value>,
+    said: &str,
+    rd: &str,
+    global: &Global,
+) -> Result<()> {
+    session.put(CREDENTIAL, said, &kept.to_string());
     session.commit()?;
-    answer.insert("credential".into(), json!(c.said));
+    answer.insert("credential".into(), json!(said));
     answer.insert("registry".into(), json!(rd));
     print(global.json, answer, |a| {
         let mut rows = vec![
@@ -1150,13 +1558,7 @@ fn list(global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let mut all = Vec::new();
     for (said, kept) in records(&session, CREDENTIAL)? {
-        let state = session
-            .call(
-                "party.registry",
-                json!({ "registry": kept["registry"], "credential": said }),
-            )
-            .map(|s| s["status"]["state"].clone())
-            .unwrap_or(Value::Null);
+        let state = state_in(&session, &kept["registry"], &said);
         all.push(json!({
             "said": said, "issuer": kept["issuer"], "schema": kept["schema"],
             "recipient": kept["recipient"], "issued": kept["issued"], "state": state,

@@ -216,9 +216,12 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 | `registry list`, `registry show <name>` | the registries held, and the credentials each states | built |
 | `registry new <id> <name> --backer B... [--backer-threshold N]` | a registry as keripy keeps it, with backers that sign each event (`vcp` without `NB`, `bis`, `brv`) | built |
 | `registry rotate <name> [--add B...] [--cut B...] [--backer-threshold N]` | changes the backers of a registry with backers (`vrt`) | built |
-| `registry new <id> <name> --blindable` | a registry of the ACDC specification (`rip`, `upd`), its state blindable | planned |
+| `registry new <id> <name> --spec` | a registry of the ACDC specification (`rip`, `upd`), each credential's state in the open; its credentials are in version 2 | built |
+| `registry new <id> <name> --blindable` | a registry of the ACDC specification for one credential (`rip`, `bup`), its state hidden in blocks | built |
+| `registry refresh <name>` | publishes a blindable registry's state again under a new blind | built |
 | `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential | built |
-| `credential issue ... --private`, `--copies N` | a credential with blinded attributes, or many copies issued at once | planned |
+| `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes | built |
+| `credential issue ... --copies N` | many copies issued at once, unlinkable to each other | planned |
 | `credential revoke <id> <said>` | revokes it | built |
 | `credential verify <said\|F>` | the credential, its chain, its schema and its state | built |
 | `credential list`, `show`, `export`, `import` | credentials held, as streams | built |
@@ -240,6 +243,32 @@ reach the threshold. Until then it waits: `pending` says so, and
 rotation waits, no other event of the registry is made, since each names
 the management event in force. keripy 1.3.6 has no service that signs as
 a backer; this crate's witness does.
+
+A registry of the ACDC specification (`--spec`, `--blindable`) is
+written in version 2, and so are the credentials issued from it, which
+name it in `rd`. Its events are anchored by a seal of their sequence
+number and digest, as the specification has it, and they go to no
+witness. keripy 1.3.6 has no such registry.
+
+A blindable registry belongs to one credential, as the specification's
+examples have it: a placeholder update follows its inception, so the
+registry is in use before the credential exists, and every update after
+states the credential's state in a block whose digest alone is
+published. The block's nonce comes from a salt the registry keeps, at
+the update's sequence number. Where the controller holds the
+recipient's log, the block is bound to the recipient's latest key event.
+Whoever is given a block reads the state it hides: a credential's export
+carries the blocks of its registry, and a holder's export passes on the
+blocks it holds. `registry refresh` publishes the same state under a new
+blind, so that neither the first use of the registry nor its disuse
+shows. The salt is kept in the store file with the registry's record,
+not under the passcode: it opens the state of the one credential and
+signs nothing.
+
+`--private` gives a credential a nonce at its top and another in its
+attributes, as keripy's `kli vc create --private` does, so that neither
+digest gives away what it covers. It works with either kind of registry;
+the schema must allow `u` in both places.
 
 `credential export` writes what `kli vc export --full` writes, and
 `credential import` takes that: the issuer's log, the registry's events,

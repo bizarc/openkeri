@@ -598,6 +598,7 @@ fn every_command_has_help() {
         vec!["registry", "list", "--help"],
         vec!["registry", "show", "--help"],
         vec!["registry", "rotate", "--help"],
+        vec!["registry", "refresh", "--help"],
         vec!["credential", "--help"],
         vec!["credential", "issue", "--help"],
         vec!["credential", "revoke", "--help"],

@@ -27,15 +27,9 @@ use crate::error::{err, Result};
 pub const PUBLIC: &str = "C";
 pub const PRIVATE: &str = "O";
 
-/// The bytes the caller supplied, handed out once as the sealed box's ephemeral key.
-struct Once([u8; 32]);
-
-/// The ephemeral secret of a sealed box is wiped once the box is made.
-impl Drop for Once {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.0);
-    }
-}
+/// The bytes the caller supplied, handed out once as the sealed box's ephemeral key. They are
+/// wiped once the box is made.
+struct Once(Zeroizing<[u8; 32]>);
 
 impl RngCore for Once {
     fn next_u32(&mut self) -> u32 {
@@ -93,7 +87,7 @@ fn seal(public: &str, plain: &[u8], once: &[u8; 32]) -> Result<Vec<u8>> {
         .try_into()
         .expect("32 bytes");
     PublicKey::from(key)
-        .seal(&mut Once(*once), plain)
+        .seal(&mut Once(Zeroizing::new(*once)), plain)
         .or_else(|_| err("the plaintext could not be sealed"))
 }
 
@@ -135,4 +129,28 @@ pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
         .unseal(&primitive.raw)
         .map(Zeroizing::new)
         .or_else(|_| err("the cipher does not open with this key"))
+}
+
+/// The sealed box asks [`Once`] only to fill its 32-byte ephemeral key; the rest of the
+/// generator's interface hands out the same bytes, in order, the same way.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn once() -> Once {
+        Once(Zeroizing::new(std::array::from_fn(|i| i as u8)))
+    }
+
+    #[test]
+    fn the_bytes_are_handed_out_in_order_and_again_past_thirty_two() {
+        assert_eq!(once().next_u32(), u32::from_le_bytes([0, 1, 2, 3]));
+        assert_eq!(
+            once().next_u64(),
+            u64::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7])
+        );
+        let mut bytes = [0xffu8; 40];
+        once().try_fill_bytes(&mut bytes).unwrap();
+        let expected: Vec<u8> = (0..40).map(|i| (i % 32) as u8).collect();
+        assert_eq!(bytes.to_vec(), expected);
+    }
 }

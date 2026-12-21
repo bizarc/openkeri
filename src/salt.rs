@@ -95,3 +95,19 @@ pub fn is_nonce(text: &str) -> bool {
         .iter()
         .any(|code| cesr::decode_as(code, text).is_ok())
 }
+
+/// The stand-in a build without Argon2 has in its place: it refuses, and says which feature it
+/// leaves out. CI runs this with no default features.
+#[cfg(all(test, not(feature = "argon2")))]
+mod without_argon2 {
+    use super::*;
+
+    #[test]
+    fn a_build_without_argon2_derives_nothing() {
+        let refused = stretch(&[7; 16], "0", Tier::Test, 32)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("feature 'argon2'"), "{refused}");
+        assert!(nonce(&[7; 16], "0", Tier::Test).is_err());
+    }
+}

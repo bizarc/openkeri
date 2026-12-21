@@ -46,7 +46,7 @@ pub struct Spreading {
     /// Where the identifier has witnesses: keep sending the event to them for this many
     /// seconds, until every witness has receipted it. Without it, one round.
     #[arg(long, value_name = "SECONDS", default_value_t = 0)]
-    wait: u64,
+    pub wait: u64,
 }
 
 #[derive(Args)]
@@ -168,7 +168,7 @@ pub fn run(command: Identifier, global: &Global) -> Result<()> {
 }
 
 /// A threshold as the interface takes it.
-fn threshold(given: Option<&str>, keys: u64) -> Result<Value> {
+pub fn threshold(given: Option<&str>, keys: u64) -> Result<Value> {
     let Some(given) = given else {
         return Ok(json!(keys.div_ceil(2)));
     };
@@ -184,7 +184,7 @@ fn threshold(given: Option<&str>, keys: u64) -> Result<Value> {
 }
 
 /// Anchored data as the interface takes it: a list of maps.
-fn data(given: Option<&str>) -> Result<Value> {
+pub fn data(given: Option<&str>) -> Result<Value> {
     let Some(given) = given else {
         return Ok(json!([]));
     };
@@ -205,10 +205,63 @@ pub fn resolve(file: &openkeri_store::File, name: &str) -> Result<String> {
             return Ok(String::from_utf8_lossy(&pre).into_owned());
         }
     }
+    if let Some(group) = file.get(crate::party::GROUP, name.as_bytes())? {
+        if let Some(pre) = serde_json::from_slice::<Value>(&group)
+            .ok()
+            .and_then(|g| g["pre"].as_str().map(str::to_string))
+        {
+            return Ok(pre);
+        }
+    }
     Ok(name.to_string())
 }
 
 /// The prefixes of witnesses named by alias or prefix.
+/// A rotation's change of witnesses: the witnesses cut and added, by prefix, and the witness
+/// threshold after it. Without a threshold given, it stays where the witnesses do not change,
+/// and is keripy's default for their number where they do.
+pub fn witness_change(
+    session: &Session,
+    held: &Map<String, Value>,
+    name: &str,
+    cuts: &[String],
+    adds: &[String],
+    toad: Option<u64>,
+) -> Result<(Vec<String>, Vec<String>, u64)> {
+    let current: Vec<String> = held["witnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str().map(str::to_string))
+        .collect();
+    let cuts = witness_prefixes(session.file(), cuts)?;
+    let adds = witness_prefixes(session.file(), adds)?;
+    if let Some(cut) = cuts.iter().find(|w| !current.contains(w)) {
+        return fail(format!("{cut} is not a witness of '{name}'"));
+    }
+    if let Some(add) = adds.iter().find(|w| current.contains(w)) {
+        return fail(format!("{add} is already a witness of '{name}'"));
+    }
+    let n = current
+        .iter()
+        .filter(|w| !cuts.contains(w))
+        .chain(adds.iter())
+        .count() as u64;
+    let toad = match toad {
+        Some(toad) if toad > n => {
+            return fail(format!(
+                "the witness threshold {toad} is more than the {n} witnesses"
+            ))
+        }
+        Some(toad) => toad,
+        None if cuts.is_empty() && adds.is_empty() => {
+            held["witness_threshold"].as_u64().unwrap_or(0)
+        }
+        None => openkeri::witness::ample(n).min(n),
+    };
+    Ok((cuts, adds, toad))
+}
+
 fn witness_prefixes(file: &openkeri_store::File, names: &[String]) -> Result<Vec<String>> {
     names.iter().map(|name| resolve(file, name)).collect()
 }
@@ -534,7 +587,7 @@ pub fn event_lines(a: &Map<String, Value>) -> String {
     lines(&rows)
 }
 
-fn last_said(state: &Map<String, Value>) -> String {
+pub fn last_said(state: &Map<String, Value>) -> String {
     state["events"]
         .as_array()
         .and_then(|e| e.last())
@@ -542,7 +595,7 @@ fn last_said(state: &Map<String, Value>) -> String {
         .unwrap_or_default()
 }
 
-fn sn_of(state: &Map<String, Value>) -> Result<u64> {
+pub fn sn_of(state: &Map<String, Value>) -> Result<u64> {
     state["sn"]
         .as_u64()
         .ok_or_else(|| crate::Error("the sequence number is past 64 bits".into()))
@@ -554,39 +607,15 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
     let held = ready(&session, &pre, &c.name)?;
     let sn = sn_of(&held)? + 1;
     let (version, kind) = format_of(&session, &pre)?;
-    let current: Vec<String> = held["witnesses"]
+    let (cuts, adds, toad) = witness_change(&session, &held, &c.name, &c.cuts, &c.adds, c.toad)?;
+    let after: Vec<Value> = held["witnesses"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|w| w.as_str().map(str::to_string))
-        .collect();
-    let cuts = witness_prefixes(session.file(), &c.cuts)?;
-    let adds = witness_prefixes(session.file(), &c.adds)?;
-    if let Some(cut) = cuts.iter().find(|w| !current.contains(w)) {
-        return fail(format!("{cut} is not a witness of '{}'", c.name));
-    }
-    if let Some(add) = adds.iter().find(|w| current.contains(w)) {
-        return fail(format!("{add} is already a witness of '{}'", c.name));
-    }
-    let after: Vec<String> = current
-        .iter()
-        .filter(|w| !cuts.contains(w))
-        .chain(adds.iter())
+        .filter(|w| !w.as_str().is_some_and(|w| cuts.iter().any(|c| c == w)))
         .cloned()
+        .chain(adds.iter().map(|a| json!(a)))
         .collect();
-    let n = after.len() as u64;
-    let toad = match c.toad {
-        Some(toad) if toad > n => {
-            return fail(format!(
-                "the witness threshold {toad} is more than the {n} witnesses"
-            ))
-        }
-        Some(toad) => toad,
-        None if cuts.is_empty() && adds.is_empty() => {
-            held["witness_threshold"].as_u64().unwrap_or(0)
-        }
-        None => openkeri::witness::ample(n).min(n),
-    };
     let keys = session.call(
         "party.keeper.rotate",
         json!({ "pre": pre, "next_count": c.next }),

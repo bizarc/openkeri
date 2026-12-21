@@ -140,6 +140,11 @@ fn read(c: Read, global: &Global) -> Result<()> {
                 taken += 1;
                 continue;
             }
+            // A group event proposed to a member is kept for 'openkeri group join', and the
+            // message goes on to the log, which gathers the signatures it carries.
+            if delivery.topic == "/multisig" {
+                crate::group::note_proposal(&mut session, &delivery.message)?;
+            }
             let answer =
                 session.call("party.take", json!({ "stream": given(&delivery.message) }))?;
             taken += answer["taken"].as_array().map_or(0, Vec::len);

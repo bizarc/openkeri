@@ -61,6 +61,27 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             ),
         }));
     }
+    for p in crate::group::proposals(&session)? {
+        let said = plain(&p["said"]);
+        let next = match p["joined"] == true {
+            true => {
+                format!("openkeri mailbox read <own member>, then openkeri group finish {said}")
+            }
+            false => format!("openkeri group join {said} --member <own member>"),
+        };
+        items.push(json!({
+            "kind": "group",
+            "type": format!("{} of {}", plain(&p["route"]), plain(&p["gid"])),
+            "said": said,
+            "pre": p["gid"],
+            "signed": p["signed"],
+            "waits_for": match p["joined"] == true {
+                true => "the other members' signatures",
+                false => "a signature of the controller's own member",
+            },
+            "next": next,
+        }));
+    }
     for message in waiting["waiting"].as_array().into_iter().flatten() {
         items.push(json!({
             "kind": "message",

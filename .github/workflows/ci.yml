@@ -234,6 +234,40 @@ jobs:
           wait "$confirm" 2>/dev/null || true
           cat "$home/confirm"
 
+          # A group of carol and a keripy member, kim: the command line proposes the group's
+          # inception to kim's mailbox at the witness, `kli multisig join` signs it and sends
+          # its signature back, and both hold the group's inception.
+          kli init --name cli-member --nopasscode --salt 0AAopenkeri-ci-salt-0006
+          timeout 60 kli oobi resolve --name cli-member --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name cli-member --alias kim --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          kim="$(kli aid --name cli-member --alias kim)"
+          oobi="$("$cli" oobi make carol --json | jq -r '.urls[0]')"
+          timeout 60 kli oobi resolve --name cli-member --oobi-alias carol --oobi "$oobi"
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$kim/witness/$wan" --alias kim
+          made="$("$cli" group new team --member carol --participant carol --participant kim \
+            --witness wan --json)"
+          echo "$made"
+          echo "$made" | jq -e --arg kim "$kim" --arg wan "$wan" '.sent[$kim] == [$wan]'
+          said="$(echo "$made" | jq -r .said)"
+          team="$(echo "$made" | jq -r .pre)"
+          if ! timeout 120 kli multisig join --name cli-member --group team --auto \
+            > "$home/join" 2>&1; then
+            cat "$home/join"
+            exit 1
+          fi
+          cat "$home/join"
+          "$cli" mailbox read carol --json
+          "$cli" group finish "$said" --wait 30 --json > "$home/team" || true
+          if ! jq -e '.outcome == "accepted"' "$home/team"; then
+            cat "$home/team"
+            exit 1
+          fi
+          "$cli" group show team --json | jq -e '.state.sn == 0'
+          kli status --name cli-member --alias team | tee "$home/status"
+          grep -q "$team" "$home/status"
+
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer
       # on each side has keripy's witness as its witness.

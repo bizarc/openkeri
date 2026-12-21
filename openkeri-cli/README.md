@@ -89,7 +89,7 @@ for the releases that follow, in the order they will be built.
 | `id list` | every identifier the log holds, with the aliases of the controller's own | built |
 | `log export <id> [--out F]` | the log as a stream, with signatures and receipts | built |
 | `log import <F\|->` | takes a stream in, every event verified | built |
-| `pending` | what waits on others, with the next command for each | built for events that lack receipts and messages that wait on a signer's log |
+| `pending` | what waits on others, with the next command for each | built: events that lack receipts or a delegator's approval, group events that lack signatures, and messages that wait on a signer's log |
 
 A threshold is a number, weights such as `1/2,1/2,1/2`, or JSON for nested
 weights. Without one it is a majority of the keys.
@@ -166,10 +166,34 @@ names it.
 
 | command | does | status |
 |---|---|---|
-| `group new <alias> --member <own id> --participant P... [thresholds, witnesses, delegator]` | proposes a group inception to its members | planned |
-| `group join <said> --member <own id> [--alias A]` | signs a proposal that arrived | planned |
-| `group rotate <group> --member <own id>`, `group interact <group> --member <own id> --data JSON` | proposes the group's next event | planned |
-| `group show <said>` | signatures gathered against the threshold | planned |
+| `group new <alias> --member M --participant P... [--threshold T] [--next-threshold T] [--witness W...] [--toad N] [--wait S]` | makes a group's inception from each member's current key and next key digest, signs it as the controller's own member, and sends the proposal to each other member's mailbox | built |
+| `group list` | group events proposed to the controller's members, kept by `mailbox read`, and who has signed each | built |
+| `group join <said> --member M [--alias A] [--wait S]` | signs a proposal that arrived, and sends the signature to the other members | built |
+| `group interact <group> --data JSON [--wait S]` | proposes an interaction event of the group | built |
+| `group rotate <group> [--threshold T] [--next-threshold T] [--add-witness W] [--cut-witness W] [--toad N] [--wait S]` | proposes a rotation: the group's keys become each member's current key, and its next keys the digests each member now commits to | built |
+| `group finish <said> [--wait S]` | takes the group event into the log once the signatures gathered meet its threshold, and gives it to the group's witnesses | built |
+| `group show <group>` | the group's members and its state | built |
+| `group new ... --delegator D` | a delegated group | planned |
+| `group rotate <group> --member M...` | a rotation that changes the members | planned |
+
+A group's keys are one current key of each member, and its next keys are
+the next key digests each member committed to; the threshold is every
+member unless `--threshold` says otherwise. The coordination is keripy's:
+a member proposes an event in an exchange message (`/multisig/icp`,
+`/multisig/rot` or `/multisig/ixn`) that carries its own signature on the
+event, signed under the member's latest establishment event, and sends it
+to each other member's mailbox under the topic `multisig`, wrapped in a
+forwarding message as for a delegation request. `mailbox read` keeps the
+proposal for `group list` and gives the signatures it carries to the log,
+which gathers them. Each member that agrees joins, which sends its own
+signature on the same event. Once the signatures meet the threshold, the
+member that holds them finishes: the event goes into the log and to the
+group's witnesses.
+
+Before a group rotates, each member rotates its own identifier, and each
+holds the others' logs since (an introduction, or `log import`): the
+group's new keys are the keys the members committed to before, and its
+next digests the ones they commit to now.
 
 ### Credentials
 

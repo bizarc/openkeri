@@ -69,3 +69,14 @@ pub fn send(url: &str, request: &Value) -> Result<Option<Map<String, Value>>> {
 pub fn publish(url: &str, stream: &[u8]) -> Result<()> {
     block(client().publish(url, stream))?
 }
+
+/// Reads a mailbox with a signed query. The answer is taken once a message has come and nothing
+/// more has for a second, or after `wait` where nothing comes.
+pub fn mailbox(
+    url: &str,
+    query: &openkeri::event::Message,
+    wait: Duration,
+) -> Result<Vec<openkeri::mailbox::Delivery>> {
+    let client = Client::new().timeout(wait.max(Duration::from_secs(1)));
+    block(client.mailbox(url, query, Duration::from_secs(1)))?
+}

@@ -102,21 +102,30 @@ weights. Without one it is a majority of the keys.
 | `receipts gather <id> [--wait S]` | sends the identifier's events that lack receipts to their witnesses again, and collects the receipts | built |
 | `receipts show <id> [--sn N]` | receipts held against the witness threshold | built |
 | `witness authenticate <id> --witness W`, then `receipts gather` with codes | a witness that asks for codes | planned |
-| `watcher add <id> --watcher W` | names a watcher for an identifier | planned |
-| `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one | planned |
-| `duplicity show <id> [--watcher W]` | evidence of duplicity, judged against this log | planned |
+| `watcher add <id> --watcher W [--watch OID] [--remove]` | asks a watcher to watch an identifier (the signer's own by default), giving it the request and the signer's log | built |
+| `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one | built |
+| `duplicity show <id> [--watcher W...]` | evidence of duplicity, after taking in what the watchers hold as evidence | built |
 
 ### Introductions
 
 | command | does | status |
 |---|---|---|
-| `oobi make <id> [--role controller\|witness\|mailbox\|watcher]` | the introduction URLs of an identifier | planned |
+| `oobi make <id> [--role controller\|witness\|mailbox\|watcher]` | the introduction URLs of an identifier | built |
 | `oobi resolve <url> [--alias A]` | fetches an introduction and takes in what it gives, verified | built |
-| `endpoint add <id> --role R --eid E [--remove]` | a signed endpoint role record | planned |
-| `location add <id> --url U` | a signed location record | planned |
-| `endpoint show <id> --role R` | the endpoints and locations held | planned |
-| `contact list`, `contact rename` | the identifiers of others, by alias | planned |
-| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes | planned |
+| `endpoint add <id> --role R --eid E [--remove]` | a signed endpoint role record, given to the endpoint where its URL is known | built |
+| `location add <id> --url U` | a signed location record | built |
+| `endpoint show <id> [--role R]` | the endpoints and locations held | built |
+| `contact list`, `contact rename <old> <new>` | the identifiers of others, by alias | built |
+| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes, from where the last read left off | built |
+
+A watcher is asked to watch an identifier by a reply the controller's own
+identifier signs (keripy's `/watcher/{watcher}/add`), with the introduction
+the watcher follows it by. `watcher ask` fetches each watcher's copy of the
+log, has the interface make its key state notice in a party of its own, and
+compares that with the controller's log: the same, behind, ahead, or in
+conflict. `duplicity show` takes in the evidence a watcher holds, two
+versions of one event, and the controller's own log finds the fork, so no
+watcher is trusted for it.
 
 ### Delegation
 
@@ -169,10 +178,11 @@ identifier from one salt, rotate it and anchor one seal; the identifier
 and the three events are the same, and `openkeri log import` takes in the
 log `kli export` writes. A second step gives the command line keripy's
 witness: it resolves the witness's introduction and makes, rotates and
-anchors with an identifier that witness receipts, and keripy, resolving the
-identifier from the witness, holds its log at sequence number 2.
+anchors with an identifier that witness receipts. It reads the identifier's
+mailbox at that witness, and keripy, resolving the introduction `oobi make`
+gives, holds its log at sequence number 2.
 
-The witness tests run openkeri's own witnesses (`openkeri-serve`) in the
-test process, on ports of the machine's own, so they need to bind to
-`127.0.0.1`.
+The witness, introduction and watcher tests run openkeri's own witnesses
+and watchers (`openkeri-serve`) in the test process, on ports of the
+machine's own, so they need to bind to `127.0.0.1`.
 

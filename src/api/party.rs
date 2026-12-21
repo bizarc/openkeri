@@ -817,6 +817,32 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 json!({ "endpoints": found, "authorized": c.endpoints.authorized(&cid, &role, &c.log) }),
             )
         }
+        "introduced" => {
+            let oobi = endpoint::Oobi::parse(&text(args, "url")?)?;
+            let mut response = Response::status(number(args, "status", None)? as u16);
+            response.headers = request_of(&{
+                let mut a = args.clone();
+                a.insert("path".into(), json!("/"));
+                a
+            })?
+            .headers;
+            response.body = optional_bytes(args, "body")?.unwrap_or_default();
+            let introduced = http::introduced(&oobi, &response, &mut c.log, &mut c.endpoints)?;
+            Ok(match introduced {
+                http::Introduced::Endpoints(found) => {
+                    let found: Vec<Value> = found
+                        .into_iter()
+                        .map(|e| json!({ "eid": e.eid, "scheme": e.scheme, "url": e.url }))
+                        .collect();
+                    json!({ "endpoints": found })
+                }
+                http::Introduced::More(more) => {
+                    let urls: Vec<Value> = more.into_iter().map(|o| json!(o.url)).collect();
+                    json!({ "more": urls })
+                }
+                http::Introduced::Data(data) => json!({ "data": data }),
+            })
+        }
         "reach" => {
             let pre = text(args, "pre")?;
             let named = |way: Way, eid: String| {

@@ -862,6 +862,41 @@ fn an_exchange_runs_apply_offer_agree_grant_admit() {
     ipex_reopens(held, &x.log, admit.said());
 }
 
+/// keripy 1.3.6 sends a grant with `rp` empty and names the party it goes to in the grant's
+/// attributes only (`a.i`; `protocoling.ipexGrantExn` and `exchanging.exchange`). The admit
+/// must still come from that party.
+#[test]
+fn an_admit_answers_the_party_a_grant_names_in_its_attributes() {
+    let x = Exchange::new();
+    let (i, h, v) = (&x.issuer, &x.holder, &x.verifier);
+    let mut held = Ipex::new();
+    let ours = ipex::grant(
+        &x.envelope(h, v, Format::V1),
+        &x.credential,
+        &Issuance::default(),
+        None,
+    )
+    .unwrap();
+    let mut ked = ours.ked.clone();
+    ked.insert("rp".into(), json!(""));
+    let grant = Event::from_sad(openkeri::said::saidify(&ked, &["d"]).unwrap()).unwrap();
+    assert_eq!(grant.ked["a"]["i"], v.pre);
+    assert_ne!(grant.said(), ours.said());
+    held.accept(&h.sign(grant.clone()), &x.log).unwrap();
+
+    let elsewhere = ipex::admit(&x.envelope(i, h, Format::V1), &grant).unwrap();
+    refused(
+        held.accept(&i.sign(elsewhere), &x.log),
+        "does not answer the party",
+    );
+    let admit = ipex::admit(&x.envelope(v, h, Format::V1), &grant).unwrap();
+    assert!(matches!(
+        held.accept(&v.sign(admit), &x.log).unwrap(),
+        Checked::By(_)
+    ));
+    assert!(held.is_answered(grant.said()));
+}
+
 #[test]
 fn an_exchange_holds_each_message_to_its_place() {
     let mut x = Exchange::new();

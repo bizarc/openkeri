@@ -68,6 +68,10 @@ jobs:
   # controllers and an issuer whose witness and mailbox are this crate's.
   keripy:
     runs-on: ubuntu-latest
+    # bash with pipefail: a failing command before `| tee` fails its step.
+    defaults:
+      run:
+        shell: bash
     env:
       # What keripy prints in the background reaches the log as it is printed.
       PYTHONUNBUFFERED: "1"
@@ -505,11 +509,13 @@ jobs:
           test -n "$holder"
           kli vc schema import --name holder --schema "$schema"
           # This crate issues to the holder and writes the stream; the credential's digest is
-          # the last line it prints that is a digest and nothing else.
+          # the last line it prints that is a digest and nothing else. Only this test runs
+          # (--exact): the one with a backer writes the same file, and its issuer, made again
+          # in the next step, would issue anew in a log keripy already holds.
           KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_HOLDER="$holder" \
             OPENKERI_EXPORT="$home/openkeri.cesr" \
-            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture this_crate_issues \
-            | tee "$home/issuing"
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
+            --exact this_crate_issues_a_credential_keripy_takes | tee "$home/issuing"
           said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issuing" | tail -n 1)"
           test -n "$said"
           timeout 60 kli vc import --name holder --file "$home/openkeri.cesr" || true
@@ -565,7 +571,8 @@ jobs:
           KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_HOLDER="$holder" \
             OPENKERI_EXPORT="$home/backed.cesr" \
             cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
-            this_crate_issues_from_a_registry_with_a_backer | tee "$home/backed-issuing"
+            --exact this_crate_issues_from_a_registry_with_a_backer_keripy_takes \
+            | tee "$home/backed-issuing"
           said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/backed-issuing" | tail -n 1)"
           test -n "$said"
           grep -q '"t":"bis"' "$home/backed.cesr"
@@ -964,7 +971,12 @@ jobs:
 
       # A delegated rotation made by keripy: the delegate of the step above rotates, asks by
       # way of its proxy, and its delegator approves from its mailbox at this crate's witness.
-      # The witness holds the rotation, and the command line holds it with its anchor.
+      # The witness holds the rotation and the delegator's event that anchors it; a third
+      # keripy keystore and this crate's command line each take the rotation from the witness.
+      # keripy 1.3.6's `kli delegate confirm` anchors and publishes the approval, then fails
+      # on its own bookkeeping of a delegated rotation and exits with that one error, which
+      # is allowed here and nothing else (tests/KERIPY.md, "`kli delegate confirm`
+      # after a delegated rotation").
       - name: A keripy delegate rotates through this crate's witness
         if: ${{ !cancelled() }}
         run: |
@@ -976,13 +988,41 @@ jobs:
           test -n "$delegator" && test -n "$delegate"
           timeout 180 kli rotate --name delegate --alias delegate --proxy proxy &
           rotating=$!
-          timeout 180 kli delegate confirm --name delegator --alias delegator --interact -Y &
+          timeout 180 kli delegate confirm --name delegator --alias delegator --interact -Y \
+            > "$home/confirming" 2>&1 &
           approving=$!
           wait "$rotating"
-          wait "$approving"
-          curl -sf "$at/query?typ=kel&pre=$delegate" | grep -q '"t":"drt"'
+          approved=0
+          wait "$approving" || approved=$?
+          cat "$home/confirming"
+          if [ "$approved" -ne 0 ]; then
+            test "$approved" -eq 255
+            grep -qF "ERR: No delegation seal for delegator $delegator of evt 1 drt" \
+              "$home/confirming"
+          fi
+          grep -qF "Delegate $delegate rotation Anchored at Seq. No.  2" "$home/confirming"
+          drt="$(curl -sf "$at/query?typ=kel&pre=$delegate" \
+            | grep -o '"t":"drt","d":"[^"]*"' | cut -d'"' -f8)"
+          test -n "$drt"
+          # The delegator's log at the witness: inception, the anchor of the delegated
+          # inception, and the anchor of the rotation.
+          curl -sf "$at/query?typ=kel&pre=$delegator" > "$home/delegator-kel"
+          test "$(grep -o '"t":"' "$home/delegator-kel" | wc -l)" -eq 3
+          grep -qF "{\"i\":\"$delegate\",\"s\":\"1\",\"d\":\"$drt\"}" "$home/delegator-kel"
           key="$(kli status --name delegate --alias delegate | awk '$1 == "1." {print $2; exit}')"
           test -n "$key"
+          # A keripy keystore that knows neither takes both logs from the witness, as keripy's
+          # own demo (scripts/demo/basic/delegate.sh) checks a delegated rotation.
+          kli init --name rotation-looker --nopasscode --salt 0AAopenkeri-ci-salt-0050
+          timeout 60 kli oobi resolve --name rotation-looker --oobi-alias witness \
+            --oobi "$at/oobi/$wit/controller"
+          timeout 60 kli oobi resolve --name rotation-looker --oobi-alias delegator \
+            --oobi "$at/oobi/$delegator/witness/$wit"
+          timeout 60 kli oobi resolve --name rotation-looker --oobi-alias delegate \
+            --oobi "$at/oobi/$delegate/witness/$wit"
+          kli kevers --name rotation-looker --prefix "$delegate" | tee "$home/delegate-looked"
+          grep -qP '^Seq No:\t1$' "$home/delegate-looked"
+          grep -q "Delegator:  $delegator" "$home/delegate-looked"
           cargo build --locked -p openkeri-cli
           cli="$GITHUB_WORKSPACE/target/debug/openkeri"
           export OPENKERI_STORE="$home/cli-delegate.redb"

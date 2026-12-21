@@ -904,15 +904,18 @@ fn a_delegated_event_waits_for_its_delegators_seal() {
         Some(delegator.pre.clone())
     );
 
-    // A receipt may carry the seal source: a couple that points into the delegator's log. It is
-    // checked there before it is kept beside the event.
+    // The event is kept with the place of the delegator's event that anchors it, as a seal
+    // source couple, though it came without one: whoever takes the log from here finds it.
+    let held = log.kel(&child.pre).unwrap().message_at(0).unwrap().clone();
+    assert_eq!(held.seal_source, Some((1, anchoring.said().to_string())));
+    assert!(held.encode().unwrap().contains("-GAB"));
+    // A receipt may carry the seal source too. It is checked in the delegator's log, and the
+    // same couple adds nothing to the event.
     let mut sealed = Message::new(receipt(&child.pre, 0, dip.said()).unwrap(), vec![]);
     sealed.seal_source = Some((1, anchoring.said().to_string()));
     let text = sealed.encode().unwrap();
     assert!(text.contains("-GAB"));
-    assert_eq!(log.process_stream(&text).unwrap(), [Outcome::Receipted(1)]);
-    let held = log.kel(&child.pre).unwrap().message_at(0).unwrap().clone();
-    assert_eq!(held.seal_source, Some((1, anchoring.said().to_string())));
+    assert_eq!(log.process_stream(&text).unwrap(), [Outcome::Receipted(0)]);
     // One that points at an event that does not seal it is refused; so is a couple on a receipt
     // of an event that has no delegator.
     let mut wrong = Message::new(receipt(&child.pre, 0, dip.said()).unwrap(), vec![]);

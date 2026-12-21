@@ -43,7 +43,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -54,7 +54,7 @@ jobs:
         run: cargo test --locked --no-default-features --lib
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -83,7 +83,41 @@ jobs:
           sudo apt-get install -y libsodium23
           pip install keri==1.3.6
 
+      # The command line and keripy's, from one salt with no passcode, make the same
+      # identifier and the same events; and the command line takes in the log keripy exports.
+      - name: keripy and this crate's command line make the same log
+        run: |
+          home="$RUNNER_TEMP/cli"
+          mkdir -p "$home"
+          salt=0AAopenkeri-cli-salt-001
+          seal='{"i": "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B", "s": "0", "d": "EBWNHdSXCJnFJL5OuQPyM5K0neuniccMBdXt3gIXOf2B"}'
+          kli init --name same --nopasscode --salt "$salt"
+          timeout 120 kli incept --name same --alias same --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 0
+          timeout 120 kli rotate --name same --alias same
+          timeout 120 kli interact --name same --alias same --data "$seal"
+          kli export --name same --alias same > "$home/keripy.cesr"
+          pre="$(kli aid --name same --alias same)"
+          test -n "$pre"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/same.redb"
+          "$cli" keeper new --no-passcode --salt "$salt"
+          made="$("$cli" id new same --json)"
+          echo "$made"
+          test "$(echo "$made" | jq -r .pre)" = "$pre"
+          "$cli" id rotate same
+          "$cli" id interact same --data "$seal"
+          "$cli" id show same --json | jq -c .events | tee "$home/ours"
+          OPENKERI_STORE="$home/keripy.redb" "$cli" log import "$home/keripy.cesr" | tee "$home/taken"
+          OPENKERI_STORE="$home/keripy.redb" "$cli" id show "$pre" --json | jq -c .events \
+            | tee "$home/theirs"
+          test "$(jq length "$home/ours")" -eq 3
+          diff "$home/ours" "$home/theirs"
+
       - name: Start a keripy witness
+        # The steps that need this witness report, whatever the step before did.
+        if: ${{ !cancelled() }}
         run: |
           config="$RUNNER_TEMP/keripy"
           mkdir -p "$config/keri/cf/main"
@@ -116,11 +150,39 @@ jobs:
           exit 1
 
       - name: Test against the keripy witness
+        if: ${{ !cancelled() }}
         env:
           KERIPY_WITNESS_HTTP: http://127.0.0.1:5642/
           KERIPY_WITNESS_TCP: tcp://127.0.0.1:5632
         # The witness's receipts over HTTP and TCP, and a message forwarded to a mailbox.
         run: cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture a_keripy_witness
+
+      # This crate's command line with keripy's witness as its witness: the witness receipts
+      # what it makes, and keripy, resolving the identifier from the witness, accepts the log.
+      - name: This crate's command line uses a keripy witness, and keripy takes the log
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          mkdir -p "$home"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$wan/controller" --alias wan
+          made="$("$cli" id new carol --witness wan --json)"
+          echo "$made"
+          test "$(echo "$made" | jq -r .outcome)" = accepted
+          pre="$(echo "$made" | jq -r .pre)"
+          "$cli" id interact carol --data '{"n": 1}' --json | jq -e '.outcome == "accepted"'
+          "$cli" id rotate carol --json | jq -e '.outcome == "accepted"'
+          "$cli" receipts show carol --json | jq -e '.receipts == 1 and .witnessed'
+          "$cli" pending | grep -q "nothing is pending"
+          kli init --name looker --nopasscode --salt 0AAopenkeri-ci-salt-0003
+          timeout 60 kli oobi resolve --name looker --oobi-alias carol \
+            --oobi "http://127.0.0.1:5642/oobi/$pre/witness/$wan"
+          kli kevers --name looker --prefix "$pre" | tee "$home/kevers"
+          grep -Eq "^Seq No:[[:space:]]+2$" "$home/kevers"
 
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer

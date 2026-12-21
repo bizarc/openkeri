@@ -1,0 +1,117 @@
+//! `openkeri`: a controller's command line for openkeri. See the crate's README.
+
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+mod id;
+mod keeper;
+mod log;
+mod net;
+mod oobi;
+mod out;
+mod party;
+mod pending;
+mod witness;
+
+pub use openkeri::{Error, Result};
+
+pub fn fail<T>(why: impl Into<String>) -> Result<T> {
+    Err(Error(why.into()))
+}
+
+/// A controller's command line for KERI, on openkeri.
+///
+/// Every command works on one store file, which holds the controller's key event logs, its
+/// other state, and its keeper: the keys, sealed under a passcode. Each command is one step
+/// and one transaction: it writes all it changed, or nothing.
+#[derive(Parser)]
+#[command(name = "openkeri", version, max_term_width = 100)]
+struct Cli {
+    /// The store file. Without it: $OPENKERI_HOME/controller.redb, or
+    /// ~/.openkeri/controller.redb where OPENKERI_HOME is not set.
+    #[arg(long, global = true, env = "OPENKERI_STORE", value_name = "FILE")]
+    store: Option<PathBuf>,
+
+    /// Print the answer as one JSON object, for scripts, in place of text.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Read the keeper's passcode from this file's first line. Without it the passcode is
+    /// read from OPENKERI_PASSCODE, or asked for at the terminal.
+    #[arg(
+        long,
+        global = true,
+        env = "OPENKERI_PASSCODE_FILE",
+        value_name = "FILE"
+    )]
+    passcode_file: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// The keeper: where the controller's keys are made and held.
+    #[command(subcommand)]
+    Keeper(keeper::Keeper),
+    /// Identifiers: make one, rotate its keys, anchor data, show its state.
+    #[command(subcommand, name = "id")]
+    Identifier(id::Identifier),
+    /// Key event logs: give one out as a stream, take one in.
+    #[command(subcommand)]
+    Log(log::Log),
+    /// Witness receipts: gather them for events that lack them, and show them.
+    #[command(subcommand)]
+    Receipts(witness::Receipts),
+    /// Introductions (OOBIs): take in an identifier's log and endpoints from a URL.
+    #[command(subcommand)]
+    Oobi(oobi::Oobi),
+    /// What waits on others: events that lack witness receipts, and messages that cannot be
+    /// checked yet.
+    Pending(pending::Pending),
+}
+
+/// What a command needs from the command line as a whole.
+pub struct Global {
+    pub store: PathBuf,
+    pub json: bool,
+    pub passcode_file: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let global = match party::store_path(cli.store.as_deref()) {
+        Ok(store) => Global {
+            store,
+            json: cli.json,
+            passcode_file: cli.passcode_file,
+        },
+        Err(e) => return failed(&e, cli.json),
+    };
+    let done = match cli.command {
+        Command::Keeper(c) => keeper::run(c, &global),
+        Command::Identifier(c) => id::run(c, &global),
+        Command::Log(c) => log::run(c, &global),
+        Command::Receipts(c) => witness::run(c, &global),
+        Command::Oobi(c) => oobi::run(c, &global),
+        Command::Pending(c) => pending::run(c, &global),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => failed(&e, global.json),
+    }
+}
+
+fn failed(error: &Error, json: bool) -> ExitCode {
+    if json {
+        println!("{}", serde_json::json!({ "ok": false, "error": error.0 }));
+    } else {
+        eprintln!("openkeri: {}", error.0);
+    }
+    ExitCode::FAILURE
+}

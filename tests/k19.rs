@@ -1,6 +1,6 @@
 //! Row K19 of the roadmap: the JSON interface gives a party's records as they change, carries
 //! bodies that are not text, and keeps the spreading of an event to its witnesses in the
-//! records.
+//! records. It also takes in the answer to an introduction.
 
 use std::collections::BTreeMap;
 
@@ -392,4 +392,91 @@ fn text_stays_text_and_bad_bytes_are_refused() {
             json!({ "stream": { "bytes": cesr::b64_encode(&raw(&icp["event"])) } })
         )
     );
+}
+
+/// A witness's own replies that give its URL and make it its own controller there, signed by
+/// its key, as the host of a witness gives them to it.
+fn introduce_itself(witness: (&str, u64), n: u8, url: &str) {
+    let (pre, party) = witness;
+    let signed = |message: &Value| {
+        let signature = ask(
+            "sign",
+            json!({ "seed": seed(n), "text": message, "indexed": false }),
+        )["signature"]
+            .clone();
+        ask(
+            "message",
+            json!({ "event": message, "signatures": [], "receipts": [{ "key": pre, "signature": signature }] }),
+        )["message"]
+            .clone()
+    };
+    let location = ask(
+        "endpoint.location",
+        json!({ "eid": pre, "scheme": "http", "url": url, "dt": DT }),
+    );
+    let role = ask(
+        "endpoint.role",
+        json!({ "cid": pre, "role": "controller", "eid": pre, "dt": DT }),
+    );
+    let stream = format!(
+        "{}{}",
+        s(&signed(&location["message"])),
+        s(&signed(&role["message"]))
+    );
+    ask(
+        "party.stream",
+        json!({ "party": party, "stream": stream, "now": DT }),
+    );
+}
+
+#[test]
+fn a_controller_takes_in_a_witness_introduction_and_reaches_it() {
+    let witnesses = witnesses(90, 1);
+    let (wit, wit_party) = (witnesses[0].0.clone(), witnesses[0].1);
+    let url = "http://127.0.0.1:5642/";
+    introduce_itself((&wit, wit_party), 90, url);
+    let oobi = format!("http://127.0.0.1:5642/oobi/{wit}/controller");
+    let answer = ask(
+        "party.request",
+        json!({ "party": wit_party, "path": format!("/oobi/{wit}/controller"), "now": DT }),
+    );
+    assert_eq!(answer["status"], 200, "{answer}");
+
+    // The controller takes the answer in, and holds the URL the witness signed for.
+    let (party, pre, inception) = controller(json!({}), std::slice::from_ref(&wit), "json");
+    let introduced = ask(
+        "party.introduced",
+        json!({
+            "party": party, "url": oobi,
+            "status": answer["status"], "headers": answer["headers"], "body": answer["body"],
+        }),
+    );
+    assert_eq!(
+        introduced["endpoints"],
+        json!([{ "eid": wit, "scheme": "http", "url": url }])
+    );
+    let reach = ask("party.reach", json!({ "party": party, "pre": wit }));
+    assert_eq!(reach["each"][0]["urls"], json!([url]));
+
+    // The spreading goes to the witness the introduction named.
+    let state = ask(
+        "party.promulgate",
+        json!({ "party": party, "message": inception }),
+    );
+    assert_eq!(state["visit"]["witness"], wit);
+    let state = visit(party, &witnesses, &state);
+    assert_eq!(state["witnessed"], true, "{pre}");
+
+    // An answer that is not a success is refused in words, and nothing is taken in.
+    let other = open(json!({}));
+    let why = refused(
+        "party.introduced",
+        json!({ "party": other, "url": oobi, "status": 404, "body": "" }),
+    );
+    assert!(why.contains("status 404"), "{why}");
+    let why = refused(
+        "party.introduced",
+        json!({ "party": other, "url": "not a url", "status": 200, "body": "" }),
+    );
+    assert!(why.contains("not a URL"), "{why}");
 }

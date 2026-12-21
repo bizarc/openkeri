@@ -1,0 +1,224 @@
+//! The controller a command works on: one party of openkeri's JSON interface, opened from the
+//! records in the store file and written back to it when the command succeeds.
+//!
+//! A command is one transaction. The party keeps every write its calls make, and the command
+//! writes them to the file, with its own, in one batch at the end. A command that fails leaves
+//! the file as it was.
+
+use std::path::{Path, PathBuf};
+
+use openkeri::cesr::{b64_decode, b64_encode};
+use openkeri::store::{Change, Store};
+use openkeri_store::File;
+use serde_json::{json, Map, Value};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{fail, Result};
+
+/// The table the keeper's one record is in, as the party scopes it.
+const KEEPER: &str = "keeper/keep.keeper";
+/// The command line's own tables. The interface never sees them.
+pub const ALIAS: &str = "cli/alias";
+pub const FORMAT: &str = "cli/format";
+pub const SETTING: &str = "cli/setting";
+/// Events sent to witnesses that not every witness has receipted yet, by digest.
+pub const OUTBOX: &str = "cli/outbox";
+/// Aliases of identifiers that are not the controller's own: witnesses and other parties.
+pub const CONTACT: &str = "cli/contact";
+
+/// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
+pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
+    let mut text = args.to_string();
+    let answer = openkeri::api::call(operation, &text);
+    // The arguments may hold a seed.
+    text.zeroize();
+    let mut answer: Map<String, Value> = match serde_json::from_str(&answer) {
+        Ok(Value::Object(map)) => map,
+        _ => return fail(format!("the interface gave no map for '{operation}'")),
+    };
+    match answer.remove("ok") {
+        Some(Value::Bool(true)) => Ok(answer),
+        _ => fail(
+            answer
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the interface refused without a reason")
+                .to_string(),
+        ),
+    }
+}
+
+/// How the keeper is opened, where the command needs keys.
+pub enum Keys {
+    /// The command reads only: the keeper's records stay in the file, unread.
+    Without,
+    /// The keeper is opened, with the seed its passcode gives where it is under protection.
+    With(Option<Zeroizing<String>>),
+}
+
+pub struct Session {
+    file: File,
+    pub party: u64,
+    /// The command line's own writes, made with the party's in one batch.
+    own: Vec<Change>,
+}
+
+/// The store file named, or the default: `$OPENKERI_HOME/controller.redb`, and
+/// `~/.openkeri/controller.redb` where that is not set.
+pub fn store_path(given: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = given {
+        return Ok(path.to_path_buf());
+    }
+    let home = match std::env::var_os("OPENKERI_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home).join(".openkeri"),
+            None => return fail("no store was named, and HOME is not set: give --store"),
+        },
+    };
+    Ok(home.join("controller.redb"))
+}
+
+/// Opens the store file, and makes it where there is none, readable by its owner alone.
+pub fn open_file(path: &Path) -> Result<File> {
+    let fresh = !path.exists();
+    if fresh {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .or_else(|e| fail(format!("could not make {}: {e}", dir.display())))?;
+        }
+    }
+    let file = File::open(path)?;
+    #[cfg(unix)]
+    if fresh {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .or_else(|e| fail(format!("could not limit {}: {e}", path.display())))?;
+    }
+    Ok(file)
+}
+
+/// The keeper's stored form, where the file holds a keeper.
+pub fn stored_keeper(file: &File) -> Result<Option<Value>> {
+    match file.get(KEEPER, b"keeper")? {
+        Some(raw) => serde_json::from_slice(&raw)
+            .map(Some)
+            .or_else(|_| fail("the stored keeper is not JSON")),
+        None => Ok(None),
+    }
+}
+
+/// Whether the stored keeper's secrets are sealed, so that opening it needs the passcode.
+pub fn sealed(file: &File) -> Result<bool> {
+    Ok(stored_keeper(file)?
+        .and_then(|k| k.get("aeid").and_then(Value::as_str).map(|a| !a.is_empty()))
+        .unwrap_or(false))
+}
+
+/// Every alias the file holds, with its identifier.
+pub fn aliases(file: &File) -> Result<Vec<(String, String)>> {
+    Ok(file
+        .range(ALIAS, &[])?
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                String::from_utf8_lossy(&k).into_owned(),
+                String::from_utf8_lossy(&v).into_owned(),
+            )
+        })
+        .collect())
+}
+
+pub fn setting(file: &File, name: &str) -> Result<Option<String>> {
+    Ok(file
+        .get(SETTING, name.as_bytes())?
+        .map(|v| String::from_utf8_lossy(&v).into_owned()))
+}
+
+impl Session {
+    pub fn open(file: File, keys: Keys) -> Result<Self> {
+        let mut tables = Map::new();
+        for table in file.tables()? {
+            if table.starts_with("cli/") {
+                continue;
+            }
+            if matches!(keys, Keys::Without) && table.starts_with("keeper/") {
+                continue;
+            }
+            let held: Vec<Value> = file
+                .range(&table, &[])?
+                .into_iter()
+                .map(|(k, v)| json!([b64_encode(&k), b64_encode(&v)]))
+                .collect();
+            tables.insert(table, Value::Array(held));
+        }
+        let own: Vec<String> = aliases(&file)?.into_iter().map(|(_, pre)| pre).collect();
+        let mut args = json!({ "records": tables, "own": own, "changes": true });
+        if let Keys::With(Some(seed)) = &keys {
+            args["keeper_seed"] = json!(seed.as_str());
+        }
+        let opened = call("party.open", args)?;
+        let party = opened
+            .get("party")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| crate::Error("the interface gave no party handle".into()))?;
+        Ok(Self {
+            file,
+            party,
+            own: Vec::new(),
+        })
+    }
+
+    /// An operation on this party.
+    pub fn call(&self, operation: &str, mut args: Value) -> Result<Map<String, Value>> {
+        args["party"] = json!(self.party);
+        call(operation, args)
+    }
+
+    pub fn put(&mut self, table: &str, key: &str, value: &str) {
+        self.own.push(Change::put(
+            table,
+            key.as_bytes().to_vec(),
+            value.as_bytes().to_vec(),
+        ));
+    }
+
+    pub fn remove(&mut self, table: &str, key: &str) {
+        self.own
+            .push(Change::delete(table, key.as_bytes().to_vec()));
+    }
+
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Writes what the command changed, in one transaction, and closes the party.
+    pub fn commit(mut self) -> Result<()> {
+        let given = self.call("party.changes", json!({}))?;
+        let mut batch = Vec::new();
+        for change in given
+            .get("changes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let table = change["table"].as_str().unwrap_or_default();
+            let key = b64_decode(change["key"].as_str().unwrap_or_default())?;
+            batch.push(match change.get("value").and_then(Value::as_str) {
+                Some(value) => Change::put(table, key, b64_decode(value)?),
+                None => Change::delete(table, key),
+            });
+        }
+        batch.append(&mut self.own);
+        if !batch.is_empty() {
+            self.file.apply(&batch)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = call("party.close", json!({ "party": self.party }));
+    }
+}

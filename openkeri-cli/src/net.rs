@@ -1,0 +1,71 @@
+//! The network: requests over HTTP and HTTPS through `openkeri-net`. The JSON interface says
+//! what to send and reads what comes back; this module only carries it.
+
+use std::time::Duration;
+
+use openkeri::http::Request;
+use openkeri_net::Client;
+use serde_json::{json, Map, Value};
+
+use crate::log::{bytes_of, given};
+use crate::{fail, Result};
+
+/// How long one request may take.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Runs one piece of network work to its end.
+pub fn block<T>(work: impl std::future::Future<Output = T>) -> Result<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .or_else(|e| fail(format!("could not start the network: {e}")))?;
+    Ok(runtime.block_on(work))
+}
+
+fn client() -> Client {
+    Client::new().timeout(TIMEOUT)
+}
+
+/// An answer as the interface takes it: `status`, `headers` (a map) and `body`.
+fn answered(response: openkeri::http::Response) -> Map<String, Value> {
+    let headers: Map<String, Value> = response
+        .headers
+        .into_iter()
+        .map(|(name, value)| (name, json!(value)))
+        .collect();
+    let mut answer = Map::new();
+    answer.insert("status".into(), json!(response.status));
+    answer.insert("headers".into(), Value::Object(headers));
+    answer.insert("body".into(), given(&response.body));
+    answer
+}
+
+/// The answer to a `GET` of a URL.
+pub fn get(url: &str) -> Result<Map<String, Value>> {
+    let response = block(client().fetch(url))??;
+    Ok(answered(response))
+}
+
+/// Sends a request the interface wrote (`method`, `path`, `headers`, `body`) to an endpoint's
+/// URL, and gives the answer as the interface takes it. Nothing where the endpoint did not
+/// answer.
+pub fn send(url: &str, request: &Value) -> Result<Option<Map<String, Value>>> {
+    let headers = request["headers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_string()))
+        .collect();
+    let request = Request {
+        method: request["method"].as_str().unwrap_or("POST").to_string(),
+        path: request["path"].as_str().unwrap_or("/").to_string(),
+        headers,
+        body: bytes_of(&request["body"])?,
+    };
+    Ok(block(client().send(url, &request))?.ok().map(answered))
+}
+
+/// Hands a whole stream, such as a key event log with its receipts, to an endpoint.
+pub fn publish(url: &str, stream: &[u8]) -> Result<()> {
+    block(client().publish(url, stream))?
+}

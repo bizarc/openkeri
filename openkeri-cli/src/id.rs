@@ -1,12 +1,15 @@
 //! `openkeri id`: identifiers. Each event is made, signed by the keeper, and taken into the
-//! controller's own log as a local event, in one transaction.
+//! controller's own log as a local event, in one transaction. An event of an identifier with
+//! witnesses goes to them in the same command, and holds once their receipts meet its witness
+//! threshold.
 
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::out::{lines, plain, print};
-use crate::party::{self, Session, ALIAS, FORMAT};
+use crate::party::{self, Session, ALIAS, CONTACT, FORMAT};
+use crate::witness::{self, spread_lines, unwitnessed};
 use crate::{fail, Global, Result};
 
 #[derive(Subcommand)]
@@ -36,6 +39,14 @@ pub struct Format {
     /// The serialization of the events: json, cbor, mgpk, or cesr (version 2 only).
     #[arg(long, default_value = "json", value_parser = ["json", "cbor", "mgpk", "cesr"])]
     kind: String,
+}
+
+#[derive(Args)]
+pub struct Spreading {
+    /// Where the identifier has witnesses: keep sending the event to them for this many
+    /// seconds, until every witness has receipted it. Without it, one round.
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    wait: u64,
 }
 
 #[derive(Args)]
@@ -74,8 +85,18 @@ pub struct New {
     /// and one alias make the same keys here and in keripy.
     #[arg(long)]
     stem: Option<String>,
+    /// A witness: its prefix, or the alias given when its introduction was resolved. Repeat
+    /// for more than one. Its URL must be known: resolve its introduction first.
+    #[arg(long = "witness", value_name = "W")]
+    witnesses: Vec<String>,
+    /// The witness threshold (toad): how many witness receipts make an event hold. Without it,
+    /// keripy's default for the number of witnesses.
+    #[arg(long)]
+    toad: Option<u64>,
     #[command(flatten)]
     format: Format,
+    #[command(flatten)]
+    spreading: Spreading,
 }
 
 #[derive(Args)]
@@ -94,6 +115,18 @@ pub struct Rotate {
     /// Data to anchor in the rotation: a JSON map or a JSON list of maps.
     #[arg(long)]
     data: Option<String>,
+    /// A witness to add. Repeat for more than one.
+    #[arg(long = "add-witness", value_name = "W")]
+    adds: Vec<String>,
+    /// A witness to remove. Repeat for more than one.
+    #[arg(long = "cut-witness", value_name = "W")]
+    cuts: Vec<String>,
+    /// The witness threshold after the rotation. Without it, the same as before where the
+    /// witnesses do not change, and keripy's default for their number where they do.
+    #[arg(long)]
+    toad: Option<u64>,
+    #[command(flatten)]
+    spreading: Spreading,
 }
 
 #[derive(Args)]
@@ -104,6 +137,8 @@ pub struct Interact {
     /// {"i": prefix, "s": "0", "d": digest}.
     #[arg(long)]
     data: String,
+    #[command(flatten)]
+    spreading: Spreading,
 }
 
 #[derive(Args)]
@@ -151,17 +186,25 @@ fn data(given: Option<&str>) -> Result<Value> {
     }
 }
 
-/// The prefix an alias names, or the text itself where it is no alias.
+/// The prefix an alias names, of the controller's own or of a contact, or the text itself
+/// where it is no alias.
 pub fn resolve(file: &openkeri_store::File, name: &str) -> Result<String> {
     use openkeri::store::Store;
-    Ok(match file.get(ALIAS, name.as_bytes())? {
-        Some(pre) => String::from_utf8_lossy(&pre).into_owned(),
-        None => name.to_string(),
-    })
+    for table in [ALIAS, CONTACT] {
+        if let Some(pre) = file.get(table, name.as_bytes())? {
+            return Ok(String::from_utf8_lossy(&pre).into_owned());
+        }
+    }
+    Ok(name.to_string())
+}
+
+/// The prefixes of witnesses named by alias or prefix.
+fn witness_prefixes(file: &openkeri_store::File, names: &[String]) -> Result<Vec<String>> {
+    names.iter().map(|name| resolve(file, name)).collect()
 }
 
 /// The prefix of one of the controller's own identifiers.
-fn own(session: &Session, name: &str) -> Result<String> {
+pub fn own_pre(session: &Session, name: &str) -> Result<String> {
     let pre = resolve(session.file(), name)?;
     if !party::aliases(session.file())?
         .iter()
@@ -179,6 +222,19 @@ fn text(map: &Map<String, Value>, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// The state an identifier of the controller's own is in, to make its next event: refused
+/// while its last event still waits for witness receipts.
+fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
+    if let Some(sent) = unwitnessed(session.file(), pre)? {
+        return fail(format!(
+            "the event at sequence number {} waits for witness receipts ({} of {} needed): \
+             run 'openkeri receipts gather {name}' first",
+            sent.sn, sent.receipts, sent.threshold
+        ));
+    }
+    state(session, pre)
 }
 
 /// The state the controller's log holds of an identifier.
@@ -202,18 +258,50 @@ fn format_of(session: &Session, pre: &str) -> Result<(u64, String)> {
     Ok((version, parts.next().unwrap_or("json").to_string()))
 }
 
-/// Signs an event with the identifier's keys in use, and takes it into the log as a local
-/// event. Gives the message and the log's outcome.
-fn sign_and_take(session: &Session, pre: &str, event: &Value) -> Result<(Value, String)> {
+/// An event signed with the identifier's keys in use, as one message.
+fn sign(session: &Session, pre: &str, event: &Value) -> Result<Value> {
     let signed = session.call("party.keeper.sign", json!({ "pre": pre, "text": event }))?;
     let message = party::call(
         "message",
         json!({ "event": event, "signatures": signed["signatures"] }),
     )?;
-    let taken = session.call(
-        "party.take",
-        json!({ "stream": message["message"], "local": true }),
-    )?;
+    Ok(message["message"].clone())
+}
+
+/// Signs an event and takes it into the log as a local event; where the identifier has
+/// witnesses, sends it to them. Gives what to report: the message, the log's outcome, and how
+/// the witnesses answered.
+fn sign_and_send(
+    session: &mut Session,
+    pre: &str,
+    event: &Value,
+    witnessed: bool,
+    wait: u64,
+) -> Result<Map<String, Value>> {
+    let message = sign(session, pre, event)?;
+    let mut answer = Map::new();
+    if witnessed {
+        let spread = witness::spread(session, &message, std::time::Duration::from_secs(wait))?;
+        let outcome = match spread.sent.witnessed {
+            true => "accepted",
+            false => "waits for witness receipts",
+        };
+        answer.insert("outcome".into(), json!(outcome));
+        answer.insert("receipts".into(), spread.sent.summary());
+        answer.insert("unreached".into(), json!(spread.unreached));
+        answer.insert("message".into(), spread.sent.message);
+        return Ok(answer);
+    }
+    let (message, outcome) = take(session, &message)?;
+    answer.insert("outcome".into(), json!(outcome));
+    answer.insert("receipts".into(), Value::Null);
+    answer.insert("message".into(), message);
+    Ok(answer)
+}
+
+/// Takes a signed event into the log as a local event. Gives the message and the outcome.
+fn take(session: &Session, message: &Value) -> Result<(Value, String)> {
+    let taken = session.call("party.take", json!({ "stream": message, "local": true }))?;
     if let Some(refused) = taken["refused"].as_array().and_then(|r| r.first()) {
         return fail(format!(
             "the log refused the event: {}",
@@ -224,7 +312,7 @@ fn sign_and_take(session: &Session, pre: &str, event: &Value) -> Result<(Value, 
         .as_str()
         .unwrap_or("unknown")
         .to_string();
-    Ok((message["message"].clone(), outcome))
+    Ok((message.clone(), outcome))
 }
 
 fn new(c: New, global: &Global) -> Result<()> {
@@ -255,12 +343,24 @@ fn new(c: New, global: &Global) -> Result<()> {
     if !c.random {
         terms["stem"] = json!(c.stem.as_deref().unwrap_or(&c.alias));
     }
+    let witnesses = witness_prefixes(session.file(), &c.witnesses)?;
+    let toad = match (c.toad, witnesses.len() as u64) {
+        (Some(toad), n) if toad > n => {
+            return fail(format!(
+                "the witness threshold {toad} is more than the {n} witnesses"
+            ))
+        }
+        (Some(toad), _) => toad,
+        (None, n) => openkeri::witness::ample(n).min(n),
+    };
     let keys = session.call("party.keeper.incept", terms)?;
     let made = party::call(
         "incept",
         json!({
             "keys": keys["keys"],
             "next": keys["next"],
+            "witnesses": witnesses,
+            "witness_threshold": toad,
             "threshold": threshold(c.threshold.as_deref(), count)?,
             "next_threshold": threshold(c.next_threshold.as_deref(), next)?,
             "config": c.config,
@@ -274,7 +374,13 @@ fn new(c: New, global: &Global) -> Result<()> {
     let first = keys["keys"][0].as_str().unwrap_or_default();
     session.call("party.keeper.rename", json!({ "old": first, "new": pre }))?;
     session.call("party.own", json!({ "pre": pre }))?;
-    let (message, outcome) = sign_and_take(&session, &pre, &made["event"])?;
+    let sent = sign_and_send(
+        &mut session,
+        &pre,
+        &made["event"],
+        !witnesses.is_empty(),
+        c.spreading.wait,
+    )?;
     session.put(ALIAS, &c.alias, &pre);
     session.put(
         FORMAT,
@@ -289,22 +395,31 @@ fn new(c: New, global: &Global) -> Result<()> {
     answer.insert("sn".into(), json!(0));
     answer.insert("keys".into(), keys["keys"].clone());
     answer.insert("next".into(), keys["next"].clone());
-    answer.insert("outcome".into(), json!(outcome));
-    answer.insert("message".into(), message);
+    answer.insert("witnesses".into(), json!(witnesses));
+    answer.insert("toad".into(), json!(toad));
+    answer.extend(sent);
     print(global.json, answer, event_lines);
     Ok(())
 }
 
 fn event_lines(a: &Map<String, Value>) -> String {
-    lines(&[
+    let mut rows = vec![
         ("alias", plain(&a["alias"])),
         ("identifier", plain(&a["pre"])),
         ("sn", plain(&a["sn"])),
         ("event", plain(&a["said"])),
-        ("keys", plain(&a["keys"])),
-        ("next", plain(&a["next"])),
-        ("outcome", plain(&a["outcome"])),
-    ])
+    ];
+    if a.contains_key("keys") {
+        rows.push(("keys", plain(&a["keys"])));
+        rows.push(("next", plain(&a["next"])));
+    }
+    if !a.get("witnesses").is_none_or(|w| plain(w) == "none") {
+        rows.push(("witnesses", plain(&a["witnesses"])));
+        rows.push(("toad", plain(&a["toad"])));
+    }
+    rows.push(("outcome", plain(&a["outcome"])));
+    rows.extend(spread_lines(a));
+    lines(&rows)
 }
 
 fn last_said(state: &Map<String, Value>) -> String {
@@ -322,11 +437,44 @@ fn sn_of(state: &Map<String, Value>) -> Result<u64> {
 }
 
 fn rotate(c: Rotate, global: &Global) -> Result<()> {
-    let session = open_with_keys(global)?;
-    let pre = own(&session, &c.name)?;
-    let held = state(&session, &pre)?;
+    let mut session = open_with_keys(global)?;
+    let pre = own_pre(&session, &c.name)?;
+    let held = ready(&session, &pre, &c.name)?;
     let sn = sn_of(&held)? + 1;
     let (version, kind) = format_of(&session, &pre)?;
+    let current: Vec<String> = held["witnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str().map(str::to_string))
+        .collect();
+    let cuts = witness_prefixes(session.file(), &c.cuts)?;
+    let adds = witness_prefixes(session.file(), &c.adds)?;
+    if let Some(cut) = cuts.iter().find(|w| !current.contains(w)) {
+        return fail(format!("{cut} is not a witness of '{}'", c.name));
+    }
+    if let Some(add) = adds.iter().find(|w| current.contains(w)) {
+        return fail(format!("{add} is already a witness of '{}'", c.name));
+    }
+    let after: Vec<String> = current
+        .iter()
+        .filter(|w| !cuts.contains(w))
+        .chain(adds.iter())
+        .cloned()
+        .collect();
+    let n = after.len() as u64;
+    let toad = match c.toad {
+        Some(toad) if toad > n => {
+            return fail(format!(
+                "the witness threshold {toad} is more than the {n} witnesses"
+            ))
+        }
+        Some(toad) => toad,
+        None if cuts.is_empty() && adds.is_empty() => {
+            held["witness_threshold"].as_u64().unwrap_or(0)
+        }
+        None => openkeri::witness::ample(n).min(n),
+    };
     let keys = session.call(
         "party.keeper.rotate",
         json!({ "pre": pre, "next_count": c.next }),
@@ -342,14 +490,22 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
             "next": keys["next"],
             "threshold": threshold(c.threshold.as_deref(), count)?,
             "next_threshold": threshold(c.next_threshold.as_deref(), c.next)?,
-            "witness_threshold": held["witness_threshold"].as_u64().unwrap_or(0),
+            "witness_threshold": toad,
+            "cuts": cuts,
+            "adds": adds,
             "data": data(c.data.as_deref())?,
             "delegated": !held["delegator"].is_null(),
             "version": version,
             "kind": kind,
         }),
     )?;
-    let (message, outcome) = sign_and_take(&session, &pre, &made["event"])?;
+    let sent = sign_and_send(
+        &mut session,
+        &pre,
+        &made["event"],
+        !after.is_empty(),
+        c.spreading.wait,
+    )?;
     session.commit()?;
     let mut answer = Map::new();
     answer.insert("alias".into(), json!(c.name));
@@ -358,16 +514,17 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
     answer.insert("sn".into(), json!(sn));
     answer.insert("keys".into(), keys["keys"].clone());
     answer.insert("next".into(), keys["next"].clone());
-    answer.insert("outcome".into(), json!(outcome));
-    answer.insert("message".into(), message);
+    answer.insert("witnesses".into(), json!(after));
+    answer.insert("toad".into(), json!(toad));
+    answer.extend(sent);
     print(global.json, answer, event_lines);
     Ok(())
 }
 
 fn interact(c: Interact, global: &Global) -> Result<()> {
-    let session = open_with_keys(global)?;
-    let pre = own(&session, &c.name)?;
-    let held = state(&session, &pre)?;
+    let mut session = open_with_keys(global)?;
+    let pre = own_pre(&session, &c.name)?;
+    let held = ready(&session, &pre, &c.name)?;
     let sn = sn_of(&held)? + 1;
     let (version, kind) = format_of(&session, &pre)?;
     let made = party::call(
@@ -381,30 +538,26 @@ fn interact(c: Interact, global: &Global) -> Result<()> {
             "kind": kind,
         }),
     )?;
-    let (message, outcome) = sign_and_take(&session, &pre, &made["event"])?;
+    let witnessed = !held["witnesses"].as_array().is_none_or(Vec::is_empty);
+    let sent = sign_and_send(
+        &mut session,
+        &pre,
+        &made["event"],
+        witnessed,
+        c.spreading.wait,
+    )?;
     session.commit()?;
     let mut answer = Map::new();
     answer.insert("alias".into(), json!(c.name));
     answer.insert("pre".into(), json!(pre));
     answer.insert("said".into(), made["said"].clone());
     answer.insert("sn".into(), json!(sn));
-    answer.insert("keys".into(), held["keys"].clone());
-    answer.insert("next".into(), Value::Null);
-    answer.insert("outcome".into(), json!(outcome));
-    answer.insert("message".into(), message);
-    print(global.json, answer, |a| {
-        lines(&[
-            ("alias", plain(&a["alias"])),
-            ("identifier", plain(&a["pre"])),
-            ("sn", plain(&a["sn"])),
-            ("event", plain(&a["said"])),
-            ("outcome", plain(&a["outcome"])),
-        ])
-    });
+    answer.extend(sent);
+    print(global.json, answer, event_lines);
     Ok(())
 }
 
-fn alias_of(file: &openkeri_store::File, pre: &str) -> Result<Option<String>> {
+pub fn alias_of(file: &openkeri_store::File, pre: &str) -> Result<Option<String>> {
     Ok(party::aliases(file)?
         .into_iter()
         .find(|(_, p)| p == pre)
@@ -414,19 +567,52 @@ fn alias_of(file: &openkeri_store::File, pre: &str) -> Result<Option<String>> {
 fn show(c: Show, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let pre = resolve(session.file(), &c.name)?;
-    let mut held = state(&session, &pre)?;
+    let waiting = unwitnessed(session.file(), &pre)?;
+    let mut held = match (state(&session, &pre), &waiting) {
+        (Ok(held), _) => held,
+        // An inception that waits for receipts: the log holds nothing of it yet.
+        (Err(_), Some(sent)) if sent.sn == 0 => {
+            let mut held = Map::new();
+            held.insert("pre".into(), json!(pre));
+            held.insert("sn".into(), Value::Null);
+            held.insert("events".into(), json!([]));
+            held
+        }
+        (Err(e), _) => return Err(e),
+    };
     held.insert("alias".into(), json!(alias_of(session.file(), &pre)?));
+    held.insert(
+        "waiting".into(),
+        waiting.map_or(Value::Null, |sent| sent.summary()),
+    );
     print(global.json, held, |s| {
-        let mut out = lines(&[
+        let mut rows = vec![
             ("identifier", plain(&s["pre"])),
             ("alias", plain(&s["alias"])),
             ("sn", plain(&s["sn"])),
-            ("keys", plain(&s["keys"])),
-            ("witnesses", plain(&s["witnesses"])),
-            ("witness threshold", plain(&s["witness_threshold"])),
-            ("delegator", plain(&s["delegator"])),
-            ("duplicitous", plain(&s["duplicitous"])),
-        ]);
+        ];
+        if s.contains_key("keys") {
+            rows.extend([
+                ("keys", plain(&s["keys"])),
+                ("witnesses", plain(&s["witnesses"])),
+                ("witness threshold", plain(&s["witness_threshold"])),
+                ("delegator", plain(&s["delegator"])),
+                ("duplicitous", plain(&s["duplicitous"])),
+            ]);
+        }
+        let w = &s["waiting"];
+        if !w.is_null() {
+            rows.push((
+                "waiting",
+                format!(
+                    "sn {} for witness receipts: {} of {} needed",
+                    plain(&w["sn"]),
+                    plain(&w["receipts"]),
+                    plain(&w["threshold"])
+                ),
+            ));
+        }
+        let mut out = lines(&rows);
         out.push_str("events\n");
         for event in s["events"].as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -455,6 +641,12 @@ fn list(global: &Global) -> Result<()> {
         listed
             .push(json!({ "pre": pre, "alias": alias, "sn": state["sn"], "own": alias.is_some() }));
     }
+    // Identifiers of the controller's own whose inception still waits for receipts.
+    for (alias, pre) in &aliases {
+        if !listed.iter().any(|i| i["pre"] == pre.as_str()) {
+            listed.push(json!({ "pre": pre, "alias": alias, "sn": null, "own": true }));
+        }
+    }
     let mut answer = Map::new();
     answer.insert("identifiers".into(), Value::Array(listed));
     print(global.json, answer, |a| {
@@ -463,10 +655,14 @@ fn list(global: &Global) -> Result<()> {
             .into_iter()
             .flatten()
             .map(|i| {
+                let sn = match i["sn"].is_null() {
+                    true => "-".to_string(),
+                    false => plain(&i["sn"]),
+                };
                 format!(
                     "{}  sn {:<4} {}\n",
                     plain(&i["pre"]),
-                    plain(&i["sn"]),
+                    sn,
                     i["alias"].as_str().unwrap_or("")
                 )
             })

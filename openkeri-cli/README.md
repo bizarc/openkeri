@@ -13,6 +13,8 @@ openkeri id new alice                    # makes an identifier and its inception
 openkeri id rotate alice                 # rotates to the next keys it committed to
 openkeri id interact alice --data '{"i": "E...", "s": "0", "d": "E..."}'
 openkeri id show alice
+openkeri oobi resolve http://127.0.0.1:5642/oobi/BBilc4-.../controller --alias wan
+openkeri id new bob --witness wan       # sent to the witness, holds once it receipts
 openkeri log export alice > alice.cesr
 openkeri --store other.redb log import alice.cesr
 ```
@@ -46,6 +48,17 @@ openkeri --store other.redb log import alice.cesr
   runs in the background. A step that leaves work waiting (receipts,
   a delegator's approval, a group's signatures, an answer in an exchange)
   shows it in `openkeri pending`, with the command that goes on with it.
+- **Witnesses.** An event of an identifier with witnesses goes to them in
+  the command that makes it: round-robin, then a second pass that gives
+  each witness the receipts gathered after its turn. The event holds in
+  the log once the receipts meet its witness threshold (the toad). Until
+  every witness has receipted it, the command line keeps the signed event
+  with the receipts it has, and `openkeri receipts gather` sends it again.
+  No later event of the identifier is made while one waits. A witness
+  that a rotation adds is first given the log as the controller holds it,
+  since a witness receipts an event only where it holds the events before
+  it. A witness is reached at the URL its introduction gave: resolve it
+  with `openkeri oobi resolve` first. Requests go over HTTP or HTTPS.
 
 ## Commands
 
@@ -76,7 +89,7 @@ for the releases that follow, in the order they will be built.
 | `id list` | every identifier the log holds, with the aliases of the controller's own | built |
 | `log export <id> [--out F]` | the log as a stream, with signatures and receipts | built |
 | `log import <F\|->` | takes a stream in, every event verified | built |
-| `pending` | what waits on others, with the next command for each | built for messages that wait on a signer's log |
+| `pending` | what waits on others, with the next command for each | built for events that lack receipts and messages that wait on a signer's log |
 
 A threshold is a number, weights such as `1/2,1/2,1/2`, or JSON for nested
 weights. Without one it is a majority of the keys.
@@ -85,9 +98,9 @@ weights. Without one it is a majority of the keys.
 
 | command | does | status |
 |---|---|---|
-| `id new --witness W... --toad N`, `id rotate --add-witness W --cut-witness W --toad N` | names and changes witnesses | planned |
-| `receipts gather <id> [--sn N] [--wait S]` | sends the event to its witnesses, round-robin, and collects their receipts | planned |
-| `receipts show <id> [--sn N]` | receipts held against the witness threshold | planned |
+| `id new --witness W... [--toad N] [--wait S]`, `id rotate --add-witness W --cut-witness W [--toad N] [--wait S]` | names and changes witnesses; the event goes to them in the same command | built |
+| `receipts gather <id> [--wait S]` | sends the identifier's events that lack receipts to their witnesses again, and collects the receipts | built |
+| `receipts show <id> [--sn N]` | receipts held against the witness threshold | built |
 | `witness authenticate <id> --witness W`, then `receipts gather` with codes | a witness that asks for codes | planned |
 | `watcher add <id> --watcher W` | names a watcher for an identifier | planned |
 | `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one | planned |
@@ -98,7 +111,7 @@ weights. Without one it is a majority of the keys.
 | command | does | status |
 |---|---|---|
 | `oobi make <id> [--role controller\|witness\|mailbox\|watcher]` | the introduction URLs of an identifier | planned |
-| `oobi resolve <url> [--alias A]` | fetches an introduction and takes in what it gives, verified | planned |
+| `oobi resolve <url> [--alias A]` | fetches an introduction and takes in what it gives, verified | built |
 | `endpoint add <id> --role R --eid E [--remove]` | a signed endpoint role record | planned |
 | `location add <id> --url U` | a signed location record | planned |
 | `endpoint show <id> --role R` | the endpoints and locations held | planned |
@@ -154,5 +167,12 @@ weights. Without one it is a majority of the keys.
 of its own. CI also runs keripy 1.3.6: `kli` and `openkeri` each make an
 identifier from one salt, rotate it and anchor one seal; the identifier
 and the three events are the same, and `openkeri log import` takes in the
-log `kli export` writes.
+log `kli export` writes. A second step gives the command line keripy's
+witness: it resolves the witness's introduction and makes, rotates and
+anchors with an identifier that witness receipts, and keripy, resolving the
+identifier from the witness, holds its log at sequence number 2.
+
+The witness tests run openkeri's own witnesses (`openkeri-serve`) in the
+test process, on ports of the machine's own, so they need to bind to
+`127.0.0.1`.
 

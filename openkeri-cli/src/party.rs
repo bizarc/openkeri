@@ -21,6 +21,10 @@ const KEEPER: &str = "keeper/keep.keeper";
 pub const ALIAS: &str = "cli/alias";
 pub const FORMAT: &str = "cli/format";
 pub const SETTING: &str = "cli/setting";
+/// Events sent to witnesses that not every witness has receipted yet, by digest.
+pub const OUTBOX: &str = "cli/outbox";
+/// Aliases of identifiers that are not the controller's own: witnesses and other parties.
+pub const CONTACT: &str = "cli/contact";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
@@ -177,6 +181,11 @@ impl Session {
             key.as_bytes().to_vec(),
             value.as_bytes().to_vec(),
         ));
+    }
+
+    pub fn remove(&mut self, table: &str, key: &str) {
+        self.own
+            .push(Change::delete(table, key.as_bytes().to_vec()));
     }
 
     pub fn file(&self) -> &File {

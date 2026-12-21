@@ -1236,9 +1236,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "openkeri",
+ "openkeri-net",
+ "openkeri-serve",
  "openkeri-store",
  "rpassword",
  "serde_json",
+ "tokio",
  "zeroize",
 ]
 

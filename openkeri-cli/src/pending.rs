@@ -4,8 +4,10 @@
 use clap::Args;
 use serde_json::{json, Map, Value};
 
+use crate::id::alias_of;
 use crate::keeper::open_to_read;
 use crate::out::{plain, print};
+use crate::witness::outbox;
 use crate::{Global, Result};
 
 #[derive(Args)]
@@ -15,6 +17,32 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let waiting = session.call("party.waiting", json!({}))?;
     let mut items = Vec::new();
+    for sent in outbox(session.file(), None)? {
+        if sent.done() {
+            continue;
+        }
+        let name = alias_of(session.file(), &sent.pre)?.unwrap_or(sent.pre.clone());
+        let waits_for = match sent.witnessed {
+            false => format!(
+                "witness receipts: {} of {} needed",
+                sent.receipts, sent.threshold
+            ),
+            true => format!(
+                "the rest of its witnesses: {} of {} receipted",
+                sent.receipts, sent.witnesses
+            ),
+        };
+        items.push(json!({
+            "kind": "receipts",
+            "type": format!("sn {} of {name}", sent.sn),
+            "pre": sent.pre,
+            "sn": sent.sn,
+            "said": sent.said,
+            "witnessed": sent.witnessed,
+            "waits_for": waits_for,
+            "next": format!("openkeri receipts gather {name}"),
+        }));
+    }
     for message in waiting["waiting"].as_array().into_iter().flatten() {
         items.push(json!({
             "kind": "message",

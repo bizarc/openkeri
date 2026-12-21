@@ -16,8 +16,14 @@ path = "src/main.rs"
 
 [dependencies]
 openkeri = { path = "..", version = "0.9.7" }
+openkeri-net = { path = "../openkeri-net", version = "0.7.1" }
 openkeri-store = { path = "../openkeri-store", version = "0.7.1" }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "derive", "env", "wrap_help"] }
 rpassword = "7"
 serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+openkeri-serve = { path = "../openkeri-serve" }
+tokio = { version = "1", features = ["rt-multi-thread"] }

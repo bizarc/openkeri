@@ -391,10 +391,8 @@ fn run(name: &str) -> Vec<Row> {
         .to_string();
     let mut scenarios: Vec<Value> = f["scenarios"].as_array().unwrap().clone();
     // The fixtures' recorded divergences are keripy's outcome too.
-    for key in ["divergence_attached_witness_couple"] {
-        if let Some(extra) = f.get(key) {
-            scenarios.push(extra.clone());
-        }
+    if let Some(extra) = f.get("divergence_attached_witness_couple") {
+        scenarios.push(extra.clone());
     }
     let mut rows = Vec::new();
     for scenario in &scenarios {

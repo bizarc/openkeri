@@ -1041,7 +1041,7 @@ fn version_1(terms: &Terms) -> Result<Credential> {
     let text = |s: &str| Value::String(s.to_string());
     let mut subject = Sad::new();
     subject.insert("d".into(), text(""));
-    if let Some(nonce) = &terms.nonce {
+    if let Some(nonce) = terms.attribute_nonce.as_ref().or(terms.nonce.as_ref()) {
         subject.insert("u".into(), text(nonce));
     }
     if let Some(recipient) = &terms.recipient {

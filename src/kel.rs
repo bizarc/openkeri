@@ -1094,11 +1094,19 @@ impl Log {
         // refuses the event, which would otherwise start that log again.
         self.trim();
         self.bring(&pre)?;
+        // A remote copy of an event the log already holds brings only signatures and receipts,
+        // each verified as it joins; only a new event of the validator's own waits for a local copy.
         if source == Source::Remote && self.own.contains(&pre) {
-            return wait(
-                Escrow::Misfit,
-                format!("the event is remote, and this validator controls {pre}: it takes that identifier's events from a local source"),
-            );
+            let held_already = self
+                .kel(&pre)
+                .and_then(|k| k.event_at(sn).map(|e| e.said() == message.event.said()))
+                .unwrap_or(false);
+            if !held_already {
+                return wait(
+                    Escrow::Misfit,
+                    format!("the event is remote, and this validator controls {pre}: it takes that identifier's events from a local source"),
+                );
+            }
         }
         let held = self.kel(&pre).map(|k| k.entries.len() as u128).unwrap_or(0);
         if sn > held {
@@ -1136,7 +1144,8 @@ impl Log {
             let latest = kel.state().expect("held events").last_establishment;
             // An interaction where the log holds a rotation is stale: the rotation superseded it, or
             // would have. Taking it as a fork would let a compromised signing key spoil a recovered log.
-            if !rotation && over != "ixn" {
+            // A second inception is no such case: nothing supersedes an inception, so it is a fork.
+            if ilk == "ixn" && over != "ixn" {
                 return Err(Error(
                     "the log holds a rotation at this sequence number, which supersedes an interaction".into(),
                 )
@@ -1359,11 +1368,24 @@ impl Log {
             message.event.sn()?,
             message.event.said(),
         );
-        let Some(entry) = self
-            .kel(pre)
-            .and_then(|k| k.entry(sn).cloned())
-            .filter(|e| e.message.event.said() == said)
-        else {
+        let held = self.kel(pre).and_then(|k| k.entry(sn).cloned());
+        if let (Some(other), Some(kel)) = (&held, self.kel(pre)) {
+            // A receipt of another event at a place the log holds waits only where that other
+            // event may yet supersede the one held. Where nothing can, nothing cures the receipt.
+            let latest = kel.state().map_or(0, |s| s.last_establishment);
+            let supersedable = match other.message.event.ilk() {
+                "ixn" => latest < sn,
+                "drt" => latest == sn,
+                _ => false,
+            };
+            if other.message.event.said() != said && !supersedable {
+                return Err(Error(format!(
+                    "the receipt names an event that the log of {pre} does not hold at sequence number {sn}, and nothing can supersede the event it holds there"
+                ))
+                .into());
+            }
+        }
+        let Some(entry) = held.filter(|e| e.message.event.said() == said) else {
             return wait(
                 Escrow::Receipt,
                 format!("the receipt names an event that the log of {pre} does not hold at sequence number {sn}"),

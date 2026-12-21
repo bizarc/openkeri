@@ -804,11 +804,18 @@ fn number(value: Option<&Value>) -> Option<u128> {
 
 /// The log of `pre` from `sn` on, as a stream to send.
 fn replayed(log: &Log, pre: &str, sn: u128) -> Result<Option<Vec<u8>>> {
+    replayed_from(log, pre, sn, 0)
+}
+
+/// The log of `pre` from `sn` on and from the first-seen number `seen` on, in the order first
+/// seen, as a stream to send. Each event of a log has the next first-seen number, so the
+/// place of an event in the replay is its number.
+fn replayed_from(log: &Log, pre: &str, sn: u128, seen: usize) -> Result<Option<Vec<u8>>> {
     let Some(kel) = log.kel(pre) else {
         return Ok(None);
     };
     let mut out = Vec::new();
-    for message in kel.replay_messages() {
+    for message in kel.replay_messages().into_iter().skip(seen) {
         if message.event.sn()? >= sn {
             out.extend(message.encode_bytes()?);
         }
@@ -1003,7 +1010,29 @@ fn take<P: Party>(
                         }
                     }
                     let sn = number(field("s")).unwrap_or(0);
-                    match replayed(party.log(), pre, sn).map_err(bad)? {
+                    // keripy's `fn`: the first-seen number to replay from.
+                    let seen = number(field("fn"))
+                        .map_or(Ok(0), usize::try_from)
+                        .map_err(|_| Response::refused(400, "'fn' is too large"))?;
+                    let answer = replayed_from(party.log(), pre, sn, seen).map_err(bad)?;
+                    // A delegated log is checked against its delegator's, which goes with it
+                    // whole, as keripy sends it, so the asker can take the delegated events.
+                    let delegator = party
+                        .log()
+                        .kel(pre)
+                        .and_then(|kel| kel.state().and_then(|s| s.delegator.clone()));
+                    let answer = match (answer, delegator) {
+                        (Some(mut stream), Some(delegator)) => {
+                            stream.extend(
+                                replayed(party.log(), &delegator, 0)
+                                    .map_err(bad)?
+                                    .unwrap_or_default(),
+                            );
+                            Some(stream)
+                        }
+                        (answer, _) => answer,
+                    };
+                    match answer {
                         Some(stream) => {
                             for asker in &askers {
                                 for one in Message::parse_bytes(&stream).map_err(bad)? {

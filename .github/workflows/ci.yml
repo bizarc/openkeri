@@ -4,8 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly, so that a new keripy release this crate disagrees with is seen within a week
-  # (the `keripy` job runs against the newest release as well as the pinned one).
+  # Weekly, so that a new keripy, KERIA or Signify-TS release this crate disagrees with is
+  # seen within a week (the `keripy` and `keria` jobs run against the newest releases as well
+  # as the pinned ones).
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -1289,6 +1290,211 @@ jobs:
           timeout 60 kli vc import --name holder --file "$home/cli-private.cesr" || true
           kli vc list --name holder --alias holder --said | tee "$home/cli-private-held"
           grep -q "$said" "$home/cli-private-held"
+
+      - name: This crate's witness's log
+        if: always()
+        run: cat "$RUNNER_TEMP/openkeri-witness.log" || true
+
+  # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
+  # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is
+  # another pair. KERIA is GLEIF's image on Docker Hub (`gleif/keria`); its newest version is
+  # the highest tag of the form 1.2.3, so `latest` and the `-dev` and `-rc` tags are left out.
+  # Signify-TS's newest is the version npm gives for `signify-ts`.
+  keria-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      pairs: ${{ steps.find.outputs.pairs }}
+    steps:
+      - id: find
+        shell: bash
+        run: |
+          keria=0.4.4
+          signify=0.4.1
+          newest_keria=$(curl -fsSL --retry 3 \
+            "https://hub.docker.com/v2/repositories/gleif/keria/tags?page_size=100" \
+            | jq -r '.results[].name' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          newest_signify=$(npm view signify-ts version)
+          test -n "$newest_keria" && test -n "$newest_signify"
+          pairs="[{\"keria\": \"$keria\", \"signify\": \"$signify\"}"
+          if [ "$newest_keria/$newest_signify" != "$keria/$signify" ]; then
+            pairs="$pairs, {\"keria\": \"$newest_keria\", \"signify\": \"$newest_signify\"}"
+          fi
+          pairs="$pairs]"
+          echo "Recommended: KERIA $keria with Signify-TS $signify. Newest: KERIA $newest_keria with Signify-TS $newest_signify." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
+
+  # KERIA and Signify-TS against this crate's witness, as a vLEI issuer uses them. Two agents
+  # in one KERIA, an issuer and a holder, each with this crate's witness as its only witness.
+  # `interop/signify/flow.mjs` drives them: incept, rotate, interact, a registry, issue, an
+  # IPEX grant and admit, and revoke. Then this crate's side: the witness holds the issuer's
+  # log through the rotation and the registry's events, and the command line verifies the
+  # credential as issued and then as revoked. interop/signify/README.md lists the flow.
+  keria:
+    name: keria (KERIA ${{ matrix.keria }}, Signify-TS ${{ matrix.signify }})
+    needs: keria-versions
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.keria-versions.outputs.pairs) }}
+    runs-on: ubuntu-latest
+    # bash with pipefail: a failing command before `| tee` fails its step.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build this crate's witness and command line
+        run: cargo build --locked -p openkeri-serve -p openkeri-cli
+
+      - name: Start this crate's witness
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          mkdir -p "$home"
+          ./target/debug/openkeri-serve key "$home/witness.key" > "$home/identifier"
+          cat > "$home/witness.json" <<'JSON'
+          {
+            "store": "witness.redb",
+            "key": "witness.key",
+            "http": "127.0.0.1:5652",
+            "urls": ["http://127.0.0.1:5652/"],
+            "log": true
+          }
+          JSON
+          nohup ./target/debug/openkeri-serve witness "$home/witness.json" \
+            > "$RUNNER_TEMP/openkeri-witness.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -sf -o /dev/null "http://127.0.0.1:5652/oobi/$(cat "$home/identifier")/controller"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the witness did not start"
+          exit 1
+
+      # KERIA on the host's network, so that 127.0.0.1 is the same place for KERIA, the
+      # witness and the script. Each agent resolves the witness's introduction when it boots
+      # (`iurls`), and gives 127.0.0.1:3902 as its own address (`curls`).
+      - name: Start KERIA ${{ matrix.keria }}
+        run: |
+          wit="$(cat "$RUNNER_TEMP/openkeri/identifier")"
+          config="$RUNNER_TEMP/keria/cf"
+          mkdir -p "$config"
+          cat > "$config/keria.json" <<JSON
+          {
+            "dt": "2026-12-21T00:00:00.000000+00:00",
+            "keria": {
+              "dt": "2026-12-21T00:00:00.000000+00:00",
+              "curls": ["http://127.0.0.1:3902/"]
+            },
+            "iurls": ["http://127.0.0.1:5652/oobi/$wit/controller?name=openkeri&tag=witness"]
+          }
+          JSON
+          cat "$config/keria.json"
+          docker run -d --name keria --network host \
+            -v "$config:/keria/config/keri/cf" \
+            "gleif/keria:${{ matrix.keria }}" \
+            start --config-dir /keria/config --config-file keria --name keria --loglevel INFO
+          # Each of the three ports answers once KERIA is up; the answer itself does not matter.
+          for _ in $(seq 1 60); do
+            if curl -s -o /dev/null http://127.0.0.1:3901/ \
+              && curl -s -o /dev/null http://127.0.0.1:3902/ \
+              && curl -s -o /dev/null http://127.0.0.1:3903/; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "KERIA did not start"
+          exit 1
+
+      - name: Install Signify-TS ${{ matrix.signify }}
+        working-directory: interop/signify
+        run: |
+          npm pkg set "dependencies.signify-ts=${{ matrix.signify }}"
+          npm install --no-audit --no-fund
+          npm ls signify-ts
+
+      - name: KERIA and Signify-TS issue, grant and revoke through this crate's witness
+        working-directory: interop/signify
+        run: |
+          export WITNESS_ID="$(cat "$RUNNER_TEMP/openkeri/identifier")" \
+            WITNESS_URL=http://127.0.0.1:5652 \
+            KERIA_URL=http://127.0.0.1:3901 KERIA_BOOT=http://127.0.0.1:3903 \
+            SCHEMA_FILE="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json" SCHEMA_PORT=7723 \
+            OUT="$RUNNER_TEMP/signify"
+          timeout 900 node flow.mjs
+
+      # This crate's side. The witness holds the issuer's log through the rotation, with its
+      # receipt of each event, and the registry's inception, issuance and revocation. The
+      # command line, resolving the issuer's introduction at the witness, holds the log; and it
+      # verifies the credential from what the witness serves, issued and then revoked, and
+      # from what KERIA exports at the same two moments.
+      - name: This crate holds the issuer's log and verifies the credential
+        run: |
+          out="$RUNNER_TEMP/signify"
+          cat "$out/summary.json"
+          wit="$(jq -r .witness "$out/summary.json")"
+          issuer="$(jq -r .issuer "$out/summary.json")"
+          registry="$(jq -r .registry "$out/summary.json")"
+          said="$(jq -r .credential "$out/summary.json")"
+          sn="$(jq -r .issuerSn "$out/summary.json")"
+          # Inception, rotation, interaction, and the anchors of the registry's inception,
+          # the issuance and the revocation.
+          test "$sn" -eq 5
+          at="http://127.0.0.1:5652"
+          events="$(curl -sf "$at/query?typ=kel&pre=$issuer" | grep -o '"t":"' | wc -l)"
+          test "$events" -eq $((sn + 1))
+          for n in $(seq 0 "$sn"); do
+            curl -sf "$at/receipts?pre=$issuer&sn=$n" | grep -q '"t":"rct"'
+          done
+          curl -sf "$at/query?typ=tel&reg=$registry&vcid=$said" > "$out/tel"
+          grep -q '"t":"vcp"' "$out/tel"
+          grep -q '"t":"iss"' "$out/tel"
+          grep -q '"t":"rev"' "$out/tel"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          # A store of its own for each check, holding the schema, so that each stream is
+          # verified with nothing else held.
+          fresh() {
+            export OPENKERI_STORE="$out/$1.redb"
+            "$cli" keeper new --no-passcode --tier test
+            "$cli" schema add "$schema"
+          }
+          fresh log
+          "$cli" oobi resolve "$at/oobi/$wit/controller" --alias witness
+          "$cli" oobi resolve "$at/oobi/$issuer/witness/$wit" --alias issuer
+          "$cli" id show "$issuer" --json | tee "$out/issuer-shown" \
+            | jq -e --argjson sn "$sn" --arg wit "$wit" \
+              '.sn == $sn and .events[0].type == "icp" and .events[1].type == "rot"
+               and .events[2].type == "ixn" and .witnesses == [$wit]'
+          # `credential verify` prints its report, and fails where the credential does not
+          # verify, as a revoked one does not; the state is read from the report.
+          verify() {
+            fresh "$1"
+            "$cli" credential verify "$out/$1.cesr" --json > "$out/$1.verified" || true
+            cat "$out/$1.verified"
+            head -n 1 "$out/$1.verified" | jq -e --arg said "$said" --arg state "$2" \
+              '.said == $said and .report.status.state == $state'
+          }
+          verify witness-issued issued
+          verify keria-issued issued
+          verify witness-revoked revoked
+          verify keria-revoked revoked
+          # Issued, the credential verifies with no problem.
+          head -n 1 "$out/witness-issued.verified" | jq -e '.ok == true and .report.problems == []'
+          head -n 1 "$out/keria-issued.verified" | jq -e '.ok == true and .report.problems == []'
+
+      - name: KERIA's log
+        if: always()
+        run: docker logs keria 2>&1 || true
 
       - name: This crate's witness's log
         if: always()

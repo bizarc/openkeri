@@ -210,11 +210,15 @@ Limits of what is built:
   watcher, the registrar, the observer and the ledger registrar, since
   keripy 1.3.6 ships no service of those kinds to run them against.
   Roadmap: "Waiting on others".
-- **KERIA and Signify-TS.** The versions GLEIF recommends for vLEI
-  issuers (KERIA 0.4.4, Signify-TS 0.4.1 and keripy 1.2.17) were run
-  against this crate's witness by hand, not in CI. Two things they do
-  differ from the specification, and the witness takes both as keripy
-  does:
+- **KERIA and Signify-TS.** CI runs KERIA and Signify-TS against this
+  crate's witness, on each pull request and weekly (the `keria` job): the
+  versions GLEIF recommends for vLEI issuers (KERIA 0.4.4, which carries
+  keripy 1.2.17, with Signify-TS 0.4.1), and the newest KERIA on Docker
+  Hub (`gleif/keria`) with the newest Signify-TS on npm. On 21 December
+  2026 the newest are KERIA 0.4.7 and Signify-TS 0.4.1.
+  [`interop/signify/README.md`](interop/signify/README.md) lists the
+  flow. Before the job, they were run by hand. Two things they do differ
+  from the specification, and the witness takes both as keripy does:
   - Signify-TS 0.4.1 writes a rotation's backer threshold as a JSON
     number (`"bt":1`), where the specification makes `bt` a hex string,
     and it writes an inception's as text. A `bt` that is a whole number is
@@ -236,7 +240,9 @@ Limits of what is built:
   never gets it; keripy 1.2.17's witness gives the same result. With the
   issuer's agent OOBI the holder sends the admit to the issuer's agent,
   and the issuer gets it. Parties on KERIA need each other's agent OOBIs
-  for IPEX; a witness OOBI is enough to verify the issuer's log.
+  for IPEX; a witness OOBI is enough to verify the issuer's log. The CI
+  job runs the flow this way: the holder takes the issuer's log from the
+  witness, and IPEX goes between the agents.
 - **Registry events at a witness.** A witness takes the registry events
   (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`) an issuer sends it, as
   keripy's witness does, holds each once the issuer's log anchors it, and

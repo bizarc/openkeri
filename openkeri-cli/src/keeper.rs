@@ -16,6 +16,10 @@ pub enum Keeper {
     /// Make the keeper of a new store. Its keys come from one salt, made at random unless
     /// --salt is given, and its secrets are sealed under a passcode of 21 characters or more.
     New(New),
+    /// Seal the keeper under a new passcode. The present passcode opens it, as for any
+    /// command; the new one comes from --new-passcode-file, OPENKERI_NEW_PASSCODE or the
+    /// terminal. With --no-passcode, its secrets are held in the clear.
+    Passcode(Passcode),
     /// Show the keeper: whether it is sealed, its cost tier, and the identifiers it holds keys
     /// for. Needs no passcode.
     Show,
@@ -36,16 +40,42 @@ pub struct New {
     no_passcode: bool,
 }
 
+#[derive(Args)]
+pub struct Passcode {
+    /// The file whose first line is the new passcode.
+    #[arg(long, value_name = "F")]
+    new_passcode_file: Option<std::path::PathBuf>,
+    /// Hold the secrets in the clear, with no passcode. Only for tests and throwaway stores.
+    #[arg(long, conflicts_with = "new_passcode_file")]
+    no_passcode: bool,
+}
+
 pub fn run(command: Keeper, global: &Global) -> Result<()> {
     match command {
         Keeper::New(new) => make(new, global),
+        Keeper::Passcode(c) => repasscode(c, global),
         Keeper::Show => show(global),
     }
 }
 
 /// The passcode, from the file named, the variable, or the terminal.
 fn passcode(global: &Global, prompt: &str) -> Result<Zeroizing<String>> {
-    if let Some(path) = &global.passcode_file {
+    passcode_from(
+        global.passcode_file.as_deref(),
+        "OPENKERI_PASSCODE",
+        "--passcode-file",
+        prompt,
+    )
+}
+
+/// A passcode from a file's first line, a variable, or the terminal, in that order.
+fn passcode_from(
+    file: Option<&std::path::Path>,
+    variable: &str,
+    flag: &str,
+    prompt: &str,
+) -> Result<Zeroizing<String>> {
+    if let Some(path) = file {
         let text = Zeroizing::new(
             std::fs::read_to_string(path)
                 .or_else(|e| fail(format!("could not read {}: {e}", path.display())))?,
@@ -54,11 +84,13 @@ fn passcode(global: &Global, prompt: &str) -> Result<Zeroizing<String>> {
             text.lines().next().unwrap_or("").to_string(),
         ));
     }
-    if let Ok(code) = std::env::var("OPENKERI_PASSCODE") {
+    if let Ok(code) = std::env::var(variable) {
         return Ok(Zeroizing::new(code));
     }
     if !std::io::stdin().is_terminal() {
-        return fail("the keeper needs its passcode: give --passcode-file or OPENKERI_PASSCODE");
+        return fail(format!(
+            "the keeper needs its passcode: give {flag} or {variable}"
+        ));
     }
     rpassword::prompt_password(prompt)
         .map(Zeroizing::new)
@@ -144,6 +176,50 @@ fn make(new: New, global: &Global) -> Result<()> {
     }
     answer.insert("tier".into(), json!(new.tier));
     answer.insert("store".into(), json!(global.store.display().to_string()));
+    print(global.json, answer, |a| {
+        lines(&[
+            ("store", plain(&a["store"])),
+            ("sealed", plain(&a["sealed"])),
+            ("tier", plain(&a["tier"])),
+            ("aeid", plain(&a["aeid"])),
+        ])
+    });
+    Ok(())
+}
+
+fn repasscode(c: Passcode, global: &Global) -> Result<()> {
+    let session = open_with_keys(global)?;
+    let tier = party::setting(session.file(), "tier")?.unwrap_or_else(|| "low".into());
+    let seed = match c.no_passcode {
+        true => None,
+        false => {
+            let code = passcode_from(
+                c.new_passcode_file.as_deref(),
+                "OPENKERI_NEW_PASSCODE",
+                "--new-passcode-file",
+                "New passcode (21 characters or more): ",
+            )?;
+            if c.new_passcode_file.is_none()
+                && std::env::var("OPENKERI_NEW_PASSCODE").is_err()
+                && *passcode_from(None, "OPENKERI_NEW_PASSCODE", "", "Again: ")? != *code
+            {
+                return fail("the two passcodes differ");
+            }
+            Some(passcode_seed(&code, &tier)?)
+        }
+    };
+    let mut args = json!({});
+    if let Some(seed) = &seed {
+        args["keeper_seed"] = json!(seed.as_str());
+    }
+    let made = session.call("party.keeper.protect", args)?;
+    session.commit()?;
+    let aeid = plain(&made["aeid"]);
+    let mut answer = serde_json::Map::new();
+    answer.insert("store".into(), json!(global.store.display().to_string()));
+    answer.insert("sealed".into(), json!(seed.is_some()));
+    answer.insert("aeid".into(), json!((!aeid.is_empty()).then_some(aeid)));
+    answer.insert("tier".into(), json!(tier));
     print(global.json, answer, |a| {
         lines(&[
             ("store", plain(&a["store"])),

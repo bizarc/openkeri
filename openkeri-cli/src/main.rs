@@ -16,6 +16,7 @@ mod exchange;
 mod group;
 mod id;
 mod keeper;
+mod keys;
 mod log;
 mod mailbox;
 mod net;
@@ -121,6 +122,15 @@ enum Command {
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
+    /// A random salt, for a new keeper.
+    #[command(subcommand)]
+    Salt(keys::Salt),
+    /// Keys a passkey's secret gives, outside the keeper.
+    #[command(subcommand)]
+    Key(keys::Key),
+    /// A recovery code: the key an identifier commits to, and the exit rotation it signs.
+    #[command(subcommand)]
+    Recovery(keys::Recovery),
     /// CESR streams as files: name each code, make the stream again, and verify every log,
     /// registry and credential in one.
     #[command(subcommand)]
@@ -163,6 +173,9 @@ fn main() -> ExitCode {
         Command::Credential(c) => credential::run(c, &global),
         Command::Exchange(c) => exchange::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
+        Command::Salt(c) => keys::run_salt(c, &global),
+        Command::Key(c) => keys::run_key(c, &global),
+        Command::Recovery(c) => keys::run_recovery(c, &global),
         Command::Stream(c) => stream::run(c, &global),
     };
     match done {

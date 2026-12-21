@@ -301,6 +301,40 @@ jobs:
           grep -q "$key" "$home/after"
           if grep -q "$old" "$home/after"; then exit 1; fi
 
+      # Keys made outside the keeper: an identifier commits to the key of a recovery code as
+      # its next key, and the code signs its exit rotation to a key a passkey's secret gives;
+      # keripy, taking the log, holds the rotation. A salt `salt new` makes gives keripy and
+      # this crate the same identifier.
+      - name: keripy takes an exit rotation a recovery code signs
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/exit"
+          mkdir -p "$home"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          salt="$("$cli" salt new --json | jq -r .salt)"
+          kli init --name exit --nopasscode --salt "$salt"
+          timeout 120 kli incept --name exit --alias same --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 0
+          "$cli" keeper new --no-passcode --salt "$salt"
+          test "$("$cli" id new same --json | jq -r .pre)" = "$(kli aid --name exit --alias same)"
+          python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="))' > "$home/code"
+          python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="))' > "$home/passkey"
+          recovery="$("$cli" recovery key --code-file "$home/code" --json)"
+          made="$("$cli" id new sam --next-digest "$(echo "$recovery" | jq -r .digest)" --json)"
+          pre="$(echo "$made" | jq -r .pre)"
+          next="$("$cli" key derive --secret-file "$home/passkey" --json | jq -r .digest)"
+          rotated="$("$cli" recovery rotate sam --code-file "$home/code" --next "$next" --json)"
+          echo "$rotated"
+          echo "$rotated" | jq -e '.outcome == "accepted" and .sn == 1'
+          "$cli" log export sam --out "$home/sam.cesr"
+          timeout 60 kli import --name exit --file "$home/sam.cesr"
+          kli kevers --name exit --prefix "$pre" --verbose | tee "$home/kevers"
+          grep -Eq "^Seq No:[[:space:]]+1$" "$home/kevers"
+          grep -q "$(echo "$recovery" | jq -r .key)" "$home/kevers"
+          grep -q "$next" "$home/kevers"
+
       - name: Start a keripy witness
         # The steps that need this witness report, whatever the step before did.
         if: ${{ !cancelled() }}

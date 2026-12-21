@@ -59,6 +59,16 @@ pub struct New {
     /// How many next keys to commit to.
     #[arg(long, default_value_t = 1)]
     next: u64,
+    /// Commit to this digest of a next key held elsewhere, in place of next keys of this
+    /// keeper: a recovery key ('recovery key'), a passkey's ('key derive') or another
+    /// keeper's. Repeat for more than one. The rotation is then signed where those keys are,
+    /// as with 'recovery rotate'.
+    #[arg(
+        long = "next-digest",
+        value_name = "D",
+        conflicts_with = "non_transferable"
+    )]
+    next_digests: Vec<String>,
     /// The signing threshold: a number, or weights such as "1/2,1/2,1/2" or JSON for nested
     /// weights. Without it, a majority of the keys.
     #[arg(long)]
@@ -116,6 +126,11 @@ pub struct Rotate {
     /// How many new next keys to commit to.
     #[arg(long, default_value_t = 1)]
     next: u64,
+    /// Commit to this digest of a next key held elsewhere, in place of new next keys of this
+    /// keeper. Repeat for more than one. The next rotation is then signed where those keys
+    /// are, as with 'recovery rotate'.
+    #[arg(long = "next-digest", value_name = "D")]
+    next_digests: Vec<String>,
     /// The signing threshold of the keys now in use. Without it, a majority of them.
     #[arg(long)]
     threshold: Option<String>,
@@ -391,12 +406,29 @@ fn sign_and_send(
     wait: u64,
 ) -> Result<Map<String, Value>> {
     let message = sign(session, pre, event)?;
+    send(
+        session,
+        &message,
+        witnessed,
+        std::time::Duration::from_secs(wait),
+    )
+}
+
+/// Sends a signed establishment or interaction event: to the identifier's witnesses where it
+/// has some, otherwise into the log. The caller commits.
+pub fn send(
+    session: &mut Session,
+    message: &Value,
+    witnessed: bool,
+    wait: std::time::Duration,
+) -> Result<Map<String, Value>> {
+    let message = message.clone();
     let mut answer = Map::new();
     let delegated = openkeri::event::Message::parse_bytes(&crate::log::bytes_of(&message)?)?
         .first()
         .is_some_and(witness::delegated);
     if witnessed {
-        let spread = witness::spread(session, &message, std::time::Duration::from_secs(wait))?;
+        let spread = witness::spread(session, &message, wait)?;
         let outcome = match (spread.sent.witnessed, delegated) {
             (false, _) => "waits for witness receipts",
             (true, true) => "waits for its delegator's approval",
@@ -417,6 +449,24 @@ fn sign_and_send(
     answer.insert("receipts".into(), Value::Null);
     answer.insert("message".into(), message);
     Ok(answer)
+}
+
+/// Whether the identifier's latest establishment event commits to next keys.
+fn commits_to_next(session: &Session, pre: &str) -> bool {
+    let Ok(log) = session.call("party.log", json!({ "pre": pre })) else {
+        return false;
+    };
+    let Ok(messages) = crate::log::bytes_of(&log["stream"])
+        .and_then(|b| openkeri::event::Message::parse_bytes(&b))
+    else {
+        return false;
+    };
+    messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.event.ilk(), "icp" | "rot" | "dip" | "drt"))
+        .and_then(|m| m.event.ked["n"].as_array().map(|n| !n.is_empty()))
+        .unwrap_or(false)
 }
 
 /// Takes a signed event into the log as a local event. Gives the message and the outcome.
@@ -449,14 +499,16 @@ fn new(c: New, global: &Global) -> Result<()> {
     let (count, next) = match c.non_transferable {
         true if c.keys != 1 => return fail("a non-transferable identifier has one key"),
         true => (1, 0),
+        false if !c.next_digests.is_empty() => (c.keys, c.next_digests.len() as u64),
         false if c.next == 0 => {
             return fail("an identifier with no next keys can never rotate: use --non-transferable")
         }
         false => (c.keys, c.next),
     };
+    let given = crate::keys::digests(&c.next_digests)?;
     let mut terms = json!({
         "count": count,
-        "next_count": next,
+        "next_count": if given.is_empty() { next } else { 0 },
         "random": c.random,
         "transferable": !c.non_transferable,
     });
@@ -477,7 +529,10 @@ fn new(c: New, global: &Global) -> Result<()> {
         (Some(toad), _) => toad,
         (None, n) => openkeri::witness::ample(n).min(n),
     };
-    let keys = session.call("party.keeper.incept", terms)?;
+    let mut keys = session.call("party.keeper.incept", terms)?;
+    if !given.is_empty() {
+        keys["next"] = json!(given);
+    }
     let made = party::call(
         "incept",
         json!({
@@ -651,10 +706,29 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
         .cloned()
         .chain(adds.iter().map(|a| json!(a)))
         .collect();
-    let keys = session.call(
-        "party.keeper.rotate",
-        json!({ "pre": pre, "next_count": c.next }),
-    )?;
+    let given = crate::keys::digests(&c.next_digests)?;
+    let next = match given.is_empty() {
+        true => c.next,
+        false => given.len() as u64,
+    };
+    let mut keys = session
+        .call(
+            "party.keeper.rotate",
+            json!({ "pre": pre, "next_count": if given.is_empty() { next } else { 0 } }),
+        )
+        .map_err(
+            |e| match e.0.contains("has no next keys") && commits_to_next(&session, &pre) {
+                true => crate::Error(format!(
+                "this keeper holds no next keys of '{}': the identifier committed to keys held \
+                 elsewhere, which sign its rotation ('openkeri recovery rotate')",
+                c.name
+            )),
+                false => e,
+            },
+        )?;
+    if !given.is_empty() {
+        keys["next"] = json!(given);
+    }
     let count = keys["keys"].as_array().map_or(0, Vec::len) as u64;
     let made = party::call(
         "rotate",
@@ -665,7 +739,7 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
             "keys": keys["keys"],
             "next": keys["next"],
             "threshold": threshold(c.threshold.as_deref(), count)?,
-            "next_threshold": threshold(c.next_threshold.as_deref(), c.next)?,
+            "next_threshold": threshold(c.next_threshold.as_deref(), next)?,
             "witness_threshold": toad,
             "cuts": cuts,
             "adds": adds,

@@ -71,12 +71,27 @@ for the releases that follow, in the order they will be built.
 |---|---|---|
 | `keeper new [--salt S] [--tier low\|med\|high] [--no-passcode]` | makes the keeper of a new store | built |
 | `keeper show` | whether it is sealed, its tier, its aeid, the identifiers it holds keys for | built |
-| `keeper passcode` | seals the keeper under a new passcode | planned |
-| `salt new` | a random salt, for `keeper new --salt` | planned |
-| `key derive --secret-file F` | the keys a passkey's secret gives, by HKDF | planned |
-| `recovery key --code-file F` | the recovery key and the digest an identifier commits to | planned |
-| `recovery rotate <id> --code-file F --next D...` | the exit rotation a recovery code signs | planned |
-| `id new --next-digest D...`, `id rotate --next-digest D...` | commit to next keys held in another keeper, such as one kept offline | planned |
+| `keeper passcode [--new-passcode-file F] [--no-passcode]` | seals the keeper under a new passcode | built |
+| `salt new` | a random salt, for `keeper new --salt` | built |
+| `key derive --secret-file F [--rotation N] [--place N] [--algorithm A] [--non-transferable] [--stem S]` | the key a passkey's secret gives, by HKDF: its key, digest and path | built |
+| `recovery key --code-file F` | the recovery key and the digest an identifier commits to | built |
+| `recovery rotate <id> --code-file F --next D... [--next-threshold T] [--wait S]` | the exit rotation a recovery code signs | built |
+| `id new --next-digest D...`, `id rotate --next-digest D...` | commit to next keys held in another keeper, such as one kept offline | built |
+
+`keeper passcode` opens the keeper with its present passcode, as any
+command does. The new passcode comes from `--new-passcode-file`, the
+variable `OPENKERI_NEW_PASSCODE`, or the terminal, which asks twice.
+
+A passkey's secret and a recovery code are read from files, as URL-safe
+Base64, so they never appear on a command line. None of these commands
+prints a seed. A recovery code gives one key. Commit an identifier to it
+with `id new --next-digest` (or `id rotate --next-digest`), taking the
+digest from `recovery key`. Later, `recovery rotate` signs the exit
+rotation with the code, moving the identifier to next keys held
+elsewhere, such as those `key derive` gives. It needs no passcode, and
+the rotation goes to the identifier's witnesses as any rotation does.
+Once an identifier commits to keys held elsewhere, `id rotate` from this
+keeper is refused, because this keeper does not hold those keys.
 
 ### Identifiers
 

@@ -268,8 +268,20 @@ fn sign(session: &Session, pre: &str, event: &Value) -> Result<Value> {
     Ok(message["message"].clone())
 }
 
-/// A routed message (a reply, a query, an exchange) signed by one of the controller's own
-/// identifiers under its latest establishment event, as keripy signs one.
+/// A query signed by one of the controller's own identifiers with its latest keys, named by
+/// the identifier alone, as keripy signs a query and as it reads one.
+pub fn endorse_query(session: &Session, pre: &str, event: &Value) -> Result<Value> {
+    let signed = session.call("party.keeper.sign", json!({ "pre": pre, "text": event }))?;
+    let message = party::call(
+        "message",
+        json!({ "event": event, "signatures": signed["signatures"], "signer": pre }),
+    )?;
+    Ok(message["message"].clone())
+}
+
+/// A routed message (a reply, an exchange) signed by one of the controller's own identifiers
+/// under its latest establishment event, named by its sequence number and digest, as keripy
+/// signs one.
 pub fn endorse(session: &Session, pre: &str, event: &Value) -> Result<Value> {
     let held = state(session, pre)?;
     let established = held["events"]

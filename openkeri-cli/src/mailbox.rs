@@ -11,7 +11,7 @@ use openkeri::event::Message;
 use openkeri::store::Store;
 use serde_json::{json, Map, Value};
 
-use crate::id::{endorse, own_pre};
+use crate::id::{endorse_query, own_pre};
 use crate::keeper::open_with_keys;
 use crate::log::{bytes_of, given};
 use crate::out::{plain, print};
@@ -114,7 +114,7 @@ fn read(c: Read, global: &Global) -> Result<()> {
                 "q": { "pre": pre, "topics": places, "i": pre, "src": host },
             }),
         )?;
-        let signed = endorse(&session, &pre, &query["message"])?;
+        let signed = endorse_query(&session, &pre, &query["message"])?;
         let Some(query) = Message::parse_bytes(&bytes_of(&signed)?)?
             .into_iter()
             .next()

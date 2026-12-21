@@ -88,7 +88,11 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
                 next.extend(more.iter().filter_map(|u| u.as_str().map(str::to_string)));
             }
             if let Some(found) = introduced.get("endpoints").and_then(Value::as_array) {
-                endpoints.extend(found.iter().cloned());
+                for endpoint in found {
+                    if !endpoints.contains(endpoint) {
+                        endpoints.push(endpoint.clone());
+                    }
+                }
             }
             if let Some(found) = introduced.get("data") {
                 data = Some(found.clone());

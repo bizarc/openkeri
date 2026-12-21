@@ -2224,6 +2224,10 @@ impl Log {
     ///
     /// The store is another handle on the store the log's changes are written to: a clone of an
     /// `openkeri_store::File`, or of a [`store::Shared`].
+    ///
+    /// The log is the store's one writer. It knows the identifiers the store held when it
+    /// opened and those it has taken since; a log another writer puts in the same store is not
+    /// read back, and an event of that identifier arriving here is taken as new.
     pub fn open_through<S>(store: &S, limit: usize) -> Result<Self>
     where
         S: Store + Clone + Send + Sync + 'static,
@@ -2377,7 +2381,6 @@ impl Log {
                 ..Kels::default()
             },
             ledger: self.ledger.clone(),
-            escrow_limit: self.escrow_limit,
             ..Self::default()
         };
         let own: Vec<(u64, String)> = self
@@ -2401,6 +2404,9 @@ impl Log {
     /// A stored event that does not verify, or that lands at another first-seen number than
     /// the store says, is an error: the store was altered, or is not this log's. The escrowed
     /// messages are offered again last.
+    ///
+    /// The log is the store's one writer from then on: what another writer adds to the store
+    /// later is not seen. The escrow limit does not apply while the store is replayed.
     pub fn load(&mut self, store: &dyn Store) -> Result<()> {
         if !self.kels.held.is_empty() || !self.escrows.is_empty() {
             return err("a log that holds events is not loaded from a store");
@@ -2435,7 +2441,22 @@ impl Log {
     /// number the store gives it. An identifier of the validator's own counts from the place it
     /// was named at: events taken before that came as they came. Gives the identifiers of the
     /// validator's own named after the last record.
+    ///
+    /// The escrow limit does not apply while the store is replayed: an endorsement it holds was
+    /// verified when it was taken, and one whose endorser's log comes later in the replay, or is
+    /// the log being replayed, waits for it however full the escrow is.
     fn replay(
+        &mut self,
+        records: &[Record],
+        own: Vec<(u64, String)>,
+    ) -> Result<Vec<(u64, String)>> {
+        let limit = std::mem::replace(&mut self.escrow_limit, usize::MAX);
+        let replayed = self.replay_within(records, own);
+        self.escrow_limit = limit;
+        replayed
+    }
+
+    fn replay_within(
         &mut self,
         records: &[Record],
         own: Vec<(u64, String)>,

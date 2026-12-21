@@ -450,6 +450,49 @@ jobs:
           kli status --name cli-member --alias team | tee "$home/status"
           grep -q "Seq No:.*1" "$home/status"
 
+          # The group takes part in the credential exchange: the command line proposes the
+          # group's apply to kim's mailbox (`/multisig/exn`), `kli ipex join` verifies carol's
+          # signature, signs, and sends its own back. Once carol reads it, the apply holds
+          # both, and carol, whose key signs first, is the member keripy elects to send it, to
+          # kim's own identifier, where keripy takes it with both signatures.
+          made="$("$cli" exchange apply team --to kim \
+            --schema EAJUzx2s17wuQMiOi1M-9bRXYp8ZJqWMc-S8k_p7GH4Q --json)"
+          echo "$made"
+          echo "$made" | jq -e --arg kim "$kim" '.waiting == true and .members[$kim] == [$wan]' \
+            --arg wan "$wan"
+          apply="$(echo "$made" | jq -r .said)"
+          PYTHONUNBUFFERED=1 timeout 120 kli ipex join --name cli-member --auto \
+            > "$home/ipex-join" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            if "$cli" exchange show "$apply" --json > "$home/apply" 2> /dev/null \
+              && jq -e '.message.sent == true' "$home/apply" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/apply" || true
+          if ! jq -e '.message.sent == true and .message.step == "apply"' "$home/apply"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/ipex-join"
+            exit 1
+          fi
+          if ! wait "$joiner"; then
+            cat "$home/ipex-join"
+            exit 1
+          fi
+          cat "$home/ipex-join"
+          grep -q "$apply" "$home/ipex-join"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name cli-member --alias kim --poll --said --type apply \
+              > "$home/applies" 2>&1 || true
+            if grep -q "$apply" "$home/applies"; then break; fi
+            sleep 2
+          done
+          cat "$home/applies"
+          grep -q "$apply" "$home/applies"
+
       # A partial rotation: a group of kim and carol, where either member's next key is enough
       # to rotate, rotates with carol's key alone. Her key comes into use at place 0 from place
       # 1 of the next keys, so its signature carries two places. keripy's witness receipts the

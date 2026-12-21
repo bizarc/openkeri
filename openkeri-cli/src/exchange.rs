@@ -17,18 +17,22 @@
 //! grant` does. Before the grant go the issuer's log and the credential's registry, so that
 //! the other party can verify what it is given.
 //!
-//! The library takes the message of a grant, not the parts it embeds; `mailbox read` takes
-//! each part as well, with the attachments the grant carries for it.
+//! A credential of a blindable registry is granted without the blocks that open its state, as
+//! they would pass through the other party's mailbox host. The grant carries instead the
+//! registry's salt, sealed to the other party's current key, in its attribute `salt` (an
+//! addition of openkeri's to keripy's grant): `admit` opens it with the keeper and reads the
+//! state with it. A copy of a set is not granted, as the exchange has no place for its proof.
 //!
-//! Two kinds of credential are not granted, as the exchange would show more than it should:
-//! a copy of a set, whose proof the exchange has no place for, and a credential of a
-//! blindable registry, whose blocks would pass through the other party's mailbox host.
+//! A group of the controller's takes part as any identifier does. Its member signs each
+//! message and proposes it to the other members, as keripy's `/multisig/exn`; they sign it
+//! with `exchange join`. Once enough have signed, the member keripy elects sends it: the one
+//! whose key signed at the lowest place.
 
 use clap::{Args, Subcommand};
 use openkeri::acdc::{Credential, Signed};
 use openkeri::event::{Event, Format, Message, Pathed};
 use openkeri::ipex::{self, Envelope, Issuance};
-use openkeri::said::Kind;
+use openkeri::said::{Kind, Sad};
 use serde_json::{json, Map, Value};
 
 use crate::credential::{credentials_in, record, records};
@@ -37,7 +41,7 @@ use crate::id::{alias_of, endorse, own_pre, resolve};
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::log::{bytes_of, given};
 use crate::out::{lines, plain, print};
-use crate::party::{Session, CREDENTIAL, EXCHANGE};
+use crate::party::{Session, CREDENTIAL, EXCHANGE, GROUP_EXCHANGE, REGISTRY};
 use crate::{fail, Global, Result};
 
 /// The topic keripy sends the exchange under.
@@ -59,6 +63,9 @@ pub enum Exchange {
     Admit(Answer),
     /// Refuse a message that arrived. It ends the exchange.
     Spurn(Answer),
+    /// Sign, as the controller's member, a message another member of a group proposed; the
+    /// signature that makes enough sends it.
+    Join(Join),
     /// The messages of the exchange sent and received, and whose turn each leaves.
     List,
     /// One message, and the thread it belongs to.
@@ -141,6 +148,14 @@ pub struct Answer {
 }
 
 #[derive(Args)]
+pub struct Join {
+    /// The group, by alias or prefix.
+    group: String,
+    /// The message proposed, by its digest.
+    said: String,
+}
+
+#[derive(Args)]
 pub struct Show {
     /// The message, by its digest.
     said: String,
@@ -154,6 +169,7 @@ pub fn run(command: Exchange, global: &Global) -> Result<()> {
         Exchange::Grant(c) => grant(c, global),
         Exchange::Admit(c) => admit(c, global),
         Exchange::Spurn(c) => answer(c, "spurn", global),
+        Exchange::Join(c) => join(c, global),
         Exchange::List => list(global),
         Exchange::Show(c) => show(c, global),
     }
@@ -222,11 +238,12 @@ pub fn note(session: &mut Session, stream: &[u8]) -> Result<()> {
         return Ok(());
     };
     for message in messages {
-        if !matches!(message.event.ilk(), "exn" | "xip") || step_of(&message.event).is_none() {
+        if message.event.ked.get("r").and_then(Value::as_str) == Some("/multisig/exn") {
+            note_proposal(session, &message)?;
             continue;
         }
-        if step_of(&message.event) == Some("grant") {
-            take_parts(session, &message)?;
+        if !matches!(message.event.ilk(), "exn" | "xip") || step_of(&message.event).is_none() {
+            continue;
         }
         let said = message.event.said().to_string();
         if record(session, EXCHANGE, &said)?.is_none() {
@@ -236,23 +253,53 @@ pub fn note(session: &mut Session, stream: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn take_parts(session: &Session, grant: &Message) -> Result<()> {
-    for label in ["anc", "iss", "acdc"] {
-        let Some((_, path)) = openkeri::routed::embedded(&grant.event, label) else {
-            continue;
-        };
-        let Some(pathed) = grant.pathed.iter().find(|p| p.path == path) else {
-            continue;
-        };
-        let part = pathed.message(&grant.event)?;
-        // A part the controller holds already, or cannot check yet, is no reason to refuse
-        // the delivery: `exchange admit` verifies the credential before it admits.
-        let _ = session.call(
-            "party.take",
-            json!({ "stream": given(&part.encode_bytes()?) }),
-        );
+/// Keeps a message of the exchange another member proposes to a group, for `exchange join`.
+fn note_proposal(session: &mut Session, message: &Message) -> Result<()> {
+    let Ok((event, _)) = openkeri::group::proposed(&message.event) else {
+        return Ok(());
+    };
+    let said = event.said().to_string();
+    if step_of(&event).is_none() {
+        return Ok(());
     }
+    if let Some(mut kept) = record(session, GROUP_EXCHANGE, &said)? {
+        // Another member's signature: where it makes enough, the message goes out.
+        send_when_complete(session, &mut kept)?;
+        session.put(GROUP_EXCHANGE, &said, &kept.to_string());
+        return Ok(());
+    }
+    let mut kept = kept(&event, false);
+    kept["gid"] = json!(event.pre());
+    kept["member"] = json!(message.event.pre());
+    kept["proposal"] = given(&message.encode_bytes()?);
+    kept["joined"] = json!(false);
+    session.put(GROUP_EXCHANGE, &said, &kept.to_string());
     Ok(())
+}
+
+/// The group of the controller's that `pre` is, where it is one.
+fn group_of(session: &Session, pre: &str) -> Result<Option<Value>> {
+    Ok(crate::party::groups(session.file())?
+        .into_iter()
+        .map(|(_, g)| g)
+        .find(|g| g["pre"] == pre))
+}
+
+/// One of the controller's identifiers, or a group of theirs, by alias or prefix.
+fn party_pre(session: &Session, name: &str) -> Result<String> {
+    let pre = resolve(session.file(), name)?;
+    match group_of(session, &pre)? {
+        Some(_) => Ok(pre),
+        None => own_pre(session, name),
+    }
+}
+
+/// The identifier whose keys sign for `pre`: itself, or the member of a group.
+fn signer_for(session: &Session, pre: &str) -> Result<String> {
+    Ok(match group_of(session, pre)? {
+        Some(group) => plain(&group["member"]),
+        None => pre.to_string(),
+    })
 }
 
 /// The message answered, held and addressed to `pre`, and not answered yet.
@@ -275,7 +322,9 @@ fn answered_message(session: &Session, pre: &str, said: &str) -> Result<(Value, 
 }
 
 /// Signs a message of the exchange as `pre`, takes it into the controller's own exchange, and
-/// sends it to `to`, after `before`. Gives the hosts that took it.
+/// sends it to `to`, after `before`. A group's member proposes it to the other members
+/// instead, and it goes out once enough have signed. Gives what to report: the hosts that
+/// took it, and for a group, the members told and whether it waits for them.
 fn send(
     session: &mut Session,
     pre: &str,
@@ -283,14 +332,34 @@ fn send(
     event: &Event,
     pathed: Vec<Pathed>,
     before: Vec<Message>,
-) -> Result<(Vec<String>, Vec<u8>)> {
+) -> Result<Map<String, Value>> {
+    if let Some(group) = group_of(session, pre)? {
+        return propose(session, &group, event, pathed, before);
+    }
     let signed = endorse(session, pre, &given(&event.raw))?;
-    let Some(mut message) = Message::parse_bytes(&bytes_of(&signed)?)?
+    let Some(message) = Message::parse_bytes(&bytes_of(&signed)?)?
         .into_iter()
         .next()
     else {
         return fail("the signed message holds no message");
     };
+    let hosts = send_signed(session, pre, to, message, pathed, before)?;
+    session.put(EXCHANGE, event.said(), &kept(event, true).to_string());
+    let mut answer = Map::new();
+    answer.insert("hosts".into(), json!(hosts));
+    Ok(answer)
+}
+
+/// Takes a signed message of the exchange into the controller's own exchange, and sends it to
+/// `to` from `sender`, after `before`. Gives the hosts that took it.
+fn send_signed(
+    session: &mut Session,
+    sender: &str,
+    to: &str,
+    mut message: Message,
+    pathed: Vec<Pathed>,
+    before: Vec<Message>,
+) -> Result<Vec<String>> {
     message.pathed = pathed;
     let bytes = message.encode_bytes()?;
     let taken = session.call(
@@ -305,9 +374,131 @@ fn send(
     }
     let mut all = before;
     all.push(message);
-    let hosts = deliver(session, pre, to, TOPIC, &all)?;
-    session.put(EXCHANGE, event.said(), &kept(event, true).to_string());
-    Ok((hosts, bytes))
+    deliver(session, sender, to, TOPIC, &all)
+}
+
+/// Signs a message of a group's as its member, and proposes it to the other members, with
+/// `before`, what verifies it. Once enough have signed, it goes out from the member that keripy
+/// elects (see `send_when_complete`).
+fn propose(
+    session: &mut Session,
+    group: &Value,
+    event: &Event,
+    parts: Vec<Pathed>,
+    before: Vec<Message>,
+) -> Result<Map<String, Value>> {
+    let (gid, member) = (plain(&group["pre"]), plain(&group["member"]));
+    let mut members = texts(&group["smids"]);
+    for m in texts(&group["rmids"]) {
+        if !members.contains(&m) {
+            members.push(m);
+        }
+    }
+    let (proposal, _) = crate::group::propose_exchange(session, &member, &gid, event, &parts)?;
+    // The other members get what verifies the message before it, as the other party will.
+    let mut coordination = before;
+    coordination.push(proposal.clone());
+    let told = crate::group::send_to_members(session, &member, &members, &coordination);
+    let mut kept_proposal = match record(session, GROUP_EXCHANGE, event.said())? {
+        Some(held) => held,
+        None => {
+            let mut fresh = kept(event, false);
+            fresh["gid"] = json!(gid);
+            fresh["member"] = json!(member);
+            fresh["proposal"] = given(&proposal.encode_bytes()?);
+            fresh
+        }
+    };
+    kept_proposal["joined"] = json!(true);
+    let hosts = send_when_complete(session, &mut kept_proposal)?;
+    session.put(GROUP_EXCHANGE, event.said(), &kept_proposal.to_string());
+    let mut answer = Map::new();
+    answer.insert("group".into(), json!(gid));
+    answer.insert("members".into(), told);
+    answer.insert("waiting".into(), json!(kept_proposal["complete"] != true));
+    answer.insert("lead".into(), json!(hosts.is_some()));
+    answer.insert("hosts".into(), json!(hosts.unwrap_or_default()));
+    Ok(answer)
+}
+
+/// The parts a group's message embeds, with their attachments, from the coordination message
+/// kept: within the place the message sits.
+fn parts_of(proposed: &Value) -> Result<Vec<Pathed>> {
+    let Some(proposal) = Message::parse_bytes(&bytes_of(&proposed["proposal"])?)?
+        .into_iter()
+        .next()
+    else {
+        return fail("the proposal kept holds no message");
+    };
+    let (_, root) = openkeri::group::proposed(&proposal.event)?;
+    Ok(proposal
+        .pathed
+        .iter()
+        .find(|p| p.path == root)
+        .map(|p| p.pathed.clone())
+        .unwrap_or_default())
+}
+
+/// Sends a group's message once enough members have signed it, where the controller's member
+/// is the one to send it: as keripy elects it, the member whose key signed at the lowest place.
+/// The member's next `mailbox read` sends it where the last signature comes from another.
+/// Notes in the record that the message is complete, and gives the hosts that took it where
+/// it went out from here.
+fn send_when_complete(session: &mut Session, proposed: &mut Value) -> Result<Option<Vec<String>>> {
+    if proposed["sent"] == true {
+        return Ok(None);
+    }
+    let event = event_of(proposed)?;
+    let gathered = session.call("party.gather", json!({ "event": given(&event.raw) }))?;
+    if gathered["ready"] != true {
+        return Ok(None);
+    }
+    proposed["complete"] = json!(true);
+    let Some(complete) = Message::parse_bytes(&bytes_of(&gathered["complete"])?)?
+        .into_iter()
+        .next()
+    else {
+        return fail("the interface gave no message complete");
+    };
+    let gid = plain(&proposed["gid"]);
+    let Some(group) = group_of(session, &gid)? else {
+        return Ok(None);
+    };
+    let member = plain(&group["member"]);
+    let lowest = complete
+        .endorsements
+        .iter()
+        .flat_map(|e| &e.signatures)
+        .map(|s| s.index as usize)
+        .min();
+    let keys = texts(&crate::id::state(session, &gid)?["keys"]);
+    let own = texts(&crate::id::state(session, &member)?["keys"]);
+    if !lowest
+        .and_then(|i| keys.get(i))
+        .is_some_and(|key| own.contains(key))
+    {
+        return Ok(None);
+    }
+    let mut before = messages(session, json!({ "pre": gid }))?;
+    if step_of(&event) == Some("grant") {
+        if let Ok((credential, _)) = ipex::credential(&event) {
+            before.extend(backing(session, &credential)?);
+        }
+    }
+    let to = plain(&proposed["to"]);
+    let hosts = send_signed(session, &member, &to, complete, parts_of(proposed)?, before)?;
+    proposed["sent"] = json!(true);
+    session.put(EXCHANGE, event.said(), &kept(&event, true).to_string());
+    Ok(Some(hosts))
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
 }
 
 fn sent(
@@ -316,7 +507,6 @@ fn sent(
     step: &str,
     event: &Event,
     to: &str,
-    hosts: Vec<String>,
     mut extra: Map<String, Value>,
 ) -> Result<()> {
     let to_name = alias_of(session.file(), to)?.unwrap_or(to.to_string());
@@ -324,15 +514,47 @@ fn sent(
     extra.insert("step".into(), json!(step));
     extra.insert("said".into(), json!(event.said()));
     extra.insert("to".into(), json!(to));
-    extra.insert("hosts".into(), json!(hosts));
     print(global.json, extra, |a| {
+        // What a step leaves out reads as nothing.
+        let a = &Value::Object(a.clone());
         let mut rows = vec![
             (
-                "sent",
+                match (a["waiting"] == true, a["lead"] == false) {
+                    (true, _) => "proposed",
+                    (false, true) => "signed",
+                    (false, false) => "sent",
+                },
                 format!("{} {}", plain(&a["step"]), plain(&a["said"])),
             ),
             ("to", to_name.clone()),
         ];
+        if a["waiting"] == true {
+            rows.push((
+                "waits for",
+                "the other members' signatures: openkeri exchange join".into(),
+            ));
+        } else if a["lead"] == false {
+            rows.push((
+                "goes out",
+                "from the member whose key signed first, at its next mailbox read".into(),
+            ));
+        }
+        for (member, took) in a["members"].as_object().into_iter().flatten() {
+            let said = match took.get("error") {
+                Some(e) => format!("{member}: not reached: {}", plain(e)),
+                None => format!("{member}: told"),
+            };
+            rows.push(("member", said));
+        }
+        if a["sealed_salt"] == true {
+            rows.push((
+                "registry",
+                "blindable: its salt goes sealed to the recipient's key".into(),
+            ));
+        }
+        if let Some(n) = a.get("disclosed") {
+            rows.push(("disclosed", format!("{} blinded update(s)", plain(n))));
+        }
         if a.get("credential").is_some_and(Value::is_string) {
             rows.push(("credential", plain(&a["credential"])));
         }
@@ -384,7 +606,7 @@ fn starting<'a>(
 
 fn apply(c: Apply, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.id)?;
+    let pre = party_pre(&session, &c.id)?;
     let to = resolve(session.file(), &c.to)?;
     let attributes = match &c.attributes {
         Some(text) => serde_json::from_str(text)
@@ -397,10 +619,9 @@ fn apply(c: Apply, global: &Global) -> Result<()> {
         json!(c.schema),
         attributes,
     )?;
-    let (hosts, _) = send(&mut session, &pre, &to, &event, vec![], vec![])?;
-    let mut extra = Map::new();
+    let mut extra = send(&mut session, &pre, &to, &event, vec![], vec![])?;
     extra.insert("schema".into(), json!(c.schema));
-    sent(session, global, "apply", &event, &to, hosts, extra)
+    sent(session, global, "apply", &event, &to, extra)
 }
 
 /// A credential the controller holds, as it was signed or taken, with its record.
@@ -433,7 +654,7 @@ fn going_to(session: &Session, to: Option<&str>, credential: &Credential) -> Res
 
 fn offer(c: Offer, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.id)?;
+    let pre = party_pre(&session, &c.id)?;
     let (_, signed) = held(&session, &c.credential)?;
     let shown = match c.metadata {
         true => signed.credential.metadata(true)?,
@@ -455,11 +676,10 @@ fn offer(c: Offer, global: &Global) -> Result<()> {
             (ipex::offer(&envelope, &shown, None)?, to)
         }
     };
-    let (hosts, _) = send(&mut session, &pre, &to, &event, vec![], vec![])?;
-    let mut extra = Map::new();
+    let mut extra = send(&mut session, &pre, &to, &event, vec![], vec![])?;
     extra.insert("credential".into(), json!(shown.said()));
     extra.insert("metadata".into(), json!(c.metadata));
-    sent(session, global, "offer", &event, &to, hosts, extra)
+    sent(session, global, "offer", &event, &to, extra)
 }
 
 /// The messages of a stream, as the controller holds them.
@@ -469,7 +689,7 @@ fn messages(session: &Session, args: Value) -> Result<Vec<Message>> {
 
 fn grant(c: Grant, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.id)?;
+    let pre = party_pre(&session, &c.id)?;
     let (kept, signed) = held(&session, &c.credential)?;
     let credential = &signed.credential;
     let issuer = credential.issuer().to_string();
@@ -478,16 +698,29 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
     let mut before = messages(&session, json!({ "pre": issuer }))?;
     let mut issuance = Issuance::default();
     let mut pathed = vec![Pathed::of("-e-acdc", &signed.message)];
+    let dt = openkeri_net::now();
+    let nonce = nonce()?;
+    let (to, agree) = match &c.answers {
+        Some(said) => {
+            let (prior, agree) = answered_message(&session, &pre, said)?;
+            (plain(&prior["from"]), Some(agree))
+        }
+        None => (going_to(&session, c.to.as_deref(), credential)?, None),
+    };
+    let mut attributes = Sad::new();
     if let Some(rd) = kept["registry"].as_str() {
-        let registry = messages(
+        let mut registry = messages(
             &session,
             json!({ "registry": rd, "credential": c.credential }),
         )?;
         if registry.iter().any(|m| !m.blinded.is_empty()) {
-            return fail(format!(
-                "the credential {} is stated in a blindable registry, and the blocks that open its state would pass through the other party's mailbox host, which would learn the state: give it with 'openkeri credential export'",
-                c.credential
-            ));
+            // The blocks would show the state to the other party's mailbox host: they stay
+            // here, and the salt that opens them goes sealed to the other party's key.
+            for m in &mut registry {
+                m.blinded.clear();
+            }
+            let salt = registry_salt(&session, rd, &kept)?;
+            attributes.insert("salt".into(), json!(seal_to(&session, &to, &salt)?));
         }
         // A registry as keripy keeps it: the grant embeds the event that issued the
         // credential and the key event that anchors it, as `kli ipex grant` does.
@@ -510,23 +743,16 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
         }
         before.extend(registry);
     }
-    let dt = openkeri_net::now();
-    let nonce = nonce()?;
-    let (event, to) = match &c.answers {
-        Some(said) => {
-            let (prior, agree) = answered_message(&session, &pre, said)?;
-            let to = plain(&prior["from"]);
-            let format = format(&version_of(&agree).to_string());
+    let sealed = !attributes.is_empty();
+    let event = match &agree {
+        Some(agree) => {
+            let format = format(&version_of(agree).to_string());
             let envelope = envelope(&pre, &to, &dt, &c.common.note, format);
-            (
-                ipex::grant(&envelope, credential, &issuance, Some(&agree))?,
-                to,
-            )
+            ipex::grant_with(&envelope, credential, &issuance, Some(agree), attributes)?
         }
         None => {
-            let to = going_to(&session, c.to.as_deref(), credential)?;
             let envelope = starting(&pre, &to, &dt, &c.common, &nonce);
-            (ipex::grant(&envelope, credential, &issuance, None)?, to)
+            ipex::grant_with(&envelope, credential, &issuance, None, attributes)?
         }
     };
     if version_of(&event) != 1 {
@@ -535,15 +761,15 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
             p.path = p.path.replace("-e-", "-a-");
         }
     }
-    let (hosts, _) = send(&mut session, &pre, &to, &event, pathed, before)?;
-    let mut extra = Map::new();
+    let mut extra = send(&mut session, &pre, &to, &event, pathed, before)?;
     extra.insert("credential".into(), json!(c.credential));
-    sent(session, global, "grant", &event, &to, hosts, extra)
+    extra.insert("sealed_salt".into(), json!(sealed));
+    sent(session, global, "grant", &event, &to, extra)
 }
 
 fn answer(c: Answer, step: &str, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.id)?;
+    let pre = party_pre(&session, &c.id)?;
     let (prior, event) = answered_message(&session, &pre, &c.said)?;
     let to = match prior["from"] == pre.as_str() {
         true => plain(&prior["to"]),
@@ -557,18 +783,31 @@ fn answer(c: Answer, step: &str, global: &Global) -> Result<()> {
         "admit" => ipex::admit(&envelope, &event)?,
         _ => ipex::spurn(&envelope, &event)?,
     };
-    let (hosts, _) = send(&mut session, &pre, &to, &made, vec![], vec![])?;
-    let mut extra = Map::new();
+    let mut extra = send(&mut session, &pre, &to, &made, vec![], vec![])?;
     extra.insert("answers".into(), json!(c.said));
-    sent(session, global, step, &made, &to, hosts, extra)
+    sent(session, global, step, &made, &to, extra)
 }
 
 fn admit(c: Answer, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.id)?;
+    let pre = party_pre(&session, &c.id)?;
     let (prior, grant) = answered_message(&session, &pre, &c.said)?;
     if prior["step"] != "grant" {
         return fail(format!("the message {} is not a grant", c.said));
+    }
+    // A credential of a blindable registry comes with the registry's salt sealed to this
+    // identifier's key: it opens the updates taken without their blocks.
+    let (credential, _) = ipex::credential(&grant)?;
+    let cipher = grant
+        .ked
+        .get("a")
+        .and_then(|a| a.get("salt"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut disclosed = None;
+    if let (Some(cipher), Some(rd)) = (&cipher, credential.registry()) {
+        let salt = open_sealed(&session, &pre, cipher)?;
+        disclosed = Some(disclose(&session, rd, &salt, &credential)?);
     }
     let report = session.call("party.admit", json!({ "grant": c.said }))?["report"].clone();
     if report["ok"] != true {
@@ -585,27 +824,194 @@ fn admit(c: Answer, global: &Global) -> Result<()> {
             c.said
         ));
     }
-    // Hold the credential, as `credential import` does.
-    let (credential, _) = ipex::credential(&grant)?;
+    // Hold the credential, as `credential import` does, with the salt as it came, sealed.
     let said = credential.said().to_string();
     if record(&session, CREDENTIAL, &said)?.is_none() {
-        let kept = json!({
+        let mut kept = json!({
             "said": said, "issuer": credential.issuer(), "registry": credential.registry(),
             "schema": credential.schema(), "recipient": credential.recipient(),
             "issued": false, "signed": given(&Signed::new(credential.clone()).encode()?),
         });
+        if let Some(cipher) = &cipher {
+            kept["salt"] = json!({ "cipher": cipher, "to": pre });
+        }
         session.put(CREDENTIAL, &said, &kept.to_string());
     }
     let to = plain(&prior["from"]);
     let dt = openkeri_net::now();
     let format = format(&version_of(&grant).to_string());
     let made = ipex::admit(&envelope(&pre, &to, &dt, &c.note, format), &grant)?;
-    let (hosts, _) = send(&mut session, &pre, &to, &made, vec![], vec![])?;
-    let mut extra = Map::new();
+    let mut extra = send(&mut session, &pre, &to, &made, vec![], vec![])?;
     extra.insert("answers".into(), json!(c.said));
     extra.insert("credential".into(), json!(said));
     extra.insert("verified".into(), json!(true));
-    sent(session, global, "admit", &made, &to, hosts, extra)
+    if let Some(n) = disclosed {
+        extra.insert("disclosed".into(), json!(n));
+    }
+    sent(session, global, "admit", &made, &to, extra)
+}
+
+// ---- the salt of a blindable registry ----
+
+/// The salt of a blindable registry: the controller's own, where it keeps the registry, or the
+/// one a grant sealed to one of its identifiers, opened with the keeper.
+fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<String> {
+    if let Some((_, registry)) = records(session, REGISTRY)?
+        .into_iter()
+        .find(|(_, r)| r["pre"] == rd && r["salt"].is_string())
+    {
+        return Ok(plain(&registry["salt"]));
+    }
+    match (
+        credential["salt"]["cipher"].as_str(),
+        credential["salt"]["to"].as_str(),
+    ) {
+        (Some(cipher), Some(to)) => open_sealed(session, to, cipher),
+        _ => fail(format!(
+            "the salt of the blindable registry {rd} is not held, and without it the other party cannot read the credential's state: give it with 'openkeri credential export'"
+        )),
+    }
+}
+
+/// A secret sealed to the current key of `to`: one identifier with one key, as only one key
+/// can open it.
+fn seal_to(session: &Session, to: &str, secret: &str) -> Result<String> {
+    let state = crate::id::state(session, to).map_err(|_| {
+        crate::Error(format!(
+            "the log of {to} is not held, so the salt of the registry cannot be sealed to its key: resolve its OOBI first"
+        ))
+    })?;
+    let keys = texts(&state["keys"]);
+    let [key] = keys.as_slice() else {
+        return fail(format!(
+            "{to} signs with {} keys, and the salt of a blindable registry is sealed to one: grant it to one of its members",
+            keys.len()
+        ));
+    };
+    Ok(plain(
+        &crate::party::call("cipher.encrypt", json!({ "key": key, "secret": secret }))?["cipher"],
+    ))
+}
+
+/// Opens a secret sealed to `pre`, or to the member that signs for it, with the keeper.
+fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<String> {
+    let signer = signer_for(session, pre)?;
+    match session.call(
+        "party.keeper.decrypt",
+        json!({ "pre": signer, "cipher": cipher }),
+    ) {
+        Ok(answer) => Ok(plain(&answer["plain"])),
+        Err(e) => fail(format!(
+            "the salt the grant carries does not open with the keys of {signer}: {}",
+            e.0
+        )),
+    }
+}
+
+/// Opens with the salt the blinded updates of a registry that state the credential: unbound,
+/// or bound to one of the key events of its recipient. Gives how many opened.
+fn disclose(session: &Session, rd: &str, salt: &str, credential: &Credential) -> Result<u64> {
+    let mut args = json!({ "registry": rd, "salt": salt, "credentials": [credential.said()] });
+    let mut opened = session.call("party.disclose", args.clone())?["disclosed"]
+        .as_u64()
+        .unwrap_or(0);
+    let events = match credential.recipient() {
+        Some(recipient) => crate::id::state(session, recipient)
+            .map(|s| s["events"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_default(),
+        None => vec![],
+    };
+    for event in events {
+        args["bound_sn"] = event["sn"].clone();
+        args["bound_said"] = event["said"].clone();
+        opened += session.call("party.disclose", args.clone())?["disclosed"]
+            .as_u64()
+            .unwrap_or(0);
+    }
+    Ok(opened)
+}
+
+// ---- a group's messages ----
+
+fn join(c: Join, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let gid = resolve(session.file(), &c.group)?;
+    let Some(group) = group_of(&session, &gid)? else {
+        return fail(format!("'{}' is not a group of this controller", c.group));
+    };
+    let Some(proposed) = record(&session, GROUP_EXCHANGE, &c.said)? else {
+        return fail(format!(
+            "no message {} is proposed to the group: read the mailbox first (openkeri mailbox read {})",
+            c.said, c.group
+        ));
+    };
+    if proposed["gid"] != gid.as_str() {
+        return fail(format!(
+            "the message {} is proposed to another group",
+            c.said
+        ));
+    }
+    if proposed["sent"] == true {
+        return fail(format!("the message {} went out already", c.said));
+    }
+    if proposed["joined"] == true {
+        return fail(format!(
+            "the controller's member has signed the message {} already",
+            c.said
+        ));
+    }
+    let event = event_of(&proposed)?;
+    let parts = parts_of(&proposed)?;
+    let to = plain(&proposed["to"]);
+    let step = step_of(&event).unwrap_or_default();
+    let mut extra = propose(&mut session, &group, &event, parts, vec![])?;
+    extra.insert("joined".into(), json!(true));
+    sent(session, global, step, &event, &to, extra)
+}
+
+/// What the other party needs to verify a credential that the controller holds: the issuer's
+/// log and the credential's registry, without blocks; nothing of what is not held.
+fn backing(session: &Session, credential: &Credential) -> Result<Vec<Message>> {
+    let mut all = messages(session, json!({ "pre": credential.issuer() })).unwrap_or_default();
+    if let Some(rd) = credential.registry() {
+        let mut registry = messages(
+            session,
+            json!({ "registry": rd, "credential": credential.said() }),
+        )
+        .unwrap_or_default();
+        for m in &mut registry {
+            m.blinded.clear();
+        }
+        all.extend(registry);
+    }
+    Ok(all)
+}
+
+/// The messages of the exchange proposed to the controller's groups and not sent yet.
+pub fn proposals(session: &Session) -> Result<Vec<Value>> {
+    let mut all = vec![];
+    for (_, mut m) in records(session, GROUP_EXCHANGE)? {
+        if m["sent"] == true || m["complete"] == true {
+            continue;
+        }
+        let group = crate::party::groups(session.file())?
+            .into_iter()
+            .find(|(_, g)| g["pre"] == m["gid"])
+            .map_or(plain(&m["gid"]), |(alias, _)| alias);
+        m["next"] = match m["joined"] == true {
+            true => json!(null),
+            false => json!(format!(
+                "openkeri exchange join {group} {}",
+                plain(&m["said"])
+            )),
+        };
+        if let Some(map) = m.as_object_mut() {
+            map.remove("event");
+            map.remove("proposal");
+        }
+        all.push(m);
+    }
+    Ok(all)
 }
 
 // ---- what is held ----
@@ -638,10 +1044,15 @@ fn turn(session: &Session, m: &Value) -> Result<(String, Vec<String>)> {
         return Ok(("answered".into(), vec![]));
     }
     let to = plain(&m["to"]);
-    let own: Vec<String> = crate::party::aliases(session.file())?
+    let mut own: Vec<String> = crate::party::aliases(session.file())?
         .into_iter()
         .map(|(_, pre)| pre)
         .collect();
+    own.extend(
+        crate::party::groups(session.file())?
+            .into_iter()
+            .map(|(_, g)| plain(&g["pre"])),
+    );
     if m["sent"] != true && own.contains(&to) {
         let name = alias_of(session.file(), &to)?.unwrap_or(to);
         let next = answers

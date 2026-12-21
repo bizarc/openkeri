@@ -614,6 +614,7 @@ fn every_command_has_help() {
         vec!["exchange", "grant", "--help"],
         vec!["exchange", "admit", "--help"],
         vec!["exchange", "spurn", "--help"],
+        vec!["exchange", "join", "--help"],
         vec!["exchange", "list", "--help"],
         vec!["exchange", "show", "--help"],
     ] {

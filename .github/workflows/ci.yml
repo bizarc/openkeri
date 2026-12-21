@@ -119,6 +119,42 @@ jobs:
           test "$(jq length "$home/ours")" -eq 3
           diff "$home/ours" "$home/theirs"
 
+      # A recovery: the command line rotates over two interactions keripy already holds, and
+      # keripy, taking the log again, holds the rotation in their place. No witnesses, as in the
+      # step before. The other direction is not run: keripy's command line makes no rotation
+      # over interactions (tests/KERIPY.md).
+      - name: keripy takes a recovery rotation this crate's command line makes
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/recovery"
+          mkdir -p "$home"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          "$cli" keeper new --no-passcode --tier test
+          made="$("$cli" id new rhea --json)"
+          pre="$(echo "$made" | jq -r .pre)"
+          old="$(echo "$made" | jq -r '.keys[0]')"
+          "$cli" id interact rhea --data '{"n": 1}'
+          "$cli" id interact rhea --data '{"n": 2}'
+          "$cli" log export rhea --out "$home/before.cesr"
+          kli init --name recovery --nopasscode --salt 0AAopenkeri-ci-salt-0030
+          timeout 60 kli import --name recovery --file "$home/before.cesr"
+          kli kevers --name recovery --prefix "$pre" | tee "$home/before"
+          grep -Eq "^Seq No:[[:space:]]+2$" "$home/before"
+          made="$("$cli" id rotate rhea --recover --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "recovered" and .sn == 1'
+          key="$(echo "$made" | jq -r '.keys[0]')"
+          # The stream holds every event as first seen: the two interactions, then the
+          # rotation at sequence number 1 that supersedes them.
+          "$cli" log export rhea --out "$home/after.cesr"
+          timeout 60 kli import --name recovery --file "$home/after.cesr"
+          kli kevers --name recovery --prefix "$pre" | tee "$home/after"
+          grep -Eq "^Seq No:[[:space:]]+1$" "$home/after"
+          grep -q "$key" "$home/after"
+          if grep -q "$old" "$home/after"; then exit 1; fi
+
       - name: Start a keripy witness
         # The steps that need this witness report, whatever the step before did.
         if: ${{ !cancelled() }}
@@ -208,7 +244,9 @@ jobs:
           kli kevers --name looker --prefix "$dave" | tee "$home/dave"
           grep -Eq "^Seq No:[[:space:]]+0$" "$home/dave"
           grep -q "Delegator:  $pre" "$home/dave"
-          ! grep -q "Not Anchored" "$home/dave"
+          # `! command` never stops a script that runs with -e, so each check that something is
+          # absent fails the step itself.
+          if grep -q "Not Anchored" "$home/dave"; then exit 1; fi
           # keripy as the delegator: the command line sends erin's request to boss's mailbox at
           # the witness, signed by carol as proxy, as keripy's delegate does, and
           # `kli delegate confirm` finds it there and anchors it.
@@ -328,6 +366,97 @@ jobs:
           kli status --name cli-member --alias team | tee "$home/status"
           grep -q "Seq No:.*1" "$home/status"
 
+      # A partial rotation: a group of kim and carol, where either member's next key is enough
+      # to rotate, rotates with carol's key alone. Her key comes into use at place 0 from place
+      # 1 of the next keys, so its signature carries two places. keripy's witness receipts the
+      # rotation, and keripy, resolving the group's introduction, holds it.
+      - name: keripy takes a group rotation that reveals one of two next keys
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          kim="$(kli aid --name cli-member --alias kim)"
+          test -n "$kim"
+          made="$("$cli" group new pair --member carol --participant kim --participant carol \
+            --next-threshold 1 --witness wan --json)"
+          echo "$made"
+          said="$(echo "$made" | jq -r .said)"
+          pair="$(echo "$made" | jq -r .pre)"
+          PYTHONUNBUFFERED=1 timeout 120 kli multisig join --name cli-member --group pair \
+            --auto > "$home/join-pair" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            "$cli" group list --json > "$home/proposals"
+            if jq -e --arg kim "$kim" --arg said "$said" \
+              '[.proposals[] | select(.said == $said and (.signed | index($kim)))] | length > 0' \
+              "$home/proposals" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/proposals"
+          "$cli" group finish "$said" --wait 30 --json > "$home/pair" || true
+          cat "$home/pair"
+          if ! jq -e '.outcome == "accepted"' "$home/pair"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/join-pair"
+            exit 1
+          fi
+          if ! wait "$joiner"; then
+            cat "$home/join-pair"
+            exit 1
+          fi
+          cat "$home/join-pair"
+          # carol's own rotation brings into use the key the group committed to for her.
+          "$cli" id rotate carol --wait 10 --json | jq -e '.outcome == "accepted"'
+          key="$("$cli" id show carol --json | jq -r '.keys[0]')"
+          made="$("$cli" group rotate pair --signing carol --rotating kim --rotating carol \
+            --wait 10 --json)"
+          echo "$made"
+          echo "$made" | jq -e '.outcome == "accepted"'
+          "$cli" group show pair --json | jq -e --arg key "$key" \
+            '.state.sn == 1 and .state.keys == [$key]'
+          kli init --name partial-looker --nopasscode --salt 0AAopenkeri-ci-salt-0032
+          timeout 60 kli oobi resolve --name partial-looker --oobi-alias pair \
+            --oobi "http://127.0.0.1:5642/oobi/$pair/witness/$wan"
+          kli kevers --name partial-looker --prefix "$pair" | tee "$home/pair-kevers"
+          grep -Eq "^Seq No:[[:space:]]+1$" "$home/pair-kevers"
+          grep -Eq "1\. $key" "$home/pair-kevers"
+          test "$(grep -Ec '^[[:space:]]+[0-9]+\. ' "$home/pair-kevers")" -eq 1
+
+      # A delegated rotation: dave, carol's delegate, rotates; carol approves from the request
+      # the command line writes; keripy, resolving carol's and dave's introductions again,
+      # holds the rotation with its anchor.
+      - name: keripy takes a delegated rotation this crate's command line makes
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          made="$("$cli" id rotate dave --wait 10 --json)"
+          echo "$made"
+          test "$(echo "$made" | jq -r .outcome)" = "waits for its delegator's approval"
+          dave="$(echo "$made" | jq -r .pre)"
+          key="$(echo "$made" | jq -r '.keys[0]')"
+          "$cli" delegation request dave --out "$home/rotation.cesr"
+          "$cli" delegation approve carol "$home/rotation.cesr" --wait 10 --json \
+            | jq -e '.approved'
+          "$cli" delegation finish dave --json | tee "$home/finish-rotation" \
+            | jq -e '.outcome == "accepted"'
+          "$cli" id show dave --json | jq -e '.sn == 1 and .events[1].type == "drt"'
+          oobi="$("$cli" oobi make carol --json | jq -r '.urls[0]')"
+          dave_oobi="$("$cli" oobi make dave --json | jq -r '.urls[0]')"
+          # keripy resolves an introduction it has resolved before only with --force.
+          timeout 60 kli oobi resolve --name looker --oobi-alias carol --oobi "$oobi" --force
+          timeout 60 kli oobi resolve --name looker --oobi-alias dave --oobi "$dave_oobi" --force
+          kli kevers --name looker --prefix "$dave" | tee "$home/dave-rotated"
+          grep -Eq "^Seq No:[[:space:]]+1$" "$home/dave-rotated"
+          grep -q "$key" "$home/dave-rotated"
+          if grep -q "Not Anchored" "$home/dave-rotated"; then exit 1; fi
+
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer
       # on each side has keripy's witness as its witness.
@@ -389,6 +518,122 @@ jobs:
           grep -q "$said" "$home/held"
           kli vc list --name holder --alias holder | tee "$home/listed"
           grep -q "Issued" "$home/listed"
+
+      # A registry of the kind that can have backers (no NB trait), with none: keripy's
+      # command line makes one only with --no-backers given an empty value, since any other
+      # value reads as true. Its issuance is a `bis` that names the registry's inception.
+      # keripy 1.3.6 has nothing that signs as a registry's backer, so a registry with backers
+      # is checked only in the other direction (tests/KERIPY.md).
+      - name: This crate verifies a credential keripy issues from a registry that can have backers
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          mkdir -p "$home"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          kli init --name backable --nopasscode --salt 0AAopenkeri-ci-salt-0040
+          timeout 60 kli oobi resolve --name backable --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name backable --alias backable --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          kli vc schema import --name backable --schema "$schema"
+          timeout 120 kli vc registry incept --name backable --alias backable \
+            --registry-name backable --no-backers ""
+          backable="$(kli aid --name backable --alias backable)"
+          timeout 120 kli vc create --name backable --alias backable --registry-name backable \
+            --schema "$schema_said" --recipient "$backable" --data '{"LEI": "5493001KJTIIGC8Y1R17"}' \
+            | tee "$home/backable-created"
+          said="$(sed -n 's/^\(E[A-Za-z0-9_-]\{43\}\) has been created\.$/\1/p' "$home/backable-created")"
+          test -n "$said"
+          kli vc export --name backable --alias backable --said "$said" --full \
+            > "$home/backable.cesr"
+          grep -q '"t":"vcp"' "$home/backable.cesr"
+          grep -q '"c":\[\]' "$home/backable.cesr"
+          grep -q '"t":"bis"' "$home/backable.cesr"
+          KERIPY_EXPORT="$home/backable.cesr" KERIPY_CREDENTIAL="$said" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture this_crate_verifies
+
+      # A registry with one backer, of this crate's: the backer signs the registry's inception
+      # and the issuance, and keripy takes them only where the signatures meet the threshold.
+      - name: keripy takes a credential this crate issues from a registry with a backer
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          holder="$(kli aid --name holder --alias holder)"
+          test -n "$holder"
+          KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_HOLDER="$holder" \
+            OPENKERI_EXPORT="$home/backed.cesr" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
+            this_crate_issues_from_a_registry_with_a_backer | tee "$home/backed-issuing"
+          said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/backed-issuing" | tail -n 1)"
+          test -n "$said"
+          grep -q '"t":"bis"' "$home/backed.cesr"
+          timeout 60 kli vc import --name holder --file "$home/backed.cesr" || true
+          kli vc list --name holder --alias holder --said | tee "$home/backed-held"
+          grep -q "$said" "$home/backed-held"
+
+      # The credential exchange (IPEX), keripy granting: keripy's issuer grants the credential
+      # it issued to this crate's issuer of the steps before, through that issuer's mailbox at
+      # keripy's witness, and writes the grant to a file. This crate takes the grant, with
+      # every part it embeds, admits it, and sends the admit to the keripy issuer's mailbox;
+      # keripy, reading its mailbox, holds the admit as the answer to its grant.
+      - name: This crate admits a credential keripy grants
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          # This crate's issuer: the identifier of the first event in the stream it wrote.
+          ours="$(grep -o '"i":"[^"]*"' "$home/openkeri.cesr" | head -n 1 | cut -d'"' -f4)"
+          test -n "$ours"
+          said="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/issued" | tail -n 1)"
+          test -n "$said"
+          timeout 60 kli oobi resolve --name issuer --oobi-alias ours \
+            --oobi "http://127.0.0.1:5642/oobi/$ours/witness/$wan"
+          timeout 120 kli ipex grant --name issuer --alias issuer --said "$said" \
+            --recipient "$ours" --save-file "$home/keripy-grant.cesr"
+          KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_EXPORT="$home/keripy.cesr" \
+            OPENKERI_EXPORT="$home/openkeri.cesr" KERIPY_GRANT="$home/keripy-grant.cesr" \
+            cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
+            this_crate_admits_a_grant_keripy_made | tee "$home/admitting"
+          admit="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/admitting" | tail -n 1)"
+          test -n "$admit"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name issuer --alias issuer --poll --said --type admit \
+              > "$home/admits" 2>&1 || true
+            if grep -q "$admit" "$home/admits"; then break; fi
+            sleep 2
+          done
+          cat "$home/admits"
+          grep -q "$admit" "$home/admits"
+
+      # The other way: this crate's issuer grants keripy's holder the credential it issued,
+      # through the holder's mailbox, with each part the grant embeds carrying its attachments
+      # as keripy's do. `kli ipex admit` takes the parts, admits, and sends the admit to this
+      # crate's issuer, which reads it from its mailbox.
+      - name: keripy admits a credential this crate grants
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          holder="$(kli aid --name holder --alias holder)"
+          test -n "$holder"
+          export KERIPY_WITNESS_HTTP=http://127.0.0.1:5642/ KERIPY_HOLDER="$holder" \
+            OPENKERI_EXPORT="$home/openkeri.cesr" OPENKERI_GRANT="$home/openkeri-grant.cesr"
+          cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
+            this_crate_grants_a_credential_keripy_admits | tee "$home/granting"
+          grant="$(grep -E '^E[A-Za-z0-9_-]{43}$' "$home/granting" | tail -n 1)"
+          test -n "$grant"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name holder --alias holder --poll --said --type grant \
+              > "$home/grants" 2>&1 || true
+            if grep -q "$grant" "$home/grants"; then break; fi
+            sleep 2
+          done
+          cat "$home/grants"
+          grep -q "$grant" "$home/grants"
+          timeout 120 kli ipex admit --name holder --alias holder --said "$grant"
+          cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture \
+            this_crate_takes_the_admit_keripy_sent
 
       - name: The witness's log
         if: always()
@@ -488,9 +733,12 @@ jobs:
             --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wit" || true
           pre="$(kli aid --name coded --alias me)"
           test -n "$pre"
-          ! curl -sf "$at/receipts?pre=$pre&sn=0" | grep -q '"t":"rct"'
+          if curl -sf "$at/receipts?pre=$pre&sn=0" | grep -q '"t":"rct"'; then exit 1; fi
           # The operator admits the controller; the public port refuses to.
-          ! curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" "$at/witnesses"
+          if curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
+            "$at/witnesses"; then
+            exit 1
+          fi
           curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
             http://127.0.0.1:5663/witnesses | tee "$home/admitted"
           grep -q "$wit" "$home/admitted"
@@ -653,6 +901,98 @@ jobs:
           curl -sf "$at/query?typ=kel&pre=$group" | grep -q '"t":"icp"'
           curl -sf "$at/receipts?pre=$group&sn=0" | grep -q '"t":"rct"'
           grep -Eq 'Receipts:[[:space:]]+1' "$home/group"
+          # This crate's command line, resolving the group's introduction at the witness, holds
+          # the inception with both members' keys.
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/cli-groups.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "$at/oobi/$wit/controller" --alias witness
+          "$cli" oobi resolve "$at/oobi/$group/witness/$wit" --alias group
+          "$cli" id show "$group" --json | jq -e '.sn == 0 and (.keys | length) == 2'
+
+      # A partial rotation made by keripy: a group of the same two members, where either
+      # member's next key is enough to rotate, rotates with the first member's key alone (`kli
+      # multisig rotate` with one signing member). The member's key comes into use at place 0
+      # from place 1 of the next keys. This crate's witness receipts it only once it verifies,
+      # and the command line, resolving the group's introduction, holds it.
+      - name: A keripy group rotates with one member's key through this crate's witness
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          one="$(kli aid --name member1 --alias member1)"
+          two="$(kli aid --name member2 --alias member2)"
+          test -n "$one" && test -n "$two"
+          cat > "$home/partial.json" <<JSON
+          {
+            "aids": ["$two", "$one"],
+            "transferable": true,
+            "wits": ["$wit"],
+            "toad": 1,
+            "isith": "2",
+            "nsith": "1"
+          }
+          JSON
+          timeout 180 kli multisig incept --name member1 --alias member1 --group partial \
+            --file "$home/partial.json" &
+          first=$!
+          timeout 180 kli multisig incept --name member2 --alias member2 --group partial \
+            --file "$home/partial.json" &
+          second=$!
+          wait "$first"
+          wait "$second"
+          partial="$(kli aid --name member1 --alias partial)"
+          test -n "$partial"
+          # The member's own rotation brings into use the key the group committed to for it.
+          timeout 120 kli rotate --name member1 --alias member1
+          key="$(kli status --name member1 --alias member1 | awk '$1 == "1." {print $2; exit}')"
+          test -n "$key"
+          timeout 180 kli multisig rotate --name member1 --alias partial --smids "$one" \
+            --rmids "$two" --rmids "$one" --isith 1 --nsith 1
+          events="$(curl -sf "$at/query?typ=kel&pre=$partial" | grep -o '"t":"' | wc -l)"
+          test "$events" -eq 2
+          curl -sf "$at/receipts?pre=$partial&sn=1" | grep -q '"t":"rct"'
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/cli-partial.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "$at/oobi/$wit/controller" --alias witness
+          "$cli" oobi resolve "$at/oobi/$partial/witness/$wit" --alias partial
+          "$cli" id show "$partial" --json | tee "$home/partial-shown" \
+            | jq -e --arg key "$key" '.sn == 1 and .keys == [$key]'
+
+      # A delegated rotation made by keripy: the delegate of the step above rotates, asks by
+      # way of its proxy, and its delegator approves from its mailbox at this crate's witness.
+      # The witness holds the rotation, and the command line holds it with its anchor.
+      - name: A keripy delegate rotates through this crate's witness
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/openkeri"
+          wit="$(cat "$home/identifier")"
+          at="http://127.0.0.1:5652"
+          delegator="$(kli aid --name delegator --alias delegator)"
+          delegate="$(kli aid --name delegate --alias delegate)"
+          test -n "$delegator" && test -n "$delegate"
+          timeout 180 kli rotate --name delegate --alias delegate --proxy proxy &
+          rotating=$!
+          timeout 180 kli delegate confirm --name delegator --alias delegator --interact -Y &
+          approving=$!
+          wait "$rotating"
+          wait "$approving"
+          curl -sf "$at/query?typ=kel&pre=$delegate" | grep -q '"t":"drt"'
+          key="$(kli status --name delegate --alias delegate | awk '$1 == "1." {print $2; exit}')"
+          test -n "$key"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/cli-delegate.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "$at/oobi/$wit/controller" --alias witness
+          "$cli" oobi resolve "$at/oobi/$delegator/witness/$wit" --alias delegator
+          "$cli" oobi resolve "$at/oobi/$delegate/witness/$wit" --alias delegate
+          "$cli" id show "$delegate" --json | tee "$home/delegate-shown" \
+            | jq -e --arg d "$delegator" --arg key "$key" \
+              '.sn == 1 and .delegator == $d and .events[1].type == "drt" and .keys == [$key]'
 
       - name: This crate's witness's log
         if: always()

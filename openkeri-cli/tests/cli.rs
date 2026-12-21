@@ -327,6 +327,103 @@ fn a_log_goes_out_and_comes_in_verified() {
 }
 
 #[test]
+fn a_recovery_rotation_supersedes_the_interactions_since_the_last_rotation() {
+    let dir = dir();
+    let store = keeper(&dir);
+    let made = json(&openkeri(&store, &["id", "new", "alice", "--json"]));
+    let pre = made["pre"].as_str().unwrap().to_string();
+    // Nothing to recover from yet: no interaction follows the inception.
+    let why = refused(&openkeri(&store, &["id", "rotate", "alice", "--recover"]));
+    assert!(why.contains("nothing to recover from"), "{why}");
+    for n in 1..=2 {
+        ok(&openkeri(
+            &store,
+            &[
+                "id",
+                "interact",
+                "alice",
+                "--data",
+                &format!(r#"{{"n": {n}}}"#),
+            ],
+        ));
+    }
+    let before = dir.join("before.cesr");
+    ok(&run(
+        &store,
+        None,
+        &["log", "export", "alice", "--out", before.to_str().unwrap()],
+        None,
+    ));
+
+    let recovered = json(&openkeri(
+        &store,
+        &["id", "rotate", "alice", "--recover", "--json"],
+    ));
+    assert_eq!(recovered["outcome"], "recovered", "{recovered}");
+    assert_eq!(recovered["sn"], 1);
+    assert_ne!(
+        recovered["keys"], made["keys"],
+        "the next keys came into use"
+    );
+    let shown = json(&run(&store, None, &["id", "show", "alice", "--json"], None));
+    assert_eq!(shown["sn"], 1);
+    assert_eq!(shown["superseded"], 2, "{shown}");
+    assert_eq!(shown["keys"], recovered["keys"]);
+    let types: Vec<&str> = shown["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["icp", "rot"]);
+    // The identifier goes on from the rotation.
+    let next = json(&openkeri(
+        &store,
+        &["id", "interact", "alice", "--data", "{}", "--json"],
+    ));
+    assert_eq!(next["sn"], 2);
+    assert_eq!(next["outcome"], "accepted");
+
+    // Another controller that holds the interactions takes the rotation over them.
+    let after = dir.join("after.cesr");
+    ok(&run(
+        &store,
+        None,
+        &["log", "export", "alice", "--out", after.to_str().unwrap()],
+        None,
+    ));
+    let other = dir.join("other.redb");
+    ok(&run(
+        &other,
+        None,
+        &["log", "import", before.to_str().unwrap()],
+        None,
+    ));
+    let held = json(&run(&other, None, &["id", "show", &pre, "--json"], None));
+    assert_eq!(held["sn"], 2);
+    let taken = json(&run(
+        &other,
+        None,
+        &["log", "import", after.to_str().unwrap(), "--json"],
+        None,
+    ));
+    let outcomes: Vec<&str> = taken["taken"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["outcome"].as_str().unwrap())
+        .collect();
+    assert!(outcomes.contains(&"recovered"), "{taken}");
+    let held = json(&run(&other, None, &["id", "show", &pre, "--json"], None));
+    assert_eq!(held["sn"], 2);
+    assert_eq!(held["keys"], recovered["keys"]);
+    assert_eq!(
+        held["events"],
+        json(&run(&store, None, &["id", "show", "alice", "--json"], None))["events"]
+    );
+}
+
+#[test]
 fn a_tampered_log_is_refused() {
     let dir = dir();
     let store = keeper(&dir);

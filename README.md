@@ -299,7 +299,9 @@ Limits of what is built:
 
 ## Tests
 
-`cargo test` runs four kinds of test.
+`cargo test` runs four kinds of test. CI also runs this crate against keripy
+1.3.6 itself; [`tests/KERIPY.md`](tests/KERIPY.md) lists each flow it runs in each
+direction, and why any is not run.
 
 **keripy's published vectors**, copied into `tests/vectors/` from the test
 suite of the reference implementation at release `v1.0.0` (commit

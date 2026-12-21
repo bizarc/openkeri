@@ -84,6 +84,7 @@ for the releases that follow, in the order they will be built.
 |---|---|---|
 | `id new <alias> [--keys N] [--next N] [--threshold T] [--next-threshold T] [--config TRAIT] [--data JSON] [--random] [--non-transferable] [--stem S] [--version 1\|2] [--kind json\|cbor\|mgpk\|cesr]` | makes an identifier: keys, next keys, a signed inception in the controller's log | built |
 | `id rotate <id> [--next N] [--threshold T] [--next-threshold T] [--data JSON]` | rotates to the next keys, commits to new ones | built |
+| `id rotate <id> --recover` | a recovery rotation: put after the latest establishment event, it supersedes the interaction events since | built |
 | `id interact <id> --data JSON` | anchors seals or other data | built |
 | `id show <id>` | sequence number, keys, witnesses, delegator, duplicity, events | built |
 | `id list` | every identifier the log holds, with the aliases of the controller's own | built |
@@ -248,6 +249,8 @@ delegated log with its anchor. Last, keripy is the delegator: the command
 line sends a request to its mailbox at the witness, by way of a proxy,
 `kli delegate confirm` finds it there and anchors it, and the delegated
 event holds once the command line takes in keripy's log.
+[`tests/KERIPY.md`](../tests/KERIPY.md) lists every flow the job runs against
+keripy, in each direction, and what is not run and why.
 
 The witness, introduction, watcher and delegation tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of

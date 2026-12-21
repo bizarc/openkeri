@@ -609,6 +609,36 @@ fn a_verifier_party_checks_a_credential_and_reads_endpoints_and_notices() {
     assert_eq!(report["ok"], false);
     assert_eq!(report["status"]["state"], "revoked");
 
+    // The registry's events come back as a stream, each with the place of its anchor, and
+    // another verifier takes them with the issuer's log.
+    let replayed = s(&ask(
+        "party.log",
+        json!({ "party": verifier, "registry": registry }),
+    )["stream"]);
+    let other = open(json!({}));
+    let taken = ask(
+        "party.take",
+        json!({
+            "party": other,
+            "stream": format!("{inception}{first}{second}{third}{replayed}{}", s(&made["credential"])),
+        }),
+    );
+    assert_eq!(taken["refused"], json!([]), "{taken}");
+    let standing = ask(
+        "party.registry",
+        json!({ "party": other, "registry": registry, "credential": said }),
+    );
+    assert_eq!(standing["status"]["state"], "revoked", "{standing}");
+    let one = s(&ask(
+        "party.log",
+        json!({ "party": verifier, "registry": registry, "credential": said }),
+    )["stream"]);
+    assert_eq!(one, replayed, "the registry holds one credential");
+    assert!(
+        refused("party.log", json!({ "party": verifier, "registry": pre }))
+            .contains("holds no registry")
+    );
+
     // The issuer names a mailbox, signed; the verifier holds the authorization once it has
     // the reply. A reply signed by a stranger is refused.
     let mailbox = ask("key", json!({ "seed": seed(77), "transferable": false }));

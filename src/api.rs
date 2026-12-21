@@ -221,6 +221,7 @@
 //! | `party.keeper.rename` | `old`, `new` | |
 //! | `party.keeper.rotate` | `pre`, and optionally `next_count` | `keys`, `next` |
 //! | `party.keeper.sign` | `pre`, `text` | `signatures` |
+//! | `party.keeper.protect` | optionally `keeper_seed` | `aeid`: the keeper's secrets sealed again to the new seed's key, or held in the clear without one |
 //! | `party.keeper.identifiers` | | `identifiers` |
 //! | `party.keeper.decrypt` | `pre`, `cipher` | `plain` |
 //!

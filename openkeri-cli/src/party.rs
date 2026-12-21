@@ -57,6 +57,10 @@ pub const TEL: &str = "cli/tel";
 /// Messages of the credential exchange sent and received, by digest: the step, who sent it to
 /// whom, what it answers, the credential it carries, and the message.
 pub const EXCHANGE: &str = "cli/exchange";
+/// Messages of the credential exchange proposed to a group of the controller's, by the
+/// message's digest: the step, the group, who it goes to, the coordination message that
+/// proposed it, whether the controller's member has signed it, and whether it went out.
+pub const GROUP_EXCHANGE: &str = "cli/group-exchange";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {

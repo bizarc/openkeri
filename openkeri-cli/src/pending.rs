@@ -110,6 +110,23 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "next": m["next"].as_array().into_iter().flatten().map(plain).collect::<Vec<_>>().join(", or "),
         }));
     }
+    for m in crate::exchange::proposals(&session)? {
+        let joined = m["joined"] == true;
+        items.push(json!({
+            "kind": "group exchange",
+            "type": format!("{} {}", plain(&m["step"]), plain(&m["said"])),
+            "said": m["said"],
+            "pre": m["gid"],
+            "waits_for": match joined {
+                true => "the signatures of the group's other members",
+                false => "the signature of the controller's member",
+            },
+            "next": match joined {
+                true => "openkeri mailbox read <the group>, then the other members join".to_string(),
+                false => plain(&m["next"]),
+            },
+        }));
+    }
     for message in waiting["waiting"].as_array().into_iter().flatten() {
         items.push(json!({
             "kind": "message",

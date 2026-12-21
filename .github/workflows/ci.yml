@@ -524,6 +524,60 @@ jobs:
           kli status --name cli-member --alias team | tee "$home/status"
           grep -q "Seq No:.*1" "$home/status"
 
+          # The group takes part in the credential exchange: the command line proposes the
+          # group's apply to kim's mailbox (`/multisig/exn`), `kli ipex join` verifies carol's
+          # signature, signs, and sends its own back. Once carol reads it, the apply holds
+          # both, and carol, whose key signs first, is the member keripy elects to send it, to
+          # vic in a keystore of its own (kim's keystore holds the group, and keripy lists a
+          # message from one of a keystore's own identifiers as sent, not received). vic takes
+          # it with both signatures.
+          kli init --name cli-verifier --nopasscode --salt 0AAopenkeri-ci-salt-0009
+          timeout 60 kli oobi resolve --name cli-verifier --oobi-alias wan \
+            --oobi "http://127.0.0.1:5642/oobi/$wan/controller"
+          timeout 120 kli incept --name cli-verifier --alias vic --transferable \
+            --icount 1 --isith 1 --ncount 1 --nsith 1 --toad 1 --wits "$wan"
+          vic="$(kli aid --name cli-verifier --alias vic)"
+          timeout 60 kli oobi resolve --name cli-verifier --oobi-alias team \
+            --oobi "http://127.0.0.1:5642/oobi/$team/witness/$wan"
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$vic/witness/$wan" --alias vic
+          made="$("$cli" exchange apply team --to vic \
+            --schema EAJUzx2s17wuQMiOi1M-9bRXYp8ZJqWMc-S8k_p7GH4Q --json)"
+          echo "$made"
+          echo "$made" | jq -e --arg kim "$kim" '.waiting == true and .members[$kim] == [$wan]' \
+            --arg wan "$wan"
+          apply="$(echo "$made" | jq -r .said)"
+          PYTHONUNBUFFERED=1 timeout 120 kli ipex join --name cli-member --auto \
+            > "$home/ipex-join" 2>&1 &
+          joiner=$!
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            if "$cli" exchange show "$apply" --json > "$home/apply" 2> /dev/null \
+              && jq -e '.message.sent == true' "$home/apply" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          cat "$home/apply" || true
+          if ! jq -e '.message.sent == true and .message.step == "apply"' "$home/apply"; then
+            kill "$joiner" 2>/dev/null || true
+            cat "$home/ipex-join"
+            exit 1
+          fi
+          if ! wait "$joiner"; then
+            cat "$home/ipex-join"
+            exit 1
+          fi
+          cat "$home/ipex-join"
+          grep -q "$apply" "$home/ipex-join"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name cli-verifier --alias vic --poll --said --type apply \
+              > "$home/applies" 2>&1 || true
+            if grep -q "$apply" "$home/applies"; then break; fi
+            sleep 2
+          done
+          cat "$home/applies"
+          grep -q "$apply" "$home/applies"
+
       # A partial rotation: a group of kim and carol, where either member's next key is enough
       # to rotate, rotates with carol's key alone. Her key comes into use at place 0 from place
       # 1 of the next keys, so its signature carries two places. keripy's witness receipts the
@@ -885,6 +939,17 @@ jobs:
           "$cli" credential import "$home/keripy-stream.cesr" --json | tee "$home/cli-taken" \
             | jq -e --arg s "$keripy_said" '.credentials | index($s) != null'
           "$cli" credential verify "$keripy_said" --json | jq -e '.ok'
+          # Streams as files: keripy's `denot` reads what `stream annotate` writes back to the
+          # same bytes. keripy 1.3.6's `annot` reads only CESR-native frames, not JSON
+          # messages, so it does not annotate a credential stream (tests/KERIPY.md). A store
+          # that holds only the schema verifies keripy's stream whole.
+          "$cli" stream annotate "$home/cli.cesr" --out "$home/cli.annotated"
+          python3 -c 'import sys; from keri.core.streaming import denot; a = open(sys.argv[1]).read(); b = open(sys.argv[2], "rb").read(); assert bytes(denot(a)) == b, "denot differs"' \
+            "$home/cli.annotated" "$home/cli.cesr"
+          looker="$RUNNER_TEMP/cli-witness/looker.redb"
+          OPENKERI_STORE="$looker" "$cli" schema add "$schema"
+          OPENKERI_STORE="$looker" "$cli" stream verify "$home/keripy-stream.cesr" --check "$keripy_said" --json \
+            | jq -e --arg s "$keripy_said" '.ok and .credentials[0].said == $s'
 
       # The credential exchange (IPEX), keripy granting: keripy's issuer grants the credential
       # it issued to this crate's issuer of the steps before, through that issuer's mailbox at

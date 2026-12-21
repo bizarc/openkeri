@@ -3,6 +3,9 @@ name: release
 # Publishes the crate compiled to WebAssembly as a release asset, with a
 # SHA256SUMS.txt beside it, so a host can pin a version and check what it
 # downloads. Runs on a version tag; the tag must match Cargo.toml.
+#
+# tools/repeatable/build.sh makes the assets, so anyone can build a tag again
+# and get the same SHA256SUMS.txt (tools/repeatable/README.md).
 
 on:
   push:
@@ -28,9 +31,14 @@ jobs:
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
-      - name: Install Rust (stable, wasm32)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Rust version
+        id: rust
+        run: echo "version=$(tr -d '[:space:]' < tools/repeatable/rust-version)" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Rust (pinned, wasm32)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.version }}
           targets: wasm32-unknown-unknown
 
       - name: Test
@@ -39,45 +47,18 @@ jobs:
       - name: Install wasm-pack
         run: cargo install wasm-pack --version 0.13.1 --locked
 
-      # One build for a page and for Node: an ES module that takes the
-      # compiled bytes, or their address, when it starts.
+      # The package for a page and for Node, the recovery page, and
+      # SHA256SUMS.txt, in dist/. SOURCE_DATE_EPOCH is the commit's time.
       - name: Build
-        run: |
-          wasm-pack build --release --target web --out-dir stage/web --out-name openkeri -- --locked --features wasm
-          rm -f stage/web/.gitignore stage/web/README.md stage/web/LICENSE
-          cat > stage/web/package.json <<EOF
-          {
-            "name": "openkeri-wasm",
-            "version": "${{ steps.version.outputs.version }}",
-            "private": true,
-            "type": "module",
-            "main": "openkeri.js",
-            "types": "openkeri.d.ts"
-          }
-          EOF
-          cp LICENSE stage/LICENSE
-
-      # The recovery page: one HTML file that holds the WebAssembly, so it opens
-      # from a file with the network off.
-      - name: Build the recovery page
-        run: |
-          wasm-pack build --release --target no-modules --out-dir stage/nomodules --out-name openkeri -- --locked --features wasm
-          python3 tools/recovery/build.py stage/nomodules "${{ steps.version.outputs.version }}" \
-            "openkeri-recovery-${{ steps.version.outputs.version }}.html"
-
-      - name: Package
-        run: |
-          version="${{ steps.version.outputs.version }}"
-          asset="openkeri-wasm-${version}.tar.gz"
-          tar -czf "${asset}" -C stage web LICENSE
-          sha256sum "${asset}" "openkeri-recovery-${version}.html" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+        shell: bash
+        run: tools/repeatable/build.sh dist
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${{ steps.version.outputs.version }}"
+          cd dist
           gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" "openkeri-recovery-${version}.html" SHA256SUMS.txt \
             --title "openkeri ${version}" \
             --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. \`openkeri-recovery-${version}.html\` is the recovery page: it makes a recovery code, and signs the rotation that a code makes, on the device alone. Check each file against SHA256SUMS.txt."

@@ -1207,6 +1207,15 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
                 Err(_) => err("the cipher does not hold text"),
             }
         }
+        "keeper.protect" => {
+            // Every secret is sealed again, to the key of the new seed; without one, they are
+            // held in the clear.
+            match optional_text(args, "keeper_seed")? {
+                Some(seed) => keeper.protect(&seed)?,
+                None => keeper.unprotect()?,
+            }
+            Ok(json!({ "aeid": keeper.aeid() }))
+        }
         "keeper.identifiers" => {
             Ok(json!({ "identifiers": keeper.identifiers().collect::<Vec<_>>() }))
         }

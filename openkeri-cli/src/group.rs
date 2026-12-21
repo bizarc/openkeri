@@ -11,7 +11,7 @@
 //! the group's witnesses. `openkeri pending` lists each event between the first and the last.
 
 use clap::{Args, Subcommand};
-use openkeri::event::Message;
+use openkeri::event::{Event, Format, Message, Pathed};
 use serde_json::{json, Map, Value};
 
 use crate::id::{data, last_said, own_pre, resolve, sn_of, state, threshold, Spreading};
@@ -216,7 +216,7 @@ fn group_record(session: &Session, name: &str) -> Result<(String, Value)> {
 /// exchange message proposing the event, signed as keripy signs it, under the member's
 /// latest establishment event, with the member's signature on the event. Gives the message
 /// and what the gathering then holds.
-fn sign_as_member(
+fn sign_group_event(
     session: &Session,
     member: &str,
     event: &Value,
@@ -230,15 +230,25 @@ fn sign_as_member(
             "rotating": rmids, "event": event,
         }),
     )?;
+    sign_as_member(session, member, event, &proposal["message"])
+}
+
+/// Signs `event` as the member, and the coordination message `proposal` that proposes it.
+fn sign_as_member(
+    session: &Session,
+    member: &str,
+    event: &Value,
+    proposal: &Value,
+) -> Result<(Message, Map<String, Value>)> {
     let member_signature = session.call(
         "party.keeper.sign",
-        json!({ "pre": member, "text": proposal["message"] }),
+        json!({ "pre": member, "text": proposal }),
     )?["signatures"][0]
         .clone();
     let gathered = session.call(
         "party.gather",
         json!({
-            "event": event, "member": member, "proposal": proposal["message"],
+            "event": event, "member": member, "proposal": proposal,
             "member_signature": member_signature,
         }),
     )?;
@@ -249,7 +259,7 @@ fn sign_as_member(
         return fail("the interface gave no coordination message");
     };
     // keripy signs the exchange message under the member's latest establishment event.
-    let endorsed = crate::id::endorse(session, member, &proposal["message"])?;
+    let endorsed = crate::id::endorse(session, member, proposal)?;
     let Some(endorsed) = Message::parse_bytes(&bytes_of(&endorsed)?)?
         .into_iter()
         .next()
@@ -261,23 +271,52 @@ fn sign_as_member(
     Ok((message, gathered))
 }
 
-/// Sends a member's coordination message to every other member. Gives, for each, the hosts
-/// that took it, or why none did.
-fn send_to_members(
+/// Signs an exchange message of a group as the member, and makes the member's coordination
+/// message, as keripy's `/multisig/exn`: the message embedded under `exn`, the member's
+/// signature on it as the group's endorsement, and, within the same place, the attachments of
+/// the parts it embeds, as keripy nests them. Gives the coordination message and what the gathering then holds.
+pub(crate) fn propose_exchange(
+    session: &Session,
+    member: &str,
+    gid: &str,
+    event: &Event,
+    parts: &[Pathed],
+) -> Result<(Message, Map<String, Value>)> {
+    let format = match event.ked.get("v").and_then(Value::as_str) {
+        Some(v) if v.starts_with("KERI10") => Format::V1,
+        _ => Format::v2(openkeri::said::Kind::Json),
+    };
+    let mut a = openkeri::said::Sad::new();
+    a.insert("gid".into(), json!(gid));
+    let proposal = openkeri::group::propose_other(
+        member,
+        &openkeri_net::now(),
+        "/multisig/exn",
+        a,
+        vec![("exn", Value::Object(event.ked.clone()))],
+        "",
+        format,
+    )?;
+    let (_, root) = openkeri::group::proposed(&proposal)?;
+    let (mut message, gathered) =
+        sign_as_member(session, member, &given(&event.raw), &given(&proposal.raw))?;
+    if let Some(place) = message.pathed.iter_mut().find(|p| p.path == root) {
+        place.pathed = parts.to_vec();
+    }
+    Ok((message, gathered))
+}
+
+/// Sends a member's coordination messages to every other member. Gives, for each, the hosts
+/// that took them, or why none did.
+pub(crate) fn send_to_members(
     session: &Session,
     member: &str,
     members: &[String],
-    message: &Message,
+    messages: &[Message],
 ) -> Value {
     let mut sent = Map::new();
     for other in members.iter().filter(|m| *m != member) {
-        let answer = match crate::deliver::deliver(
-            session,
-            member,
-            other,
-            "multisig",
-            std::slice::from_ref(message),
-        ) {
+        let answer = match crate::deliver::deliver(session, member, other, "multisig", messages) {
             Ok(took) => json!(took),
             Err(e) => json!({ "error": e.0 }),
         };
@@ -488,9 +527,14 @@ fn sign_and_send(
     p: &Proposed,
     wait: u64,
 ) -> Result<Map<String, Value>> {
-    let (message, gathered) = sign_as_member(session, member, &p.event, &p.smids, &p.rmids)?;
+    let (message, gathered) = sign_group_event(session, member, &p.event, &p.smids, &p.rmids)?;
     keep_proposal(session, p, member, None)?;
-    let sent = send_to_members(session, member, &p.everyone(), &message);
+    let sent = send_to_members(
+        session,
+        member,
+        &p.everyone(),
+        std::slice::from_ref(&message),
+    );
     let mut answer = Map::new();
     answer.insert("pre".into(), json!(p.gid));
     answer.insert("said".into(), json!(p.said));

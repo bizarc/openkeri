@@ -39,7 +39,8 @@ pub enum Mailbox {
 
 #[derive(Args)]
 pub struct Read {
-    /// The identifier's alias or prefix.
+    /// The identifier's alias or prefix, or a group's: the controller's member reads the
+    /// group's mailbox, signing for it.
     name: String,
     /// How long to wait for a host that has nothing yet, in seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 3)]
@@ -84,7 +85,18 @@ fn hosts(session: &Session, pre: &str) -> Result<Vec<(String, Option<String>)>> 
 
 fn read(c: Read, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.name)?;
+    // A group's mailbox is read by the controller's member, whose key is one of the group's.
+    let group = party::groups(session.file())?
+        .into_iter()
+        .map(|(_, g)| g)
+        .find(|g| g["pre"] == crate::id::resolve(session.file(), &c.name).unwrap_or_default());
+    let (pre, reader) = match &group {
+        Some(g) => (plain(&g["pre"]), plain(&g["member"])),
+        None => {
+            let pre = own_pre(&session, &c.name)?;
+            (pre.clone(), pre)
+        }
+    };
     let hosts = hosts(&session, &pre)?;
     if hosts.is_empty() {
         return fail(format!(
@@ -110,11 +122,11 @@ fn read(c: Read, global: &Global) -> Result<()> {
         let query = party::call(
             "routed.query",
             json!({
-                "sender": pre, "dt": openkeri_net::now(), "route": "mbx",
+                "sender": reader, "dt": openkeri_net::now(), "route": "mbx",
                 "q": { "pre": pre, "topics": places, "i": pre, "src": host },
             }),
         )?;
-        let signed = endorse_query(&session, &pre, &query["message"])?;
+        let signed = endorse_query(&session, &reader, &query["message"])?;
         let Some(query) = Message::parse_bytes(&bytes_of(&signed)?)?
             .into_iter()
             .next()
@@ -145,11 +157,11 @@ fn read(c: Read, global: &Global) -> Result<()> {
             if delivery.topic == "/multisig" {
                 crate::group::note_proposal(&mut session, &delivery.message)?;
             }
-            // A message of the credential exchange is kept for 'openkeri exchange', and the
-            // parts a grant embeds are taken before it.
-            crate::exchange::note(&mut session, &delivery.message)?;
             let answer =
                 session.call("party.take", json!({ "stream": given(&delivery.message) }))?;
+            // A message of the credential exchange is kept for 'openkeri exchange', after the
+            // log takes it: a grant with the parts it embeds, a group's with the signatures.
+            crate::exchange::note(&mut session, &delivery.message)?;
             taken += answer["taken"].as_array().map_or(0, Vec::len);
             for r in answer["refused"].as_array().into_iter().flatten() {
                 refused.push(r["reason"].clone());

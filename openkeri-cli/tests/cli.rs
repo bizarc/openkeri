@@ -614,6 +614,11 @@ fn every_command_has_help() {
         vec!["exchange", "grant", "--help"],
         vec!["exchange", "admit", "--help"],
         vec!["exchange", "spurn", "--help"],
+        vec!["exchange", "join", "--help"],
+        vec!["stream", "--help"],
+        vec!["stream", "annotate", "--help"],
+        vec!["stream", "deannotate", "--help"],
+        vec!["stream", "verify", "--help"],
         vec!["exchange", "list", "--help"],
         vec!["exchange", "show", "--help"],
     ] {

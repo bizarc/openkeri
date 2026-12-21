@@ -117,7 +117,7 @@ weights. Without one it is a majority of the keys.
 | `location add <id> --url U` | a signed location record | built |
 | `endpoint show <id> [--role R]` | the endpoints and locations held | built |
 | `contact list`, `contact rename <old> <new>` | the identifiers of others, by alias | built |
-| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes, from where the last read left off | built |
+| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes, from where the last read left off; for a group, the controller's member reads the group's | built |
 
 A watcher is asked to watch an identifier by a reply the controller's own
 identifier signs (keripy's `/watcher/{watcher}/add`), with the introduction
@@ -304,7 +304,7 @@ and keeps nothing.
 | `exchange spurn <id> <said>` | refuses a message, which ends the exchange | built |
 | `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is | built |
 | `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers | built |
-| `exchange join` | a group's member signs a step of the exchange for the group | planned |
+| `exchange join <group> <said>` | the controller's member signs a step of the exchange that another member proposed for the group | built |
 
 Each step is one message, signed by the identifier and sent to the other
 party's mailbox, as keripy sends it. What the other party sends back
@@ -313,18 +313,45 @@ and takes the parts a grant embeds. `pending` lists every message whose
 answer is the controller's, with the commands that answer it. A message
 is answered once.
 
-Two kinds of credential are not granted. A copy of a set is shown with its
-proof, which the exchange has no place for, so it goes with `credential
-export`. A credential of a blindable registry would send the blocks that
-open its state through the other party's mailbox host, which would then
-learn the state, so it goes with `credential export` as well.
+A credential of a blindable registry is granted without the blocks that
+open its state, since they would pass through the other party's mailbox
+host, which would then learn the state. Instead, the grant carries the
+registry's salt in its attribute `salt`, sealed to the other party's
+current key. This attribute is openkeri's own addition to keripy's grant.
+`exchange admit` opens the salt with the keeper and reads the state with
+it, and keeps the salt sealed with the credential. A holder that passes
+the credential on seals the salt again, to the next party's key. The
+salt is sealed to one key, so it goes to an identifier with one key.
+
+A copy of a set is shown with its proof, which the exchange has no place
+for, so it is not granted: give it with `credential export`.
+
+A group of the controller's takes part as any identifier does: give its
+alias as `<id>`. The controller's member signs the message and proposes
+it to the other members, as keripy's `/multisig/exn`, with what verifies
+it: for a grant, the issuer's log and the credential's registry. Each
+other member reads its mailbox and runs `exchange join`, and `pending`
+lists what waits for its signature. Once enough members have signed,
+one member sends the message: the one whose key signed at the lowest
+place among the group's keys, as keripy elects it. That member sends it
+at once if its own signature made enough, or else at its next `mailbox
+read`. Messages to the group arrive when a member runs `mailbox read`
+with the group's alias.
 
 ### Streams
 
 | command | does | status |
 |---|---|---|
-| `stream annotate <F>`, `stream deannotate <F>` | a CESR stream with its codes named, and back | planned |
-| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified | planned |
+| `stream annotate <F> [--out F]`, `stream deannotate <F> [--out F]` | a CESR stream with its codes named, one per line, and the stream again from that text | built |
+| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified | built |
+
+A stream is read from a file, or from standard input where the file is
+`-`. `stream verify` takes the stream in for the length of the command
+only, alongside what the controller holds (a schema, say), and writes
+nothing. It lists what became of each event, and each credential's
+report and state. It fails if any event is refused or any credential
+does not verify. A copy of a set, exported with its proof, is read as
+`credential verify` reads it. It needs no passcode.
 
 ## Tests
 

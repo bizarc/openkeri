@@ -363,6 +363,11 @@ tests are ignored in a debug build. `tests/fuzz_findings.rs` holds what the
 fuzz targets found. The targets themselves are in `fuzz/`: see
 [`fuzz/README.md`](fuzz/README.md) to run one or reproduce a finding.
 
+**Repeatable builds.** CI builds the WebAssembly package and the recovery
+page twice, at two paths, and fails unless both builds are the same bytes.
+Anyone can build a release again and compare it with its `SHA256SUMS.txt`:
+see [`tools/repeatable/README.md`](tools/repeatable/README.md).
+
 ## Use
 
 ```rust

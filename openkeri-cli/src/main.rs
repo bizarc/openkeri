@@ -66,7 +66,7 @@ enum Command {
     Keeper(keeper::Keeper),
     /// Identifiers: make one, rotate its keys, anchor data, show its state.
     #[command(subcommand, name = "id")]
-    Identifier(id::Identifier),
+    Identifier(Box<id::Identifier>),
     /// Key event logs: give one out as a stream, take one in.
     #[command(subcommand)]
     Log(log::Log),
@@ -121,7 +121,7 @@ fn main() -> ExitCode {
     };
     let done = match cli.command {
         Command::Keeper(c) => keeper::run(c, &global),
-        Command::Identifier(c) => id::run(c, &global),
+        Command::Identifier(c) => id::run(*c, &global),
         Command::Log(c) => log::run(c, &global),
         Command::Receipts(c) => witness::run(c, &global),
         Command::Oobi(c) => oobi::run(c, &global),

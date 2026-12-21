@@ -483,6 +483,7 @@ fn every_command_has_help() {
         vec!["delegation", "request", "--help"],
         vec!["delegation", "approve", "--help"],
         vec!["delegation", "finish", "--help"],
+        vec!["delegation", "list", "--help"],
     ] {
         let text = ok(&openkeri(&store, &args));
         assert!(text.contains("Usage: openkeri"), "{args:?}: {text}");

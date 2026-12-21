@@ -65,6 +65,11 @@ pub fn send(url: &str, request: &Value) -> Result<Option<Map<String, Value>>> {
     Ok(block(client().send(url, &request))?.ok().map(answered))
 }
 
+/// Posts one message to an endpoint's `/`, naming the host it is for. Gives the status.
+pub fn post(url: &str, message: &openkeri::event::Message, destination: &str) -> Result<u16> {
+    Ok(block(client().post(url, message, Some(destination)))??.status)
+}
+
 /// Hands a whole stream, such as a key event log with its receipts, to an endpoint.
 pub fn publish(url: &str, stream: &[u8]) -> Result<()> {
     block(client().publish(url, stream))?

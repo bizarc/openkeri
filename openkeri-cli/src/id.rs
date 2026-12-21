@@ -98,6 +98,11 @@ pub struct New {
     /// 'openkeri delegation request', and finish with 'openkeri delegation finish'.
     #[arg(long, value_name = "D")]
     delegator: Option<String>,
+    /// With --delegator: once the witnesses have receipted the inception, send the request to
+    /// the delegator's mailbox, signed by this identifier of the controller's own, as keripy
+    /// does. Without it, give the request with 'openkeri delegation request'.
+    #[arg(long, value_name = "P", requires = "delegator")]
+    proxy: Option<String>,
     #[command(flatten)]
     format: Format,
     #[command(flatten)]
@@ -443,6 +448,22 @@ fn new(c: New, global: &Global) -> Result<()> {
         c.spreading.wait,
     )?;
     session.put(ALIAS, &c.alias, &pre);
+    // The request goes to the delegator once the witnesses' receipts meet their threshold.
+    let mut requested = Value::Null;
+    if let Some(proxy) = &c.proxy {
+        let proxy = own_pre(&session, proxy)?;
+        let ready = sent["receipts"].is_null() || sent["receipts"]["witnessed"] == true;
+        if ready && sent["outcome"] == "waits for its delegator's approval" {
+            let record = json!({
+                "pre": pre, "sn": 0, "said": made["said"], "delegator": delegator,
+                "message": sent["message"],
+            });
+            requested = match crate::delegation::send_request(&mut session, &record, &proxy) {
+                Ok(took) => json!({ "proxy": proxy, "sent": took }),
+                Err(e) => json!({ "proxy": proxy, "error": e.0 }),
+            };
+        }
+    }
     session.put(
         FORMAT,
         &pre,
@@ -459,6 +480,7 @@ fn new(c: New, global: &Global) -> Result<()> {
     answer.insert("witnesses".into(), json!(witnesses));
     answer.insert("toad".into(), json!(toad));
     answer.insert("delegator".into(), json!(delegator));
+    answer.insert("request".into(), requested);
     answer.extend(sent);
     print(global.json, answer, event_lines);
     Ok(())
@@ -484,7 +506,23 @@ pub fn event_lines(a: &Map<String, Value>) -> String {
     }
     rows.push(("outcome", plain(&a["outcome"])));
     rows.extend(spread_lines(a));
-    if a["outcome"] == "waits for its delegator's approval" {
+    let request = a.get("request").cloned().unwrap_or(Value::Null);
+    if let Some(sent) = request.get("sent") {
+        rows.push((
+            "request",
+            format!("sent to the delegator by way of {}", plain(sent)),
+        ));
+    }
+    if let Some(error) = request.get("error") {
+        rows.push(("request", format!("not sent: {}", plain(error))));
+    }
+    if a["outcome"] == "waits for its delegator's approval" && request.get("sent").is_some() {
+        let name = plain(&a["alias"]);
+        rows.push((
+            "next",
+            format!("openkeri delegation finish {name}, once the delegator approves"),
+        ));
+    } else if a["outcome"] == "waits for its delegator's approval" {
         let name = plain(&a["alias"]);
         rows.push((
             "next",

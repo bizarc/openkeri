@@ -313,3 +313,132 @@ fn a_delegator_elsewhere_approves_and_the_delegates_witnesses_hold_the_event() {
     assert_eq!(shown["sn"], 1);
     assert_eq!(shown["witnesses"], json!(services.pres()));
 }
+
+#[test]
+fn a_request_reaches_the_delegators_mailbox_by_way_of_a_proxy() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+
+    // The delegator, witnessed by w0, which keeps its mailbox.
+    let a = controller(&dir, "a", &services);
+    let boss = json(&openkeri(
+        &a,
+        &[
+            "id",
+            "new",
+            "boss",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let boss_oobi =
+        text(&json(&run(&a, None, &["oobi", "make", "boss", "--json"], None))["urls"][0]);
+    let empty = json(&run(&a, None, &["delegation", "list", "--json"], None));
+    assert_eq!(empty["requests"], json!([]));
+
+    // The delegate signs nothing until its inception holds, so a proxy of its controller's
+    // signs what carries the request.
+    let b = controller(&dir, "b", &services);
+    ok(&run(
+        &b,
+        None,
+        &["oobi", "resolve", &boss_oobi, "--alias", "boss"],
+        None,
+    ));
+    ok(&openkeri(
+        &b,
+        &["id", "new", "px", "--witness", "w0", "--wait", "5"],
+    ));
+    let made = json(&openkeri(
+        &b,
+        &[
+            "id",
+            "new",
+            "sub",
+            "--delegator",
+            "boss",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--proxy",
+            "px",
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        made["outcome"], "waits for its delegator's approval",
+        "{made}"
+    );
+    assert_eq!(made["request"]["sent"], json!([services.pre(0)]), "{made}");
+
+    // The delegator reads its mailbox, finds the request, and approves it by its digest.
+    let read = json(&openkeri(&a, &["mailbox", "read", "boss", "--json"]));
+    assert_eq!(read["hosts"][0]["refused"], json!([]), "{read}");
+    let listed = json(&run(
+        &a,
+        None,
+        &["delegation", "list", "boss", "--json"],
+        None,
+    ));
+    let request = &listed["requests"][0];
+    assert_eq!(request["said"], made["said"], "{listed}");
+    assert_eq!(request["type"], "dip");
+    let proxy = json(&run(&b, None, &["id", "show", "px", "--json"], None));
+    assert_eq!(request["notice_from"], proxy["pre"], "{listed} {read}");
+    let said = text(&made["said"]);
+    let approved = json(&openkeri(
+        &a,
+        &[
+            "delegation",
+            "approve",
+            "boss",
+            &said,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(approved["approved"], true, "{approved}");
+    assert_eq!(approved["delegator"], boss["pre"]);
+    let empty = json(&run(&a, None, &["delegation", "list", "--json"], None));
+    assert_eq!(empty["requests"], json!([]));
+
+    let finished = json(&run(
+        &b,
+        None,
+        &["delegation", "finish", "sub", "--wait", "10", "--json"],
+        None,
+    ));
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+
+    // A rotation's request goes the same way, sent after the fact.
+    let rotated = json(&openkeri(
+        &b,
+        &["id", "rotate", "sub", "--wait", "5", "--json"],
+    ));
+    assert_eq!(rotated["outcome"], "waits for its delegator's approval");
+    let sent = json(&openkeri(
+        &b,
+        &["delegation", "request", "sub", "--proxy", "px", "--json"],
+    ));
+    assert_eq!(sent["sent"], json!([services.pre(0)]), "{sent}");
+    ok(&openkeri(&a, &["mailbox", "read", "boss"]));
+    let listed = json(&run(&a, None, &["delegation", "list", "--json"], None));
+    assert_eq!(listed["requests"][0]["type"], "drt", "{listed}");
+    let said = text(&listed["requests"][0]["said"]);
+    ok(&openkeri(
+        &a,
+        &["delegation", "approve", "boss", &said, "--wait", "5"],
+    ));
+    let finished = json(&run(
+        &b,
+        None,
+        &["delegation", "finish", "sub", "--wait", "10", "--json"],
+        None,
+    ));
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+}

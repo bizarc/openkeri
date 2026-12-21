@@ -421,3 +421,275 @@ fn a_registry_with_backers_counts_each_event_once_its_backers_sign() {
     let why = ok_or_err(&refused);
     assert!(why.contains("states 'NB'"), "{why}");
 }
+
+const SPEC_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/spec.json");
+const SPEC_SAID: &str = "EJi14NuPzQUcZ-1mBFjYBkJ3Mt8WJzxlBI1MYBwpRY3C";
+const PRIVATE_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/private.json");
+const PRIVATE_SAID: &str = "ELkYgkpsUUBoSzv-ZSiWJkptpd_qNBnFXnc8Fvuq7FKb";
+
+fn path(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+/// A credential's state at a store, as `credential list` gives it.
+fn state_at(store: &Path, said: &str) -> String {
+    let listed = json(&run(store, None, &["credential", "list", "--json"], None));
+    listed["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["said"] == said)
+        .map(|c| text(&c["state"]))
+        .unwrap_or_else(|| panic!("{said} is not held: {listed}"))
+}
+
+fn exported(store: &Path, said: &str, file: &Path) -> String {
+    ok(&run(
+        store,
+        None,
+        &["credential", "export", said, "--out", path(file)],
+        None,
+    ));
+    std::fs::read_to_string(file).unwrap()
+}
+
+#[test]
+fn registries_of_the_specification_state_credentials_in_the_open_and_blinded() {
+    let dir = dir();
+    let acme = issuer(&dir, "acme", None);
+    for schema in [SPEC_SCHEMA, PRIVATE_SCHEMA] {
+        ok(&run(&acme, None, &["schema", "add", schema], None));
+    }
+    let holder = dir.join("holder.redb");
+    ok(&openkeri(&holder, &["keeper", "new", "--tier", "test"]));
+    let bob = text(&json(&openkeri(&holder, &["id", "new", "bob", "--json"]))["pre"]);
+    // The issuer holds the holder's log, so a blinded update is bound to its latest event.
+    let bob_log = dir.join("bob.cesr");
+    ok(&run(
+        &holder,
+        None,
+        &["log", "export", "bob", "--out", path(&bob_log)],
+        None,
+    ));
+    ok(&run(&acme, None, &["log", "import", path(&bob_log)], None));
+    let looker = dir.join("looker.redb");
+    ok(&openkeri(&looker, &["keeper", "new", "--tier", "test"]));
+    let verify_file = |file: &Path| {
+        json(&run(
+            &looker,
+            None,
+            &["credential", "verify", path(file), "--json"],
+            None,
+        ))
+    };
+
+    // In the open: `rip`, then `upd` for each change of state.
+    let open = json(&openkeri(
+        &acme,
+        &["registry", "new", "acme", "open", "--spec", "--json"],
+    ));
+    assert_eq!(open["outcome"], "accepted", "{open}");
+    assert_eq!(open["kind"], "spec");
+    let shown = ok(&run(&acme, None, &["registry", "show", "open"], None));
+    assert!(shown.contains("of the ACDC specification"), "{shown}");
+    let wrong = openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "open",
+            "--schema",
+            SCHEMA_SAID,
+            "--data",
+            LEI,
+        ],
+    );
+    assert!(refused(&wrong).contains("schema"));
+    let issued = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "open",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &bob,
+            "--json",
+        ],
+    ));
+    assert_eq!(issued["outcome"], "accepted", "{issued}");
+    let said = text(&issued["credential"]);
+    assert_eq!(state_at(&acme, &said), "issued");
+    let file = dir.join("open.cesr");
+    let stream = exported(&acme, &said, &file);
+    assert!(stream.contains("\"t\":\"rip\"") && stream.contains("\"t\":\"upd\""));
+    assert!(
+        stream.contains("\"rd\":"),
+        "a version 2 credential names its registry in rd"
+    );
+    assert_eq!(verify_file(&file)["ok"], true);
+    let revoked = json(&openkeri(
+        &acme,
+        &["credential", "revoke", "acme", &said, "--json"],
+    ));
+    assert_eq!(revoked["outcome"], "accepted", "{revoked}");
+    assert_eq!(state_at(&acme, &said), "revoked");
+    assert!(
+        refused(&openkeri(&acme, &["credential", "revoke", "acme", &said])).contains("not issued")
+    );
+    assert!(refused(&openkeri(&acme, &["registry", "refresh", "open"])).contains("not blindable"));
+
+    // Blindable: a placeholder follows the inception, and each update hides its state.
+    let sealed = json(&openkeri(
+        &acme,
+        &["registry", "new", "acme", "sealed", "--blindable", "--json"],
+    ));
+    assert_eq!(sealed["outcome"], "accepted", "{sealed}");
+    assert_eq!(sealed["placeholder"]["outcome"], "accepted", "{sealed}");
+    let issued = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "sealed",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &bob,
+            "--private",
+            "--json",
+        ],
+    ));
+    assert_eq!(issued["outcome"], "accepted", "{issued}");
+    assert_eq!(issued["private"], true);
+    let said = text(&issued["credential"]);
+    assert_eq!(state_at(&acme, &said), "issued");
+    let shown = ok(&run(&acme, None, &["registry", "show", "sealed"], None));
+    assert!(
+        shown.contains("blindable") && shown.contains("updates   2,"),
+        "{shown}"
+    );
+    let another = openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "sealed",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+        ],
+    );
+    assert!(refused(&another).contains("for one credential"));
+
+    // The export carries the blocks: the holder and a verifier read the state from them.
+    let file = dir.join("sealed.cesr");
+    let stream = exported(&acme, &said, &file);
+    assert_eq!(stream.matches("\"t\":\"bup\"").count(), 2);
+    assert!(
+        !stream.contains("\"ts\""),
+        "the registry states nothing in the open"
+    );
+    assert_eq!(verify_file(&file)["ok"], true);
+    let taken = json(&run(
+        &holder,
+        None,
+        &["credential", "import", path(&file), "--json"],
+        None,
+    ));
+    assert_eq!(taken["credentials"][0], said.as_str(), "{taken}");
+    assert_eq!(state_at(&holder, &said), "issued");
+
+    // Published again under a new blind: a verifier without the new block does not know the
+    // state, and with it reads that nothing changed.
+    let refreshed = json(&openkeri(
+        &acme,
+        &["registry", "refresh", "sealed", "--json"],
+    ));
+    assert_eq!(refreshed["outcome"], "accepted", "{refreshed}");
+    assert_eq!(refreshed["state"], "issued");
+    assert_eq!(state_at(&acme, &said), "issued");
+
+    // Revoked: the issuer's new export tells the holder, and the holder's own export passes
+    // the blocks on to a verifier.
+    let revoked = json(&openkeri(
+        &acme,
+        &["credential", "revoke", "acme", &said, "--json"],
+    ));
+    assert_eq!(revoked["outcome"], "accepted", "{revoked}");
+    assert_eq!(state_at(&acme, &said), "revoked");
+    let file = dir.join("sealed-revoked.cesr");
+    exported(&acme, &said, &file);
+    ok(&run(
+        &holder,
+        None,
+        &["credential", "import", path(&file), "--json"],
+        None,
+    ));
+    assert_eq!(state_at(&holder, &said), "revoked");
+    let passed = dir.join("passed-on.cesr");
+    let stream = exported(&holder, &said, &passed);
+    assert_eq!(stream.matches("\"t\":\"bup\"").count(), 4);
+    let checked = run(
+        &looker,
+        None,
+        &["credential", "verify", path(&passed), "--json"],
+        None,
+    );
+    assert!(
+        ok_or_err(&checked).contains("revoked"),
+        "{}",
+        ok_or_err(&checked)
+    );
+
+    // A private credential from a registry as keripy keeps it: nonces in both places.
+    ok(&openkeri(&acme, &["registry", "new", "acme", "main"]));
+    let issued = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "main",
+            "--schema",
+            PRIVATE_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &bob,
+            "--private",
+            "--json",
+        ],
+    ));
+    assert_eq!(issued["outcome"], "accepted", "{issued}");
+    let said = text(&issued["credential"]);
+    let shown = json(&run(
+        &acme,
+        None,
+        &["credential", "show", &said, "--json"],
+        None,
+    ));
+    let (top, inner) = (&shown["credential"]["u"], &shown["credential"]["a"]["u"]);
+    assert!(
+        top.is_string() && inner.is_string() && top != inner,
+        "{shown}"
+    );
+    let file = dir.join("private.cesr");
+    exported(&acme, &said, &file);
+    assert_eq!(verify_file(&file)["ok"], true);
+}

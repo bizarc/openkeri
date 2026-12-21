@@ -478,6 +478,12 @@ jobs:
             --oobi "http://127.0.0.1:5642/oobi/$pair/witness/$wan" --force
           kli kevers --name partial-looker --prefix "$pair" | tee "$home/pair-kevers"
           grep -Eq "^Seq No:[[:space:]]+3$" "$home/pair-kevers"
+          # kim's keystore has the notice of the rotation that brought kim back, which kim does
+          # not sign; `kli multisig join` asks whether to delete it, and is told yes, so that the
+          # next join finds the next notice.
+          printf 'y\n' | PYTHONUNBUFFERED=1 timeout 30 kli multisig join --name cli-member \
+            --group pair --auto > "$home/join-pair-back" 2>&1 || true
+          cat "$home/join-pair-back"
 
       # A delegated group: frank, another identifier of the command line, is the delegator of
       # a group of carol and keripy's kim. `kli multisig join` signs the inception and waits

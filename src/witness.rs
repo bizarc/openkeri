@@ -486,7 +486,8 @@ pub fn agreed(log: &Log, pre: &str, sn: u128, own: Option<u64>) -> bool {
 pub fn immune(n: u64, f: u64) -> Option<RangeInclusive<u64>> {
     let low = (n + f + 1).div_ceil(2);
     let high = n.checked_sub(f)?;
-    (n > 0 && low <= high).then_some(low..=high)
+    // With no witnesses low is at least 1 and high at most 0, so there is no range.
+    (low <= high).then_some(low..=high)
 }
 
 /// keripy's default tally for `n` witnesses: the least tally that is immune for the number of

@@ -53,6 +53,10 @@ jobs:
       - name: Test with no default features
         run: cargo test --locked --no-default-features --lib
 
+      # The WebAssembly export, run natively with the feature on.
+      - name: Test the WebAssembly interface
+        run: cargo test --locked --features wasm --lib wasm::
+
       - name: Test the sibling crates
         run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli
 

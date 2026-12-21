@@ -1480,3 +1480,51 @@ fn blinded_blocks_attached_to_an_update_open_it() {
         (json!(true), json!("issued"))
     );
 }
+
+/// A keeper's secrets are sealed again under a new seed: its records open with the new seed and
+/// sign as before, and no longer open with the old one; without a seed, they are in the clear.
+#[test]
+fn a_keeper_is_sealed_again_under_a_new_seed() {
+    let party = open(json!({}));
+    let first = ask(
+        "party.keeper",
+        json!({ "party": party, "salt": SALT, "tier": "test", "keeper_seed": seed(1) }),
+    );
+    let keys = ask("party.keeper.incept", json!({ "party": party }));
+    let pre = s(&keys["keys"][0]);
+    let before = ask(
+        "party.keeper.sign",
+        json!({ "party": party, "pre": pre, "text": "hello" }),
+    );
+    let moved = ask(
+        "party.keeper.protect",
+        json!({ "party": party, "keeper_seed": seed(2) }),
+    );
+    assert_ne!(moved["aeid"], first["aeid"]);
+    let records = ask("party.export", json!({ "party": party }))["records"].clone();
+    assert!(!records.to_string().contains(SALT));
+    let again = open(json!({ "records": records, "keeper_seed": seed(2) }));
+    assert_eq!(
+        ask(
+            "party.keeper.sign",
+            json!({ "party": again, "pre": pre, "text": "hello" })
+        ),
+        before
+    );
+    refused(
+        "party.open",
+        json!({ "records": records, "keeper_seed": seed(1) }),
+    );
+
+    let clear = ask("party.keeper.protect", json!({ "party": again }));
+    assert_eq!(clear["aeid"], "");
+    let records = ask("party.export", json!({ "party": again }))["records"].clone();
+    let open_again = open(json!({ "records": records }));
+    assert_eq!(
+        ask(
+            "party.keeper.sign",
+            json!({ "party": open_again, "pre": pre, "text": "hello" })
+        ),
+        before
+    );
+}

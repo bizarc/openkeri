@@ -7,14 +7,18 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod contact;
+mod endpoint;
 mod id;
 mod keeper;
 mod log;
+mod mailbox;
 mod net;
 mod oobi;
 mod out;
 mod party;
 mod pending;
+mod watcher;
 mod witness;
 
 pub use openkeri::{Error, Result};
@@ -71,6 +75,24 @@ enum Command {
     /// Introductions (OOBIs): take in an identifier's log and endpoints from a URL.
     #[command(subcommand)]
     Oobi(oobi::Oobi),
+    /// Endpoint role records: who plays a role, such as mailbox, for an identifier.
+    #[command(subcommand)]
+    Endpoint(endpoint::Endpoint),
+    /// Location records: the URLs an identifier is reached at.
+    #[command(subcommand)]
+    Location(endpoint::Location),
+    /// Contacts: the identifiers of others, by alias.
+    #[command(subcommand)]
+    Contact(contact::Contact),
+    /// Mailboxes: what others left for the controller's identifiers.
+    #[command(subcommand)]
+    Mailbox(mailbox::Mailbox),
+    /// Watchers: ask one to watch an identifier, and compare what they hold.
+    #[command(subcommand)]
+    Watcher(watcher::Watcher),
+    /// Evidence of duplicity: two valid versions of one event.
+    #[command(subcommand)]
+    Duplicity(watcher::Duplicity),
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
@@ -99,6 +121,12 @@ fn main() -> ExitCode {
         Command::Log(c) => log::run(c, &global),
         Command::Receipts(c) => witness::run(c, &global),
         Command::Oobi(c) => oobi::run(c, &global),
+        Command::Endpoint(c) => endpoint::run(c, &global),
+        Command::Location(c) => endpoint::run_location(c, &global),
+        Command::Contact(c) => contact::run(c, &global),
+        Command::Mailbox(c) => mailbox::run(c, &global),
+        Command::Watcher(c) => watcher::run(c, &global),
+        Command::Duplicity(c) => watcher::run_duplicity(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

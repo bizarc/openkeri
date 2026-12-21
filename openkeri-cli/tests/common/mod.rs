@@ -85,3 +85,4 @@ pub fn keeper(dir: &Path) -> PathBuf {
     ok(&openkeri(&store, &["keeper", "new", "--tier", "test"]));
     store
 }
+pub mod services;

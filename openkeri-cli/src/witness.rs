@@ -125,9 +125,9 @@ pub fn unwitnessed(file: &openkeri_store::File, pre: &str) -> Result<Option<Sent
     Ok(outbox(file, Some(pre))?.into_iter().find(|s| !s.witnessed))
 }
 
-/// The URL a witness is reached at, from the introductions the controller took in: HTTPS
+/// The URL a witness, or any endpoint provider, is reached at, from the introductions the controller took in: HTTPS
 /// before HTTP.
-fn place(session: &Session, witness: &str) -> Result<Option<String>> {
+pub fn place(session: &Session, witness: &str) -> Result<Option<String>> {
     let reach = session.call("party.reach", json!({ "pre": witness }))?;
     let hosts = reach
         .get("each")

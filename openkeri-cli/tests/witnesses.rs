@@ -6,102 +6,14 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use common::services::Services;
 use common::*;
-use openkeri_serve::{new_key, run as serve, Config, Kind, Running};
 use serde_json::{json, Value};
 
-/// Witnesses that answer over HTTP on ports of their own, until they are dropped.
-struct Witnesses {
-    runtime: tokio::runtime::Runtime,
-    running: Vec<Option<Running>>,
-    dirs: Vec<PathBuf>,
-    ports: Vec<u16>,
-    pres: Vec<String>,
-}
-
-/// A port nothing listens on now.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
-impl Witnesses {
-    fn start(count: usize) -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let mut witnesses = Self {
-            runtime,
-            running: Vec::new(),
-            dirs: Vec::new(),
-            ports: Vec::new(),
-            pres: Vec::new(),
-        };
-        for _ in 0..count {
-            let dir = dir();
-            let pre = new_key(dir.join("witness.key")).unwrap();
-            witnesses.dirs.push(dir);
-            witnesses.ports.push(free_port());
-            witnesses.pres.push(pre);
-            witnesses.running.push(None);
-            witnesses.again(witnesses.pres.len() - 1);
-        }
-        witnesses
-    }
-
-    fn config(&self, n: usize) -> Config {
-        let port = self.ports[n];
-        let settings = json!({
-            "key": "witness.key",
-            "store": "state.redb",
-            "http": format!("127.0.0.1:{port}"),
-            "urls": [format!("http://127.0.0.1:{port}/")],
-        });
-        Config::parse(&settings.to_string(), Some(&self.dirs[n])).unwrap()
-    }
-
-    /// Starts witness `n` again, on its port and over its store.
-    fn again(&mut self, n: usize) {
-        let config = self.config(n);
-        let running = self
-            .runtime
-            .block_on(serve(Kind::Witness, &config))
-            .unwrap();
-        self.running[n] = Some(running);
-    }
-
-    fn stop(&mut self, n: usize) {
-        if let Some(running) = self.running[n].take() {
-            self.runtime.block_on(running.stop());
-        }
-    }
-
-    fn oobi(&self, n: usize) -> String {
-        format!(
-            "http://127.0.0.1:{}/oobi/{}/controller",
-            self.ports[n], self.pres[n]
-        )
-    }
-
-    fn url(&self, n: usize) -> String {
-        format!("http://127.0.0.1:{}/", self.ports[n])
-    }
-}
-
-impl Drop for Witnesses {
-    fn drop(&mut self) {
-        for n in 0..self.running.len() {
-            self.stop(n);
-        }
-    }
-}
-
 /// A store with a keeper, which has resolved the introductions of the witnesses as w0, w1, ...
-fn controller(dir: &Path, witnesses: &Witnesses) -> PathBuf {
+fn controller(dir: &Path, witnesses: &Services) -> PathBuf {
     let store = keeper(dir);
-    for n in 0..witnesses.pres.len() {
+    for n in 0..witnesses.len() {
         let alias = format!("w{n}");
         let resolved = json(&run(
             &store,
@@ -116,10 +28,10 @@ fn controller(dir: &Path, witnesses: &Witnesses) -> PathBuf {
             ],
             None,
         ));
-        assert_eq!(resolved["pre"], witnesses.pres[n]);
+        assert_eq!(resolved["pre"], witnesses.pre(n));
         assert_eq!(
             resolved["endpoints"],
-            json!([{ "eid": witnesses.pres[n], "scheme": "http", "url": witnesses.url(n) }])
+            json!([{ "eid": witnesses.pre(n), "scheme": "http", "url": witnesses.url(n) }])
         );
     }
     store
@@ -133,7 +45,7 @@ fn text(v: &Value) -> String {
 
 #[test]
 fn an_identifier_with_witnesses_holds_once_they_receipt() {
-    let witnesses = Witnesses::start(3);
+    let witnesses = Services::witnesses(3);
     let dir = dir();
     let store = controller(&dir, &witnesses);
 
@@ -156,11 +68,11 @@ fn an_identifier_with_witnesses_holds_once_they_receipt() {
     assert_eq!(made["outcome"], "accepted", "{made}");
     assert_eq!(made["toad"], 3);
     assert_eq!(made["receipts"]["receipts"], 3);
-    assert_eq!(made["witnesses"], json!(witnesses.pres));
+    assert_eq!(made["witnesses"], json!(witnesses.pres()));
     let pre = text(&made["pre"]);
 
     let shown = json(&openkeri(&store, &["id", "show", "alice", "--json"]));
-    assert_eq!(shown["witnesses"], json!(witnesses.pres));
+    assert_eq!(shown["witnesses"], json!(witnesses.pres()));
     assert_eq!(shown["witness_threshold"], 3);
     assert!(shown["waiting"].is_null());
     let receipts = json(&run(
@@ -202,12 +114,12 @@ fn an_identifier_with_witnesses_holds_once_they_receipt() {
         ],
     ));
     assert_eq!(rot["outcome"], "accepted", "{rot}");
-    assert_eq!(rot["witnesses"], json!(witnesses.pres[..2]));
+    assert_eq!(rot["witnesses"], json!(witnesses.pres()[..2]));
     assert_eq!(rot["receipts"]["receipts"], 2);
     let shown = json(&openkeri(&store, &["id", "show", "alice", "--json"]));
     assert_eq!(shown["sn"], 2);
     assert_eq!(shown["witness_threshold"], 1);
-    assert_eq!(shown["witnesses"], json!(witnesses.pres[..2]));
+    assert_eq!(shown["witnesses"], json!(witnesses.pres()[..2]));
 
     // The log goes out with its receipts, and a controller that knows none of the witnesses
     // takes it in, every receipt verified.
@@ -246,7 +158,7 @@ fn an_identifier_with_witnesses_holds_once_they_receipt() {
 
 #[test]
 fn an_event_waits_while_its_witness_is_down_and_holds_after_a_gather() {
-    let mut witnesses = Witnesses::start(1);
+    let mut witnesses = Services::witnesses(1);
     let dir = dir();
     let store = controller(&dir, &witnesses);
     witnesses.stop(0);
@@ -311,7 +223,7 @@ fn an_event_waits_while_its_witness_is_down_and_holds_after_a_gather() {
 
 #[test]
 fn witness_terms_that_cannot_hold_are_refused() {
-    let witnesses = Witnesses::start(2);
+    let witnesses = Services::witnesses(2);
     let dir = dir();
     let store = controller(&dir, &witnesses);
     let why = refused(&openkeri(
@@ -356,16 +268,16 @@ fn witness_terms_that_cannot_hold_are_refused() {
 
 #[test]
 fn a_witness_with_no_known_url_is_named() {
-    let witnesses = Witnesses::start(1);
+    let witnesses = Services::witnesses(1);
     let dir = dir();
     // No introduction resolved: the witness is named by its prefix alone.
     let store = keeper(&dir);
     let made = json(&openkeri(
         &store,
-        &["id", "new", "d", "--witness", &witnesses.pres[0], "--json"],
+        &["id", "new", "d", "--witness", &witnesses.pre(0), "--json"],
     ));
     assert_eq!(made["outcome"], "waits for witness receipts");
-    assert_eq!(made["unreached"], json!([witnesses.pres[0]]));
+    assert_eq!(made["unreached"], json!([witnesses.pre(0)]));
     let printed = ok(&openkeri(&store, &["receipts", "gather", "d"]));
     assert!(printed.contains("no URL for"), "{printed}");
     // Once the introduction is resolved, the gather reaches it.

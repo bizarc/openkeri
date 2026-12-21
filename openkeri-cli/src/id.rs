@@ -268,6 +268,29 @@ fn sign(session: &Session, pre: &str, event: &Value) -> Result<Value> {
     Ok(message["message"].clone())
 }
 
+/// A routed message (a reply, a query, an exchange) signed by one of the controller's own
+/// identifiers under its latest establishment event, as keripy signs one.
+pub fn endorse(session: &Session, pre: &str, event: &Value) -> Result<Value> {
+    let held = state(session, pre)?;
+    let established = held["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|e| matches!(e["type"].as_str(), Some("icp" | "rot" | "dip" | "drt")))
+        .cloned()
+        .ok_or_else(|| crate::Error(format!("the log of {pre} has no establishment event")))?;
+    let signed = session.call("party.keeper.sign", json!({ "pre": pre, "text": event }))?;
+    let message = party::call(
+        "message",
+        json!({
+            "event": event, "signatures": signed["signatures"], "signer": pre,
+            "signer_sn": established["sn"], "signer_said": established["said"],
+        }),
+    )?;
+    Ok(message["message"].clone())
+}
+
 /// Signs an event and takes it into the log as a local event; where the identifier has
 /// witnesses, sends it to them. Gives what to report: the message, the log's outcome, and how
 /// the witnesses answered.

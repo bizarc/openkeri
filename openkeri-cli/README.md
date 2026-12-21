@@ -166,15 +166,13 @@ names it.
 
 | command | does | status |
 |---|---|---|
-| `group new <alias> --member M --participant P... [--threshold T] [--next-threshold T] [--witness W...] [--toad N] [--wait S]` | makes a group's inception from each member's current key and next key digest, signs it as the controller's own member, and sends the proposal to each other member's mailbox | built |
+| `group new <alias> --member M --participant P... [--threshold T] [--next-threshold T] [--witness W...] [--toad N] [--delegator D] [--wait S]` | makes a group's inception from each member's current key and next key digest, signs it as the controller's own member, and sends the proposal to each other member's mailbox | built |
 | `group list` | group events proposed to the controller's members, kept by `mailbox read`, and who has signed each | built |
-| `group join <said> --member M [--alias A] [--wait S]` | signs a proposal that arrived, and sends the signature to the other members | built |
+| `group join <said> --member M [--alias A] [--log FILE] [--wait S]` | signs a proposal that arrived, and sends the signature to the other members; `--log` takes in the group's log first, for a member whose log of it is behind | built |
 | `group interact <group> --data JSON [--wait S]` | proposes an interaction event of the group | built |
-| `group rotate <group> [--threshold T] [--next-threshold T] [--add-witness W] [--cut-witness W] [--toad N] [--wait S]` | proposes a rotation: the group's keys become each member's current key, and its next keys the digests each member now commits to | built |
+| `group rotate <group> [--signing M...] [--rotating M...] [--threshold T] [--next-threshold T] [--add-witness W] [--cut-witness W] [--toad N] [--wait S]` | proposes a rotation: the group's keys become each signing member's current key, and its next keys the digests each rotating member now commits to; `--signing` and `--rotating` change the members | built |
 | `group finish <said> [--wait S]` | takes the group event into the log once the signatures gathered meet its threshold, and gives it to the group's witnesses | built |
 | `group show <group>` | the group's members and its state | built |
-| `group new ... --delegator D` | a delegated group | planned |
-| `group rotate <group> --member M...` | a rotation that changes the members | planned |
 
 A group's keys are one current key of each member, and its next keys are
 the next key digests each member committed to; the threshold is every
@@ -193,7 +191,20 @@ group's witnesses.
 Before a group rotates, each member rotates its own identifier, and each
 holds the others' logs since (an introduction, or `log import`): the
 group's new keys are the keys the members committed to before, and its
-next digests the ones they commit to now.
+next digests the ones they commit to now. A rotation can drop a member or
+bring one in with `--signing` and `--rotating`, as long as the keys the
+group committed to before still meet the prior next threshold; a member's
+signature on a rotation names where its key was committed, or that it was
+not. The group's record takes the new members once the rotation is
+complete. The group is one of the controller's own identifiers, so its
+events are taken only from a local source: a member whose log of the group
+is behind, one a rotation brings back say, is handed the group's log by
+another member (`log export`) and joins with `--log`.
+
+A group with `--delegator` waits, once its inception is complete, for its
+delegator's approval as a delegated identifier does: `delegation request
+<group>` (with `--proxy`, one of the controller's identifiers, to send it
+to the delegator's mailbox) and `delegation finish <group>` go on with it.
 
 ### Credentials
 

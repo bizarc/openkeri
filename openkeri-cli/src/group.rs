@@ -67,6 +67,10 @@ pub struct New {
     /// The witness threshold. Without it, keripy's default for the number of witnesses.
     #[arg(long)]
     toad: Option<u64>,
+    /// A delegator of the group, by alias or prefix. Once complete, the inception waits for
+    /// its approval: 'openkeri delegation request' and 'openkeri delegation finish' go on.
+    #[arg(long, value_name = "D")]
+    delegator: Option<String>,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -78,9 +82,16 @@ pub struct Join {
     /// The controller's own identifier that is a member and signs.
     #[arg(long, value_name = "M")]
     member: String,
-    /// For a group's inception: a local name for the group.
+    /// For a group's inception, or a rotation that brings the member in: a local name for the
+    /// group.
     #[arg(long)]
     alias: Option<String>,
+    /// The group's log, as another member's 'openkeri log export' writes it, for a member whose
+    /// log of the group is behind: one a rotation brings back, say. The group is one of the
+    /// controller's own identifiers, so its events are taken only from a file handed over here,
+    /// not from the network.
+    #[arg(long, value_name = "FILE")]
+    log: Option<std::path::PathBuf>,
     #[command(flatten)]
     spreading: Spreading,
 }
@@ -95,6 +106,15 @@ pub struct Rotate {
     /// The next threshold. Without it, every member.
     #[arg(long)]
     next_threshold: Option<String>,
+    /// A member that signs after the rotation, by alias or prefix, in the order of the group's
+    /// keys; repeat for each. Without it, the members that sign now. The new keys must still
+    /// meet the next threshold the group committed to.
+    #[arg(long = "signing", value_name = "M")]
+    signing: Vec<String>,
+    /// A member whose next key the group commits to, by alias or prefix; repeat for each.
+    /// Without it, the members that rotate now.
+    #[arg(long = "rotating", value_name = "M")]
+    rotating: Vec<String>,
     /// A witness to add, by alias or prefix. Repeat for more than one.
     #[arg(long = "add-witness", value_name = "W")]
     adds: Vec<String>,
@@ -279,14 +299,20 @@ struct Proposed {
 
 impl Proposed {
     /// An event the interface made for the group, under its route.
-    fn made(made: &Map<String, Value>, gid: &str, route: &'static str, group: &Value) -> Self {
+    fn made(
+        made: &Map<String, Value>,
+        gid: &str,
+        route: &'static str,
+        smids: &[String],
+        rmids: &[String],
+    ) -> Self {
         Self {
             event: made["event"].clone(),
             said: plain(&made["said"]),
             gid: gid.to_string(),
             route,
-            smids: texts(&group["smids"]),
-            rmids: texts(&group["rmids"]),
+            smids: smids.to_vec(),
+            rmids: rmids.to_vec(),
         }
     }
 
@@ -320,8 +346,14 @@ impl Proposed {
     }
 }
 
-/// Keeps a proposal of a group event, with who has signed it. The caller commits.
-fn keep_proposal(session: &mut Session, p: &Proposed, signer: &str) -> Result<()> {
+/// Keeps a proposal of a group event, with who has signed it, and the coordination message
+/// where it came from another member. The caller commits.
+fn keep_proposal(
+    session: &mut Session,
+    p: &Proposed,
+    signer: &str,
+    message: Option<&[u8]>,
+) -> Result<()> {
     let mut record = match session.get(PROPOSALS, &p.said)? {
         Some(held) => serde_json::from_slice(&held).unwrap_or_else(|_| json!({})),
         None => json!({}),
@@ -337,6 +369,14 @@ fn keep_proposal(session: &mut Session, p: &Proposed, signer: &str) -> Result<()
         signed.push(json!(signer));
     }
     record["signed"] = Value::Array(signed);
+    if let Some(message) = message {
+        let mut kept: Vec<Value> = record["messages"].as_array().cloned().unwrap_or_default();
+        let message = given(message);
+        if !kept.contains(&message) {
+            kept.push(message);
+        }
+        record["messages"] = Value::Array(kept);
+    }
     session.put(PROPOSALS, &p.said, &record.to_string());
     Ok(())
 }
@@ -380,37 +420,60 @@ pub fn note_proposal(session: &mut Session, stream: &[u8]) -> Result<()> {
         smids,
         rmids,
     };
-    keep_proposal(session, &proposed, exn.pre())
+    keep_proposal(session, &proposed, exn.pre(), Some(stream))
 }
 
 /// Takes a complete group event into the log, or sends it to the group's witnesses. Gives
 /// what to report.
-fn complete(session: &mut Session, complete: &Value, wait: u64) -> Result<Map<String, Value>> {
+/// A rotation names the group's members from then on, so the group's record takes them once
+/// its event is complete.
+fn complete(
+    session: &mut Session,
+    p: &Proposed,
+    complete: &Value,
+    wait: u64,
+) -> Result<Map<String, Value>> {
     let message = Message::parse_bytes(&bytes_of(complete)?)?;
     let Some(event) = message.first().map(|m| &m.event) else {
         return fail("the complete event holds no event");
     };
+    if p.route == "/multisig/rot" {
+        if let Some((alias, mut group)) = party::groups(session.file())?
+            .into_iter()
+            .find(|(_, g)| g["pre"] == p.gid.as_str())
+        {
+            group["smids"] = json!(p.smids);
+            group["rmids"] = json!(p.rmids);
+            session.put(GROUP, &alias, &group.to_string());
+        }
+    }
     let witnessed = match event.ilk() {
         "icp" | "dip" => !event.ked["b"].as_array().is_none_or(Vec::is_empty),
         _ => !state(session, event.pre())?["witnesses"]
             .as_array()
             .is_none_or(Vec::is_empty),
     };
+    let delegated = message.first().is_some_and(crate::witness::delegated);
     let mut answer = Map::new();
     if witnessed {
         let spread =
             crate::witness::spread(session, complete, std::time::Duration::from_secs(wait))?;
-        answer.insert(
-            "outcome".into(),
-            json!(match spread.sent.witnessed {
-                true => "accepted",
-                false => "waits for witness receipts",
-            }),
-        );
+        // A delegated event holds already where the delegator's anchor is in the log.
+        let held = crate::delegation::holds(session, &p.gid, &p.said);
+        let outcome = match (spread.sent.witnessed, delegated && !held) {
+            (false, _) => "waits for witness receipts",
+            (true, true) => "waits for its delegator's approval",
+            (true, false) => "accepted",
+        };
+        answer.insert("outcome".into(), json!(outcome));
         answer.insert("receipts".into(), spread.sent.summary());
         answer.insert("unreached".into(), json!(spread.unreached));
     } else {
-        let (_, outcome) = crate::id::take(session, complete)?;
+        let (message, mut outcome) = crate::id::take(session, complete)?;
+        if delegated && outcome != "accepted" {
+            crate::witness::wait_for_delegator(session, &message)?;
+            outcome = "waits for its delegator's approval".into();
+        }
         answer.insert("outcome".into(), json!(outcome));
         answer.insert("receipts".into(), Value::Null);
     }
@@ -426,7 +489,7 @@ fn sign_and_send(
     wait: u64,
 ) -> Result<Map<String, Value>> {
     let (message, gathered) = sign_as_member(session, member, &p.event, &p.smids, &p.rmids)?;
-    keep_proposal(session, p, member)?;
+    keep_proposal(session, p, member, None)?;
     let sent = send_to_members(session, member, &p.everyone(), &message);
     let mut answer = Map::new();
     answer.insert("pre".into(), json!(p.gid));
@@ -435,7 +498,7 @@ fn sign_and_send(
     answer.insert("sent".into(), sent);
     answer.insert("ready".into(), gathered["ready"].clone());
     if gathered["ready"] == true {
-        answer.extend(complete(session, &gathered["complete"], wait)?);
+        answer.extend(complete(session, p, &gathered["complete"], wait)?);
         session.remove(PROPOSALS, &p.said);
     } else {
         answer.insert(
@@ -448,6 +511,41 @@ fn sign_and_send(
 
 fn member_list(session: &Session, names: &[String]) -> Result<Vec<String>> {
     names.iter().map(|n| resolve(session.file(), n)).collect()
+}
+
+/// Takes in a group's events from a file the operator handed over, as a local source: the
+/// group's own events and their receipts; anything else in the file, as from the network.
+fn take_group_log(session: &Session, gid: &str, file: &std::path::Path) -> Result<()> {
+    let raw =
+        std::fs::read(file).or_else(|e| fail(format!("cannot read {}: {e}", file.display())))?;
+    let (mut own, mut other) = (Vec::new(), Vec::new());
+    for message in Message::parse_bytes(&raw)? {
+        let to = match message.event.pre() == gid {
+            true => &mut own,
+            false => &mut other,
+        };
+        to.extend(message.encode_bytes()?);
+    }
+    if own.is_empty() {
+        return fail(format!(
+            "{} holds no event of the group {gid}",
+            file.display()
+        ));
+    }
+    if !other.is_empty() {
+        session.call("party.take", json!({ "stream": given(&other) }))?;
+    }
+    let taken = session.call(
+        "party.take",
+        json!({ "stream": given(&own), "local": true }),
+    )?;
+    if let Some(refused) = taken["refused"].as_array().and_then(|r| r.first()) {
+        return fail(format!(
+            "the log refused an event of the group: {}",
+            plain(&refused["reason"])
+        ));
+    }
+    Ok(())
 }
 
 fn alias_free(session: &Session, alias: &str) -> Result<()> {
@@ -485,20 +583,24 @@ fn new(c: New, global: &Global) -> Result<()> {
         (Some(toad), _) => toad,
         (None, w) => openkeri::witness::ample(w).min(w),
     };
+    let delegator = match &c.delegator {
+        Some(d) => Some(resolve(session.file(), d)?),
+        None => None,
+    };
     let made = party::call(
         "incept",
         json!({
             "keys": keys, "next": next,
             "threshold": threshold(Some(c.threshold.as_deref().unwrap_or(&n.to_string())), n)?,
             "next_threshold": threshold(Some(c.next_threshold.as_deref().unwrap_or(&n.to_string())), n)?,
-            "witnesses": witnesses, "witness_threshold": toad,
+            "witnesses": witnesses, "witness_threshold": toad, "delegator": delegator,
         }),
     )?;
     let gid = plain(&made["pre"]);
     session.call("party.own", json!({ "pre": gid }))?;
     let record = json!({ "pre": gid, "member": member, "smids": members, "rmids": members });
     session.put(GROUP, &c.alias, &record.to_string());
-    let proposed = Proposed::made(&made, &gid, "/multisig/icp", &record);
+    let proposed = Proposed::made(&made, &gid, "/multisig/icp", &members, &members);
     let mut answer = sign_and_send(&mut session, &member, &proposed, c.spreading.wait)?;
     session.commit()?;
     answer.insert("alias".into(), json!(c.alias));
@@ -537,6 +639,16 @@ fn group_lines(a: &Map<String, Value>) -> String {
             ),
         ));
     }
+    if a["outcome"] == "waits for its delegator's approval" {
+        let group = a.get("alias").map_or_else(|| plain(&a["pre"]), plain);
+        rows.push((
+            "next",
+            format!(
+                "openkeri delegation request {group} --proxy <own identifier>, then openkeri \
+                 delegation finish {group}"
+            ),
+        ));
+    }
     lines(&rows)
 }
 
@@ -561,12 +673,21 @@ fn texts(v: &Value) -> Vec<String> {
 fn join(c: Join, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let member = own_pre(&session, &c.member)?;
-    let proposed = Proposed::kept(&proposal(&session, &c.said)?)?;
+    let record = proposal(&session, &c.said)?;
+    let proposed = Proposed::kept(&record)?;
     if !proposed.everyone().contains(&member) {
         return fail(format!(
             "{member} is not a member of the group event {}",
             c.said
         ));
+    }
+    if let Some(file) = &c.log {
+        take_group_log(&session, &proposed.gid, file)?;
+        // The log refused the other members' messages while it was behind; they are offered
+        // again, so their signatures are gathered.
+        for message in record["messages"].as_array().into_iter().flatten() {
+            session.call("party.take", json!({ "stream": message }))?;
+        }
     }
     let group = json!({
         "pre": proposed.gid, "member": member, "smids": proposed.smids, "rmids": proposed.rmids,
@@ -575,13 +696,7 @@ fn join(c: Join, global: &Global) -> Result<()> {
         .into_iter()
         .find(|(_, g)| g["pre"] == proposed.gid.as_str())
     {
-        // A rotation names the members from then on.
-        Some((alias, _)) => {
-            if proposed.route == "/multisig/rot" {
-                session.put(GROUP, &alias, &group.to_string());
-            }
-            alias
-        }
+        Some((alias, _)) => alias,
         None if proposed.route == "/multisig/icp" => {
             let Some(alias) = c.alias.clone() else {
                 return fail("a group's inception needs a local name: give --alias");
@@ -591,9 +706,20 @@ fn join(c: Join, global: &Global) -> Result<()> {
             session.call("party.own", json!({ "pre": proposed.gid }))?;
             alias
         }
+        // A member the rotation brings in: it holds the group's log already.
+        None if proposed.route == "/multisig/rot" && state(&session, &proposed.gid).is_ok() => {
+            let Some(alias) = c.alias.clone() else {
+                return fail("a member a rotation brings in names the group: give --alias");
+            };
+            alias_free(&session, &alias)?;
+            session.put(GROUP, &alias, &group.to_string());
+            session.call("party.own", json!({ "pre": proposed.gid }))?;
+            alias
+        }
         None => {
             return fail(format!(
-                "{} is not a group of this controller: join its inception first",
+                "{} is not a group of this controller: join its inception, or take in its log \
+                 first",
                 proposed.gid
             ))
         }
@@ -605,24 +731,26 @@ fn join(c: Join, global: &Global) -> Result<()> {
     Ok(())
 }
 
-/// The group's state, refused while one of its events waits.
-fn group_state(session: &Session, gid: &str) -> Result<Map<String, Value>> {
-    if let Some(waiting) = crate::witness::unwitnessed(session.file(), gid)? {
-        return fail(format!(
-            "the group's event at sequence number {} waits for witness receipts",
-            waiting.sn
-        ));
-    }
-    state(session, gid)
-}
-
 fn rotate(c: Rotate, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let (alias, group) = group_record(&session, &c.name)?;
     let gid = plain(&group["pre"]);
     let member = plain(&group["member"]);
-    let (smids, rmids) = (texts(&group["smids"]), texts(&group["rmids"]));
-    let held = group_state(&session, &gid)?;
+    let smids = match c.signing.is_empty() {
+        true => texts(&group["smids"]),
+        false => member_list(&session, &c.signing)?,
+    };
+    let rmids = match c.rotating.is_empty() {
+        true => texts(&group["rmids"]),
+        false => member_list(&session, &c.rotating)?,
+    };
+    if !smids.contains(&member) {
+        return fail(format!(
+            "the controller's member {member} does not sign after this rotation, so it cannot \
+             propose it: another member proposes it"
+        ));
+    }
+    let held = crate::id::ready(&session, &gid, &alias)?;
     let (cuts, adds, toad) =
         crate::id::witness_change(&session, &held, &alias, &c.cuts, &c.adds, c.toad)?;
     let (mut keys, mut next) = (Vec::new(), Vec::new());
@@ -644,7 +772,7 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
             "delegated": !held["delegator"].is_null(),
         }),
     )?;
-    let proposed = Proposed::made(&made, &gid, "/multisig/rot", &group);
+    let proposed = Proposed::made(&made, &gid, "/multisig/rot", &smids, &rmids);
     let mut answer = sign_and_send(&mut session, &member, &proposed, c.spreading.wait)?;
     session.commit()?;
     answer.insert("alias".into(), json!(alias));
@@ -657,7 +785,7 @@ fn interact(c: Interact, global: &Global) -> Result<()> {
     let (alias, group) = group_record(&session, &c.name)?;
     let gid = plain(&group["pre"]);
     let member = plain(&group["member"]);
-    let held = group_state(&session, &gid)?;
+    let held = crate::id::ready(&session, &gid, &alias)?;
     let made = party::call(
         "interact",
         json!({
@@ -665,7 +793,13 @@ fn interact(c: Interact, global: &Global) -> Result<()> {
             "data": data(Some(&c.data))?,
         }),
     )?;
-    let proposed = Proposed::made(&made, &gid, "/multisig/ixn", &group);
+    let proposed = Proposed::made(
+        &made,
+        &gid,
+        "/multisig/ixn",
+        &texts(&group["smids"]),
+        &texts(&group["rmids"]),
+    );
     let mut answer = sign_and_send(&mut session, &member, &proposed, c.spreading.wait)?;
     session.commit()?;
     answer.insert("alias".into(), json!(alias));
@@ -676,6 +810,7 @@ fn interact(c: Interact, global: &Global) -> Result<()> {
 fn finish(c: Finish, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let record = proposal(&session, &c.said)?;
+    let proposed = Proposed::kept(&record)?;
     let gid = plain(&record["gid"]);
     if !party::groups(session.file())?
         .iter()
@@ -694,6 +829,7 @@ fn finish(c: Finish, global: &Global) -> Result<()> {
     if gathered["ready"] == true {
         answer.extend(complete(
             &mut session,
+            &proposed,
             &gathered["complete"],
             c.spreading.wait,
         )?);

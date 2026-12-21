@@ -260,3 +260,264 @@ fn a_group_is_refused_without_the_members_own_identifier_or_a_held_log() {
     ));
     assert!(why.contains("was proposed here"), "{why}");
 }
+
+#[test]
+fn a_delegated_group_waits_for_its_delegator_and_finishes_with_it() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (a, _, alice_oobi) = member(&dir, "alice", &services);
+    let (b, bob, bob_oobi) = member(&dir, "bob", &services);
+    // The delegator is another identifier of alice's controller.
+    let boss = json(&openkeri(
+        &a,
+        &[
+            "id",
+            "new",
+            "boss",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let boss_oobi =
+        text(&json(&run(&a, None, &["oobi", "make", "boss", "--json"], None))["urls"][0]);
+    ok(&run(
+        &a,
+        None,
+        &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
+        None,
+    ));
+    ok(&run(
+        &b,
+        None,
+        &["oobi", "resolve", &alice_oobi, "--alias", "alice"],
+        None,
+    ));
+    ok(&run(
+        &b,
+        None,
+        &["oobi", "resolve", &boss_oobi, "--alias", "boss"],
+        None,
+    ));
+
+    let proposed = json(&openkeri(
+        &a,
+        &[
+            "group",
+            "new",
+            "team",
+            "--member",
+            "alice",
+            "--participant",
+            "alice",
+            "--participant",
+            "bob",
+            "--witness",
+            "w0",
+            "--delegator",
+            "boss",
+            "--json",
+        ],
+    ));
+    let said = text(&proposed["said"]);
+    ok(&openkeri(&b, &["mailbox", "read", "bob"]));
+    let joined = json(&openkeri(
+        &b,
+        &[
+            "group", "join", &said, "--member", "bob", "--alias", "team", "--wait", "5", "--json",
+        ],
+    ));
+    assert_eq!(
+        joined["outcome"], "waits for its delegator's approval",
+        "{joined}"
+    );
+    assert_eq!(joined["delegator"], Value::Null);
+    let pending = json(&run(&b, None, &["pending", "--json"], None));
+    assert_eq!(pending["pending"][0]["kind"], "approval", "{pending}");
+    let printed = ok(&run(&b, None, &["group", "show", "team"], None));
+    assert!(printed.contains("not complete"), "{printed}");
+
+    // Bob's controller gives the request; the delegator approves it.
+    let request = dir.join("team.cesr");
+    ok(&run(
+        &b,
+        None,
+        &[
+            "delegation",
+            "request",
+            "team",
+            "--out",
+            request.to_str().unwrap(),
+        ],
+        None,
+    ));
+    let approved = json(&openkeri(
+        &a,
+        &[
+            "delegation",
+            "approve",
+            "boss",
+            request.to_str().unwrap(),
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(approved["approved"], true, "{approved}");
+    assert_eq!(approved["delegator"], boss["pre"]);
+    let finished = json(&run(
+        &b,
+        None,
+        &["delegation", "finish", "team", "--wait", "10", "--json"],
+        None,
+    ));
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+    let shown = json(&run(&b, None, &["group", "show", "team", "--json"], None));
+    assert_eq!(shown["state"]["delegator"], boss["pre"], "{shown}");
+    assert_eq!(shown["smids"][1], bob.as_str());
+
+    // Alice's side: her signature and bob's, then the delegator's anchor, which her
+    // controller made itself.
+    ok(&openkeri(&a, &["mailbox", "read", "alice"]));
+    let finished = json(&openkeri(
+        &a,
+        &["group", "finish", &said, "--wait", "5", "--json"],
+    ));
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+}
+
+#[test]
+fn a_rotation_drops_a_member_and_a_later_one_takes_it_back() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (a, alice, alice_oobi) = member(&dir, "alice", &services);
+    let (b, bob, bob_oobi) = member(&dir, "bob", &services);
+    ok(&run(
+        &a,
+        None,
+        &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
+        None,
+    ));
+    ok(&run(
+        &b,
+        None,
+        &["oobi", "resolve", &alice_oobi, "--alias", "alice"],
+        None,
+    ));
+
+    // Either member's next key is enough to rotate.
+    let proposed = json(&openkeri(
+        &a,
+        &[
+            "group",
+            "new",
+            "team",
+            "--member",
+            "alice",
+            "--participant",
+            "alice",
+            "--participant",
+            "bob",
+            "--witness",
+            "w0",
+            "--next-threshold",
+            "1",
+            "--json",
+        ],
+    ));
+    let said = text(&proposed["said"]);
+    ok(&openkeri(&b, &["mailbox", "read", "bob"]));
+    let joined = json(&openkeri(
+        &b,
+        &[
+            "group", "join", &said, "--member", "bob", "--alias", "team", "--wait", "5", "--json",
+        ],
+    ));
+    assert_eq!(joined["outcome"], "accepted", "{joined}");
+    ok(&openkeri(&a, &["mailbox", "read", "alice"]));
+    ok(&openkeri(&a, &["group", "finish", &said, "--wait", "5"]));
+
+    // Alice alone from now on: her signature is enough, so the rotation completes at once.
+    ok(&openkeri(&a, &["id", "rotate", "alice", "--wait", "5"]));
+    let rotated = json(&openkeri(
+        &a,
+        &[
+            "group",
+            "rotate",
+            "team",
+            "--signing",
+            "alice",
+            "--rotating",
+            "alice",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(rotated["outcome"], "accepted", "{rotated}");
+    let shown = json(&run(&a, None, &["group", "show", "team", "--json"], None));
+    assert_eq!(shown["smids"], json!([alice]), "{shown}");
+    assert_eq!(shown["state"]["keys"].as_array().unwrap().len(), 1);
+
+    // Bob comes back: alice proposes, bob takes in the group's log and joins.
+    ok(&openkeri(&a, &["id", "rotate", "alice", "--wait", "5"]));
+    let proposed = json(&openkeri(
+        &a,
+        &[
+            "group",
+            "rotate",
+            "team",
+            "--signing",
+            "alice",
+            "--signing",
+            "bob",
+            "--rotating",
+            "alice",
+            "--rotating",
+            "bob",
+            "--json",
+        ],
+    ));
+    assert_eq!(proposed["ready"], false, "{proposed}");
+    let said = text(&proposed["said"]);
+    pass_log(&a, &b, "alice", &dir);
+    let team_log = dir.join("team.cesr");
+    ok(&run(
+        &a,
+        None,
+        &["log", "export", "team", "--out", team_log.to_str().unwrap()],
+        None,
+    ));
+    ok(&openkeri(&b, &["mailbox", "read", "bob"]));
+    let joined = json(&openkeri(
+        &b,
+        &[
+            "group",
+            "join",
+            &said,
+            "--member",
+            "bob",
+            "--log",
+            team_log.to_str().unwrap(),
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    assert_eq!(joined["outcome"], "accepted", "{joined}");
+    ok(&openkeri(&a, &["mailbox", "read", "alice"]));
+    let finished = json(&openkeri(&a, &["group", "finish", &said, "--json"]));
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+    for store in [&a, &b] {
+        let shown = json(&run(
+            store,
+            None,
+            &["group", "show", "team", "--json"],
+            None,
+        ));
+        assert_eq!(shown["state"]["sn"], 2, "{shown}");
+        assert_eq!(shown["smids"], json!([alice, bob]), "{shown}");
+    }
+}

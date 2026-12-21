@@ -289,7 +289,7 @@ fn text(map: &Map<String, Value>, name: &str) -> String {
 
 /// The state an identifier of the controller's own is in, to make its next event: refused
 /// while its last event still waits for witness receipts.
-fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
+pub fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
     if let Some(waiting) = awaiting(session.file(), Some(pre))?.first() {
         return fail(format!(
             "the event at sequence number {} waits for its delegator's approval: give the \

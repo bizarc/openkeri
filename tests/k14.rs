@@ -254,6 +254,59 @@ fn a_forwarded_message_is_kept_for_its_recipient_with_all_it_carries() {
     assert!(mailbox::forwarded(&recipient).is_err());
 }
 
+/// One operation of the JSON interface, which must succeed.
+fn ask(operation: &str, args: serde_json::Value) -> serde_json::Value {
+    let answer: serde_json::Value =
+        serde_json::from_str(&openkeri::api::call(operation, &args.to_string())).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer
+}
+
+#[test]
+fn a_registry_event_or_a_credential_of_version_2_is_forwarded_as_any_message_is() {
+    let mut host = Host::new(1);
+    let recipient = inception(1, &[1]);
+    let sender = inception(3, &[]);
+    let (to, from) = (
+        recipient.event.pre().to_string(),
+        sender.event.pre().to_string(),
+    );
+    host.post(&recipient);
+    host.post(&sender);
+    let rip = ask(
+        "registry.incept",
+        serde_json::json!({ "issuer": from, "nonce": "0AAxyHwW6htOZ_rANOaZb2N2", "dt": NOW, "version": 2 }),
+    );
+    let credential = ask(
+        "credential",
+        serde_json::json!({
+            "issuer": from, "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+            "registry": rip["registry"], "dt": NOW, "data": { "grade": 86 }, "version": 2,
+        }),
+    );
+    for text in [&rip["event"], &credential["credential"]] {
+        let raw = text.as_str().unwrap().as_bytes();
+        let wrapped = Message::new(
+            Event::body(openkeri::said::Kind::Json, raw).unwrap(),
+            vec![],
+        );
+        let mut forward = mailbox::forwarding(&from, NOW, &to, "credential", &wrapped).unwrap();
+        forward.endorsements.push(Endorsement {
+            pre: from.clone(),
+            at: None,
+            signatures: vec![signer(3).sign_indexed(&forward.event.raw, 0)],
+        });
+        let read = Message::parse_bytes(&forward.encode_bytes().unwrap())
+            .unwrap()
+            .remove(0);
+        let (_, _, inner) = mailbox::forwarded(&read).unwrap();
+        assert_eq!(inner, wrapped);
+        assert_eq!(host.post(&forward).status, 204);
+    }
+    let query = reads(&host, &to, &to, &signer(1), &["/credential"]);
+    assert_eq!(mailbox::deliveries(&host.post(&query).body).len(), 2);
+}
+
 #[test]
 fn the_answer_to_a_query_also_goes_to_the_mailbox_of_an_asker_who_is_known() {
     let mut host = Host::new(1);

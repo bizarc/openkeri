@@ -608,10 +608,12 @@ impl Pathed {
         }
     }
 
-    /// The part of `event` at the path as a message of its own, with these attachments.
+    /// The part of `event` at the path as a message of its own, with these attachments. A part
+    /// is read as a body lifted off a stream is ([`Event::body`]), so a credential or an event
+    /// of a registry of the specification is carried in either version, as on its own.
     pub fn message(&self, event: &Event) -> Result<Message> {
         let mut message = Message::new(
-            Event::from_bytes(said::kind_of(&event.ked)?, &self.part(event)?)?,
+            Event::body(said::kind_of(&event.ked)?, &self.part(event)?)?,
             vec![],
         );
         self.attach_to(&mut message);

@@ -799,6 +799,34 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 json!({ "status": status(&c.registries.status(&rd, &credential, &c.log)), "stated": stated }),
             )
         }
+        "disclose" if args.contains_key("salt") => {
+            // The salt the issuer shares opens every blinded update of the registry that names
+            // one of the credentials and states given, or a placeholder.
+            let rd = text(args, "registry")?;
+            let salt = crate::salt::raw(&text(args, "salt")?)?;
+            let credentials = texts(args, "credentials")?;
+            let credentials: Vec<&str> = credentials.iter().map(String::as_str).collect();
+            let states = match args.contains_key("states") {
+                true => texts(args, "states")?,
+                false => vec!["issued".into(), "revoked".into()],
+            };
+            let states: Vec<&str> = states.iter().map(String::as_str).collect();
+            let bound_said = optional_text(args, "bound_said")?;
+            let bound = match &bound_said {
+                Some(bd) => Some((number(args, "bound_sn", None)?.into(), bd.as_str())),
+                None => None,
+            };
+            let n = c.states.disclose_with_salt(
+                &rd,
+                &salt,
+                tier(args)?,
+                &credentials,
+                &states,
+                bound,
+                &c.log,
+            )?;
+            Ok(json!({ "disclosed": n }))
+        }
         "disclose" => {
             let rd = text(args, "registry")?;
             let blocks = registry::Blinded::read(&text(args, "attachment")?)?;
@@ -1170,6 +1198,14 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
                 .map(IndexedSignature::encode)
                 .collect::<Result<_>>()?;
             Ok(json!({ "signatures": signatures }))
+        }
+        #[cfg(feature = "x25519")]
+        "keeper.decrypt" => {
+            let plain = keeper.decrypt(&text(args, "pre")?, &text(args, "cipher")?)?;
+            match std::str::from_utf8(&plain) {
+                Ok(text) => Ok(json!({ "plain": text })),
+                Err(_) => err("the cipher does not hold text"),
+            }
         }
         "keeper.identifiers" => {
             Ok(json!({ "identifiers": keeper.identifiers().collect::<Vec<_>>() }))

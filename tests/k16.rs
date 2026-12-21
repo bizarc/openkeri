@@ -1334,6 +1334,89 @@ fn a_party_gives_a_registry_of_the_specification_with_its_blocks() {
     );
 }
 
+/// The issuer seals the salt of a blinded registry to the holder's key; the holder opens it
+/// with its keeper, and the salt opens the updates it took without their blocks.
+#[test]
+fn a_salt_sealed_to_the_holder_opens_the_blinded_updates_it_holds() {
+    let (issuer, pre, inception) = controller(SALT, &[]);
+    let (holder, h_pre, h_icp) = controller("0AAwMTIzNDU2Nzg5YWJjZGVn", &[]);
+    take(issuer, &inception, true);
+    take(holder, &h_icp, true);
+    let nonce = s(&ask(
+        "salt.nonce",
+        json!({ "salt": SALT, "path": "registry", "tier": "test" }),
+    )["nonce"]);
+    let rip = ask(
+        "registry.incept",
+        json!({ "issuer": pre, "nonce": nonce, "dt": DT, "version": 2 }),
+    );
+    let rd = s(&rip["registry"]);
+    let credential = s(&ask(
+        "credential",
+        json!({
+            "issuer": pre, "schema": "EAllThM1rLBSMZ_ozM1uAnFvSfC0N1jaQ42aKU5sCZ5Q",
+            "registry": rd, "dt": DT, "data": { "grade": 86 }, "version": 2,
+        }),
+    )["said"]);
+    let (rip_anchor, prior_kel) = interaction(issuer, &pre, 1, &pre, json!([rip["seal"]]));
+    let blind = s(&ask(
+        "registry.blind",
+        json!({ "salt": SALT, "sn": 1, "tier": "test" }),
+    )["nonce"]);
+    let block = ask(
+        "registry.block",
+        json!({ "nonce": blind, "credential": credential, "state": "issued" }),
+    );
+    let bup = ask(
+        "registry.update",
+        json!({ "registry": rd, "sn": 1, "prior": rd, "dt": DT, "block": block["said"], "version": 2 }),
+    );
+    let (bup_anchor, _) = interaction(issuer, &pre, 2, &prior_kel, json!([bup["seal"]]));
+
+    // The holder takes the registry without the block: the state is hidden.
+    take(
+        holder,
+        &format!(
+            "{inception}{rip_anchor}{bup_anchor}{}{}",
+            s(&rip["event"]),
+            s(&bup["event"])
+        ),
+        false,
+    );
+    let stated = |party: u64| {
+        ask(
+            "party.registry",
+            json!({ "party": party, "registry": rd, "credential": credential }),
+        )["stated"]
+            .clone()
+    };
+    assert_eq!(stated(holder)["known"], false);
+
+    // The salt, sealed to the holder's key, opens only with the holder's keeper.
+    let key = openkeri::event::Message::parse_bytes(h_icp.as_bytes()).unwrap()[0]
+        .event
+        .ked["k"][0]
+        .clone();
+    let sealed = ask("cipher.encrypt", json!({ "key": key, "secret": SALT }));
+    assert!(!s(&sealed["cipher"]).contains(SALT));
+    assert!(refused(
+        "party.keeper.decrypt",
+        json!({ "party": issuer, "pre": h_pre, "cipher": sealed["cipher"] })
+    )
+    .contains("does not hold"));
+    let opened = ask(
+        "party.keeper.decrypt",
+        json!({ "party": holder, "pre": h_pre, "cipher": sealed["cipher"] }),
+    );
+    assert_eq!(opened["plain"], SALT);
+    let disclosed = ask(
+        "party.disclose",
+        json!({ "party": holder, "registry": rd, "salt": opened["plain"], "tier": "test", "credentials": [credential] }),
+    );
+    assert_eq!(disclosed["disclosed"], 1);
+    assert_eq!(stated(holder)["state"], "issued");
+}
+
 /// The blocks that open a blinded update travel attached to it, in a `-a` group: a party that
 /// takes the update with them reads the state, and the message writes them back as it read them.
 #[test]

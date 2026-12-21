@@ -233,8 +233,27 @@ pub fn grant(
     issuance: &Issuance,
     agree: Option<&Event>,
 ) -> Result<Event> {
+    grant_with(envelope, credential, issuance, agree, Sad::new())
+}
+
+/// A `grant` with attributes of the discloser's besides keripy's, such as the salt of a blinded
+/// registry sealed to the disclosee (`salt`), which opens the credential's state for it alone.
+/// An attribute keripy writes (`m`, `i`) is not one of them.
+pub fn grant_with(
+    envelope: &Envelope,
+    credential: &Credential,
+    issuance: &Issuance,
+    agree: Option<&Event>,
+    attributes: Sad,
+) -> Result<Event> {
     let mut a = noted(envelope);
     a.insert("i".into(), json!(envelope.to));
+    for (label, value) in attributes {
+        if a.contains_key(&label) {
+            return err(format!("the attribute '{label}' of a grant is keripy's"));
+        }
+        a.insert(label, value);
+    }
     let mut embeds = vec![("acdc", Value::Object(credential.sad.clone()))];
     if let Some(iss) = &issuance.iss {
         embeds.push(("iss", Value::Object(iss.clone())));

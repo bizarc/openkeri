@@ -131,9 +131,25 @@ watcher is trusted for it.
 
 | command | does | status |
 |---|---|---|
-| `id new <alias> --delegator D [--proxy P]` | a delegated inception, and the request to the delegator | planned |
-| `delegation list <id>` | requests waiting for this delegator | planned |
-| `delegation approve <id> <said> [--rotate]` | anchors the delegated event and sends the approval | planned |
+| `id new <alias> --delegator D` | a delegated inception; it waits for the delegator's approval | built |
+| `id rotate <id>` of a delegated identifier | a delegated rotation; it waits in the same way | built |
+| `delegation request <id> [--out FILE]` | the request for the delegator: the delegate's log and the event, with its witnesses' receipts | built |
+| `delegation approve <delegator> <FILE> [--any-witness-change] [--out FILE] [--wait S]` | checks the request, anchors the event's seal in an interaction event, and takes the delegate's events in | built |
+| `delegation finish <id> [--from FILE] [--wait S]` | takes in the delegator's log, from its introduction or a file, and gives it to the delegate's witnesses | built |
+| `id new <alias> --delegator D --proxy P` | sends the request to the delegator's mailbox, signed by a proxy identifier, as keripy does | planned |
+| `delegation list <delegator>` | requests that reached the delegator's mailbox | planned |
+
+The delegate's witnesses receipt a delegated event while it waits. The
+delegator approves only an event its operator handed it: the request is a
+file, and `delegation approve` checks the delegate's signatures and the
+witness receipts against their thresholds before it anchors anything. It
+refuses a rotation that changes as many witnesses as the prior witness
+threshold, or more, unless `--any-witness-change` says the change was
+checked by other means: someone holding the delegate's next keys could
+otherwise move the identifier to witnesses of their own. Once the
+delegator's log anchors the event, `delegation finish` takes that log in
+and gives it, with the delegate's log, to the delegate's witnesses, which
+hold the event from then on.
 
 ### Groups
 
@@ -180,9 +196,11 @@ log `kli export` writes. A second step gives the command line keripy's
 witness: it resolves the witness's introduction and makes, rotates and
 anchors with an identifier that witness receipts. It reads the identifier's
 mailbox at that witness, and keripy, resolving the introduction `oobi make`
-gives, holds its log at sequence number 2.
+gives, holds its log at sequence number 2. That identifier then approves a
+delegated identifier witnessed by the same witness, and keripy holds the
+delegated log with its anchor.
 
-The witness, introduction and watcher tests run openkeri's own witnesses
-and watchers (`openkeri-serve`) in the test process, on ports of the
-machine's own, so they need to bind to `127.0.0.1`.
+The witness, introduction, watcher and delegation tests run openkeri's own
+witnesses and watchers (`openkeri-serve`) in the test process, on ports of
+the machine's own, so they need to bind to `127.0.0.1`.
 

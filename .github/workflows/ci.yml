@@ -160,7 +160,7 @@ jobs:
       # This crate's command line with keripy's witness as its witness: the witness receipts
       # what it makes, the witness's mailbox answers the command line's signed query, and keripy,
       # resolving the introduction the command line gives, accepts the log.
-      - name: This crate's command line uses a keripy witness, and keripy takes the log
+      - name: This crate's command line uses a keripy witness, and keripy takes the logs
         if: ${{ !cancelled() }}
         run: |
           home="$RUNNER_TEMP/cli-witness"
@@ -186,6 +186,25 @@ jobs:
           timeout 60 kli oobi resolve --name looker --oobi-alias carol --oobi "$oobi"
           kli kevers --name looker --prefix "$pre" | tee "$home/kevers"
           grep -Eq "^Seq No:[[:space:]]+2$" "$home/kevers"
+          # A delegated identifier, both witnessed by keripy's witness: carol approves dave's
+          # inception, and keripy, introduced to carol and then dave, holds dave's log.
+          made="$("$cli" id new dave --delegator carol --witness wan --wait 10 --json)"
+          echo "$made"
+          test "$(echo "$made" | jq -r .outcome)" = "waits for its delegator's approval"
+          dave="$(echo "$made" | jq -r .pre)"
+          "$cli" delegation request dave --out "$home/request.cesr"
+          "$cli" delegation approve carol "$home/request.cesr" --wait 10 --json \
+            | jq -e '.approved'
+          "$cli" delegation finish dave --json | tee "$home/finish" \
+            | jq -e '.outcome == "accepted" and .witnesses[0].given'
+          "$cli" pending | grep -q "nothing is pending"
+          dave_oobi="$("$cli" oobi make dave --json | jq -r '.urls[0]')"
+          timeout 60 kli oobi resolve --name looker --oobi-alias carol --oobi "$oobi"
+          timeout 60 kli oobi resolve --name looker --oobi-alias dave --oobi "$dave_oobi"
+          kli kevers --name looker --prefix "$dave" | tee "$home/dave"
+          grep -Eq "^Seq No:[[:space:]]+0$" "$home/dave"
+          grep -q "Delegator:  $pre" "$home/dave"
+          ! grep -q "Not Anchored" "$home/dave"
 
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer

@@ -17,7 +17,7 @@ use crate::id::{alias_of, own_pre};
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::log::bytes_of;
 use crate::out::{lines, plain, print};
-use crate::party::{Session, OUTBOX};
+use crate::party::{Session, DELEGATED, OUTBOX};
 use crate::{fail, net, Global, Result};
 
 #[derive(Subcommand)]
@@ -202,9 +202,14 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
         let witness_signatures = Message::parse_bytes(&bytes_of(&message)?)?
             .first()
             .map_or(0, |m| m.witness_signatures.len() as u64);
-        let (receipts, threshold, witnesses) = match witnessed {
+        let tally = match witnessed {
+            true => session.call("party.tally", json!({ "pre": pre, "sn": sn }))?,
+            false => Map::new(),
+        };
+        // A delegated event the log does not hold yet waits for its delegator, not its
+        // witnesses: the receipts gathered are counted from the message.
+        let (receipts, threshold, witnesses) = match tally.get("held") == Some(&json!(true)) {
             true => {
-                let tally = session.call("party.tally", json!({ "pre": pre, "sn": sn }))?;
                 let n = |name: &str| tally[name].as_u64().unwrap_or(0);
                 (n("receipts"), n("threshold"), n("witnesses"))
             }
@@ -213,6 +218,9 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
                 (witness_signatures, threshold, witnesses)
             }
         };
+        if delegated(&parsed[0]) && tally.get("held") != Some(&json!(true)) {
+            wait_for_delegator(session, &message)?;
+        }
         let sent = Sent {
             pre: pre.clone(),
             sn,
@@ -232,6 +240,52 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// Whether an event is a delegated inception or rotation.
+pub fn delegated(message: &Message) -> bool {
+    matches!(message.event.ilk(), "dip" | "drt")
+}
+
+/// Keeps a delegated event of the controller's own, as signed and with the receipts gathered,
+/// until its delegator approves it. The caller commits.
+pub fn wait_for_delegator(session: &mut Session, message: &Value) -> Result<()> {
+    let parsed = Message::parse_bytes(&bytes_of(message)?)?;
+    let Some(event) = parsed.first().map(|m| &m.event) else {
+        return fail("the message holds no event");
+    };
+    let delegator = match event.ilk() {
+        "dip" => event
+            .ked
+            .get("di")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => session
+            .call("party.state", json!({ "pre": event.pre() }))?
+            .get("identifier")
+            .and_then(|i| i["delegator"].as_str().map(str::to_string)),
+    };
+    let Some(delegator) = delegator else {
+        return fail("the delegated event names no delegator");
+    };
+    let sn = u64::try_from(event.sn()?).or_else(|_| fail("the sequence number is past 64 bits"))?;
+    let record = json!({
+        "pre": event.pre(), "sn": sn, "said": event.said(),
+        "delegator": delegator, "message": message,
+    });
+    session.put(DELEGATED, event.said(), &record.to_string());
+    Ok(())
+}
+
+/// The delegated events of the controller's own that wait for approval, of one identifier or
+/// of all.
+pub fn awaiting(file: &openkeri_store::File, pre: Option<&str>) -> Result<Vec<Value>> {
+    Ok(file
+        .range(DELEGATED, &[])?
+        .into_iter()
+        .filter_map(|(_, v)| serde_json::from_slice::<Value>(&v).ok())
+        .filter(|v| pre.is_none_or(|p| v["pre"] == p))
+        .collect())
 }
 
 /// The witnesses a rotation adds.

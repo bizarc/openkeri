@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::out::{lines, plain, print};
 use crate::party::{self, Session, ALIAS, CONTACT, FORMAT};
-use crate::witness::{self, spread_lines, unwitnessed};
+use crate::witness::{self, awaiting, spread_lines, unwitnessed};
 use crate::{fail, Global, Result};
 
 #[derive(Subcommand)]
@@ -93,6 +93,11 @@ pub struct New {
     /// keripy's default for the number of witnesses.
     #[arg(long)]
     toad: Option<u64>,
+    /// Make a delegated identifier: its delegator, by alias or prefix. Each of its
+    /// establishment events then holds only once the delegator approves it: give the delegator
+    /// 'openkeri delegation request', and finish with 'openkeri delegation finish'.
+    #[arg(long, value_name = "D")]
+    delegator: Option<String>,
     #[command(flatten)]
     format: Format,
     #[command(flatten)]
@@ -227,6 +232,14 @@ fn text(map: &Map<String, Value>, name: &str) -> String {
 /// The state an identifier of the controller's own is in, to make its next event: refused
 /// while its last event still waits for witness receipts.
 fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
+    if let Some(waiting) = awaiting(session.file(), Some(pre))?.first() {
+        return fail(format!(
+            "the event at sequence number {} waits for its delegator's approval: give the \
+             delegator 'openkeri delegation request {name}', then run \
+             'openkeri delegation finish {name}'",
+            plain(&waiting["sn"])
+        ));
+    }
     if let Some(sent) = unwitnessed(session.file(), pre)? {
         return fail(format!(
             "the event at sequence number {} waits for witness receipts ({} of {} needed): \
@@ -238,7 +251,7 @@ fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>>
 }
 
 /// The state the controller's log holds of an identifier.
-fn state(session: &Session, pre: &str) -> Result<Map<String, Value>> {
+pub fn state(session: &Session, pre: &str) -> Result<Map<String, Value>> {
     match session
         .call("party.state", json!({ "pre": pre }))?
         .remove("identifier")
@@ -315,11 +328,15 @@ fn sign_and_send(
 ) -> Result<Map<String, Value>> {
     let message = sign(session, pre, event)?;
     let mut answer = Map::new();
+    let delegated = openkeri::event::Message::parse_bytes(&crate::log::bytes_of(&message)?)?
+        .first()
+        .is_some_and(witness::delegated);
     if witnessed {
         let spread = witness::spread(session, &message, std::time::Duration::from_secs(wait))?;
-        let outcome = match spread.sent.witnessed {
-            true => "accepted",
-            false => "waits for witness receipts",
+        let outcome = match (spread.sent.witnessed, delegated) {
+            (false, _) => "waits for witness receipts",
+            (true, true) => "waits for its delegator's approval",
+            (true, false) => "accepted",
         };
         answer.insert("outcome".into(), json!(outcome));
         answer.insert("receipts".into(), spread.sent.summary());
@@ -327,7 +344,11 @@ fn sign_and_send(
         answer.insert("message".into(), spread.sent.message);
         return Ok(answer);
     }
-    let (message, outcome) = take(session, &message)?;
+    let (message, mut outcome) = take(session, &message)?;
+    if delegated && outcome != "accepted" {
+        witness::wait_for_delegator(session, &message)?;
+        outcome = "waits for its delegator's approval".into();
+    }
     answer.insert("outcome".into(), json!(outcome));
     answer.insert("receipts".into(), Value::Null);
     answer.insert("message".into(), message);
@@ -335,7 +356,7 @@ fn sign_and_send(
 }
 
 /// Takes a signed event into the log as a local event. Gives the message and the outcome.
-fn take(session: &Session, message: &Value) -> Result<(Value, String)> {
+pub fn take(session: &Session, message: &Value) -> Result<(Value, String)> {
     let taken = session.call("party.take", json!({ "stream": message, "local": true }))?;
     if let Some(refused) = taken["refused"].as_array().and_then(|r| r.first()) {
         return fail(format!(
@@ -379,6 +400,10 @@ fn new(c: New, global: &Global) -> Result<()> {
         terms["stem"] = json!(c.stem.as_deref().unwrap_or(&c.alias));
     }
     let witnesses = witness_prefixes(session.file(), &c.witnesses)?;
+    let delegator = match &c.delegator {
+        Some(name) => Some(resolve(session.file(), name)?),
+        None => None,
+    };
     let toad = match (c.toad, witnesses.len() as u64) {
         (Some(toad), n) if toad > n => {
             return fail(format!(
@@ -401,6 +426,7 @@ fn new(c: New, global: &Global) -> Result<()> {
             "config": c.config,
             "data": data(c.data.as_deref())?,
             "self_addressing": !c.non_transferable,
+            "delegator": delegator,
             "version": c.format.version,
             "kind": c.format.kind,
         }),
@@ -432,12 +458,13 @@ fn new(c: New, global: &Global) -> Result<()> {
     answer.insert("next".into(), keys["next"].clone());
     answer.insert("witnesses".into(), json!(witnesses));
     answer.insert("toad".into(), json!(toad));
+    answer.insert("delegator".into(), json!(delegator));
     answer.extend(sent);
     print(global.json, answer, event_lines);
     Ok(())
 }
 
-fn event_lines(a: &Map<String, Value>) -> String {
+pub fn event_lines(a: &Map<String, Value>) -> String {
     let mut rows = vec![
         ("alias", plain(&a["alias"])),
         ("identifier", plain(&a["pre"])),
@@ -452,8 +479,20 @@ fn event_lines(a: &Map<String, Value>) -> String {
         rows.push(("witnesses", plain(&a["witnesses"])));
         rows.push(("toad", plain(&a["toad"])));
     }
+    if !a.get("delegator").is_none_or(Value::is_null) {
+        rows.push(("delegator", plain(&a["delegator"])));
+    }
     rows.push(("outcome", plain(&a["outcome"])));
     rows.extend(spread_lines(a));
+    if a["outcome"] == "waits for its delegator's approval" {
+        let name = plain(&a["alias"]);
+        rows.push((
+            "next",
+            format!(
+                "openkeri delegation request {name}, for the delegator; then openkeri delegation finish {name}"
+            ),
+        ));
+    }
     lines(&rows)
 }
 
@@ -559,37 +598,50 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
 fn interact(c: Interact, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let pre = own_pre(&session, &c.name)?;
-    let held = ready(&session, &pre, &c.name)?;
+    let answer = anchor(
+        &mut session,
+        &pre,
+        &c.name,
+        data(Some(&c.data))?,
+        c.spreading.wait,
+    )?;
+    session.commit()?;
+    print(global.json, answer, event_lines);
+    Ok(())
+}
+
+/// Anchors data in an interaction event of one of the controller's own identifiers, signs it,
+/// and takes it or sends it to the witnesses. Gives what to report. The caller commits.
+pub fn anchor(
+    session: &mut Session,
+    pre: &str,
+    name: &str,
+    anchored: Value,
+    wait: u64,
+) -> Result<Map<String, Value>> {
+    let held = ready(session, pre, name)?;
     let sn = sn_of(&held)? + 1;
-    let (version, kind) = format_of(&session, &pre)?;
+    let (version, kind) = format_of(session, pre)?;
     let made = party::call(
         "interact",
         json!({
             "pre": pre,
             "sn": sn,
             "prior": last_said(&held),
-            "data": data(Some(&c.data))?,
+            "data": anchored,
             "version": version,
             "kind": kind,
         }),
     )?;
     let witnessed = !held["witnesses"].as_array().is_none_or(Vec::is_empty);
-    let sent = sign_and_send(
-        &mut session,
-        &pre,
-        &made["event"],
-        witnessed,
-        c.spreading.wait,
-    )?;
-    session.commit()?;
+    let sent = sign_and_send(session, pre, &made["event"], witnessed, wait)?;
     let mut answer = Map::new();
-    answer.insert("alias".into(), json!(c.name));
+    answer.insert("alias".into(), json!(name));
     answer.insert("pre".into(), json!(pre));
     answer.insert("said".into(), made["said"].clone());
     answer.insert("sn".into(), json!(sn));
     answer.extend(sent);
-    print(global.json, answer, event_lines);
-    Ok(())
+    Ok(answer)
 }
 
 pub fn alias_of(file: &openkeri_store::File, pre: &str) -> Result<Option<String>> {
@@ -603,22 +655,32 @@ fn show(c: Show, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let pre = resolve(session.file(), &c.name)?;
     let waiting = unwitnessed(session.file(), &pre)?;
-    let mut held = match (state(&session, &pre), &waiting) {
-        (Ok(held), _) => held,
-        // An inception that waits for receipts: the log holds nothing of it yet.
-        (Err(_), Some(sent)) if sent.sn == 0 => {
+    let approval = awaiting(session.file(), Some(&pre))?.into_iter().next();
+    let unheld_inception = waiting.as_ref().is_some_and(|s| s.sn == 0)
+        || approval.as_ref().is_some_and(|a| a["sn"] == 0);
+    let mut held = match state(&session, &pre) {
+        Ok(held) => held,
+        // An inception that waits for receipts or approval: the log holds nothing of it yet.
+        Err(_) if unheld_inception => {
             let mut held = Map::new();
             held.insert("pre".into(), json!(pre));
             held.insert("sn".into(), Value::Null);
             held.insert("events".into(), json!([]));
             held
         }
-        (Err(e), _) => return Err(e),
+        Err(e) => return Err(e),
     };
     held.insert("alias".into(), json!(alias_of(session.file(), &pre)?));
     held.insert(
         "waiting".into(),
         waiting.map_or(Value::Null, |sent| sent.summary()),
+    );
+    held.insert(
+        "approval".into(),
+        approval.map_or(
+            Value::Null,
+            |a| json!({ "sn": a["sn"], "said": a["said"], "delegator": a["delegator"] }),
+        ),
     );
     print(global.json, held, |s| {
         let mut rows = vec![
@@ -644,6 +706,17 @@ fn show(c: Show, global: &Global) -> Result<()> {
                     plain(&w["sn"]),
                     plain(&w["receipts"]),
                     plain(&w["threshold"])
+                ),
+            ));
+        }
+        let a = &s["approval"];
+        if !a.is_null() {
+            rows.push((
+                "waiting",
+                format!(
+                    "sn {} for approval by its delegator {}",
+                    plain(&a["sn"]),
+                    plain(&a["delegator"])
                 ),
             ));
         }

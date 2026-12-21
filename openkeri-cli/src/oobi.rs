@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::keeper::open_to_read;
 use crate::out::{lines, plain, print};
-use crate::party::{self, ALIAS, CONTACT, OOBI};
+use crate::party::{self, Session, ALIAS, CONTACT, OOBI};
 use crate::{fail, net, Global, Result};
 
 /// The introductions followed from one: an answer that is itself introductions is followed,
@@ -68,7 +68,34 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
             }
         }
     }
-    let (mut due, mut endpoints, mut data) = (vec![c.url.clone()], Vec::new(), None);
+    let (endpoints, data) = follow(&session, &c.url)?;
+    if let (Some(alias), Some(id)) = (&c.alias, &id) {
+        session.put(CONTACT, alias, id);
+    }
+    if let Some(id) = &id {
+        session.put(OOBI, id, &c.url);
+    }
+    session.commit()?;
+    let mut answer = Map::new();
+    answer.insert("url".into(), json!(c.url));
+    answer.insert("pre".into(), json!(id));
+    answer.insert("alias".into(), json!(c.alias));
+    answer.insert(
+        "role".into(),
+        parsed.get("role").cloned().unwrap_or(Value::Null),
+    );
+    answer.insert("endpoints".into(), Value::Array(endpoints));
+    if let Some(data) = data {
+        answer.insert("data".into(), data);
+    }
+    print(global.json, answer, resolved_lines);
+    Ok(())
+}
+
+/// Fetches an introduction and takes in what it gives, following introductions it leads to:
+/// gives the endpoints found, and the data a URL named by its digest gave. The caller commits.
+pub fn follow(session: &Session, url: &str) -> Result<(Vec<Value>, Option<Value>)> {
+    let (mut due, mut endpoints, mut data) = (vec![url.to_string()], Vec::new(), None);
     let mut hops = 0;
     while !due.is_empty() {
         hops += 1;
@@ -100,48 +127,30 @@ fn resolve(c: Resolve, global: &Global) -> Result<()> {
         }
         due = next;
     }
-    if let (Some(alias), Some(id)) = (&c.alias, &id) {
-        session.put(CONTACT, alias, id);
+    Ok((endpoints, data))
+}
+
+fn resolved_lines(a: &Map<String, Value>) -> String {
+    let mut out = lines(&[
+        ("introduced", plain(&a["pre"])),
+        ("alias", plain(&a["alias"])),
+        ("role", plain(&a["role"])),
+    ]);
+    let found = a["endpoints"].as_array().cloned().unwrap_or_default();
+    if found.is_empty() && !a.contains_key("data") {
+        out.push_str("endpoints  none proven\n");
     }
-    if let Some(id) = &id {
-        session.put(OOBI, id, &c.url);
+    for endpoint in found {
+        out.push_str(&format!(
+            "endpoint   {}  {}\n",
+            plain(&endpoint["eid"]),
+            plain(&endpoint["url"])
+        ));
     }
-    session.commit()?;
-    let mut answer = Map::new();
-    answer.insert("url".into(), json!(c.url));
-    answer.insert("pre".into(), json!(id));
-    answer.insert("alias".into(), json!(c.alias));
-    answer.insert(
-        "role".into(),
-        parsed.get("role").cloned().unwrap_or(Value::Null),
-    );
-    answer.insert("endpoints".into(), Value::Array(endpoints));
-    if let Some(data) = data {
-        answer.insert("data".into(), data);
+    if a.contains_key("data") {
+        out.push_str("data       taken, its digest checked\n");
     }
-    print(global.json, answer, |a| {
-        let mut out = lines(&[
-            ("introduced", plain(&a["pre"])),
-            ("alias", plain(&a["alias"])),
-            ("role", plain(&a["role"])),
-        ]);
-        let found = a["endpoints"].as_array().cloned().unwrap_or_default();
-        if found.is_empty() && !a.contains_key("data") {
-            out.push_str("endpoints  none proven\n");
-        }
-        for endpoint in found {
-            out.push_str(&format!(
-                "endpoint   {}  {}\n",
-                plain(&endpoint["eid"]),
-                plain(&endpoint["url"])
-            ));
-        }
-        if a.contains_key("data") {
-            out.push_str("data       taken, its digest checked\n");
-        }
-        out
-    });
-    Ok(())
+    out
 }
 
 fn make(c: Make, global: &Global) -> Result<()> {

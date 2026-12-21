@@ -1,0 +1,379 @@
+//! `openkeri delegation`: delegated identifiers. A delegated inception or rotation holds only
+//! once its delegator anchors a seal of it in the delegator's own log. The delegate's witnesses
+//! receipt the event while it waits; the delegator checks the delegate's signatures and those
+//! receipts before it approves, and approves only an event its operator handed it, never one
+//! that merely arrived.
+//!
+//! Three steps, each one command: the delegate gives the request (`delegation request`), the
+//! delegator approves it (`delegation approve`), and the delegate takes in the delegator's log
+//! that anchors it (`delegation finish`). `openkeri pending` lists an event between the first
+//! and the last.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Subcommand};
+use openkeri::event::Message;
+use openkeri::store::Store;
+use serde_json::{json, Map, Value};
+
+use crate::id::{alias_of, anchor, event_lines, own_pre, resolve, state};
+use crate::keeper::{open_to_read, open_with_keys};
+use crate::log::{bytes_of, given};
+use crate::out::{lines, plain, print};
+use crate::party::{Session, DELEGATED, OOBI};
+use crate::witness::{awaiting, delegated, place};
+use crate::{fail, net, oobi, Global, Result};
+
+#[derive(Subcommand)]
+pub enum Delegation {
+    /// Give the request for a delegated event that waits for approval: the delegate's log and
+    /// the event, with its witnesses' receipts, for the delegator to approve. Needs no
+    /// passcode.
+    Request(Request),
+    /// Approve a delegated event as its delegator: check the request, anchor a seal of the
+    /// event in an interaction event of the delegator's own, and take the delegate's events
+    /// in.
+    Approve(Approve),
+    /// Finish a delegated event once its delegator has approved it: take in the delegator's
+    /// log, from its introduction or from a file, and give it to the delegate's witnesses.
+    /// Needs no passcode.
+    Finish(Finish),
+}
+
+#[derive(Args)]
+pub struct Request {
+    /// The delegated identifier: its alias or prefix.
+    name: String,
+    /// Write the request to this file. Without it, to standard output.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct Approve {
+    /// The delegator: one of the controller's own identifiers, by alias or prefix.
+    name: String,
+    /// The request the delegate gave, as 'openkeri delegation request' writes it; - for
+    /// standard input.
+    request: PathBuf,
+    /// Approve a rotation that changes as many of the delegate's witnesses as its prior
+    /// witness threshold, or more. Check the change by other means first: someone holding the
+    /// delegate's next keys could otherwise move it to witnesses of their own.
+    #[arg(long)]
+    any_witness_change: bool,
+    /// Write the delegator's log, with the approval, to this file, for a delegate that cannot
+    /// fetch it from the delegator's witnesses.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+    /// Where the delegator has witnesses: keep sending the anchoring event to them for this
+    /// many seconds, until every witness has receipted it.
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    wait: u64,
+}
+
+#[derive(Args)]
+pub struct Finish {
+    /// The delegated identifier: its alias or prefix.
+    name: String,
+    /// The delegator's log, as 'openkeri delegation approve --out' writes it. Without it, it
+    /// is fetched from the delegator's introduction.
+    #[arg(long, value_name = "FILE")]
+    from: Option<PathBuf>,
+    /// Keep fetching the delegator's log for this many seconds, until it anchors the event.
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    wait: u64,
+}
+
+pub fn run(command: Delegation, global: &Global) -> Result<()> {
+    match command {
+        Delegation::Request(c) => request(c, global),
+        Delegation::Approve(c) => approve(c, global),
+        Delegation::Finish(c) => finish(c, global),
+    }
+}
+
+/// The delegated event of an identifier that waits for approval.
+fn waiting(session: &Session, pre: &str, name: &str) -> Result<Value> {
+    match awaiting(session.file(), Some(pre))?.into_iter().next() {
+        Some(record) => Ok(record),
+        None => fail(format!(
+            "no delegated event of '{name}' waits for its delegator's approval"
+        )),
+    }
+}
+
+/// An identifier's log as the controller holds it, or nothing where it holds none.
+fn held_log(session: &Session, pre: &str) -> Result<Vec<u8>> {
+    match state(session, pre) {
+        Ok(_) => bytes_of(&session.call("party.log", json!({ "pre": pre }))?["stream"]),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+fn write_out(path: Option<&PathBuf>, stream: &[u8], json: bool) -> Result<()> {
+    match (path, json) {
+        (Some(path), _) => std::fs::write(path, stream)
+            .or_else(|e| fail(format!("could not write {}: {e}", path.display()))),
+        (None, false) => std::io::stdout()
+            .write_all(stream)
+            .or_else(|e| fail(format!("could not write the stream: {e}"))),
+        (None, true) => Ok(()),
+    }
+}
+
+fn read_in(path: &PathBuf) -> Result<Vec<u8>> {
+    let mut stream = Vec::new();
+    let read = match path.as_os_str() == "-" {
+        true => std::io::stdin().read_to_end(&mut stream),
+        false => std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut stream)),
+    };
+    read.or_else(|e| fail(format!("could not read {}: {e}", path.display())))?;
+    Ok(stream)
+}
+
+fn request(c: Request, global: &Global) -> Result<()> {
+    let session = open_to_read(global)?;
+    let pre = resolve(session.file(), &c.name)?;
+    let record = waiting(&session, &pre, &c.name)?;
+    let mut stream = held_log(&session, &pre)?;
+    stream.extend(bytes_of(&record["message"])?);
+    write_out(c.out.as_ref(), &stream, global.json)?;
+    if global.json || c.out.is_some() {
+        let mut answer = Map::new();
+        answer.insert("pre".into(), json!(pre));
+        answer.insert("sn".into(), record["sn"].clone());
+        answer.insert("said".into(), record["said"].clone());
+        answer.insert("delegator".into(), record["delegator"].clone());
+        answer.insert(
+            "out".into(),
+            json!(c.out.as_ref().map(|p| p.display().to_string())),
+        );
+        if global.json && c.out.is_none() {
+            answer.insert("stream".into(), given(&stream));
+        }
+        print(global.json, answer, |a| {
+            lines(&[
+                ("request", plain(&a["said"])),
+                ("sn", plain(&a["sn"])),
+                ("delegator", plain(&a["delegator"])),
+                ("written to", plain(&a["out"])),
+            ])
+        });
+    }
+    Ok(())
+}
+
+/// Takes messages in as handed over by the operator: a local source.
+fn take_local(session: &Session, messages: &[Message]) -> Result<Map<String, Value>> {
+    let mut stream = Vec::new();
+    for message in messages {
+        stream.extend(message.encode_bytes()?);
+    }
+    session.call(
+        "party.take",
+        json!({ "stream": given(&stream), "local": true }),
+    )
+}
+
+fn approve(c: Approve, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let delegator = own_pre(&session, &c.name)?;
+    let mut messages = Message::parse_bytes(&read_in(&c.request)?)?;
+    let Some(request) = messages.pop() else {
+        return fail("the request holds no event");
+    };
+    if !delegated(&request) {
+        return fail("the request's last event is not a delegated inception or rotation");
+    }
+    let (pre, said) = (
+        request.event.pre().to_string(),
+        request.event.said().to_string(),
+    );
+    // The delegate's events before the one to approve: the delegator needs them to check it.
+    if !messages.is_empty() {
+        let taken = take_local(&session, &messages)?;
+        if let Some(refused) = taken["refused"].as_array().and_then(|r| r.first()) {
+            return fail(format!(
+                "the delegate's log in the request is refused: {}",
+                plain(&refused["reason"])
+            ));
+        }
+    }
+    let message = given(&request.encode_bytes()?);
+    let approved = session.call(
+        "party.approve",
+        json!({
+            "message": message, "local": true,
+            "any_witness_change": c.any_witness_change,
+        }),
+    )?;
+    let seal = approved["seal"].clone();
+    let anchored = anchor(&mut session, &delegator, &c.name, json!([seal]), c.wait)?;
+    // The delegate's event, now anchored, enters the delegator's log.
+    take_local(&session, std::slice::from_ref(&request))?;
+    let approval = session.call(
+        "party.approval",
+        json!({ "delegator": delegator, "event": given(request.event.raw.as_slice()) }),
+    )?;
+    let held = approval["approved"] == true;
+    if let Some(path) = &c.out {
+        if !held {
+            return fail(
+                "the anchoring event waits for its witnesses' receipts, so there is no approval \
+                 to write yet: run 'openkeri receipts gather' and approve again",
+            );
+        }
+        let mut stream = held_log(&session, &delegator)?;
+        stream.extend(bytes_of(&approval["message"])?);
+        write_out(Some(path), &stream, true)?;
+    }
+    session.commit()?;
+    let mut answer = Map::new();
+    answer.insert("delegator".into(), json!(delegator));
+    answer.insert("delegate".into(), json!(pre));
+    answer.insert("said".into(), json!(said));
+    answer.insert("seal".into(), seal);
+    answer.insert("approved".into(), json!(held));
+    answer.insert("anchor".into(), Value::Object(anchored));
+    answer.insert(
+        "out".into(),
+        json!(c.out.as_ref().map(|p| p.display().to_string())),
+    );
+    print(global.json, answer, |a| {
+        let mut out = lines(&[
+            ("delegate", plain(&a["delegate"])),
+            ("event", plain(&a["said"])),
+            (
+                "approval",
+                match a["approved"] == true {
+                    true => "anchored and held".into(),
+                    false => "anchored; the anchoring event waits for receipts".into(),
+                },
+            ),
+            ("written to", plain(&a["out"])),
+        ]);
+        out.push_str("anchored by\n");
+        if let Some(anchored) = a["anchor"].as_object() {
+            for line in event_lines(anchored).lines() {
+                out.push_str(&format!("  {line}\n"));
+            }
+        }
+        out
+    });
+    Ok(())
+}
+
+/// Takes in the delegator's log: from the file given, from its introduction, or nothing where
+/// the delegator is the controller's own.
+fn fetch_delegator(session: &Session, delegator: &str, from: Option<&PathBuf>) -> Result<()> {
+    if let Some(path) = from {
+        session.call("party.take", json!({ "stream": given(&read_in(path)?) }))?;
+        return Ok(());
+    }
+    if crate::party::aliases(session.file())?
+        .iter()
+        .any(|(_, p)| p == delegator)
+    {
+        return Ok(());
+    }
+    let Some(url) = session.file().get(OOBI, delegator.as_bytes())? else {
+        return fail(format!(
+            "no introduction of the delegator {delegator} is known: resolve one, or give \
+             the delegator's log with --from"
+        ));
+    };
+    oobi::follow(session, &String::from_utf8_lossy(&url))?;
+    Ok(())
+}
+
+/// Whether the controller's log holds an identifier's event.
+fn holds(session: &Session, pre: &str, said: &str) -> bool {
+    state(session, pre).is_ok_and(|s| {
+        s["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|e| e["said"] == said)
+    })
+}
+
+fn finish(c: Finish, global: &Global) -> Result<()> {
+    let mut session = open_to_read(global)?;
+    let pre = resolve(session.file(), &c.name)?;
+    let record = waiting(&session, &pre, &c.name)?;
+    let said = plain(&record["said"]);
+    let delegator = plain(&record["delegator"]);
+    let until = Instant::now() + Duration::from_secs(c.wait);
+    loop {
+        fetch_delegator(&session, &delegator, c.from.as_ref())?;
+        // The event waits in the log's escrow; given again, it is checked against the
+        // delegator's log as it now stands.
+        session.call(
+            "party.take",
+            json!({ "stream": record["message"], "local": true }),
+        )?;
+        if holds(&session, &pre, &said) || Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let done = holds(&session, &pre, &said);
+    let mut given_to = Vec::new();
+    if done {
+        session.remove(DELEGATED, &said);
+        // The delegate's witnesses hold the event in escrow until they see the anchor too.
+        let mut stream = held_log(&session, &delegator)?;
+        stream.extend(held_log(&session, &pre)?);
+        let witnesses = state(&session, &pre)?["witnesses"].clone();
+        for witness in witnesses.as_array().into_iter().flatten() {
+            let witness = plain(witness);
+            let reached = match place(&session, &witness)? {
+                Some(url) => net::publish(&url, &stream).is_ok(),
+                None => false,
+            };
+            given_to.push(json!({ "witness": witness, "given": reached }));
+        }
+    }
+    let alias = alias_of(session.file(), &pre)?;
+    session.commit()?;
+    let mut answer = Map::new();
+    answer.insert("alias".into(), json!(alias));
+    answer.insert("pre".into(), json!(pre));
+    answer.insert("sn".into(), record["sn"].clone());
+    answer.insert("said".into(), json!(said));
+    answer.insert("delegator".into(), json!(delegator));
+    answer.insert(
+        "outcome".into(),
+        json!(match done {
+            true => "accepted",
+            false => "waits for its delegator's approval",
+        }),
+    );
+    answer.insert("witnesses".into(), Value::Array(given_to));
+    print(global.json, answer, |a| {
+        let mut out = lines(&[
+            ("identifier", plain(&a["pre"])),
+            ("sn", plain(&a["sn"])),
+            ("event", plain(&a["said"])),
+            ("delegator", plain(&a["delegator"])),
+            ("outcome", plain(&a["outcome"])),
+        ]);
+        for w in a["witnesses"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "witness    {}  {}\n",
+                plain(&w["witness"]),
+                match w["given"] == true {
+                    true => "given the delegator's log",
+                    false => "not reached",
+                }
+            ));
+        }
+        if a["outcome"] != "accepted" {
+            out.push_str("the delegator's log does not anchor the event yet: run this again once it has approved\n");
+        }
+        out
+    });
+    Ok(())
+}

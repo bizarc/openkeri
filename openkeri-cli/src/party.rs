@@ -33,6 +33,9 @@ pub const MAILBOX: &str = "cli/mailbox";
 /// The watchers asked to watch each identifier: by the identifier and the watcher, the
 /// controller's identifier that asked.
 pub const WATCHER: &str = "cli/watcher";
+/// Delegated events of the controller's own identifiers that wait for their delegator's
+/// approval: by the event's digest, the event as signed, with the receipts gathered.
+pub const DELEGATED: &str = "cli/delegated";
 
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
 pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {

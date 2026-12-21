@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod contact;
+mod delegation;
 mod endpoint;
 mod id;
 mod keeper;
@@ -93,6 +94,9 @@ enum Command {
     /// Evidence of duplicity: two valid versions of one event.
     #[command(subcommand)]
     Duplicity(watcher::Duplicity),
+    /// Delegated identifiers: request, approve and finish a delegated event.
+    #[command(subcommand)]
+    Delegation(delegation::Delegation),
     /// What waits on others: events that lack witness receipts, and messages that cannot be
     /// checked yet.
     Pending(pending::Pending),
@@ -127,6 +131,7 @@ fn main() -> ExitCode {
         Command::Mailbox(c) => mailbox::run(c, &global),
         Command::Watcher(c) => watcher::run(c, &global),
         Command::Duplicity(c) => watcher::run_duplicity(c, &global),
+        Command::Delegation(c) => delegation::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

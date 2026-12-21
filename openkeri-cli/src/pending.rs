@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::id::alias_of;
 use crate::keeper::open_to_read;
 use crate::out::{plain, print};
-use crate::witness::outbox;
+use crate::witness::{awaiting, outbox};
 use crate::{Global, Result};
 
 #[derive(Args)]
@@ -41,6 +41,24 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "witnessed": sent.witnessed,
             "waits_for": waits_for,
             "next": format!("openkeri receipts gather {name}"),
+        }));
+    }
+    for record in awaiting(session.file(), None)? {
+        let pre = plain(&record["pre"]);
+        let name = alias_of(session.file(), &pre)?.unwrap_or(pre.clone());
+        let delegator = plain(&record["delegator"]);
+        let by = alias_of(session.file(), &delegator)?.unwrap_or(delegator.clone());
+        items.push(json!({
+            "kind": "approval",
+            "type": format!("sn {} of {name}", plain(&record["sn"])),
+            "pre": pre,
+            "sn": record["sn"],
+            "said": record["said"],
+            "delegator": delegator,
+            "waits_for": format!("approval by its delegator {by}"),
+            "next": format!(
+                "openkeri delegation request {name}, for the delegator; then openkeri delegation finish {name}"
+            ),
         }));
     }
     for message in waiting["waiting"].as_array().into_iter().flatten() {

@@ -1,8 +1,9 @@
 # Flows against keripy
 
-The `keripy` job in `.github/workflows/ci.yml` runs this crate against keripy 1.3.6
-from PyPI: keripy's command line (`kli`), this crate's command line (`openkeri`,
-from `openkeri-cli`), this crate's witness (`openkeri-serve`), and the ignored
+The `keripy` job in `.github/workflows/ci.yml` runs this crate against keripy
+from PyPI, 1.3.6 and the newest release (see "Versions"): keripy's command line
+(`kli`), this crate's command line (`openkeri`, from `openkeri-cli`), this
+crate's witness (`openkeri-serve`), and the ignored
 tests in `openkeri-net/tests/keripy.rs`. Each flow below is run in both
 directions:
 
@@ -37,6 +38,21 @@ README's "Tests"): signed logs with weighted thresholds and with delegation
 (`tests/k9.rs`). Two tests in `openkeri-net/tests/keripy.rs` run with no keripy
 and check what the job sends first: a grant made as `kli ipex grant` makes one,
 taken and admitted, and a registry with a backer read back from its stream.
+
+## Versions
+
+The job runs against the pinned keripy 1.3.6 and, where it is another version,
+the newest release on PyPI (the `keripy-versions` job finds it). CI also runs
+weekly, so a new release that disagrees with this crate is seen within a week.
+Pre-releases are left out: keripy 2's `.dev` versions are not releases, and
+keripy 2.0.0 is taken up within a week of its release. On 21 December 2026 the
+newest release is 1.3.6, so the job runs once.
+
+Where the newest release fails a step that 1.3.6 passes, the difference is
+either a fault in this crate, fixed here, or a change in keripy. A change in
+keripy is written down under "Decisions" with keripy's source lines, and the
+step checks each version's own behaviour. Where the comments in the job and
+the decisions below name 1.3.6, they say how that version behaves.
 
 ## Decisions
 

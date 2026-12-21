@@ -1719,16 +1719,28 @@ impl Log {
 /// them. Rule B1: `new` is in a later event. Rule B2: both are in one event and the seal of `new`
 /// comes later in its list. Rules B3 and C: the event of `old` is no longer in the delegator's
 /// log, because a rotation there superseded it (by rule A, or by these rules applied to the
-/// delegator's own delegator, and so on up), and the event of `new` is.
+/// delegator's own delegator, and so on up), and the event of `new` is one of those that took
+/// its place: the delegator's log first saw it after the event of `old`. An event of `new` the
+/// log held before the event of `old` came is earlier than it, and no rule makes it later.
 fn later(delegator: &Kel, new: &Anchor, old: &Anchor) -> bool {
+    if new.said == old.said {
+        return new.place > old.place;
+    }
+    if new.sn > old.sn {
+        return true;
+    }
     let disputed = delegator
         .superseded
         .iter()
         .any(|m| m.event.said() == old.said);
-    if new.said == old.said {
-        return new.place > old.place;
-    }
-    new.sn > old.sn || disputed
+    disputed
+        && match (
+            delegator.first_seen(&new.said),
+            delegator.first_seen(&old.said),
+        ) {
+            (Some(new), Some(old)) => new > old,
+            _ => false,
+        }
 }
 
 /// Adds to `held` what `from` has that it lacks. Gives how many were added. Nothing is verified here.

@@ -92,8 +92,10 @@ fn unescape(text: &str) -> String {
     let bytes = text.as_bytes();
     let (mut out, mut at) = (Vec::new(), 0);
     while at < bytes.len() {
+        // Two hexadecimal digits, and nothing else: `from_str_radix` also takes a sign.
         let hex = bytes
             .get(at + 1..at + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok())
             .and_then(|h| u8::from_str_radix(h, 16).ok());
         match (bytes[at], hex) {
@@ -212,7 +214,7 @@ pub struct Url {
 
 impl Url {
     /// Reads a URL with a scheme and a host. The port is the scheme's own where the URL gives
-    /// none: 80 for `http`, 443 for `https`. A `tcp` URL states its port.
+    /// none, or an empty one: 80 for `http`, 443 for `https`. A `tcp` URL states its port.
     pub fn parse(url: &str) -> Result<Self> {
         Oobi::parse(url)?;
         let (scheme, rest) = url.split_once("://").expect("the URL has a scheme");
@@ -222,10 +224,15 @@ impl Url {
         let authority = authority.rsplit('@').next().unwrap_or(authority);
         let (host, port) = match authority.rfind(':') {
             Some(colon) if !authority[colon..].contains(']') => {
-                let Ok(port) = authority[colon + 1..].parse::<u16>() else {
-                    return err(format!("'{url}' has a port that is not a number"));
+                // RFC 3986, 3.2.3 and 6.2.3: a port is decimal digits, and an empty one is the
+                // scheme's own. `parse` also takes a sign.
+                let digits = &authority[colon + 1..];
+                let port = match digits.parse::<u16>() {
+                    _ if digits.is_empty() => None,
+                    Ok(port) if digits.bytes().all(|b| b.is_ascii_digit()) => Some(port),
+                    _ => return err(format!("'{url}' has a port that is not a number")),
                 };
-                (&authority[..colon], Some(port))
+                (&authority[..colon], port)
             }
             _ => (authority, None),
         };

@@ -46,6 +46,7 @@ use crate::event::{Event, Message};
 use crate::kel::Log;
 use crate::keys;
 use crate::said::{self, Sad};
+use crate::seal::Seal;
 use crate::store::{self, Cache, Persist, Reader, Saved, Store};
 
 fn finish(fields: Vec<(&str, Value)>, labels: &[&str]) -> Result<Event> {
@@ -499,12 +500,15 @@ fn anchored(log: &Log, issuer: &str, message: &Message) -> Taken<u128> {
         ))
         .into());
     }
-    let s = format!("{sn:x}");
-    let sealed = anchoring.anchors().iter().any(|a| {
-        a.get("i").and_then(Value::as_str) == Some(event.pre())
-            && a.get("s").and_then(Value::as_str) == Some(&s)
-            && a.get("d").and_then(Value::as_str) == Some(event.said())
-    });
+    let names = Seal::Event {
+        i: event.pre().to_string(),
+        s: sn,
+        d: event.said().to_string(),
+    };
+    let sealed = anchoring
+        .anchors()
+        .iter()
+        .any(|a| Seal::of(a).as_ref() == Some(&names));
     if !sealed {
         return Err(Error(format!(
             "the issuer's event {at:x} does not anchor this registry event"

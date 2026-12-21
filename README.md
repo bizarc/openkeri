@@ -84,7 +84,9 @@ The rules a log enforces:
 - **Endorsements.** A signature by an identifier that is neither the
   controller nor a witness names its signer, and is checked against the
   keys of the signer's establishment event it names, or of the latest one.
-- **Seals.** A seal has the labels of its kind, in their order.
+- **Seals.** A seal has the labels of its kind, in their order. A field map
+  with a seal's labels out of order is refused; one with any other labels is
+  data and anchors nothing.
 - **Traits.** `EO` refuses interactions, `DND` refuses delegated events,
   `RB` asks for a registrar backer seal for each backer, and of `RB` and
   `NRB` the later holds.
@@ -315,7 +317,9 @@ this crate's tests: the vectors are text.
 that was not committed to, too few receipts, a fork, recovery, an abandoned
 identifier, a credential that is not issued or is revoked, a credential
 that hangs from one that is, each escrow and what empties it, and a
-delegated identifier recovered by its delegator.
+delegated identifier recovered by its delegator. [`tests/RULES.md`](tests/RULES.md)
+matches each of the rules a log enforces, listed above, to the test that
+breaks that rule alone.
 
 **The examples of the specifications**, copied into `tests/vectors/` as
 text: the version 2 events and credentials; for ACDC the registry

@@ -1,12 +1,15 @@
 //! The crate's own rules, each with the failure it exists to catch: a key
 //! that was not committed to, too few witness receipts, a fork, recovery by
 //! rotation, an abandoned identifier, and a credential that is not issued,
-//! is revoked, or hangs from one that is.
+//! is revoked, or hangs from one that is. Below them, a test for each rule
+//! of a log the README lists, matched to its rule in `tests/RULES.md`.
 
 use openkeri::acdc::{credential, Credential, Terms};
 use openkeri::cesr::IndexedSignature;
-use openkeri::event::{incept, interact, rotate, seal, Event, Inception, Message, Rotation};
-use openkeri::kel::{Log, Outcome};
+use openkeri::event::{
+    incept, interact, receipt, rotate, seal, Event, Inception, Message, Rotation,
+};
+use openkeri::kel::{Escrow, Log, Outcome, Source};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::tel::{self, Registries, Status};
 use openkeri::threshold::Threshold;
@@ -647,4 +650,962 @@ fn a_rotation_may_reveal_only_some_committed_keys_and_names_their_places() {
         vec![placed]
     );
     assert_eq!(log.process_stream(&text).unwrap(), vec![Outcome::Accepted]);
+}
+
+// ---- One test for each rule of a log (test plan 3.3) ----
+//
+// `tests/RULES.md` holds the table of each rule in the README's "The rules a log enforces"
+// against its test. Each test below starts from a case the log accepts and changes the one
+// thing its rule covers, and the two stand side by side.
+
+fn commit(n: u8) -> String {
+    key_digest(&signer(n).public_key())
+}
+
+fn refused_with(result: openkeri::error::Result<Outcome>, expected: &str) {
+    match result {
+        Err(e) => assert!(
+            e.0.contains(expected),
+            "expected '{expected}', got '{}'",
+            e.0
+        ),
+        Ok(outcome) => panic!("expected '{expected}', got {outcome:?}"),
+    }
+}
+
+fn key_seal(event: &Event) -> Value {
+    seal(event.pre(), event.sn().unwrap(), event.said())
+}
+
+/// Two keys (1 and 2), both of which must sign, committing to keys 3 and 4.
+fn two_of_two() -> Event {
+    incept(&Inception {
+        keys: vec![signer(1).public_key(), signer(2).public_key()],
+        threshold: Threshold::Simple(2),
+        next: vec![commit(3), commit(4)],
+        next_threshold: Threshold::Simple(2),
+        ..Inception::single("", "")
+    })
+    .unwrap()
+}
+
+/// `event` signed by each of `keys`, key n at place n - 1.
+fn signed_by(event: &Event, keys: &[u8]) -> Message {
+    let signatures = keys
+        .iter()
+        .map(|&n| signer(n).sign_indexed(&event.raw, n as u32 - 1))
+        .collect();
+    Message::new(event.clone(), signatures)
+}
+
+/// An identifier whose key `k` is `signer(base + k)`, and the place its log has reached as its
+/// controller knows it.
+#[derive(Clone)]
+struct Party {
+    base: u8,
+    k: u8,
+    pre: String,
+    sn: u128,
+    prior: String,
+    delegated: bool,
+}
+
+impl Party {
+    /// The inception, its terms changed by `terms`. Nothing is processed.
+    fn start(base: u8, terms: impl FnOnce(Inception) -> Inception) -> (Self, Event) {
+        let icp = incept(&terms(Inception::single(
+            &signer(base).public_key(),
+            &commit(base + 1),
+        )))
+        .unwrap();
+        let party = Self {
+            base,
+            k: 0,
+            pre: icp.pre().into(),
+            sn: 0,
+            prior: icp.said().into(),
+            delegated: icp.ilk() == "dip",
+        };
+        (party, icp)
+    }
+
+    /// A new identifier, accepted into `log`.
+    fn new(base: u8, log: &mut Log) -> Self {
+        let (mut party, icp) = Self::start(base, |t| t);
+        party.accept(&icp, log);
+        party
+    }
+
+    /// The event signed by the key that signs its kind: the next key for a rotation.
+    fn sign(&self, event: &Event) -> Message {
+        let by = match event.ilk() {
+            "rot" | "drt" => self.base + self.k + 1,
+            _ => self.base + self.k,
+        };
+        signed(event.clone(), &signer(by))
+    }
+
+    fn ixn(&self, data: Vec<Value>) -> Event {
+        interact(&self.pre, self.sn + 1, &self.prior, data).unwrap()
+    }
+
+    /// A rotation to the committed key, committing to `signer(next)`.
+    fn rot_to(&self, next: u8) -> Event {
+        rotate(&Rotation {
+            pre: self.pre.clone(),
+            sn: self.sn + 1,
+            prior: self.prior.clone(),
+            keys: vec![signer(self.base + self.k + 1).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![commit(next)],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: self.delegated,
+            config: vec![],
+        })
+        .unwrap()
+    }
+
+    fn rot(&self) -> Event {
+        self.rot_to(self.base + self.k + 2)
+    }
+
+    fn step(&mut self, event: &Event) {
+        if matches!(event.ilk(), "rot" | "drt") {
+            self.k += 1;
+        }
+        self.sn = event.sn().unwrap();
+        self.prior = event.said().into();
+    }
+
+    fn accept(&mut self, event: &Event, log: &mut Log) {
+        assert_eq!(log.process(self.sign(event)).unwrap(), Outcome::Accepted);
+        self.step(event);
+    }
+
+    /// Anchors a key event seal of `of` in an interaction, accepted into `log`.
+    fn anchor(&mut self, of: &Event, log: &mut Log) -> Event {
+        let ixn = self.ixn(vec![key_seal(of)]);
+        self.accept(&ixn, log);
+        ixn
+    }
+
+    fn delegate(&self, base: u8) -> (Party, Event) {
+        Party::start(base, |t| Inception {
+            delegator: Some(self.pre.clone()),
+            ..t
+        })
+    }
+}
+
+// Inception.
+
+#[test]
+fn rule_inception_the_signatures_meet_the_events_own_threshold() {
+    let icp = two_of_two();
+    assert_eq!(
+        Log::new().process(signed_by(&icp, &[1, 2])).unwrap(),
+        Outcome::Accepted
+    );
+    refused_with(
+        Log::new().process(signed_by(&icp, &[1])),
+        "the signatures do not meet the signing threshold",
+    );
+}
+
+// Rotation.
+
+#[test]
+fn rule_rotation_the_keys_revealed_meet_the_prior_next_threshold() {
+    // Keys 2 and 3 are committed to, and both must rotate.
+    let icp = incept(&Inception {
+        next: vec![commit(2), commit(3)],
+        next_threshold: Threshold::Simple(2),
+        ..Inception::single(&signer(1).public_key(), "")
+    })
+    .unwrap();
+    let mut log = Log::new();
+    log.process(signed(icp.clone(), &signer(1))).unwrap();
+    // The rotation's own threshold is one key of the two.
+    let rot = rotate(&Rotation {
+        pre: icp.pre().into(),
+        sn: 1,
+        prior: icp.said().into(),
+        keys: vec![signer(2).public_key(), signer(3).public_key()],
+        threshold: Threshold::Simple(1),
+        next: vec![commit(4)],
+        next_threshold: Threshold::Simple(1),
+        witness_threshold: 0,
+        cuts: vec![],
+        adds: vec![],
+        data: vec![],
+        delegated: false,
+        config: vec![],
+    })
+    .unwrap();
+    let by = |keys: &[u8]| {
+        let signatures = keys
+            .iter()
+            .map(|&n| signer(n).sign_indexed(&rot.raw, n as u32 - 2))
+            .collect();
+        Message::new(rot.clone(), signatures)
+    };
+    refused_with(
+        log.clone().process(by(&[2])),
+        "the keys revealed do not meet the next threshold of the prior establishment event",
+    );
+    assert_eq!(log.process(by(&[2, 3])).unwrap(), Outcome::Accepted);
+}
+
+#[test]
+fn rule_rotation_the_current_signing_key_cannot_rotate() {
+    let (mut log, icp) = started();
+    let by_committed = rotation(icp.pre(), 1, icp.said(), &signer(2), &signer(3), vec![]);
+    let by_current = rotation(icp.pre(), 1, icp.said(), &signer(1), &signer(3), vec![]);
+    refused_with(
+        log.process(signed(by_current, &signer(1))),
+        "key 0 is not the key the prior event committed to at place 0",
+    );
+    assert_eq!(
+        log.process(signed(by_committed, &signer(2))).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+// Interaction.
+
+#[test]
+fn rule_interaction_the_signatures_meet_the_current_threshold() {
+    let icp = two_of_two();
+    let mut log = Log::new();
+    log.process(signed_by(&icp, &[1, 2])).unwrap();
+    let ixn = interact(icp.pre(), 1, icp.said(), vec![]).unwrap();
+    refused_with(
+        log.clone().process(signed_by(&ixn, &[1])),
+        "the signatures do not meet the signing threshold",
+    );
+    assert_eq!(
+        log.process(signed_by(&ixn, &[1, 2])).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+// Witnesses.
+
+#[test]
+fn rule_witnesses_a_receipt_message_adds_its_receipts_to_the_event_it_names() {
+    let icp = incept(&Inception {
+        witnesses: vec![witness(1).public_key(), witness(2).public_key()],
+        witness_threshold: 1,
+        ..Inception::single(&signer(1).public_key(), &commit(2))
+    })
+    .unwrap();
+    let mut first = signed(icp.clone(), &signer(1));
+    first.witness_signatures = vec![witness(1).sign_indexed(&icp.raw, 0)];
+    let mut log = Log::new();
+    log.process(first).unwrap();
+    let receipt_naming = |said: &str| {
+        let mut message = Message::new(receipt(icp.pre(), 0, said).unwrap(), vec![]);
+        message.witness_signatures = vec![witness(2).sign_indexed(&icp.raw, 1)];
+        message
+    };
+    // The same receipt, naming an event the log does not hold, adds nothing.
+    let other = incept(&Inception::single(&signer(5).public_key(), &commit(6))).unwrap();
+    refused_with(
+        log.process(receipt_naming(other.said())),
+        "the receipt names an event that the log of",
+    );
+    assert_eq!(
+        log.process(receipt_naming(icp.said())).unwrap(),
+        Outcome::Receipted(1)
+    );
+    let held = log.kel(icp.pre()).unwrap();
+    assert_eq!(held.message_at(0).unwrap().witness_signatures.len(), 2);
+}
+
+// Endorsements.
+
+/// A receipt of the inception of `party` that `endorser` signs with `key`, naming `at`.
+fn endorsement(
+    log: &Log,
+    party: &Party,
+    endorser: &str,
+    at: Option<(u128, String)>,
+    key: u8,
+) -> Message {
+    let icp = log.kel(&party.pre).unwrap().event_at(0).unwrap().clone();
+    let mut message = Message::new(receipt(&party.pre, 0, icp.said()).unwrap(), vec![]);
+    message.endorse(
+        endorser.into(),
+        at,
+        vec![signer(key).sign_indexed(&icp.raw, 0)],
+    );
+    message
+}
+
+#[test]
+fn rule_endorsements_name_their_signer() {
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let endorser = Party::new(40, &mut log);
+    let other = Party::new(60, &mut log);
+    // Key 40 signs; the endorsement names another identifier as its signer.
+    let misnamed = endorsement(&log, &party, &other.pre, Some((0, other.prior.clone())), 40);
+    refused_with(log.clone().process(misnamed), "the endorsement by key 0 of");
+    let named = endorsement(
+        &log,
+        &party,
+        &endorser.pre,
+        Some((0, endorser.prior.clone())),
+        40,
+    );
+    assert_eq!(log.process(named).unwrap(), Outcome::Receipted(1));
+    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre));
+}
+
+#[test]
+fn rule_endorsements_are_checked_against_the_establishment_event_they_name() {
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let mut endorser = Party::new(40, &mut log);
+    let inception = endorser.prior.clone();
+    let rot = endorser.rot();
+    endorser.accept(&rot, &mut log);
+    // Key 40, the key of the endorser's inception, signs; the endorsement names its rotation.
+    let under_rotation = endorsement(
+        &log,
+        &party,
+        &endorser.pre,
+        Some((1, rot.said().into())),
+        40,
+    );
+    refused_with(
+        log.clone().process(under_rotation),
+        "the endorsement by key 0 of",
+    );
+    let under_inception = endorsement(&log, &party, &endorser.pre, Some((0, inception)), 40);
+    assert_eq!(log.process(under_inception).unwrap(), Outcome::Receipted(1));
+}
+
+#[test]
+fn rule_endorsements_that_name_no_event_are_checked_against_the_latest() {
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let mut endorser = Party::new(40, &mut log);
+    let rot = endorser.rot();
+    endorser.accept(&rot, &mut log);
+    // Naming no event, the key of the inception (40) does not verify; the key of the latest
+    // establishment event (41) does, and the endorsement is kept under that event.
+    refused_with(
+        log.clone()
+            .process(endorsement(&log, &party, &endorser.pre, None, 40)),
+        "the endorsement by key 0 of",
+    );
+    assert_eq!(
+        log.process(endorsement(&log, &party, &endorser.pre, None, 41))
+            .unwrap(),
+        Outcome::Receipted(1)
+    );
+    assert_eq!(
+        log.kel(&party.pre).unwrap().endorsements_at(0)[0].at,
+        Some((1, rot.said().to_string()))
+    );
+}
+
+// Seals.
+
+#[test]
+fn rule_seals_have_the_labels_of_their_kind() {
+    let mut log = Log::new();
+    let mut delegator = Party::new(1, &mut log);
+    let (child, dip) = delegator.delegate(20);
+    // A key event seal's labels and one more are those of no seal: anchored, the field map is
+    // data, and it delegates nothing.
+    let mut more = key_seal(&dip);
+    more["x"] = json!("more");
+    let mut unsealed = log.clone();
+    let mut unsealing = delegator.clone();
+    let ixn = unsealing.ixn(vec![more]);
+    unsealing.accept(&ixn, &mut unsealed);
+    refused_with(
+        unsealed.process(child.sign(&dip)),
+        "the delegator's log does not anchor this event",
+    );
+    delegator.anchor(&dip, &mut log);
+    assert_eq!(log.process(child.sign(&dip)).unwrap(), Outcome::Accepted);
+}
+
+/// The same for a registry event: the issuer's log anchors it in a seal, found by searching the
+/// log or at the place a seal source names.
+#[test]
+fn rule_seals_have_the_labels_of_their_kind_in_a_registrys_anchor() {
+    let mut log = Log::new();
+    let mut issuer = Party::new(1, &mut log);
+    let vcp =
+        tel::registry_incept(&issuer.pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U").unwrap();
+    let mut more = key_seal(&vcp);
+    more["x"] = json!("more");
+    let mut unsealed = log.clone();
+    let mut unsealing = issuer.clone();
+    let ixn = unsealing.ixn(vec![more]);
+    unsealing.accept(&ixn, &mut unsealed);
+    let mut sourced = Message::new(vcp.clone(), vec![]);
+    sourced.seal_source = Some((1, ixn.said().into()));
+    let refused = Registries::new()
+        .process(vcp.clone(), &unsealed)
+        .unwrap_err();
+    assert!(refused.0.contains("does not anchor"), "{refused}");
+    let refused = Registries::new()
+        .process_message(&sourced, &unsealed)
+        .unwrap_err();
+    assert!(refused.0.contains("does not anchor"), "{refused}");
+
+    let ixn = issuer.anchor(&vcp, &mut log);
+    sourced.seal_source = Some((1, ixn.said().into()));
+    Registries::new().process(vcp, &log).unwrap();
+    Registries::new().process_message(&sourced, &log).unwrap();
+}
+
+#[test]
+fn rule_seals_have_their_labels_in_order() {
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let other = Party::new(40, &mut log);
+    let in_order = json!({ "i": other.pre, "s": "0", "d": other.prior });
+    let out_of_order = json!({ "s": "0", "i": other.pre, "d": other.prior });
+    refused_with(
+        log.clone()
+            .process(party.sign(&party.ixn(vec![out_of_order]))),
+        "the seal's fields are out of order",
+    );
+    assert_eq!(
+        log.process(party.sign(&party.ixn(vec![in_order]))).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+// Traits.
+
+#[test]
+fn rule_traits_eo_refuses_interactions() {
+    let mut log = Log::new();
+    let (mut eo, icp) = Party::start(1, |t| Inception {
+        config: vec!["EO".into()],
+        ..t
+    });
+    eo.accept(&icp, &mut log);
+    let plain = Party::new(20, &mut log);
+    refused_with(
+        log.process(eo.sign(&eo.ixn(vec![]))),
+        "the identifier accepts establishment events only",
+    );
+    assert_eq!(
+        log.process(plain.sign(&plain.ixn(vec![]))).unwrap(),
+        Outcome::Accepted
+    );
+    // A rotation is an establishment event, and the EO log takes it.
+    let rot = eo.rot();
+    eo.accept(&rot, &mut log);
+}
+
+#[test]
+fn rule_traits_dnd_refuses_delegated_events() {
+    let mut log = Log::new();
+    let (mut dnd, icp) = Party::start(1, |t| Inception {
+        config: vec!["DND".into()],
+        ..t
+    });
+    dnd.accept(&icp, &mut log);
+    let mut plain = Party::new(10, &mut log);
+    let (under_dnd, refused) = dnd.delegate(20);
+    let (under_plain, taken) = plain.delegate(40);
+    dnd.anchor(&refused, &mut log);
+    plain.anchor(&taken, &mut log);
+    refused_with(
+        log.process(under_dnd.sign(&refused)),
+        "the delegator does not delegate",
+    );
+    assert_eq!(
+        log.process(under_plain.sign(&taken)).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+#[test]
+fn rule_traits_of_rb_and_nrb_the_later_holds() {
+    // One backer, which receipts the inception; the event anchors no registrar backer seal.
+    let stating = |traits: &[&str]| {
+        let icp = incept(&Inception {
+            witnesses: vec![witness(1).public_key()],
+            witness_threshold: 1,
+            config: traits.iter().map(|t| t.to_string()).collect(),
+            ..Inception::single(&signer(1).public_key(), &commit(2))
+        })
+        .unwrap();
+        let mut message = signed(icp.clone(), &signer(1));
+        message.witness_signatures = vec![witness(1).sign_indexed(&icp.raw, 0)];
+        message
+    };
+    // NRB later: the backer is a witness.
+    let mut log = Log::new();
+    let message = stating(&["RB", "NRB"]);
+    assert_eq!(log.process(message.clone()).unwrap(), Outcome::Accepted);
+    let kel = log.kel(message.event.pre()).unwrap();
+    assert!(!kel.state().unwrap().registrar_backers);
+    // RB later: the backer is a registrar, and needs its seal.
+    refused_with(
+        Log::new().process(stating(&["NRB", "RB"])),
+        "anchors no registrar backer seal for it",
+    );
+}
+
+// Fields.
+
+/// The inception's fields rebuilt by `change`, its digest made again, read as an event is read.
+fn remade(
+    event: &Event,
+    change: impl Fn(Vec<(String, Value)>) -> Vec<(String, Value)>,
+) -> openkeri::error::Result<Event> {
+    let fields: Vec<(String, Value)> = event
+        .ked
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let sad = change(fields).into_iter().collect();
+    let text = openkeri::said::serialize(&openkeri::said::saidify(&sad, &["d", "i"]).unwrap());
+    Event::parse(&text)
+}
+
+/// The inception remade unchanged is read and accepted.
+fn remade_whole() -> Event {
+    let icp = incept(&Inception::single(&signer(1).public_key(), &commit(2))).unwrap();
+    let whole = remade(&icp, |f| f).unwrap();
+    assert_eq!(
+        Log::new()
+            .process(signed(whole.clone(), &signer(1)))
+            .unwrap(),
+        Outcome::Accepted
+    );
+    whole
+}
+
+#[test]
+fn rule_fields_an_event_has_the_fields_of_its_type() {
+    let icp = remade_whole();
+    let short = remade(&icp, |f| f.into_iter().filter(|(n, _)| n != "c").collect());
+    let refused = short.unwrap_err();
+    assert!(
+        refused
+            .0
+            .contains("the fields of a version 1 'icp' event are"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn rule_fields_an_event_has_its_fields_in_their_order() {
+    let icp = remade_whole();
+    let swapped = remade(&icp, |mut f| {
+        let kt = f.iter().position(|(n, _)| n == "kt").unwrap();
+        let k = f.iter().position(|(n, _)| n == "k").unwrap();
+        f.swap(kt, k);
+        f
+    });
+    let refused = swapped.unwrap_err();
+    assert!(
+        refused
+            .0
+            .contains("the fields of a version 1 'icp' event are"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn rule_fields_an_event_has_no_other_fields() {
+    let icp = remade_whole();
+    let extra = remade(&icp, |mut f| {
+        f.push(("x".into(), json!("anything")));
+        f
+    });
+    let refused = extra.unwrap_err();
+    assert!(
+        refused
+            .0
+            .contains("the fields of a version 1 'icp' event are"),
+        "{refused}"
+    );
+}
+
+// Delegation.
+
+#[test]
+fn rule_delegation_the_delegators_log_anchors_the_event_in_a_seal() {
+    let mut log = Log::new();
+    let mut delegator = Party::new(1, &mut log);
+    let (child, dip) = delegator.delegate(20);
+    refused_with(
+        log.process(child.sign(&dip)),
+        "the delegator's log does not anchor this event",
+    );
+    delegator.anchor(&dip, &mut log);
+    assert_eq!(log.process(child.sign(&dip)).unwrap(), Outcome::Accepted);
+    assert_eq!(
+        log.kel(&child.pre).unwrap().state().unwrap().delegator,
+        Some(delegator.pre.clone())
+    );
+}
+
+// Recovery.
+
+#[test]
+fn rule_recovery_only_where_no_rotation_is_accepted_there_or_later() {
+    let mut log = Log::new();
+    let mut party = Party::new(1, &mut log);
+    let at_one = party.clone();
+    let ixn = party.ixn(vec![]);
+    party.accept(&ixn, &mut log);
+    let recovery = at_one.rot_to(9);
+    // Only an interaction at sequence number 1 and after: the rotation supersedes it.
+    assert_eq!(
+        log.clone().process(at_one.sign(&recovery)).unwrap(),
+        Outcome::Recovered(1)
+    );
+    // A rotation accepted later, at sequence number 2: the same rotation is a fork.
+    let later = party.rot();
+    party.accept(&later, &mut log);
+    assert_eq!(
+        log.process(at_one.sign(&recovery)).unwrap(),
+        Outcome::Duplicitous
+    );
+    assert_eq!(
+        log.kel(&party.pre).unwrap().event_at(1).unwrap().said(),
+        ixn.said()
+    );
+
+    // A rotation accepted there, at sequence number 1: a second rotation there is a fork.
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let first = party.rot();
+    log.process(party.sign(&first)).unwrap();
+    assert_eq!(
+        log.process(party.sign(&party.rot_to(9))).unwrap(),
+        Outcome::Duplicitous
+    );
+    assert_eq!(
+        log.kel(&party.pre).unwrap().event_at(1).unwrap().said(),
+        first.said()
+    );
+}
+
+// First seen.
+
+/// A log in which a rotation at sequence number 1 superseded an interaction: the inception, the
+/// interaction and the rotation.
+fn recovered() -> (Log, Party, [Event; 3]) {
+    let mut log = Log::new();
+    let (mut party, icp) = Party::start(1, |t| t);
+    party.accept(&icp, &mut log);
+    let at_one = party.clone();
+    let ixn = party.ixn(vec![]);
+    party.accept(&ixn, &mut log);
+    let rot = at_one.rot();
+    assert_eq!(
+        log.process(at_one.sign(&rot)).unwrap(),
+        Outcome::Recovered(1)
+    );
+    (log, at_one, [icp, ixn, rot])
+}
+
+#[test]
+fn rule_first_seen_each_accepted_event_gets_a_number() {
+    let mut log = Log::new();
+    let (mut party, icp) = Party::start(1, |t| t);
+    party.accept(&icp, &mut log);
+    let ixn = party.ixn(vec![]);
+    // Refused, the interaction gets none.
+    assert!(log.process(signed(ixn.clone(), &signer(9))).is_err());
+    assert_eq!(log.kel(&party.pre).unwrap().first_seen(ixn.said()), None);
+    party.accept(&ixn, &mut log);
+    let kel = log.kel(&party.pre).unwrap();
+    assert_eq!(kel.first_seen(icp.said()), Some(0));
+    assert_eq!(kel.first_seen(ixn.said()), Some(1));
+}
+
+#[test]
+fn rule_first_seen_superseded_events_stay() {
+    let (log, party, [_, ixn, rot]) = recovered();
+    let kel = log.kel(&party.pre).unwrap();
+    assert_eq!(kel.event_at(1).unwrap().said(), rot.said());
+    assert_eq!(kel.superseded().len(), 1);
+    assert_eq!(kel.superseded()[0].event.said(), ixn.said());
+    assert_eq!(kel.first_seen(ixn.said()), Some(1));
+}
+
+#[test]
+fn rule_first_seen_the_log_replays_every_event_in_the_order_it_saw_them() {
+    let (log, party, [icp, ixn, rot]) = recovered();
+    let kel = log.kel(&party.pre).unwrap();
+    let replayed: Vec<(u128, &str)> = kel
+        .replay()
+        .into_iter()
+        .map(|(number, m)| (number, m.event.said()))
+        .collect();
+    // Not the order of sequence numbers: the interaction and the rotation are both at 1.
+    assert_eq!(
+        replayed,
+        [(0, icp.said()), (1, ixn.said()), (2, rot.said())]
+    );
+}
+
+// Local and remote.
+
+#[test]
+fn rule_local_an_identifier_the_validator_controls() {
+    let (party, icp) = Party::start(1, |t| t);
+    let mut log = Log::new();
+    log.own(&party.pre);
+    refused_with(log.process(party.sign(&icp)), "this validator controls");
+    assert_eq!(
+        log.process_local(party.sign(&icp)).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+#[test]
+fn rule_local_an_identifier_the_validator_witnesses() {
+    let icp = incept(&Inception {
+        witnesses: vec![witness(1).public_key()],
+        witness_threshold: 1,
+        ..Inception::single(&signer(1).public_key(), &commit(2))
+    })
+    .unwrap();
+    let mut log = Log::new();
+    log.own(&witness(1).public_key());
+    refused_with(
+        log.process(signed(icp.clone(), &signer(1))),
+        "a witness takes the events it witnesses from a local source",
+    );
+    assert_eq!(
+        log.process_local(signed(icp, &signer(1))).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+#[test]
+fn rule_local_an_identifier_the_validator_delegates() {
+    let mut log = Log::new();
+    let (mut delegator, icp) = Party::start(1, |t| t);
+    log.own(&delegator.pre);
+    log.process_local(delegator.sign(&icp)).unwrap();
+    delegator.step(&icp);
+    let (child, dip) = delegator.delegate(20);
+    let approval = delegator.ixn(vec![key_seal(&dip)]);
+    log.process_local(delegator.sign(&approval)).unwrap();
+    refused_with(
+        log.process(child.sign(&dip)),
+        "a delegator approves delegated events from a local source",
+    );
+    assert_eq!(
+        log.process_local(child.sign(&dip)).unwrap(),
+        Outcome::Accepted
+    );
+}
+
+// Escrow: `Log::process` refuses, `Log::receive` holds, and the cure takes the event in.
+
+#[test]
+fn rule_escrow_an_event_that_arrived_before_the_one_it_follows() {
+    let (mut party, icp) = Party::start(1, |t| t);
+    let first = party.sign(&icp);
+    party.step(&icp);
+    let early = party.sign(&party.ixn(vec![]));
+    let mut log = Log::new();
+    refused_with(log.process(early.clone()), "is out of order");
+    assert_eq!(
+        log.receive(early, Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::OutOfOrder)
+    );
+    assert!(log.kel(&party.pre).is_none());
+    assert_eq!(
+        log.receive(first, Source::Remote).unwrap(),
+        Outcome::Accepted
+    );
+    assert!(log.escrowed().is_empty());
+    assert_eq!(log.kel(&party.pre).unwrap().state().unwrap().sn, 1);
+}
+
+#[test]
+fn rule_escrow_an_event_with_too_few_signatures() {
+    let icp = two_of_two();
+    let mut log = Log::new();
+    refused_with(
+        log.process(signed_by(&icp, &[1])),
+        "the signatures do not meet the signing threshold",
+    );
+    assert_eq!(
+        log.receive(signed_by(&icp, &[1]), Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::PartlySigned)
+    );
+    assert_eq!(
+        log.receive(signed_by(&icp, &[2]), Source::Remote).unwrap(),
+        Outcome::Accepted
+    );
+    assert!(log.escrowed().is_empty());
+}
+
+#[test]
+fn rule_escrow_an_event_with_too_few_witness_receipts() {
+    let icp = incept(&Inception {
+        witnesses: vec![witness(1).public_key()],
+        witness_threshold: 1,
+        ..Inception::single(&signer(1).public_key(), &commit(2))
+    })
+    .unwrap();
+    let mut log = Log::new();
+    refused_with(
+        log.process(signed(icp.clone(), &signer(1))),
+        "the event needs 1 witness receipts and has 0",
+    );
+    assert_eq!(
+        log.receive(signed(icp.clone(), &signer(1)), Source::Remote)
+            .unwrap(),
+        Outcome::Escrowed(Escrow::PartlyWitnessed)
+    );
+    let mut rct = Message::new(receipt(icp.pre(), 0, icp.said()).unwrap(), vec![]);
+    rct.witness_signatures = vec![witness(1).sign_indexed(&icp.raw, 0)];
+    assert_eq!(log.receive(rct, Source::Remote).unwrap(), Outcome::Accepted);
+    assert!(log.escrowed().is_empty());
+}
+
+#[test]
+fn rule_escrow_a_delegated_event_its_delegator_has_not_yet_anchored() {
+    let mut log = Log::new();
+    let mut delegator = Party::new(1, &mut log);
+    let (child, dip) = delegator.delegate(20);
+    assert_eq!(
+        log.receive(child.sign(&dip), Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Delegation)
+    );
+    delegator.anchor(&dip, &mut log);
+    assert!(log.escrowed().is_empty());
+    assert!(log.kel(&child.pre).is_some());
+}
+
+#[test]
+fn rule_escrow_a_receipt_for_an_event_not_yet_held() {
+    let icp = incept(&Inception {
+        witnesses: vec![witness(1).public_key(), witness(2).public_key()],
+        witness_threshold: 1,
+        ..Inception::single(&signer(1).public_key(), &commit(2))
+    })
+    .unwrap();
+    let mut rct = Message::new(receipt(icp.pre(), 0, icp.said()).unwrap(), vec![]);
+    rct.witness_signatures = vec![witness(2).sign_indexed(&icp.raw, 1)];
+    let mut log = Log::new();
+    refused_with(
+        log.process(rct.clone()),
+        "the receipt names an event that the log of",
+    );
+    assert_eq!(
+        log.receive(rct, Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Receipt)
+    );
+    let mut event = signed(icp.clone(), &signer(1));
+    event.witness_signatures = vec![witness(1).sign_indexed(&icp.raw, 0)];
+    assert_eq!(
+        log.receive(event, Source::Remote).unwrap(),
+        Outcome::Accepted
+    );
+    assert!(log.escrowed().is_empty());
+    let kel = log.kel(icp.pre()).unwrap();
+    assert_eq!(kel.message_at(0).unwrap().witness_signatures.len(), 2);
+}
+
+#[test]
+fn rule_escrow_an_endorsement_whose_signers_log_is_not_yet_held() {
+    let mut log = Log::new();
+    let party = Party::new(1, &mut log);
+    let (mut endorser, icp) = Party::start(40, |t| t);
+    let message = endorsement(
+        &log,
+        &party,
+        &endorser.pre,
+        Some((0, endorser.prior.clone())),
+        40,
+    );
+    refused_with(log.process(message.clone()), "the log of the endorser");
+    assert_eq!(
+        log.receive(message, Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Endorsement)
+    );
+    endorser.accept(&icp, &mut log);
+    assert!(log.escrowed().is_empty());
+    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre));
+}
+
+#[test]
+fn rule_escrow_a_remote_event_that_must_come_from_a_local_source() {
+    let (party, icp) = Party::start(1, |t| t);
+    let mut log = Log::new();
+    log.own(&party.pre);
+    assert_eq!(
+        log.receive(party.sign(&icp), Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Misfit)
+    );
+    assert_eq!(
+        log.receive(party.sign(&icp), Source::Local).unwrap(),
+        Outcome::Accepted
+    );
+    assert!(log.escrowed().is_empty());
+}
+
+/// Interactions at sequence numbers 1 and 2 of an identifier whose inception is not held.
+fn early_ones() -> (Message, Message, Message) {
+    let (mut party, icp) = Party::start(1, |t| t);
+    let first = party.sign(&icp);
+    party.step(&icp);
+    let one = party.ixn(vec![]);
+    let at_one = party.sign(&one);
+    party.step(&one);
+    (first, at_one, party.sign(&party.ixn(vec![])))
+}
+
+#[test]
+fn rule_escrow_has_a_limit() {
+    let (_, one, two) = early_ones();
+    let mut log = Log::new();
+    log.escrow_limit = 2;
+    let mut full = log.clone();
+    full.escrow_limit = 1;
+    for log in [&mut log, &mut full] {
+        assert_eq!(
+            log.receive(one.clone(), Source::Remote).unwrap(),
+            Outcome::Escrowed(Escrow::OutOfOrder)
+        );
+    }
+    assert_eq!(
+        log.receive(two.clone(), Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::OutOfOrder)
+    );
+    refused_with(full.receive(two, Source::Remote), "and the escrow is full");
+    assert_eq!((log.escrowed().len(), full.escrowed().len()), (2, 1));
+}
+
+#[test]
+fn rule_escrow_the_caller_drops_what_has_waited_too_long() {
+    let (first, one, _) = early_ones();
+    let mut log = Log::new();
+    log.receive(one, Source::Remote).unwrap();
+    let mut kept = log.clone();
+    log.retain_escrowed(|_| false);
+    assert!(log.escrowed().is_empty());
+    for log in [&mut log, &mut kept] {
+        log.receive(first.clone(), Source::Remote).unwrap();
+    }
+    let sn = |log: &Log| log.kel(first.event.pre()).unwrap().state().unwrap().sn;
+    // Dropped, the interaction is not taken when the inception comes; kept, it is.
+    assert_eq!((sn(&log), sn(&kept)), (0, 1));
 }

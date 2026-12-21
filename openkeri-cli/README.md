@@ -211,13 +211,30 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 
 | command | does | status |
 |---|---|---|
-| `schema add <F>`, `schema check <F>`, `schema list` | schemas held, and their digests | planned |
-| `registry new <id> <name> [--backers B... --threshold N]` | a registry as keripy keeps it (`vcp`, with or without backers) | planned |
+| `schema add <F>`, `schema check <F>`, `schema list` | schemas held, and their digests | built |
+| `registry new <id> <name>` | a registry as keripy keeps it, with no backers (`vcp`, `iss`, `rev`) | built |
+| `registry list`, `registry show <name>` | the registries held, and the credentials each states | built |
+| `registry new <id> <name> --backers B... --threshold N` | a registry as keripy keeps it, with backers (`bis`, `brv`) | planned |
 | `registry new <id> <name> --blindable` | a registry of the ACDC specification (`rip`, `upd`), its state blindable | planned |
-| `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON] [--private] [--copies N]` | issues, anchors and publishes a credential | planned |
-| `credential revoke <id> <said>` | revokes it | planned |
-| `credential verify <said\|F>` | the credential, its chain, its schema and its state | planned |
-| `credential list`, `show`, `export`, `import` | credentials held, as streams | planned |
+| `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential | built |
+| `credential issue ... --private`, `--copies N` | a credential with blinded attributes, or many copies issued at once | planned |
+| `credential revoke <id> <said>` | revokes it | built |
+| `credential verify <said\|F>` | the credential, its chain, its schema and its state | built |
+| `credential list`, `show`, `export`, `import` | credentials held, as streams | built |
+
+Each registry event is anchored by a seal in an interaction event of its
+issuer and goes out with the place of that event. Where the issuer has
+witnesses, the registry event waits until the anchoring event is
+witnessed: `--wait` waits for that, `pending` lists what still waits, and
+`receipts gather <id>` lets it through. The issuer's log and the
+registry's events then go to each of its witnesses, as keripy's issuer
+sends them.
+
+`credential export` writes what `kli vc export --full` writes, and
+`credential import` takes that: the issuer's log, the registry's events,
+and the credential with the place of the event that anchors its
+issuance. `credential verify` with a file checks the credential in it
+and keeps nothing.
 
 ### Exchange
 
@@ -248,11 +265,13 @@ delegated identifier witnessed by the same witness, and keripy holds the
 delegated log with its anchor. Last, keripy is the delegator: the command
 line sends a request to its mailbox at the witness, by way of a proxy,
 `kli delegate confirm` finds it there and anchors it, and the delegated
-event holds once the command line takes in keripy's log.
+event holds once the command line takes in keripy's log. For credentials,
+keripy's holder takes in a credential the command line issues, and the
+command line takes in and verifies one keripy's issuer made.
 [`tests/KERIPY.md`](../tests/KERIPY.md) lists every flow the job runs against
 keripy, in each direction, and what is not run and why.
 
-The witness, introduction, watcher and delegation tests run openkeri's own
+The witness, introduction, watcher, delegation, group and credential tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of
 the machine's own, so they need to bind to `127.0.0.1`.
 

@@ -82,6 +82,18 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "next": next,
         }));
     }
+    for (said, event) in crate::credential::waiting(&session)? {
+        let issuer = plain(&event["issuer"]);
+        let name = alias_of(session.file(), &issuer)?.unwrap_or(issuer.clone());
+        items.push(json!({
+            "kind": "registry",
+            "type": format!("registry event of {}", plain(&event["registry"])),
+            "said": said,
+            "pre": event["registry"],
+            "waits_for": format!("witness receipts on its anchor, sn {} of {name}", plain(&event["anchor_sn"])),
+            "next": format!("openkeri receipts gather {name}"),
+        }));
+    }
     for message in waiting["waiting"].as_array().into_iter().flatten() {
         items.push(json!({
             "kind": "message",

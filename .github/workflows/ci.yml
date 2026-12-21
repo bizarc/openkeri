@@ -157,6 +157,33 @@ jobs:
         # The witness's receipts over HTTP and TCP, and a message forwarded to a mailbox.
         run: cargo test --locked -p openkeri-net --test keripy -- --ignored --nocapture a_keripy_witness
 
+      # This crate's command line with keripy's witness as its witness: the witness receipts
+      # what it makes, and keripy, resolving the identifier from the witness, accepts the log.
+      - name: This crate's command line uses a keripy witness, and keripy takes the log
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          mkdir -p "$home"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "http://127.0.0.1:5642/oobi/$wan/controller" --alias wan
+          made="$("$cli" id new carol --witness wan --json)"
+          echo "$made"
+          test "$(echo "$made" | jq -r .outcome)" = accepted
+          pre="$(echo "$made" | jq -r .pre)"
+          "$cli" id interact carol --data '{"n": 1}' --json | jq -e '.outcome == "accepted"'
+          "$cli" id rotate carol --json | jq -e '.outcome == "accepted"'
+          "$cli" receipts show carol --json | jq -e '.receipts == 1 and .witnessed'
+          "$cli" pending | grep -q "nothing is pending"
+          kli init --name looker --nopasscode --salt 0AAopenkeri-ci-salt-0003
+          timeout 60 kli oobi resolve --name looker --oobi-alias carol \
+            --oobi "http://127.0.0.1:5642/oobi/$pre/witness/$wan"
+          kli kevers --name looker --prefix "$pre" | tee "$home/kevers"
+          grep -Eq "^Seq No:[[:space:]]+2$" "$home/kevers"
+
       # Credentials, both ways, as one stream of key events, registry events and the
       # credential: what `kli vc export --full` writes and `kli vc import` reads. The issuer
       # on each side has keripy's witness as its witness.

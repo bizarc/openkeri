@@ -10,9 +10,12 @@ use clap::{Parser, Subcommand};
 mod id;
 mod keeper;
 mod log;
+mod net;
+mod oobi;
 mod out;
 mod party;
 mod pending;
+mod witness;
 
 pub use openkeri::{Error, Result};
 
@@ -62,7 +65,14 @@ enum Command {
     /// Key event logs: give one out as a stream, take one in.
     #[command(subcommand)]
     Log(log::Log),
-    /// What waits on others: messages that cannot be checked yet, and events not yet complete.
+    /// Witness receipts: gather them for events that lack them, and show them.
+    #[command(subcommand)]
+    Receipts(witness::Receipts),
+    /// Introductions (OOBIs): take in an identifier's log and endpoints from a URL.
+    #[command(subcommand)]
+    Oobi(oobi::Oobi),
+    /// What waits on others: events that lack witness receipts, and messages that cannot be
+    /// checked yet.
     Pending(pending::Pending),
 }
 
@@ -87,6 +97,8 @@ fn main() -> ExitCode {
         Command::Keeper(c) => keeper::run(c, &global),
         Command::Identifier(c) => id::run(c, &global),
         Command::Log(c) => log::run(c, &global),
+        Command::Receipts(c) => witness::run(c, &global),
+        Command::Oobi(c) => oobi::run(c, &global),
         Command::Pending(c) => pending::run(c, &global),
     };
     match done {

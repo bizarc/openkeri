@@ -172,7 +172,7 @@ impl Service {
     }
 
     /// Starts the process. `cache` is the configuration's `cache`: `None` leaves it out.
-    fn spawn(&self, cache: Option<u64>) -> Child {
+    fn spawn(&self, cache: Option<u64>) -> Process {
         let mut settings = self.settings.clone();
         settings["store"] = json!("state.redb");
         settings["http"] = json!(format!("127.0.0.1:{}", self.port));
@@ -186,14 +186,15 @@ impl Service {
             .append(true)
             .open(self.dir.join("stderr.log"))
             .unwrap();
-        Command::new(binary())
+        let child = Command::new(binary())
             .arg(self.kind)
             .arg(&config)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
-            .unwrap()
+            .unwrap();
+        Process(child)
     }
 
     /// Waits until the process listens, and gives how long that took. An error where it ended
@@ -223,6 +224,28 @@ impl Service {
     /// or one log in memory, so that nearly every request reads back from the file.
     fn any_cache(rng: &mut Rng) -> Option<u64> {
         [None, Some(0), Some(1)][rng.below(3) as usize]
+    }
+}
+
+/// A service's process, killed where a test ends without having stopped it, as when it fails.
+struct Process(Child);
+
+impl std::ops::Deref for Process {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Process {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        kill(&mut self.0);
     }
 }
 

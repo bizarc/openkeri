@@ -272,6 +272,36 @@ fn an_older_copy_of_the_store_is_refused_as_rolled_back() {
     assert_eq!(opened.get("t", b"b").unwrap(), None);
 }
 
+/// Test plan 5.3 (22 December 2026): where the seal could not be written twice running, as on a
+/// full disk, the store went two commits ahead of it, and a sound store was refused from then
+/// on. Now nothing more is committed until the seal of the last commit is written.
+#[test]
+fn a_seal_that_cannot_be_written_never_leaves_the_store_two_ahead() {
+    let temp = Temp::new("unsealed");
+    let mut file = File::open(&temp.0).unwrap();
+    let put = |key: &[u8]| [Change::put("t", key.to_vec(), b"v".to_vec())];
+    file.apply(&put(b"a")).unwrap();
+    // A directory where the new seal is made: no seal can be written.
+    let mut blocked = temp.seal().into_os_string();
+    blocked.push(".new");
+    std::fs::create_dir(&blocked).unwrap();
+    let (second, third) = (file.apply(&put(b"b")), file.apply(&put(b"c")));
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(second.is_err() && third.is_err());
+    assert_eq!(file.get("t", b"c").unwrap(), None);
+    drop(file);
+    // One commit ahead of its seal: it opens, and goes on.
+    let mut file = File::open(&temp.0).unwrap();
+    assert!(file.get("t", b"b").unwrap().is_some());
+    file.apply(&put(b"c")).unwrap();
+    drop(file);
+    assert!(File::open(&temp.0)
+        .unwrap()
+        .get("t", b"c")
+        .unwrap()
+        .is_some());
+}
+
 /// Test plan 5.3 (21 December 2026): in a store a killed process left, the god byte's lowest
 /// bit, which names the latest commit slot, flipped back, opened the commit before: the state a
 /// crash just before the last step of a commit leaves, which the file alone cannot tell apart.

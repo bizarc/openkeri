@@ -48,7 +48,14 @@ const OWN: &str = "openkeri-store";
 pub struct File {
     database: Arc<Database>,
     /// The seal beside the file, held while a write commits and seals.
-    seal: Arc<Mutex<Seal>>,
+    seal: Arc<Mutex<Held>>,
+}
+
+/// The seal of an open store, and whether the one on disk is behind it: a commit was made and
+/// its seal could not be written.
+struct Held {
+    seal: Seal,
+    behind: bool,
 }
 
 impl std::fmt::Debug for File {
@@ -344,7 +351,10 @@ impl File {
         }
         Ok(Self {
             database: Arc::new(database),
-            seal: Arc::new(Mutex::new(seal)),
+            seal: Arc::new(Mutex::new(Held {
+                seal,
+                behind: false,
+            })),
         })
     }
 
@@ -456,9 +466,15 @@ impl Store for File {
 
     fn apply(&mut self, changes: &[Change]) -> Result<()> {
         // One write at a time commits and seals, so that the seal only moves forward.
-        let mut seal = self.seal.lock().map_err(|_| {
+        let mut held = self.seal.lock().map_err(|_| {
             Error("the store's seal was left broken by a writer that failed".into())
         })?;
+        // A seal that could not be written after the last commit, as on a full disk, is written
+        // before the next one: a store two commits ahead of its seal is refused when it opens.
+        if held.behind {
+            held.seal.write()?;
+            held.behind = false;
+        }
         let mut write = self
             .database
             .begin_write()
@@ -490,18 +506,22 @@ impl Store for File {
             }
         }
         // The count of commits, in the same transaction: the file's own word on how far it is.
-        let commits = seal.commits + 1;
+        let commits = held.seal.commits + 1;
         {
-            let mut held = write
+            let mut own = write
                 .open_table(table(OWN))
                 .map_err(|e| failed("open a table", e))?;
-            held.insert(b"commits".as_slice(), commits.to_be_bytes().as_slice())
+            own.insert(b"commits".as_slice(), commits.to_be_bytes().as_slice())
                 .map_err(|e| failed("count a commit", e))?;
         }
         write.commit().map_err(|e| failed("commit a write", e))?;
         // Sealed before the write returns. Where the seal cannot be written, the error goes back
-        // and the store is one commit ahead of its seal, which the next open takes.
-        seal.commits = commits;
-        seal.write()
+        // and the store is one commit ahead of its seal, which the next open takes. Nothing more
+        // is committed until it is written.
+        held.seal.commits = commits;
+        held.behind = true;
+        held.seal.write()?;
+        held.behind = false;
+        Ok(())
     }
 }

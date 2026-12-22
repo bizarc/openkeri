@@ -19,6 +19,7 @@
 mod config;
 mod ledger;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use openkeri::http::{self, Request, Response};
 use openkeri::keys::Signer;
 use openkeri::observer::Observer;
 use openkeri::routed::Heading;
+use openkeri::tel;
 use openkeri::watch::Watcher;
 use openkeri::witness::Witness;
 use openkeri::{keep, Error, Result};
@@ -355,28 +357,170 @@ async fn peer_round(
     }
 }
 
+/// What an observer has fetched from the registrars it follows, kept between its rounds so that
+/// a round asks for what is new and not for everything again.
+#[derive(Default)]
+struct Following {
+    /// The registries, by registrar URL, fetched whole since the service started.
+    whole: BTreeSet<(String, String)>,
+    /// The registry events that new anchors in an issuer's log name and the observer does not
+    /// hold yet, by registrar URL, registry and credential: the sequence number of the event
+    /// in the credential's history, and how many rounds have asked for it.
+    due: BTreeMap<(String, String, String), (u128, u32)>,
+}
+
+/// How many rounds an event an anchor names is asked for before the registry is fetched whole
+/// again. An anchor may name something that is not in the registry, and an event may reach the
+/// registrar after the anchor that names it.
+const ASKED: u32 = 5;
+
 /// One round of an observer: from each registrar it follows, the issuers' logs first, since
 /// they anchor the registries, then the registries. The Merkle proofs of a registry of the
 /// specification come before its events, which are taken in under them.
-async fn follow_round(client: &Client, handler: &Arc<dyn Handler>, follow: &[Source]) {
+///
+/// After a registry of keripy's kind was fetched whole once, a round asks each issuer's log
+/// from the last event the observer holds, and then only the credentials whose events the new
+/// anchors name: what a round costs follows what changed, not what the registrar holds.
+async fn follow_round(
+    client: &Client,
+    host: &Host<Observer>,
+    handler: &Arc<dyn Handler>,
+    follow: &[Source],
+    following: &mut Following,
+) {
     for source in follow {
-        let mut fetches: Vec<(Request, String)> = Vec::new();
+        // The anchors the issuers' new events hold: (issuer, what the seal names, its sn).
+        let mut anchors: Vec<(String, String, u128)> = Vec::new();
         for issuer in &source.issuers {
-            fetches.push((http::log_query(issuer, None), "/".into()));
+            let held = host.with(|observer, _| {
+                let kel = observer.log.kel(issuer)?;
+                let state = kel.state()?;
+                Some((state.sn, state.said.clone()))
+            });
+            let Ok(mut response) = client
+                .send(
+                    &source.url,
+                    &http::log_query(issuer, held.as_ref().map(|h| h.0)),
+                )
+                .await
+            else {
+                continue;
+            };
+            let mut messages = http::messages(&response).unwrap_or_default();
+            // Another version where the observer's log ends, as after a recovery: all of it.
+            let joins = match (&held, messages.first()) {
+                (Some((_, said)), Some(first)) => first.event.said() == said,
+                (Some(_), None) => true,
+                (None, _) => true,
+            };
+            if !joins {
+                match client
+                    .send(&source.url, &http::log_query(issuer, None))
+                    .await
+                {
+                    Ok(whole) => response = whole,
+                    Err(_) => continue,
+                }
+                messages = http::messages(&response).unwrap_or_default();
+            }
+            if response.status != 200 {
+                continue;
+            }
+            let after = held.as_ref().map(|h| h.0);
+            for message in &messages {
+                let sn = message.event.sn().unwrap_or(0);
+                if after.is_some_and(|held| sn <= held) && joins {
+                    continue;
+                }
+                for seal in message.event.anchors() {
+                    let (Some(i), Some(s)) = (seal["i"].as_str(), seal["s"].as_str()) else {
+                        continue;
+                    };
+                    if let Ok(s) = u128::from_str_radix(s, 16) {
+                        anchors.push((issuer.clone(), i.to_string(), s));
+                    }
+                }
+            }
+            hand(handler, &response.body, "/");
         }
         for registry in &source.registries {
-            let request = Request::get(&format!("/query?typ=tel&reg={registry}"));
-            fetches.push((request, "/".into()));
+            let key = (source.url.clone(), registry.clone());
+            let issuer = host.with(|observer, _| {
+                observer
+                    .tel
+                    .registry(registry, &observer.log)
+                    .map(|held| held.issuer.clone())
+            });
+            for (by, named, sn) in &anchors {
+                if issuer.as_deref() != Some(by.as_str()) {
+                    continue;
+                }
+                if named == registry {
+                    // A management event: the registry whole, which carries them.
+                    following.whole.remove(&key);
+                } else {
+                    following
+                        .due
+                        .entry((source.url.clone(), registry.clone(), named.clone()))
+                        .or_insert((*sn, 0));
+                }
+            }
+            if issuer.is_none() || !following.whole.contains(&key) {
+                let request = Request::get(&format!("/query?typ=tel&reg={registry}"));
+                if let Ok(response) = client.send(&source.url, &request).await {
+                    if response.status == 200 {
+                        hand(handler, &response.body, "/");
+                        following.whole.insert(key.clone());
+                        following
+                            .due
+                            .retain(|(url, reg, _), _| (url, reg) != (&key.0, &key.1));
+                    }
+                }
+                continue;
+            }
+            let due: Vec<(String, u128)> = following
+                .due
+                .iter()
+                .filter(|((url, reg, _), _)| (url, reg) == (&key.0, &key.1))
+                .map(|((_, _, credential), (sn, _))| (credential.clone(), *sn))
+                .collect();
+            for (credential, sn) in due {
+                let request =
+                    Request::get(&format!("/query?typ=tel&reg={registry}&vcid={credential}"));
+                if let Ok(response) = client.send(&source.url, &request).await {
+                    if response.status == 200 {
+                        hand(handler, &response.body, "/");
+                    }
+                }
+                let held = host.with(|observer, _| {
+                    match observer.tel.status(registry, &credential, &observer.log) {
+                        tel::Status::NotIssued => None,
+                        tel::Status::Issued { .. } => Some(0),
+                        tel::Status::Revoked { .. } => Some(1),
+                    }
+                });
+                let entry = (source.url.clone(), registry.clone(), credential);
+                if held.is_some_and(|held| held >= sn) {
+                    following.due.remove(&entry);
+                } else if let Some((_, asked)) = following.due.get_mut(&entry) {
+                    *asked += 1;
+                    if *asked >= ASKED {
+                        following.due.remove(&entry);
+                        following.whole.remove(&key);
+                    }
+                }
+            }
         }
         for rd in &source.specification {
             let proofs = format!("/registry/{rd}/proofs");
-            fetches.push((Request::get(&proofs), proofs));
-            fetches.push((Request::get(&format!("/registry/{rd}")), "/registry".into()));
-        }
-        for (request, path) in fetches {
-            if let Ok(response) = client.send(&source.url, &request).await {
-                if response.status == 200 {
-                    hand(handler, &response.body, &path);
+            for (request, path) in [
+                (Request::get(&proofs), proofs.clone()),
+                (Request::get(&format!("/registry/{rd}")), "/registry".into()),
+            ] {
+                if let Ok(response) = client.send(&source.url, &request).await {
+                    if response.status == 200 {
+                        hand(handler, &response.body, &path);
+                    }
                 }
             }
         }
@@ -583,6 +727,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 );
                 let fixed = config.follow.clone();
                 tasks.push(tokio::spawn(async move {
+                    let mut following = Following::default();
                     loop {
                         // The `follow` setting, then what the controllers it takes requests
                         // from asked it to follow ([`openkeri::endpoint::Endpoints::followed`]).
@@ -600,7 +745,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                                 specification: if keripy { vec![] } else { vec![asked.oid] },
                             });
                         }
-                        follow_round(&client, &handler, &follow).await;
+                        follow_round(&client, &host, &handler, &follow, &mut following).await;
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
                 }));

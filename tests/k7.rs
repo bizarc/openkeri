@@ -1557,3 +1557,76 @@ fn a_message_inside_a_group_is_enclosed() {
     );
     assert!(Message::parse_bytes(broken.as_bytes()).is_err());
 }
+
+/// A watcher holds a record for each identifier it was ever asked to follow, and is asked
+/// for more as controllers come and go (the load of test plan 5.1). A write after one update
+/// writes that record, and costs what changed, not every record held.
+#[test]
+fn a_write_after_one_update_of_many_records_costs_what_changed() {
+    use openkeri::store::{Change, Persist, Saved};
+    use std::time::{Duration, Instant};
+
+    let record = |n: usize| Record {
+        value: Some(json!({ "oobi": format!("http://witness.example/oobi/E{n}") })),
+        said: format!("E{n:043}"),
+        basis: Basis::Signed {
+            at: Some(0),
+            dt: T0.into(),
+        },
+        proof: vec![7; 300],
+    };
+    let mut records = Records::new();
+    let mut saved = Saved::default();
+    for n in 0..20_000 {
+        let name = format!("watch/EWatcher/E{n}");
+        assert_eq!(
+            records.update("EBy", &name, record(n)).unwrap(),
+            Taken::Accepted
+        );
+    }
+    assert_eq!(records.changes(&mut saved).unwrap().len(), 20_000);
+    assert!(records.changes(&mut saved).unwrap().is_empty());
+
+    let started = Instant::now();
+    let name = "watch/EWatcher/ENew";
+    assert_eq!(
+        records.update("EBy", name, record(20_000)).unwrap(),
+        Taken::Accepted
+    );
+    let changes = records.changes(&mut saved).unwrap();
+    let took = started.elapsed();
+    assert_eq!(changes.len(), 1);
+    assert!(
+        matches!(&changes[0], Change::Put { key, .. } if key.ends_with(name.as_bytes())),
+        "{changes:?}"
+    );
+    // Writing every record again, as each write did, took seconds here.
+    assert!(took < Duration::from_millis(500), "{took:?}");
+}
+
+/// The tables a state machine gives whole each time: one put for what changed and one delete
+/// for what went, found without comparing each record with every other.
+#[test]
+fn a_table_given_whole_is_compared_in_one_pass() {
+    use openkeri::store::{Change, Saved};
+    use std::time::{Duration, Instant};
+
+    let table = |n: usize| -> Vec<(Vec<u8>, Vec<u8>)> {
+        (0..n)
+            .map(|i| (format!("k{i:06}").into_bytes(), vec![1u8; 8]))
+            .collect()
+    };
+    let mut saved = Saved::default();
+    assert_eq!(saved.diff("t", table(30_000)).len(), 30_000);
+    let mut next = table(30_000);
+    next[7].1 = vec![2u8; 8];
+    next.pop();
+    let started = Instant::now();
+    let changes = saved.diff("t", next);
+    let took = started.elapsed();
+    assert_eq!(changes.len(), 2);
+    assert!(changes
+        .iter()
+        .any(|c| matches!(c, Change::Delete { key, .. } if key == b"k029999")));
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}

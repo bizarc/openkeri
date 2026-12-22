@@ -1,0 +1,19 @@
+[package]
+name = "openkeri-stress"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "A load generator and soak harness for openkeri-serve's witness, watcher, registrar and observer. Not published."
+repository = "https://github.com/bizarc/openkeri"
+publish = false
+
+[[bin]]
+name = "openkeri-stress"
+path = "src/main.rs"
+
+[dependencies]
+openkeri = { path = "../.." }
+openkeri-net = { path = "../../openkeri-net" }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }

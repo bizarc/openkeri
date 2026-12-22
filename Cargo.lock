@@ -1282,6 +1282,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkeri-stress"
+version = "0.0.0"
+dependencies = [
+ "openkeri",
+ "openkeri-net",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

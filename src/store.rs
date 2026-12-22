@@ -568,7 +568,7 @@ impl Saved {
     /// that is new or differs, and a delete for each saved key that is gone.
     pub fn diff(&mut self, table: &str, records: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<Change> {
         let mut changes = Vec::new();
-        let mut gone: Vec<Vec<u8>> = self
+        let mut gone: BTreeSet<Vec<u8>> = self
             .held
             .range((table.to_string(), Vec::new())..)
             .take_while(|((t, _), _)| t == table)
@@ -576,7 +576,7 @@ impl Saved {
             .collect();
         for (key, value) in records {
             let digest = *blake3::hash(&value).as_bytes();
-            gone.retain(|k| *k != key);
+            gone.remove(&key);
             if self.held.insert((table.to_string(), key.clone()), digest) != Some(digest) {
                 changes.push(Change::put(table, key, value));
             }

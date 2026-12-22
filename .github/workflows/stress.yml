@@ -1,0 +1,38 @@
+name: stress
+
+# A short load on the witness, the watcher, the registrar and the observer (test plan 5.1),
+# on each change: three minutes at a rate a hosted runner holds, judged by tools/stress. The
+# long run is stress-long.yml. What the verdict checks and how to run it: tools/stress/README.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  short:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked --release -p openkeri-serve -p openkeri-stress
+      - name: Load
+        run: target/release/openkeri-stress run --rate 20 --duration 3m --interval 10s --out stress-report
+      # The report, and what each service wrote to standard error; not the stores or keys.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-report
+          path: |
+            stress-report/*.json
+            stress-report/*.csv
+            stress-report/services/*/stderr.log

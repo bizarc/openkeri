@@ -463,6 +463,170 @@ async fn an_observer_keeps_a_copy_of_the_registries_a_registrar_publishes() {
     observer.stop().await;
 }
 
+/// What stands in front of a registrar in a test: it passes each request on, and keeps the
+/// path and query of each.
+struct Recorded {
+    inner: std::sync::Arc<dyn openkeri_net::Handler>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl openkeri_net::Handler for Recorded {
+    fn request(&self, request: Request) -> openkeri::http::Response {
+        self.asked.lock().unwrap().push(request.path.clone());
+        self.inner.request(request)
+    }
+
+    fn stream(&self, bytes: &[u8]) -> Vec<u8> {
+        self.inner.stream(bytes)
+    }
+
+    fn follow(
+        &self,
+        request: &Request,
+        first: &openkeri::http::Response,
+    ) -> Option<openkeri_net::Follow> {
+        self.inner.follow(request, first)
+    }
+}
+
+/// Test plan 5.1: an observer that fetched a registry whole every round did work that grew
+/// with everything the registrar held, under its lock, and its readers waited longer each
+/// round. After its first round it asks for the issuer's log from the last event it holds,
+/// and for the credentials the new anchors name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
+    let registrar = run(Kind::Registrar, &config(&scratch("asked"), json!({})))
+        .await
+        .unwrap();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = format!("http://{}/", listener.local_addr().unwrap());
+    let recorded = Recorded {
+        inner: registrar.handler.clone(),
+        asked: asked.clone(),
+    };
+    tokio::spawn(openkeri_net::serve(
+        listener,
+        std::sync::Arc::new(recorded),
+        None,
+    ));
+    let (client, at) = (client(), url(&registrar));
+
+    let mut issuer = Controller::new(1, Controller::terms(1));
+    let vcp =
+        tel::registry_incept(&issuer.pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U").unwrap();
+    let registry = vcp.pre().to_string();
+    let publish = |issuer: &mut Controller, event: Event| {
+        let seal =
+            json!({"i": event.pre(), "s": format!("{:x}", event.sn().unwrap()), "d": event.said()});
+        issuer.interact(vec![seal]);
+        let mut message = Message::new(event, vec![]);
+        message.seal_source = Some((issuer.sn, issuer.prior.clone()));
+        message
+    };
+    let credentials: Vec<String> = (0..3)
+        .map(|n| openkeri::cesr::digest(format!("credential {n}").as_bytes()))
+        .collect();
+    let mut sent = 0;
+    let mut tel_events = vec![publish(&mut issuer, vcp)];
+    for credential in &credentials[..2] {
+        tel_events.push(publish(
+            &mut issuer,
+            tel::issue(credential, &registry, NOW).unwrap(),
+        ));
+    }
+    for message in issuer.sent[sent..].iter().chain(&tel_events) {
+        assert_eq!(client.post(&at, message, None).await.unwrap().status, 204);
+    }
+    sent = issuer.sent.len();
+
+    let mut settings = config(&scratch("asking"), json!({"every": 0.1}));
+    settings.follow = vec![Source {
+        url: front.clone(),
+        issuers: vec![issuer.pre.clone()],
+        registries: vec![registry.clone()],
+        specification: vec![],
+    }];
+    let observer = run(Kind::Observer, &settings).await.unwrap();
+    let observing = url(&observer);
+    let last = |credential: &str| {
+        let (client, observing, registry) = (client.clone(), observing.clone(), registry.clone());
+        let credential = credential.to_string();
+        async move {
+            let asks = Request::get(&format!("/query?typ=tel&reg={registry}&vcid={credential}"));
+            let answer = client.send(&observing, &asks).await.unwrap();
+            Message::parse_bytes(&answer.body)
+                .unwrap_or_default()
+                .last()
+                .map(|m| m.event.ilk().to_string())
+        }
+    };
+    let held = |credential: String, ilk: &'static str| async move {
+        for _ in 0..100 {
+            if last(&credential).await.as_deref() == Some(ilk) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    };
+    assert!(held(credentials[1].clone(), "iss").await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    asked.lock().unwrap().clear();
+
+    // A third credential, and the first revoked.
+    let iss = tel_events[1].event.said().to_string();
+    let more = [
+        publish(
+            &mut issuer,
+            tel::issue(&credentials[2], &registry, NOW).unwrap(),
+        ),
+        publish(
+            &mut issuer,
+            tel::revoke(&credentials[0], &registry, &iss, NOW).unwrap(),
+        ),
+    ];
+    for message in issuer.sent[sent..].iter().chain(&more) {
+        assert_eq!(client.post(&at, message, None).await.unwrap().status, 204);
+    }
+    assert!(held(credentials[2].clone(), "iss").await);
+    assert!(held(credentials[0].clone(), "rev").await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let paths = asked.lock().unwrap().clone();
+    assert!(!paths.is_empty());
+    for path in &paths {
+        if path.contains("typ=kel") {
+            assert!(
+                path.contains("&sn="),
+                "the whole log was asked for again: {path}"
+            );
+        }
+        if path.contains("typ=tel") {
+            assert!(
+                path.contains("&vcid="),
+                "the whole registry was asked for again: {path}"
+            );
+        }
+    }
+    for credential in [&credentials[2], &credentials[0]] {
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.contains(&format!("vcid={credential}"))),
+            "{paths:?}"
+        );
+    }
+    // What it holds is the registrar's, as when it fetched everything.
+    let whole = Request::get(&format!("/query?typ=tel&reg={registry}"));
+    assert_eq!(
+        client.send(&observing, &whole).await.unwrap().body,
+        client.send(&at, &whole).await.unwrap().body
+    );
+    observer.stop().await;
+    registrar.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
     let dir = scratch("ledger");

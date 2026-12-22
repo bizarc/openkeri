@@ -7,7 +7,7 @@
 //! command, writes nothing, and says what verifies: each event's outcome, and each credential's
 //! report and state. It needs no passcode.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
@@ -74,9 +74,7 @@ fn write(out: Option<&Path>, bytes: &[u8], global: &Global, field: &str) -> Resu
     match (out, global.json) {
         (Some(path), _) => std::fs::write(path, bytes)
             .or_else(|e| fail(format!("could not write {}: {e}", path.display())))?,
-        (None, false) => std::io::stdout()
-            .write_all(bytes)
-            .or_else(|e| fail(format!("could not write: {e}")))?,
+        (None, false) => crate::out::bytes(bytes)?,
         (None, true) => {}
     }
     if global.json {

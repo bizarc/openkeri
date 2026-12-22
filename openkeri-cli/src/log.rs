@@ -2,7 +2,7 @@
 //! the controller holds for each event, and comes in through the checks every arriving event
 //! goes through.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -71,9 +71,7 @@ fn export(c: Export, global: &Global) -> Result<()> {
     match (&c.out, global.json) {
         (Some(path), _) => std::fs::write(path, &stream)
             .or_else(|e| fail(format!("could not write {}: {e}", path.display())))?,
-        (None, false) => std::io::stdout()
-            .write_all(&stream)
-            .or_else(|e| fail(format!("could not write the stream: {e}")))?,
+        (None, false) => crate::out::bytes(&stream)?,
         (None, true) => {}
     }
     if global.json {

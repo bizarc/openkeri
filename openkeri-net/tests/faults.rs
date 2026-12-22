@@ -46,6 +46,8 @@ fn descriptors() -> usize {
 }
 
 /// Waits until the runtime's live tasks come back to `count`, and gives how long that took.
+/// A connection the server has not taken yet has no task: a test first makes sure that it has
+/// been taken, or this returns at once and shows nothing.
 async fn settles(count: usize, most: Duration) -> Duration {
     let started = Instant::now();
     while tasks() > count {
@@ -72,6 +74,13 @@ impl Sized {
             size,
             asked: AtomicUsize::new(0),
         })
+    }
+
+    /// Waits until the handler has been asked: the connection that asked has been taken.
+    async fn is_asked(&self) {
+        while self.asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 
@@ -484,11 +493,17 @@ async fn clients_that_drop_mid_request_or_mid_answer_leave_nothing_behind() {
             }
             drop(connection);
         }
+        // The server still serves, and connections are taken in order: once this one is
+        // answered, every one before it has been taken.
+        let mut connection = TcpStream::connect(address).await.unwrap();
+        connection
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let (back, how) = read_all(&mut connection, Duration::from_secs(5)).await;
+        assert_eq!((status_of(&back), how), (200, "closed"));
+        assert_eq!(body_of(&back).len(), 4 << 20);
         let settled = settles(base, Duration::from_secs(2)).await;
-        // And the server still serves.
-        let client = Client::new().timeout(Duration::from_secs(5));
-        let answer = client.fetch(&format!("http://{address}/")).await.unwrap();
-        assert_eq!(answer.body.len(), 4 << 20);
         println!(
             "50 clients dropped mid-request or mid-answer: tasks back to {base} in {settled:?}"
         );
@@ -501,15 +516,20 @@ async fn a_client_that_takes_nothing_of_an_answer_is_closed_after_the_send_limit
     within(async {
         // An answer far larger than the connection's buffers.
         let size = 12 << 20;
-        let address = http_server(Sized::new(size), SHORT).await;
+        let handler = Sized::new(size);
+        let address = http_server(handler.clone(), SHORT).await;
         let base = tasks();
+        let started = Instant::now();
         let mut connection = TcpStream::connect(address).await.unwrap();
         connection
             .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .unwrap();
-        // It reads nothing; the server gives up on it.
-        let settled = settles(base, SHORT.send * 4).await;
+        // It reads nothing; the server gives up on it. Timed from before the request, so that
+        // the server's own time for the answer lies within what is measured.
+        handler.is_asked().await;
+        settles(base, SHORT.send * 4).await;
+        let settled = started.elapsed();
         assert!(settled >= SHORT.send, "{settled:?}");
         // What the buffers held is there, then the end: never the whole answer.
         let (back, how) = read_all(&mut connection, Duration::from_secs(5)).await;
@@ -865,6 +885,13 @@ async fn a_stream_cut_in_the_middle_of_a_message_is_answered_for_what_it_held() 
             connection.set_zero_linger().unwrap();
             drop(connection);
         }
+        // Connections are taken in order: once this one is answered, every one before it has
+        // been taken.
+        let mut connection = TcpStream::connect(address).await.unwrap();
+        connection.write_all(&whole).await.unwrap();
+        connection.shutdown().await.unwrap();
+        let (back, how) = read_all(&mut connection, Duration::from_secs(5)).await;
+        assert_eq!((back, how), (whole, "closed"));
         settles(base, Duration::from_secs(2)).await;
     })
     .await;
@@ -874,13 +901,18 @@ async fn a_stream_cut_in_the_middle_of_a_message_is_answered_for_what_it_held() 
 async fn a_tcp_reader_that_takes_nothing_of_an_answer_is_closed_after_the_send_limit() {
     within(async {
         let size = 12 << 20;
-        let address = tcp_server(Sized::new(size), SHORT).await;
+        let handler = Sized::new(size);
+        let address = tcp_server(handler.clone(), SHORT).await;
         let base = tasks();
+        // Timed from before the stream is sent, as in the test of the HTTP server.
+        let started = Instant::now();
         let mut connection = TcpStream::connect(address).await.unwrap();
         connection.write_all(b"abc").await.unwrap();
         // Its sending side closed: the server answers for what it held, and is not read.
         connection.shutdown().await.unwrap();
-        let settled = settles(base, SHORT.send * 4).await;
+        handler.is_asked().await;
+        settles(base, SHORT.send * 4).await;
+        let settled = started.elapsed();
         assert!(settled >= SHORT.send, "{settled:?}");
         let (back, how) = read_all(&mut connection, Duration::from_secs(5)).await;
         assert!(back.len() < size);

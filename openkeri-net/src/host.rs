@@ -288,7 +288,7 @@ pub type ObserverHost = Host<Observer>;
 
 /// Opens a ledger registrar from a store: its logs as stored, under its identifier.
 pub fn open_registrar(pre: &str, store: &dyn Store) -> Result<Registrar> {
-    registrar_over(pre, Log::open(store)?)
+    registrar_over(pre, Log::open_owning(store, &[pre])?)
 }
 
 /// The same, with its logs read through the store: at most `limit` of them in memory
@@ -297,7 +297,7 @@ pub fn open_registrar_through<S>(pre: &str, store: &S, limit: usize) -> Result<R
 where
     S: Store + Clone + Send + Sync + 'static,
 {
-    registrar_over(pre, Log::open_through(store, limit)?)
+    registrar_over(pre, Log::open_through_owning(store, limit, &[pre])?)
 }
 
 fn registrar_over(pre: &str, log: Log) -> Result<Registrar> {

@@ -651,7 +651,12 @@ impl Exchanges {
                 let x = match (v2, prior) {
                     (true, _) => field("x").to_string(),
                     (false, "") => {
-                        // keripy's version 1: a message with no prior may open a chain.
+                        // keripy's version 1: a message with no prior may open a chain, once. The
+                        // same message again would start its chain over, and each message of it
+                        // could then be taken again.
+                        if self.held.contains_key(&said) {
+                            return err("the transaction is already open");
+                        }
                         self.last.insert(said.clone(), said.clone());
                         self.held.insert(said, vec![event.clone()]);
                         return Ok(checked);

@@ -88,6 +88,7 @@ required by the specification.
 | B19 | key-state-notices `older_notice_after_a_newer_one/older_notice` | Accepted | Refused | keripy looks up the notice it kept under the wrong key, finds none and keeps an older notice. The best-available-data rule keeps the newer. The keri-kel README describes it. | keripy `core/eventing.py` 4655–4661, `core/routing.py` 283 | High |
 | B20 | queries `log_replays/mailbox` | Answered | Refused (404) | A mailbox read here needs the mailbox owner's signature. keripy's check is commented out. | keripy `core/eventing.py` 4937–4952 | Medium-high |
 | B21 | endpoints `role_granted_and_withdrawn/withdrawal_again` | Accepted | Refused | The same reply offered again changes nothing in either. keripy's end role handler takes it again; its location handler does not. Here both say it was taken before. | keri-kel `endpoints-keripy/README.md` | High |
+| B22 | exchanger `single_signer/message_again` | Saved | Refused | The same exchange message offered again changes nothing in keripy's store, but keripy runs the route's handler on it again. Here a message that opened its chain is taken once, so no caller acts on it twice. A message with no prior opens a chain in keripy's version 1. Taken again, it would start its chain over. | keripy `peer/exchanging.py` 155–164, 266–288 | High |
 
 ## Parts this crate does not model
 

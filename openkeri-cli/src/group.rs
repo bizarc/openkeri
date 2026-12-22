@@ -602,10 +602,23 @@ fn alias_free(session: &Session, alias: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a member whose next keys are held elsewhere: a group's rotation is signed by the key
+/// its member committed to, which this keeper then cannot do.
+fn holds_its_next(session: &Session, member: &str) -> Result<()> {
+    match crate::offline::holds_next(session, member)? {
+        true => Ok(()),
+        false => fail(format!(
+            "this keeper does not hold the next keys of the member {member}, and a group's \
+             rotation needs its member's: make a member whose next keys are held here"
+        )),
+    }
+}
+
 fn new(c: New, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     alias_free(&session, &c.alias)?;
     let member = own_pre(&session, &c.member)?;
+    holds_its_next(&session, &member)?;
     let members = member_list(&session, &c.participants)?;
     if !members.contains(&member) {
         return fail("the member of the controller's own is not among the participants: name it with --participant too");
@@ -725,6 +738,9 @@ fn join(c: Join, global: &Global) -> Result<()> {
             c.said
         ));
     }
+    if matches!(proposed.route, "/multisig/icp" | "/multisig/rot") {
+        holds_its_next(&session, &member)?;
+    }
     if let Some(file) = &c.log {
         take_group_log(&session, &proposed.gid, file)?;
         // The log refused the other members' messages while it was behind; they are offered
@@ -794,6 +810,7 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
              propose it: another member proposes it"
         ));
     }
+    holds_its_next(&session, &member)?;
     let held = crate::id::ready(&session, &gid, &alias)?;
     let (cuts, adds, toad) =
         crate::id::witness_change(&session, &held, &alias, &c.cuts, &c.adds, c.toad)?;

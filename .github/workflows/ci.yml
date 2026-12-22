@@ -335,6 +335,49 @@ jobs:
           grep -q "$(echo "$recovery" | jq -r .key)" "$home/kevers"
           grep -q "$next" "$home/kevers"
 
+      # Next keys kept offline: each rotation names a new online key, which signs alone, and
+      # reveals the offline key at weight 0 (the specification's custodial rotation). keripy
+      # takes a log with two of them, and then a third that supersedes an interaction it holds.
+      - name: keripy takes rotations an offline key signs
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/offline"
+          mkdir -p "$home"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          online() { "$cli" --store "$home/online.redb" "$@"; }
+          offline() { "$cli" --store "$home/offline.redb" "$@"; }
+          rotate() {
+            online offline request sue --out "$home/request.json" "$@"
+            offline offline sign "$home/request.json" --yes --out "$home/answer.json"
+            online offline finish sue "$home/answer.json" --json | tee "$home/finished"
+          }
+          online keeper new --no-passcode
+          offline keeper new --no-passcode
+          digest="$(offline offline new vault --json | jq -r .digest)"
+          pre="$(online id new sue --next-digest "$digest" --json | jq -r .pre)"
+          for n in 1 2; do
+            rotate
+            jq -e '.outcome == "accepted"' "$home/finished"
+            online id interact sue --data '{"d":"signed by the online key alone"}'
+          done
+          kli init --name offline --nopasscode --salt 0AAopenkeri-ci-salt-0031
+          online log export sue --out "$home/before.cesr"
+          timeout 60 kli import --name offline --file "$home/before.cesr"
+          kli kevers --name offline --prefix "$pre" --verbose | tee "$home/before"
+          grep -Eq "^Seq No:[[:space:]]+4$" "$home/before"
+          grep -q "$(jq -r '.keys[0]' "$home/finished")" "$home/before"
+          grep -q "$(jq -r '.next[0]' "$home/finished")" "$home/before"
+
+          rotate --recover-from 4
+          jq -e '.sn == 4' "$home/finished"
+          online log export sue --out "$home/after.cesr"
+          timeout 60 kli import --name offline --file "$home/after.cesr"
+          kli kevers --name offline --prefix "$pre" --verbose | tee "$home/after"
+          grep -Eq "^Seq No:[[:space:]]+4$" "$home/after"
+          grep -q "$(jq -r '.keys[0]' "$home/finished")" "$home/after"
+          grep -q "$(jq -r '.next[0]' "$home/finished")" "$home/after"
+
       - name: Start a keripy witness
         # The steps that need this witness report, whatever the step before did.
         if: ${{ !cancelled() }}

@@ -21,6 +21,7 @@ mod keys;
 mod log;
 mod mailbox;
 mod net;
+mod offline;
 mod oobi;
 mod out;
 mod party;
@@ -135,6 +136,10 @@ enum Command {
     /// A recovery code: the key an identifier commits to, and the exit rotation it signs.
     #[command(subcommand)]
     Recovery(keys::Recovery),
+    /// Next keys kept on another machine: the online machine signs from day to day, and only
+    /// the offline one can rotate.
+    #[command(subcommand)]
+    Offline(offline::Offline),
     /// CESR streams as files: name each code, make the stream again, and verify every log,
     /// registry and credential in one.
     #[command(subcommand)]
@@ -185,6 +190,7 @@ fn main() -> ExitCode {
         Command::Salt(c) => keys::run_salt(c, &global),
         Command::Key(c) => keys::run_key(c, &global),
         Command::Recovery(c) => keys::run_recovery(c, &global),
+        Command::Offline(c) => offline::run(c, &global),
         Command::Stream(c) => stream::run(c, &global),
         Command::Seal => party::seal(&global),
     };

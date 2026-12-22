@@ -521,3 +521,97 @@ fn a_rotation_drops_a_member_and_a_later_one_takes_it_back() {
         assert_eq!(shown["smids"], json!([alice, bob]), "{shown}");
     }
 }
+
+/// A member a rotation brings in took the group's log as any validator does, before the group
+/// was one of its own. Its store opens after it joins, and goes on with the group.
+#[test]
+fn a_new_member_joins_a_group_whose_log_it_imported_before() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (a, _, alice_oobi) = member(&dir, "alice", &services);
+    let (b, _, bob_oobi) = member(&dir, "bob", &services);
+    let resolve = |store: &Path, oobi: &str, alias: &str| {
+        let args = ["oobi", "resolve", oobi, "--alias", alias];
+        ok(&run(store, None, &args, None));
+    };
+    resolve(&a, &bob_oobi, "bob");
+    resolve(&b, &alice_oobi, "alice");
+    let told = |store: &Path, args: &[&str]| {
+        let mut all = args.to_vec();
+        all.push("--json");
+        json(&openkeri(store, &all))
+    };
+    // No witness: with alice's own, a group of her alone would be her own identifier.
+    let made = told(
+        &a,
+        &[
+            "group",
+            "new",
+            "team",
+            "--member",
+            "alice",
+            "--participant",
+            "alice",
+            "--wait",
+            "5",
+        ],
+    );
+    assert_eq!(made["outcome"], "accepted", "{made}");
+    // Alice commits to a next key of bob's, who holds the group's log from here on.
+    ok(&openkeri(&a, &["id", "rotate", "alice", "--wait", "5"]));
+    let args = [
+        "group",
+        "rotate",
+        "team",
+        "--signing",
+        "alice",
+        "--rotating",
+        "alice",
+        "--rotating",
+        "bob",
+        "--next-threshold",
+        "1",
+        "--wait",
+        "5",
+    ];
+    assert_eq!(told(&a, &args)["outcome"], "accepted");
+    let log = dir.join("team.cesr");
+    let log = log.to_str().unwrap();
+    ok(&run(
+        &a,
+        None,
+        &["log", "export", "team", "--out", log],
+        None,
+    ));
+    ok(&run(&b, None, &["log", "import", log], None));
+
+    ok(&openkeri(&a, &["id", "rotate", "alice", "--wait", "5"]));
+    ok(&openkeri(&b, &["id", "rotate", "bob", "--wait", "5"]));
+    pass_log(&a, &b, "alice", &dir);
+    pass_log(&b, &a, "bob", &dir);
+    let args = [
+        "group",
+        "rotate",
+        "team",
+        "--signing",
+        "alice",
+        "--signing",
+        "bob",
+        "--rotating",
+        "alice",
+        "--rotating",
+        "bob",
+    ];
+    let said = text(&told(&a, &args)["said"]);
+    ok(&openkeri(&b, &["mailbox", "read", "bob"]));
+    let args = [
+        "group", "join", &said, "--member", "bob", "--alias", "team", "--wait", "5",
+    ];
+    told(&b, &args);
+    // Bob's store opens, with the event his signature completed, and alice completes hers.
+    let shown = told(&b, &["group", "show", "team"]);
+    assert_eq!(shown["state"]["sn"], 2, "{shown}");
+    ok(&openkeri(&a, &["mailbox", "read", "alice"]));
+    let finished = told(&a, &["group", "finish", &said, "--wait", "5"]);
+    assert_eq!(finished["outcome"], "accepted", "{finished}");
+}

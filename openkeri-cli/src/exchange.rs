@@ -873,16 +873,25 @@ fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<Stri
     }
 }
 
-/// A secret sealed to the current key of `to`: one identifier with one key, as only one key
-/// can open it.
+/// A secret sealed to the current key of `to` that signs alone: as only one key can open it, an
+/// identifier whose signatures take several keys is refused. A key at weight 0, as an offline
+/// key is once revealed, does not count.
 fn seal_to(session: &Session, to: &str, secret: &str) -> Result<String> {
-    let state = crate::id::state(session, to).map_err(|_| {
+    let event = crate::offline::established(session, to).map_err(|_| {
         crate::Error(format!(
             "the log of {to} is not held, so the salt of the registry cannot be sealed to its key: resolve its OOBI first"
         ))
     })?;
-    let keys = texts(&state["keys"]);
-    let [key] = keys.as_slice() else {
+    let keys = texts(event.ked.get("k").unwrap_or(&Value::Null));
+    let threshold =
+        openkeri::threshold::Threshold::from_json(event.ked.get("kt").unwrap_or(&Value::Null))?;
+    let alone: Vec<&String> = keys
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| keys.len() == 1 || threshold.satisfied_by(&[*i as u32]))
+        .map(|(_, key)| key)
+        .collect();
+    let [key] = alone.as_slice() else {
         return fail(format!(
             "{to} signs with {} keys, and the salt of a blindable registry is sealed to one: grant it to one of its members",
             keys.len()

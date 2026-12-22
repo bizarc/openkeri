@@ -15,6 +15,7 @@ impl Temp {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
         Self(path)
     }
 }
@@ -22,6 +23,7 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(openkeri_store::seal_path(&self.0));
     }
 }
 

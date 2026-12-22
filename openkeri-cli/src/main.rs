@@ -139,6 +139,10 @@ enum Command {
     /// registry and credential in one.
     #[command(subcommand)]
     Stream(stream::Stream),
+    /// Seal the store file as it is: once for a store made before stores were sealed, or after
+    /// putting back a copy on purpose. Seal only the latest copy: a seal is how an older copy is
+    /// told from the latest.
+    Seal,
 }
 
 /// What a command needs from the command line as a whole.
@@ -182,6 +186,7 @@ fn main() -> ExitCode {
         Command::Key(c) => keys::run_key(c, &global),
         Command::Recovery(c) => keys::run_recovery(c, &global),
         Command::Stream(c) => stream::run(c, &global),
+        Command::Seal => party::seal(&global),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

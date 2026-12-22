@@ -878,11 +878,16 @@ pub fn redb_file(data: &[u8]) {
     if std::fs::write(&path, data).is_err() {
         return;
     }
+    // Sealed as it is first, so that a file redb takes reaches the rest: an open checks the
+    // seal beside the file, which bytes alone do not bring.
+    let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
+    let _ = openkeri_store::File::seal(&path);
     if let Ok(file) = openkeri_store::File::open(&path) {
         let _ = file.tables();
         open_everything(&file);
     }
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
 }
 
 // ---- F13 ----

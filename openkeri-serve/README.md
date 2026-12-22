@@ -15,13 +15,16 @@ Each service is a party of the core crate behind the servers of
 `openkeri-net`, with its state in one file of `openkeri-store`. What a
 request changed is written to the file before the answer goes out, and a
 service that is started again opens from its file, with every stored event
-verified again.
+verified again. The tests in `tests/crash.rs` kill each service at random
+points while it writes and start it again, and start a witness on copies
+of its store that were damaged; `OPENKERI_CRASH_ROUNDS` runs them longer.
 
 ## Run one
 
 ```sh
 openkeri-serve key witness.key          # makes a signing seed, prints the identifier
-openkeri-serve witness witness.json     # runs until it is interrupted
+openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then closes its store
+openkeri-serve seal witness.json        # once, for a store made by 0.8.0 or before
 ```
 
 `witness.json`:
@@ -145,6 +148,22 @@ In short:
   asks `/duplicity` and judges the evidence against logs of its own.
 - **State is in memory.** The file is the record. A service holds
   everything it serves in memory.
+- **An older copy of the store with its seal is served.** A service
+  refuses a store that was damaged, with bits flipped or cut short, and one
+  older than the seal beside it (`<store>.seal`, see `openkeri-store`): a
+  whole older copy of the file put in its place, or the header bit naming
+  the latest commit flipped back after a kill. A missing seal, or one from
+  an older copy, is refused too. An older copy of both the store and its
+  seal, put back together, is a sound store and seal of an earlier state:
+  the service opens it and serves that state, without what it took since,
+  and a witness so started may receipt another version of an event it had
+  receipted. Nothing on one host tells that from the latest; that takes a
+  record kept off it, which is not built. Put back a copy of a witness's
+  store only with its controllers told, and seal it then with
+  `openkeri-serve seal`.
+- **A store made by 0.8.0 or before is refused until it is sealed.** Stop the
+  service, run `openkeri-serve seal <configuration.json>` once on the
+  latest copy, and start it again.
 - **A mailbox forgets.** A message older than the limit, or beyond a
   recipient's share, is removed from the mailbox and from the file. A
   place in a topic is never given twice, so a reader that comes back is

@@ -249,6 +249,19 @@ Decided by the owner on 7 December 2026.
   store. A store is verified again when it is opened. The database crate
   uses `redb`. Reading through the store, for state larger than memory,
   was left for later and built in row K20 on the same trait.
+- **A commit is written in two phases.** redb commits in one phase unless
+  told. Its repair of a file that a killed process left took a latest
+  commit that failed its checks for one a crash had torn before it was
+  answered, and opened the commit before: a store damaged after a kill
+  came back without the events of its last commit, which the service had
+  answered for. Found by test plan 5.3 on 21 December 2026. In two phases
+  the latest commit is known to have been whole, so a damaged one is
+  refused; each commit costs one more sync. The same tests found that a
+  store cut to nothing opened as a new, empty one, since redb makes a
+  database in an empty file: a new store is now made under another name
+  and moved into place whole, and an empty file is refused. A whole older
+  copy of a store is not told from the latest, which `openkeri-serve`'s
+  README states among its limits.
 - **A log read through its store is verified again when it is read
   back.** keripy reads key state back from its database without checking
   it. Here a log read back is replayed and verified, so a store changed

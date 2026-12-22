@@ -156,3 +156,68 @@ fn a_damaged_file_is_refused_without_a_panic() {
         assert!(refused.0.contains("open its file"), "{name}: {refused}");
     }
 }
+
+/// Test plan 5.3 (21 December 2026): a store that a killed process left, then damaged in its
+/// latest commit, opened with the commit before it, and so without the last batch it had
+/// written. redb marks a file that its writer has open as one to repair; its repair took a
+/// latest commit that failed its checksum, written in one phase, for one a crash tore before it
+/// was answered. Each commit is now written in two phases, so the latest one is known to have
+/// been whole, and a damaged one is refused.
+#[test]
+fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
+    let temp = Temp::new("rollback");
+    let mut file = File::open(&temp.0).unwrap();
+    file.apply(&[Change::put("t", b"a".to_vec(), b"first".to_vec())])
+        .unwrap();
+    file.apply(&[Change::put("t", b"b".to_vec(), b"second".to_vec())])
+        .unwrap();
+    // As a killed process leaves it: never closed, so still marked to be repaired.
+    let left = std::fs::read(&temp.0).unwrap();
+    std::mem::forget(file);
+
+    // A copy as left opens whole.
+    let whole = Temp::new("rollback-whole");
+    std::fs::write(&whole.0, &left).unwrap();
+    let opened = File::open(&whole.0).unwrap();
+    assert_eq!(opened.get("t", b"b").unwrap(), Some(b"second".to_vec()));
+    drop(opened);
+
+    // redb's header: the god byte at 9, whose lowest bit names the slot of the latest commit,
+    // and two commit slots of 128 bytes from 64, each with a checksum over itself. One bit
+    // flipped in the latest slot.
+    let latest = 64 + 128 * usize::from(left[9] & 1);
+    for at in [latest + 8, latest + 64, latest + 127] {
+        let mut damaged = left.clone();
+        damaged[at] ^= 0x10;
+        let copy = Temp::new("rollback-damaged");
+        std::fs::write(&copy.0, &damaged).unwrap();
+        match File::open(&copy.0) {
+            Err(refused) => assert!(refused.0.contains("open its file"), "{refused}"),
+            Ok(opened) => panic!(
+                "a damaged latest commit at byte {at} was opened, holding b = {:?}",
+                opened.get("t", b"b").unwrap()
+            ),
+        }
+    }
+}
+
+/// Test plan 5.3 (21 December 2026): a store cut to nothing opened as a new, empty store, so a
+/// witness started on it had forgotten every event it had receipted, and served none of them
+/// without a word. redb makes a new database in an empty file. A store is now made under
+/// another name and moved into place whole, so an empty file at the path is never one that is
+/// being made, and it is refused.
+#[test]
+fn a_store_cut_to_nothing_is_refused_and_not_made_again() {
+    let temp = Temp::new("emptied");
+    let mut file = File::open(&temp.0).unwrap();
+    file.apply(&[Change::put("t", b"a".to_vec(), b"held".to_vec())])
+        .unwrap();
+    drop(file);
+    std::fs::write(&temp.0, b"").unwrap();
+    let refused = File::open(&temp.0).expect_err("an empty file is not a store");
+    assert!(refused.0.contains("open its file"), "{refused}");
+    // A store is still made where there is no file.
+    let made = Temp::new("made");
+    let file = File::open(&made.0).unwrap();
+    assert!(file.tables().unwrap().is_empty());
+}

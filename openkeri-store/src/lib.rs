@@ -52,18 +52,66 @@ impl std::fmt::Debug for File {
     }
 }
 
+/// Makes a new store at `path`: made under another name, then moved into place whole. redb
+/// makes a new database in an empty file, and a store that was cut to nothing would otherwise
+/// open as a new one, with everything it held forgotten.
+fn make(path: &Path) -> Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let new = path.with_file_name(name);
+    // What a process that stopped while it made the store left: never a store yet.
+    match std::fs::remove_file(&new) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failed("remove an unfinished new file", e))
+        }
+        _ => {}
+    }
+    drop(
+        Builder::new()
+            .create(&new)
+            .map_err(|e| failed("make its file", e))?,
+    );
+    std::fs::rename(&new, path).map_err(|e| failed("move its new file into place", e))?;
+    // The move is kept once the directory is.
+    #[cfg(unix)]
+    if let Some(directory) = path.parent() {
+        let directory = match directory.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => directory,
+        };
+        std::fs::File::open(directory)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| failed("keep its new file", e))?;
+    }
+    Ok(())
+}
+
 impl File {
     /// Opens the file at `path`, and makes it where there is none. One process holds a file at
     /// a time: a second open of the same file fails while the first is held.
+    ///
+    /// A new store is made beside the path, under the name with `.new` added, and moved to the
+    /// path once it is whole. A file at the path is so always a store that was made whole, and
+    /// an empty one, or one cut short, is refused rather than made again.
     ///
     /// Every open checks the whole file: the checksum of every page, and the allocator state. A
     /// file altered since it was last written here is refused with an error; without the check,
     /// redb may panic on such a file. The check reads the whole file, so a large store opens
     /// more slowly.
+    ///
+    /// A whole older copy of the file is not told from the latest: it opens, with the state it
+    /// held. Nor is a file its writer did not close whose header bit naming the latest commit
+    /// was flipped back: that is how a crash just before a commit's last step leaves it, and it
+    /// opens at the commit before. Nothing inside one file tells these apart; that needs a
+    /// record kept outside it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            make(path)?;
+        }
         let database = Builder::new()
             .set_check_integrity_on_open(true)
-            .create(path)
+            .open(path)
             .map_err(|e| failed("open its file", e))?;
         Ok(Self {
             database: Arc::new(database),
@@ -151,10 +199,17 @@ impl Store for File {
     }
 
     fn apply(&mut self, changes: &[Change]) -> Result<()> {
-        let write = self
+        let mut write = self
             .database
             .begin_write()
             .map_err(|e| failed("begin a write", e))?;
+        // Each commit is written in two phases: its commit slot is on disk before the file names
+        // it the latest. With one phase, redb takes a latest commit that fails its checks, in a
+        // file a writer did not close, for one a crash tore before it was answered, and opens
+        // the commit before it: a store damaged on disk after a kill came back without the last
+        // events it had answered for. With two, the latest commit is known to have been whole,
+        // and a damaged one is refused. Test plan 5.3.
+        write.set_two_phase_commit(true);
         // A transaction dropped before its commit leaves the file as it was.
         for change in changes {
             let (name, key) = match change {

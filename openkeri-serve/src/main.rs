@@ -56,6 +56,9 @@ async fn main() -> ExitCode {
 
 async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
     let config = Config::read(path)?;
+    // Caught from before the service starts: an interrupt that comes as soon as it listens
+    // stops it as any other does, and does not end the process by the signal's default.
+    let interrupted = interrupted()?;
     let running = run(kind, &config).await?;
     eprintln!("{} listening on http://{}", kind.name(), running.http);
     if let Some(tcp) = running.tcp {
@@ -65,8 +68,27 @@ async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
         eprintln!("identifier {identifier}");
     }
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => eprintln!("interrupted: stopping"),
+        _ = interrupted => eprintln!("interrupted: stopping"),
         _ = running.wait() => eprintln!("a server ended: stopping"),
     }
     Ok(())
+}
+
+/// What ends when the process is interrupted. The handler is in place when this returns.
+#[cfg(unix)]
+fn interrupted() -> openkeri::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut interrupt = signal(SignalKind::interrupt())
+        .map_err(|e| openkeri::Error(format!("the interrupt could not be caught: {e}")))?;
+    Ok(async move {
+        interrupt.recv().await;
+    })
+}
+
+/// What ends when the process is interrupted.
+#[cfg(not(unix))]
+fn interrupted() -> openkeri::Result<impl std::future::Future<Output = ()>> {
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }

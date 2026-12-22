@@ -129,10 +129,12 @@ impl Running {
         }
     }
 
-    /// Runs until a server ends, which it does only when its listener fails.
+    /// Runs until its HTTP server ends, which it does not of itself: it is stopped, or its
+    /// task panicked.
     pub async fn wait(mut self) {
         if !self.tasks.is_empty() {
-            let _ = (&mut self.tasks[0]).await;
+            // Awaited here, it is not awaited again by `stop`, which would panic.
+            let _ = self.tasks.remove(0).await;
         }
         self.stop().await;
     }
@@ -803,6 +805,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             .await
             .map_err(|e| failed(&format!("{address} could not be listened on"), e))
     };
+    let limits = config.limits;
     let listener = bind(config.http.clone()).await?;
     let http = listener
         .local_addr()
@@ -811,7 +814,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     tasks.insert(
         0,
         tokio::spawn(async move {
-            let _ = openkeri_net::serve(listener, serving, tls).await;
+            let _ = openkeri_net::serve_with(listener, serving, tls, limits).await;
         }),
     );
     let mut admitting = None;
@@ -819,7 +822,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         let listener = bind(address.clone()).await?;
         admitting = listener.local_addr().ok();
         tasks.push(tokio::spawn(async move {
-            let _ = openkeri_net::serve(listener, handler, None).await;
+            let _ = openkeri_net::serve_with(listener, handler, None, limits).await;
         }));
     }
     let mut tcp = None;
@@ -828,7 +831,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         tcp = listener.local_addr().ok();
         let serving = handler.clone();
         tasks.push(tokio::spawn(async move {
-            let _ = openkeri_net::tcp::serve(listener, serving).await;
+            let _ = openkeri_net::tcp::serve_with(listener, serving, limits).await;
         }));
     }
     Ok(Running {

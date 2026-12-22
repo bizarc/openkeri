@@ -286,7 +286,7 @@ fn group_of(session: &Session, pre: &str) -> Result<Option<Value>> {
 }
 
 /// One of the controller's identifiers, or a group of theirs, by alias or prefix.
-fn party_pre(session: &Session, name: &str) -> Result<String> {
+pub fn party_pre(session: &Session, name: &str) -> Result<String> {
     let pre = resolve(session.file(), name)?;
     match group_of(session, &pre)? {
         Some(_) => Ok(pre),
@@ -295,7 +295,7 @@ fn party_pre(session: &Session, name: &str) -> Result<String> {
 }
 
 /// The identifier whose keys sign for `pre`: itself, or the member of a group.
-fn signer_for(session: &Session, pre: &str) -> Result<String> {
+pub fn signer_for(session: &Session, pre: &str) -> Result<String> {
     Ok(match group_of(session, pre)? {
         Some(group) => plain(&group["member"]),
         None => pre.to_string(),

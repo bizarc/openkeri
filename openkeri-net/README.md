@@ -75,6 +75,43 @@ assert!(round.witnessed());
 - **Connections that stay open.** Each request opens a connection and
   closes it, a mailbox query's aside. HTTP/2 is not spoken.
 - **TLS for TCP.** The `tcp` scheme is a plain stream, as keripy's is.
+- **Limits by peer.** The limits below count connections, not who opened
+  them: one peer may take every place. Limits by address, or by account,
+  are for a proxy in front of the server.
+
+## Limits
+
+A slow, stalled or silent peer costs a server a bounded amount, and the
+client gives up on one in a bounded time. `serve` and `tcp::serve` keep to
+`LIMITS`; `serve_with` and `tcp::serve_with` take others (`Limits`).
+
+| limit | unless told | when it is reached |
+|---|---|---|
+| a body or a stream (`MAX_BODY`) | 16 MiB | HTTP: `413`, before any of the body is read where its length says so. TCP: the connection is closed |
+| connections at once (`connections`) | 1,024 | HTTP: `503` with `Retry-After: 1`, sent after the request's head, and the connection closed; at most 64 are answered so at once, and past that, or over HTTPS, the connection is closed unanswered. TCP: closed at once |
+| a request's head (`head`) | 30 seconds | the connection is closed. The time runs from when it opens, or from when the last answer on it went out, so a connection kept open with nothing on it is closed too. It bounds a TLS handshake as well |
+| a request's body (`body`) | 60 seconds | `408`, and the connection closed. Over TCP, a message that is not whole this long after its first byte (or after the message before it was taken) has its connection closed |
+| a write (`send`) | 30 seconds | a peer that takes nothing of an answer for that long has its connection closed |
+| nothing on a TCP connection (`idle`) | 5 minutes | the connection is closed |
+
+A head over about 400 KiB, or with more than 100 fields, is answered
+`431`; a body cut short or not well formed, `400`. At the most, the bodies
+held take the count of connections times `MAX_BODY`: 16 GiB with the
+defaults, so a host with less memory is given fewer connections. A server
+that runs out of file descriptors does not stop: the connection waits in
+the listener's backlog until one is free.
+
+The client's `timeout` (thirty seconds unless set) bounds a whole request:
+connecting, sending and the answer. An answer said to be over `MAX_BODY`
+is refused before it is read, and one cut short is an error, never a
+shorter answer. `tcp::exchange` ends within its wait and three quiet
+spells more (`tcp::QUIET`), or within `tcp::SEND` to connect and send
+where it waits for no answer. An answer still arriving then, or cut by a
+failed connection in the middle of a message, is an error. A connection
+the other end closes ends the answer: a stream has no other end.
+
+`tests/faults.rs` holds each of these to its limit, with slow clients,
+requests and answers cut short, connections dropped, and bodies too large.
 
 HTTPS uses `rustls` with its default cryptography, `aws-lc-rs`, which
 compiles C code when the crate is built. A client trusts the roots of

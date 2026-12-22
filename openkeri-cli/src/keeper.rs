@@ -244,6 +244,12 @@ fn show(global: &Global) -> Result<()> {
         .as_object()
         .map(|p| p.keys().cloned().collect())
         .unwrap_or_default();
+    // The key the secrets of witness codes are sealed to is no identifier of the controller's.
+    let for_codes = party::setting(&file, crate::codes::SEALED_TO)?;
+    let held: Vec<String> = held
+        .into_iter()
+        .filter(|pre| Some(pre) != for_codes.as_ref())
+        .collect();
     let mut answer = serde_json::Map::new();
     answer.insert("store".into(), json!(global.store.display().to_string()));
     answer.insert("sealed".into(), json!(!aeid.is_empty()));

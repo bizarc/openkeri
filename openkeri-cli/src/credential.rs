@@ -81,8 +81,8 @@ pub struct RegistryNew {
     issuer: String,
     /// The local name of the registry, used in later commands.
     name: String,
-    /// A backer of the registry: a witness, by its prefix, whose introduction is held. Repeat
-    /// it for each backer. Without it the registry states `NB`: it has no backers, ever.
+    /// A backer of the registry: a witness, by its alias or prefix, whose introduction is held.
+    /// Repeat it for each backer. Without it the registry states `NB`: it has no backers, ever.
     #[arg(long = "backer", value_name = "PREFIX")]
     backers: Vec<String>,
     /// How many backers sign each event before it counts. Without it, keripy's default for
@@ -113,7 +113,8 @@ pub struct RegistryRefresh {
 pub struct RegistryRotate {
     /// The registry's name, or its prefix.
     name: String,
-    /// A backer to add: a witness, by its prefix, whose introduction is held. Repeatable.
+    /// A backer to add: a witness, by its alias or prefix, whose introduction is held.
+    /// Repeatable.
     #[arg(long = "add", value_name = "PREFIX")]
     adds: Vec<String>,
     /// A backer to cut. Repeatable.
@@ -600,7 +601,11 @@ fn ask_backers(session: &Session, waiting: &Value) -> Result<(Vec<u8>, Value, bo
         let what = match (signed_before, place(session, backer)?) {
             (true, _) => "signed",
             (false, None) => "no place is known for it",
-            (false, Some(url)) => match net::submit(&url, &stream) {
+            (false, Some(url)) => match net::submit(
+                &url,
+                &stream,
+                crate::codes::authorization(session, &issuer, backer)?,
+            ) {
                 Err(_) => "not reached",
                 Ok(answers) => {
                     let signatures: Vec<_> = answers
@@ -741,8 +746,24 @@ fn registry_named(session: &Session, name: &str) -> Result<(String, Value)> {
         .map_or_else(|| fail(format!("no registry is named '{name}'")), Ok)
 }
 
-fn registry_new(c: RegistryNew, global: &Global) -> Result<()> {
+/// Backers named by alias or prefix, by prefix. A name that is neither is refused: it would
+/// be anchored as a backer that can never sign.
+fn backer_prefixes(session: &Session, names: &[String]) -> Result<Vec<String>> {
+    names
+        .iter()
+        .map(|name| {
+            let pre = resolve(session.file(), name)?;
+            match openkeri::cesr::decode(&pre) {
+                Ok(_) => Ok(pre),
+                Err(_) => fail(format!("'{name}' is neither an alias nor a prefix")),
+            }
+        })
+        .collect()
+}
+
+fn registry_new(mut c: RegistryNew, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
+    c.backers = backer_prefixes(&session, &c.backers)?;
     let issuer = own_pre(&session, &c.issuer)?;
     if record(&session, REGISTRY, &c.name)?.is_some() {
         return fail(format!("a registry is already named '{}'", c.name));
@@ -845,8 +866,10 @@ fn management_terms(registry: &Value, terms: &mut Value) {
     }
 }
 
-fn registry_rotate(c: RegistryRotate, global: &Global) -> Result<()> {
+fn registry_rotate(mut c: RegistryRotate, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
+    c.adds = backer_prefixes(&session, &c.adds)?;
+    c.cuts = backer_prefixes(&session, &c.cuts)?;
     let (name, mut kept) = registry_named(&session, &c.name)?;
     let Some(before) = Backing::of(&kept) else {
         return fail(format!(

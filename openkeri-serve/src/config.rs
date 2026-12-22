@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use openkeri::{Error, Result};
+use openkeri_net::{Limits, LIMITS};
 use serde_json::Value;
 
 /// Which service to run.
@@ -110,6 +111,9 @@ pub struct Config {
     pub mailbox_bytes: Option<usize>,
     /// Whether each request is written to standard error with its answer.
     pub log: bool,
+    /// What its servers keep to: how many connections at once, and how long each part of a
+    /// request may take ([`openkeri_net::Limits`]).
+    pub limits: Limits,
     /// How many key event logs the service keeps in memory. The rest stay in its store, and
     /// each is read back and verified again when it is asked for. With none, every log is kept
     /// in memory.
@@ -183,7 +187,7 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 20] = [
+        const KNOWN: [&str; 21] = [
             "store",
             "key",
             "http",
@@ -204,6 +208,7 @@ impl Config {
             "mailbox",
             "log",
             "cache",
+            "limits",
         ];
         match &value["mailbox"] {
             Value::Null => {}
@@ -217,6 +222,42 @@ impl Config {
             }
             _ => return Err(wrong("'mailbox' holds 'days' and 'megabytes'")),
         }
+        let limits = match &value["limits"] {
+            Value::Null => LIMITS,
+            Value::Object(set) => {
+                const LIMITED: [&str; 5] = ["connections", "head", "body", "send", "idle"];
+                if let Some(unknown) = set.keys().find(|k| !LIMITED.contains(&k.as_str())) {
+                    return Err(wrong(format!("'limits.{unknown}' is not a setting")));
+                }
+                let time = |label: &str, default: Duration| match &set.get(label) {
+                    None => Ok(default),
+                    Some(n) => n
+                        .as_f64()
+                        .filter(|n| *n > 0.0 && n.is_finite())
+                        .map(Duration::from_secs_f64)
+                        .ok_or_else(|| {
+                            wrong(format!("'limits.{label}' is a number of seconds over 0"))
+                        }),
+                };
+                Limits {
+                    connections: match set.get("connections") {
+                        None => LIMITS.connections,
+                        Some(n) => n.as_u64().filter(|n| *n > 0).ok_or_else(|| {
+                            wrong("'limits.connections' is a count of one or more")
+                        })? as usize,
+                    },
+                    head: time("head", LIMITS.head)?,
+                    body: time("body", LIMITS.body)?,
+                    send: time("send", LIMITS.send)?,
+                    idle: time("idle", LIMITS.idle)?,
+                }
+            }
+            _ => {
+                return Err(wrong(
+                    "'limits' holds 'connections', 'head', 'body', 'send' and 'idle'",
+                ))
+            }
+        };
         if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(wrong(format!("'{unknown}' is not a setting")));
         }
@@ -305,6 +346,7 @@ impl Config {
                 Value::Bool(log) => *log,
                 _ => return Err(wrong("'log' is true or false")),
             },
+            limits,
             cache: match &value["cache"] {
                 Value::Null => Some(CACHE),
                 n => match n.as_u64() {

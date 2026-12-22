@@ -571,6 +571,8 @@ fn every_command_has_help() {
         vec!["receipts", "--help"],
         vec!["receipts", "gather", "--help"],
         vec!["receipts", "show", "--help"],
+        vec!["witness", "--help"],
+        vec!["witness", "authenticate", "--help"],
         vec!["oobi", "--help"],
         vec!["oobi", "resolve", "--help"],
         vec!["oobi", "make", "--help"],

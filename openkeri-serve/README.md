@@ -66,6 +66,7 @@ an error.
 | `ledger` | ledger | the ledger file |
 | `peers` | watcher | the URLs of the other watchers it compares what it holds with, on each round |
 | `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
+| `limits` | all | `{"connections", "head", "body", "send", "idle"}`: how many connections each server takes at once, and the seconds a request's head, a request's body, a write to a peer that takes nothing, and a direct connection with nothing on it may take. 1,024 connections, 30, 60, 30 and 300 seconds unless set. `openkeri_net::Limits` says what each does when it is reached |
 | `cache` | all | how many key event logs, and how many registries of each kind, the service keeps in memory. The rest stay in its store, and each is read back and verified again when it is asked for. A mailbox's messages stay in the store too. 10,000 unless set; 0 keeps everything in memory |
 | `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
 
@@ -152,6 +153,20 @@ In short:
   the log anchors the seal, and its answer goes to the asker's mailbox.
   Up to 1,024 such queries are held, in memory alone: a restart forgets
   them, and the asker asks again.
+- **Slow and silent peers.** A peer that sends a request slowly, stops in
+  the middle of one, or takes nothing of its answer has its connection
+  closed within the `limits` (a body that comes too slowly is answered
+  `408`), and a connection over the count is answered `503`. Each server
+  counts its own connections: a witness with `tcp` takes up to the count
+  on each port. The count does not tell peers apart, so one peer may take
+  every place; limits by address are for a proxy in front. A mailbox query
+  holds its place for `hold`. A service that runs out of file descriptors
+  goes on, and takes each waiting connection once one is free; give the
+  process more descriptors than the counts of its servers add up to. A
+  service verifies each request under one lock, so many requests that come
+  at once are answered one after the other: in a debug build, about 6
+  milliseconds each for signed mailbox queries, and 1,000 of them at once
+  kept other requests waiting about six seconds.
 - **Logging.** A service prints where it listens. With `log` set it also
   prints one line for each request; it has no other log.
 - **keripy.** CI runs keripy 1.3.6's command line against the witness:

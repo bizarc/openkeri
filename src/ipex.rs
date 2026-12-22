@@ -379,16 +379,16 @@ pub fn committed_credential(
 }
 
 fn committed_digest(said: &str, by: &str, how: Commitment, log: &Log) -> Result<u128> {
-    let Some(kel) = log.kel(by) else {
+    let Some(kel) = log.read(by)? else {
         return err(format!("the log of {by} is not held"));
     };
     match how {
         Commitment::Sealed => kel
-            .find_seal(&Seal::digest(said)?)
+            .find_seal(&Seal::digest(said)?)?
             .ok_or_else(|| crate::Error(format!("the log of {by} holds no seal of {said}"))),
         Commitment::Signed(signatures) => {
             let at = kel.state().map(|s| s.last_establishment).unwrap_or(0);
-            match verify::signed_at(&kel, at, said.as_bytes(), signatures) {
+            match verify::signed_at(&kel, at, said.as_bytes(), signatures)? {
                 true => Ok(at),
                 false => err(format!(
                     "the signatures on {said} do not verify against the keys of {by}, or do not meet their threshold"

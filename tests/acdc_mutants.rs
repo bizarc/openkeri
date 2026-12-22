@@ -372,8 +372,11 @@ fn an_event_for_a_credential_whose_identifier_is_not_its_digest_is_written_in_js
 
 #[test]
 fn a_registry_gives_the_backer_threshold_in_force() {
-    let (_, log, registries, vcp) = plain();
-    assert_eq!(registries.registry(vcp.pre(), &log).unwrap().threshold(), 0);
+    let (_, _, registries, vcp) = plain();
+    assert_eq!(
+        registries.registry(vcp.pre()).unwrap().unwrap().threshold(),
+        0
+    );
 
     let (mut issuer, mut log) = Issuer::with_log();
     let backers = [backer(0).public_key(), backer(1).public_key()];
@@ -386,7 +389,10 @@ fn a_registry_gives_the_backer_threshold_in_force() {
     ];
     let mut registries = tel::Registries::new();
     registries.process_message(&message, &log).unwrap();
-    assert_eq!(registries.registry(vcp.pre(), &log).unwrap().threshold(), 2);
+    assert_eq!(
+        registries.registry(vcp.pre()).unwrap().unwrap().threshold(),
+        2
+    );
 }
 
 #[test]
@@ -444,7 +450,7 @@ fn a_registry_anchor_may_write_its_sequence_number_in_hex_text() {
     let at = issuer.seal(&bis, &mut log);
     registries.process_message(&by_backer(&bis), &log).unwrap();
     assert_eq!(
-        registries.status(vcp.pre(), CREDENTIAL, &log),
+        registries.status(vcp.pre(), CREDENTIAL).unwrap(),
         Status::Issued { anchored_at: at }
     );
 }
@@ -474,7 +480,7 @@ fn a_copy_of_a_held_event_adds_the_receipts_it_brings() {
         registries.receive(receipted(1), &log).unwrap(),
         Outcome::Accepted
     );
-    assert!(registries.registry(vcp.pre(), &log).is_some());
+    assert!(registries.registry(vcp.pre()).unwrap().is_some());
 }
 
 #[test]
@@ -554,12 +560,12 @@ fn an_event_taken_in_after_reading_through_the_store_is_stored_after_the_others(
     // Both the inception and the issuance are in the store, each under its own place.
     let again = Observer::open(&shared).unwrap();
     assert!(matches!(
-        again.tel.status(&ids[0], CREDENTIAL, &again.log),
+        again.tel.status(&ids[0], CREDENTIAL).unwrap(),
         Status::Issued { .. }
     ));
     let through = Observer::open_through(&shared, 4).unwrap();
     assert!(matches!(
-        through.tel.status(&ids[0], CREDENTIAL, &through.log),
+        through.tel.status(&ids[0], CREDENTIAL).unwrap(),
         Status::Issued { .. }
     ));
 }
@@ -587,13 +593,18 @@ fn a_registry_gives_the_blocks_disclosed_to_it() {
     issuer.anchor(vec![bup.anchor().unwrap()], &mut log);
     registries.process(bup, &log).unwrap();
     assert_eq!(
-        registries.registry(rd, &log).unwrap().disclosed(&block.d),
+        registries
+            .registry(rd)
+            .unwrap()
+            .unwrap()
+            .disclosed(&block.d)
+            .unwrap(),
         None
     );
-    registries.disclose(rd, block.clone(), &log).unwrap();
-    let held = registries.registry(rd, &log).unwrap();
-    assert_eq!(held.disclosed(&block.d), Some(&block));
-    assert_eq!(held.disclosed(rd), None);
+    registries.disclose(rd, block.clone()).unwrap();
+    let held = registries.registry(rd).unwrap().unwrap();
+    assert_eq!(held.disclosed(&block.d).unwrap().as_deref(), Some(&block));
+    assert_eq!(held.disclosed(rd).unwrap(), None);
 }
 
 #[test]
@@ -608,9 +619,9 @@ fn a_registry_gives_the_proof_an_event_was_taken_in_under() {
     issuer.anchor(vec![merkle::seal(&root).unwrap().to_json()], &mut log);
     let proof = merkle::proof("E", &leaves, 1).unwrap();
     registries.process_in_tree(upd, &proof, &log).unwrap();
-    let held = registries.registry(rd, &log).unwrap();
-    assert_eq!(held.proof(1), Some(&proof));
-    assert_eq!(held.proof(0), None);
+    let held = registries.registry(rd).unwrap().unwrap();
+    assert_eq!(held.proof(1).unwrap().as_deref(), Some(&proof));
+    assert_eq!(held.proof(0).unwrap(), None);
 }
 
 #[test]
@@ -684,7 +695,7 @@ fn a_registry_written_in_the_native_form_is_read_back_from_the_store() {
         .unwrap()
         .unwrap();
     let again = Observer::open(&shared).unwrap();
-    match again.registries.state(&rd, CREDENTIAL, &again.log) {
+    match again.registries.state(&rd, CREDENTIAL).unwrap() {
         registry::State::Stated(standing) => assert_eq!(standing.state, "issued"),
         other => panic!("expected the credential stated, got {other:?}"),
     }

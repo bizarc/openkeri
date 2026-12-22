@@ -250,13 +250,21 @@ fn a_log_writes_each_change_as_it_happens_and_opens_again() {
     let store = counting.held;
     let mut again = Stored::open(store.clone(), |s| Log::open(s)).unwrap();
     let (kel, old) = (again.kel(&pre).unwrap(), was.kel(&pre).unwrap());
-    assert_eq!(kel.replay(), old.replay());
     assert_eq!(
-        kel.replay().iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        kel.replay().map(Result::unwrap).collect::<Vec<_>>(),
+        old.replay().map(Result::unwrap).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        kel.replay()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>(),
         [0, 1, 2, 3]
     );
-    assert_eq!(kel.superseded().len(), 2);
-    assert_eq!(kel.forks(), old.forks());
+    assert_eq!(kel.superseded().unwrap().len(), 2);
+    assert_eq!(kel.forks().unwrap(), old.forks().unwrap());
     assert_eq!(kel.state(), old.state());
     assert!(again.owns(&pre));
     // Opening wrote nothing, and the log goes on from where it was: the next event is one write
@@ -268,7 +276,10 @@ fn a_log_writes_each_change_as_it_happens_and_opens_again() {
         .unwrap()
         .unwrap();
     assert_eq!(again.store().len(), store.len() + 1);
-    assert_eq!(again.kel(&pre).unwrap().first_seen(next.said()), Some(4));
+    assert_eq!(
+        again.kel(&pre).unwrap().first_seen(next.said()).unwrap(),
+        Some(4)
+    );
     let (_, store) = again.into_parts();
     assert_eq!(
         Log::open(&store)

@@ -23,11 +23,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde_json::Value;
 
 use crate::error::{err, Result};
+use crate::tree::Book;
 
 /// One write: a value put under a key of a table, or a key removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,16 @@ impl Change {
             table: table.to_string(),
             key,
         }
+    }
+
+    /// Whether a store is already as the change would leave it.
+    pub(crate) fn made_in<S: Store + ?Sized>(&self, store: &S) -> Result<bool> {
+        Ok(match self {
+            Self::Put { table, key, value } => {
+                store.get(table, key)?.as_deref() == Some(value.as_slice())
+            }
+            Self::Delete { table, key } => store.get(table, key)?.is_none(),
+        })
     }
 }
 
@@ -200,16 +211,13 @@ impl std::fmt::Debug for Reader {
 
 /// States kept by name, such as credential registries: all of them in memory, or, where they
 /// are read through their store, as many as a limit, the least recently changed leaving memory
-/// first, and each of the rest read back from the store and verified again when it is asked
-/// for.
+/// first, and each of the rest loaded from the [`Book`] of their records when it is asked for.
 pub(crate) struct Cache<T> {
     held: BTreeMap<String, Arc<T>>,
-    /// Every name held, in memory or in the store.
-    known: BTreeSet<String>,
     used: BTreeMap<String, u64>,
     tick: u64,
-    through: Option<(Reader, usize)>,
-    /// States read back for calls that only read. They leave at the next trim.
+    through: Option<(Book, usize)>,
+    /// States loaded for calls that only read, at most the limit. They leave at the next trim.
     read: Mutex<BTreeMap<String, Arc<T>>>,
 }
 
@@ -217,24 +225,30 @@ impl<T> Default for Cache<T> {
     fn default() -> Self {
         Self {
             held: BTreeMap::new(),
-            known: BTreeSet::new(),
             used: BTreeMap::new(),
             tick: 0,
             through: None,
-            read: Mutex::new(BTreeMap::new()),
+            read: Mutex::default(),
         }
     }
 }
 
 impl<T> Clone for Cache<T> {
+    /// A copy of one that reads through a store has a book of its own, and starts with no
+    /// state in memory: each would write to the book it came from.
     fn clone(&self) -> Self {
+        let through = self.through.as_ref();
+        let through = through.map(|(book, limit)| (book.detach(), *limit));
+        let (held, used) = match &through {
+            Some(_) => Default::default(),
+            None => (self.held.clone(), self.used.clone()),
+        };
         Self {
-            held: self.held.clone(),
-            known: self.known.clone(),
-            used: self.used.clone(),
+            held,
+            used,
             tick: self.tick,
-            through: self.through.clone(),
-            read: Mutex::new(self.read.lock().map(|r| r.clone()).unwrap_or_default()),
+            through,
+            read: Mutex::default(),
         }
     }
 }
@@ -243,112 +257,103 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Cache<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Cache")
             .field("held", &self.held)
-            .field("known", &self.known.len())
             .field("limit", &self.through.as_ref().map(|(_, limit)| limit))
             .finish()
     }
 }
 
 impl<T: Clone> Cache<T> {
-    /// A cache that reads through `store`, with at most `limit` states in memory.
-    pub(crate) fn through(store: Reader, limit: usize) -> Self {
+    /// A cache that reads through `book`, with at most `limit` states in memory.
+    pub(crate) fn through(book: Book, limit: usize) -> Self {
         Self {
-            through: Some((store, limit.max(1))),
+            through: Some((book, limit.max(1))),
             ..Self::default()
         }
     }
 
-    /// Every name held, in memory or in the store.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
-        self.known.iter()
+    /// The book the states are read from, where they are.
+    pub(crate) fn book(&self) -> Option<&Book> {
+        self.through.as_ref().map(|(book, _)| book)
     }
 
-    /// The state under `name`: from memory, or read back with `read_back` where the cache reads
-    /// through its store. A state that does not read back is not given.
+    /// The name of each state in memory.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &String> {
+        self.held.keys()
+    }
+
+    /// The state under `name`: from memory, or loaded with `load` where the cache reads
+    /// through a store. `load` gives nothing where the book holds no such state.
     pub(crate) fn get(
         &self,
         name: &str,
-        read_back: impl FnOnce(&dyn Store) -> Result<Option<T>>,
-    ) -> Option<Arc<T>> {
+        load: impl FnOnce(&Book, &str) -> Result<Option<T>>,
+    ) -> Result<Option<Arc<T>>> {
         if let Some(held) = self.held.get(name) {
-            return Some(Arc::clone(held));
+            return Ok(Some(Arc::clone(held)));
         }
-        let (store, _) = self.through.as_ref()?;
-        if !self.known.contains(name) {
-            return None;
+        let Some((book, limit)) = &self.through else {
+            return Ok(None);
+        };
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = read.get(name) {
+            return Ok(Some(Arc::clone(state)));
         }
-        if let Some(read) = self.read.lock().ok()?.get(name) {
-            return Some(Arc::clone(read));
+        let Some(state) = load(book, name)?.map(Arc::new) else {
+            return Ok(None);
+        };
+        if read.len() >= *limit {
+            read.clear();
         }
-        let state = Arc::new(read_back(&**store).ok()??);
-        if let Ok(mut read) = self.read.lock() {
-            read.insert(name.to_string(), Arc::clone(&state));
-        }
-        Some(state)
+        read.insert(name.to_string(), Arc::clone(&state));
+        Ok(Some(state))
     }
 
-    /// Brings the state under `name` into memory to change it; an error where the store holds
-    /// one that does not read back.
-    pub(crate) fn bring(
+    /// The same, in memory, to change.
+    pub(crate) fn get_mut(
         &mut self,
         name: &str,
-        read_back: impl FnOnce(&dyn Store) -> Result<Option<T>>,
-    ) -> Result<()> {
-        if self.held.contains_key(name) || !self.known.contains(name) {
-            return Ok(());
+        load: impl FnOnce(&Book, &str) -> Result<Option<T>>,
+    ) -> Result<Option<&mut T>> {
+        if !self.held.contains_key(name) {
+            let Some(state) = self.get(name, load)? else {
+                return Ok(None);
+            };
+            let read = self.read.get_mut().unwrap_or_else(PoisonError::into_inner);
+            read.remove(name);
+            self.held.insert(name.to_string(), state);
         }
-        let Some((store, _)) = &self.through else {
-            return Ok(());
-        };
-        let read = self.read.lock().ok().and_then(|mut r| r.remove(name));
-        let state = match read {
-            Some(state) => state,
-            None => match read_back(&**store)? {
-                Some(state) => Arc::new(state),
-                None => return err(format!("the store holds no record of {name}")),
-            },
-        };
-        self.held.insert(name.to_string(), state);
-        Ok(())
-    }
-
-    /// The state under `name` in memory, to change. Bring it first.
-    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut T> {
-        let held = self.held.get_mut(name)?;
         self.tick += 1;
         self.used.insert(name.to_string(), self.tick);
-        Some(Arc::make_mut(held))
+        Ok(self.held.get_mut(name).map(Arc::make_mut))
     }
 
     /// Holds a state under `name`, in memory.
     pub(crate) fn insert(&mut self, name: &str, state: T) {
         self.tick += 1;
         self.used.insert(name.to_string(), self.tick);
-        self.known.insert(name.to_string());
         self.held.insert(name.to_string(), Arc::new(state));
     }
 
-    /// Drops from memory the states past the limit that `owed` does not name, the least
-    /// recently changed first, and the states read back for calls that only read.
-    pub(crate) fn trim(&mut self, owed: impl Fn(&str) -> bool) {
+    /// Drops from memory the states past the limit, the least recently changed first, and the
+    /// states loaded for calls that only read. What they had yet to write waits in the book.
+    pub(crate) fn trim(&mut self) {
         let Some((_, limit)) = &self.through else {
             return;
         };
-        if let Ok(mut read) = self.read.lock() {
-            read.clear();
-        }
+        let read = self.read.get_mut().unwrap_or_else(PoisonError::into_inner);
+        read.clear();
         let excess = self.held.len().saturating_sub(*limit);
         if excess == 0 {
             return;
         }
-        let mut by_use: Vec<(u64, String)> = self
-            .held
-            .keys()
-            .filter(|name| !owed(name))
-            .map(|name| (self.used.get(name).copied().unwrap_or(0), name.clone()))
-            .collect();
+        let mut by_use: Vec<(u64, &String)> = self.used.iter().map(|(n, at)| (*at, n)).collect();
         by_use.sort();
-        for (_, name) in by_use.into_iter().take(excess) {
+        let gone: Vec<String> = by_use
+            .into_iter()
+            .take(excess)
+            .map(|(_, name)| name.clone())
+            .collect();
+        for name in gone {
             self.held.remove(&name);
             self.used.remove(&name);
         }
@@ -365,23 +370,36 @@ impl<T: Clone> Cache<T> {
     }
 }
 
-/// The first part of each key of a table, once each, in key order, read a page at a time: the
-/// names a table holds records under, where each key starts with one.
-pub(crate) fn names(store: &dyn Store, table: &str) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    let mut from: Vec<u8> = Vec::new();
-    loop {
-        let page = store.page(table, &from, 1)?;
-        let Some((key, _)) = page.first() else {
-            return Ok(names);
-        };
-        let name = parts(key)?.remove(0);
-        // The next name's keys sort after every key of this one.
-        from = self::key(&[&name]);
-        from.push(1);
-        names.push(name);
-    }
+/// The records of a table, read a page at a time. The first error ends them.
+pub(crate) fn paged<'a>(
+    store: &'a dyn Store,
+    table: &'static str,
+) -> impl Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a {
+    const PAGE: usize = 64;
+    let mut from = Some(Vec::new());
+    let mut page = Vec::new().into_iter();
+    std::iter::from_fn(move || loop {
+        if let Some(record) = page.next() {
+            return Some(Ok(record));
+        }
+        match store.page(table, &from.take()?, PAGE) {
+            Ok(records) => {
+                if records.len() == PAGE {
+                    from = records.last().map(|(key, _)| {
+                        let mut after = key.clone();
+                        after.push(0);
+                        after
+                    });
+                }
+                page = records.into_iter();
+            }
+            Err(e) => return Some(Err(e)),
+        }
+    })
 }
+
+/// How many changes a state that opens through its store holds before it writes them.
+pub(crate) const BATCH: usize = 1_000;
 
 /// A store in memory. It lasts as long as the value does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -650,10 +668,20 @@ impl<T: Persist, S: Store> Stored<T, S> {
     /// Opens a state from a store. `load` reads the store and gives the state, which each
     /// state machine does with a function of its own, such as `Log::open`.
     pub fn open(store: S, load: impl FnOnce(&S) -> Result<T>) -> Result<Self> {
+        let mut store = store;
         let mut held = load(&store)?;
-        // What was just read is what the store holds: nothing is owed to it.
+        // Most of what the state gives at first is what was just read. What the store lacks,
+        // such as a name the state was opened with, is written.
         let mut saved = Saved::default();
-        held.changes(&mut saved)?;
+        let mut owed = Vec::new();
+        for change in held.changes(&mut saved)? {
+            if !change.made_in(&store)? {
+                owed.push(change);
+            }
+        }
+        if !owed.is_empty() {
+            store.apply(&owed)?;
+        }
         Ok(Self { held, store, saved })
     }
 

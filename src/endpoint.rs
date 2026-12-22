@@ -23,6 +23,8 @@
 
 use serde_json::{json, Value};
 
+use std::borrow::Cow;
+
 use crate::bada::{Basis, Record, Records, Taken};
 use crate::cesr;
 use crate::error::{err, Result};
@@ -31,7 +33,7 @@ use crate::kel::Log;
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
 use crate::schema;
-use crate::store::{Change, Persist, Saved, Store};
+use crate::store::{Change, Persist, Reader, Saved, Shared, Store, BATCH};
 
 fn is_id(text: &str) -> bool {
     matches!(cesr::Primitive::parse_text(text), Ok((_, used)) if used == text.len())
@@ -210,25 +212,27 @@ impl Oobi {
     /// it hints at or in any role. Empty until the proofs have arrived and verified. The URL of
     /// the introduction itself need not be among them: the proof may be for another URL, and it
     /// is the proof that counts.
-    pub fn proven(&self, endpoints: &Endpoints, log: &Log) -> Vec<Endpoint> {
+    pub fn proven(&self, endpoints: &Endpoints, log: &Log) -> Result<Vec<Endpoint>> {
         let Some(id) = &self.id else {
-            return vec![];
+            return Ok(vec![]);
         };
         let mut found = match &self.role {
-            Some(role) => endpoints.endpoints(id, role, log),
-            None => endpoints
-                .roles(id, log)
-                .iter()
-                .flat_map(|role| endpoints.endpoints(id, role, log))
-                .collect(),
+            Some(role) => endpoints.endpoints(id, role, log)?,
+            None => {
+                let mut found = Vec::new();
+                for role in endpoints.roles(id, log)? {
+                    found.extend(endpoints.endpoints(id, &role, log)?);
+                }
+                found
+            }
         };
         // The identifier may itself be the endpoint provider.
-        found.extend(endpoints.locations(id));
+        found.extend(endpoints.locations(id)?);
         if let Some(eid) = &self.eid {
             found.retain(|e| &e.eid == eid);
         }
         found.dedup();
-        found
+        Ok(found)
     }
 }
 
@@ -298,7 +302,9 @@ pub enum Outcome {
     Waits(String),
 }
 
-/// The endpoint authorizations a party holds.
+/// The endpoint authorizations a party holds. Where they are read through a store
+/// ([`Endpoints::open_through`]), each reader here is an error where the store no longer gives
+/// what was accepted.
 #[derive(Debug, Default)]
 pub struct Endpoints {
     records: Records,
@@ -531,23 +537,22 @@ impl Endpoints {
     /// What `watcher` was asked to watch, and not since asked to stop, by the controllers in
     /// `by`: keripy's `/watcher/{watcher}/add` replies, latest first by the rule of best
     /// available data.
-    pub fn watched(&self, watcher: &str, by: &[String]) -> Vec<Watched> {
+    pub fn watched(&self, watcher: &str, by: &[String]) -> Result<Vec<Watched>> {
         let prefix = format!("watch/{watcher}/");
-        by.iter()
-            .flat_map(|cid| {
-                self.records
-                    .under(cid, &prefix)
-                    .filter_map(|(name, record)| {
-                        let value = record.value.as_ref()?;
-                        Some(Watched {
-                            cid: cid.clone(),
-                            oid: name[prefix.len()..].to_string(),
-                            oobi: value.get("oobi").and_then(Value::as_str).map(String::from),
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let mut out = Vec::new();
+        for cid in by {
+            for found in self.records.under(cid, &prefix) {
+                let (name, record) = found?;
+                if let Some(value) = &record.value {
+                    out.push(Watched {
+                        cid: cid.clone(),
+                        oid: name[prefix.len()..].to_string(),
+                        oobi: value.get("oobi").and_then(Value::as_str).map(String::from),
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// A reply by which `cid`, an operator of `witness`, admits `oid` there, or with `admit`
@@ -580,55 +585,75 @@ impl Endpoints {
     /// The admissions at `witness` signed by the operators in `by`, latest by the rule of best
     /// available data: each controller named, whether it is admitted or withdrawn, and the
     /// digest of the reply that said so, by which a witness knows a reply it has acted on.
-    pub fn admissions(&self, witness: &str, by: &[String]) -> Vec<Admission> {
+    pub fn admissions(&self, witness: &str, by: &[String]) -> Result<Vec<Admission>> {
         let prefix = format!("admit/{witness}/");
-        by.iter()
-            .flat_map(|cid| {
-                self.records
-                    .under(cid, &prefix)
-                    .map(|(name, record)| Admission {
-                        cid: cid.clone(),
-                        oid: name[prefix.len()..].to_string(),
-                        admit: record.value.is_some(),
-                        said: record.said.clone(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let mut out = Vec::new();
+        for cid in by {
+            for found in self.records.under(cid, &prefix) {
+                let (name, record) = found?;
+                out.push(Admission {
+                    cid: cid.clone(),
+                    oid: name[prefix.len()..].to_string(),
+                    admit: record.value.is_some(),
+                    said: record.said.clone(),
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// The registries an observer was asked to follow, and not since asked to stop, by the
     /// controllers in `by`: openkeri's `/observer/add` replies.
-    pub fn followed(&self, by: &[String]) -> Vec<Followed> {
-        by.iter()
-            .flat_map(|cid| {
-                self.records
-                    .under(cid, "observe/")
-                    .filter_map(|(name, record)| {
-                        let value = record.value.as_ref()?;
-                        let text = |label: &str| value.get(label)?.as_str().map(String::from);
-                        Some(Followed {
-                            cid: cid.clone(),
-                            oid: name["observe/".len()..].to_string(),
-                            url: text("url")?,
-                            issuer: text("issuer")?,
-                            kind: text("kind")?,
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
+    pub fn followed(&self, by: &[String]) -> Result<Vec<Followed>> {
+        let mut out = Vec::new();
+        for cid in by {
+            for found in self.records.under(cid, "observe/") {
+                let (name, record) = found?;
+                let text = |label: &str| {
+                    let value = record.value.as_ref()?.get(label)?;
+                    value.as_str().map(String::from)
+                };
+                if let (Some(url), Some(issuer), Some(kind)) =
+                    (text("url"), text("issuer"), text("kind"))
+                {
+                    out.push(Followed {
+                        cid: cid.clone(),
+                        oid: name["observe/".len()..].to_string(),
+                        url,
+                        issuer,
+                        kind,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The records of `by` under `prefix` that are not nullified.
+    fn standing<'a>(
+        &'a self,
+        by: &'a str,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = Result<(String, Cow<'a, Record>)>> + 'a {
+        self.records
+            .under(by, prefix)
+            .filter(|found| !matches!(found, Ok((_, record)) if record.value.is_none()))
+    }
+
+    /// The signed replies behind the URLs of `eid`, each as it arrived.
+    pub fn location_proofs(&self, eid: &str) -> Result<Vec<Vec<u8>>> {
+        self.standing(eid, "loc/")
+            .map(|found| Ok(found?.1.proof.clone()))
             .collect()
     }
 
     /// The roles in which anyone acts for `cid`.
-    pub fn roles(&self, cid: &str, log: &Log) -> Vec<String> {
-        let mut roles: Vec<String> = self
-            .records
-            .under(cid, "end/")
-            .filter(|(_, record)| record.value.is_some())
-            .filter_map(|(name, _)| name.split('/').nth(1).map(String::from))
-            .collect();
-        if let Some(state) = log.kel(cid).and_then(|kel| kel.state().cloned()) {
+    pub fn roles(&self, cid: &str, log: &Log) -> Result<Vec<String>> {
+        let mut roles = Vec::new();
+        for found in self.standing(cid, "end/") {
+            roles.extend(found?.0.split('/').nth(1).map(String::from));
+        }
+        if let Some(state) = log.latest(cid)? {
             if !state.witnesses.is_empty() {
                 roles.push(
                     if state.registrar_backers {
@@ -642,22 +667,20 @@ impl Endpoints {
         }
         roles.sort();
         roles.dedup();
-        roles
+        Ok(roles)
     }
 
     /// The identifiers that may act in `role` for `cid`: those a signed reply names and has not
     /// cut, and, for the roles `witness` and `registrar`, the backers its key state names.
-    pub fn authorized(&self, cid: &str, role: &str, log: &Log) -> Vec<String> {
+    pub fn authorized(&self, cid: &str, role: &str, log: &Log) -> Result<Vec<String>> {
         let prefix = format!("end/{role}/");
-        let mut eids: Vec<String> = self
-            .records
-            .under(cid, &prefix)
-            .filter(|(_, record)| record.value.is_some())
-            .map(|(name, _)| name[prefix.len()..].to_string())
-            .collect();
-        if let Some(state) = log.kel(cid).and_then(|kel| kel.state().cloned()) {
+        let mut eids = self
+            .standing(cid, &prefix)
+            .map(|found| Ok(found?.0[prefix.len()..].to_string()))
+            .collect::<Result<Vec<String>>>()?;
+        if let Some(state) = log.latest(cid)? {
             let named = match (role, state.registrar_backers) {
-                ("witness", false) | ("registrar", true) => state.witnesses.clone(),
+                ("witness", false) | ("registrar", true) => state.witnesses,
                 _ => vec![],
             };
             for eid in named {
@@ -666,52 +689,47 @@ impl Endpoints {
                 }
             }
         }
-        eids
+        Ok(eids)
     }
 
     /// The URLs `eid` has signed for, one for each scheme, less any it withdrew.
-    pub fn locations(&self, eid: &str) -> Vec<Endpoint> {
-        self.records
-            .under(eid, "loc/")
-            .filter_map(|(name, record)| match &record.value {
-                Some(Value::String(url)) => Some(Endpoint {
+    pub fn locations(&self, eid: &str) -> Result<Vec<Endpoint>> {
+        let mut out = Vec::new();
+        for found in self.standing(eid, "loc/") {
+            let (name, record) = found?;
+            if let Some(Value::String(url)) = &record.value {
+                out.push(Endpoint {
                     eid: eid.into(),
                     scheme: name["loc/".len()..].into(),
                     url: url.clone(),
-                }),
-                _ => None,
-            })
-            .collect()
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// The endpoints for `cid` in `role`: each identifier authorized in the role, with each URL
     /// that identifier signed for.
-    pub fn endpoints(&self, cid: &str, role: &str, log: &Log) -> Vec<Endpoint> {
-        self.authorized(cid, role, log)
-            .iter()
-            .flat_map(|eid| self.locations(eid))
-            .collect()
+    pub fn endpoints(&self, cid: &str, role: &str, log: &Log) -> Result<Vec<Endpoint>> {
+        let mut out = Vec::new();
+        for eid in self.authorized(cid, role, log)? {
+            out.extend(self.locations(&eid)?);
+        }
+        Ok(out)
     }
 
     /// The signed replies that prove the endpoints for `cid` in `role`, each as it arrived, to
     /// hand on with what they prove. The logs of the signers go with them (`Kel::replay_messages`).
-    pub fn proofs(&self, cid: &str, role: &str, log: &Log) -> Vec<Vec<u8>> {
+    pub fn proofs(&self, cid: &str, role: &str, log: &Log) -> Result<Vec<Vec<u8>>> {
         let prefix = format!("end/{role}/");
-        let mut out: Vec<Vec<u8>> = self
-            .records
-            .under(cid, &prefix)
-            .filter(|(_, record)| record.value.is_some())
-            .map(|(_, record)| record.proof.clone())
-            .collect();
-        for eid in self.authorized(cid, role, log) {
-            out.extend(
-                self.records
-                    .under(&eid, "loc/")
-                    .filter(|(_, record)| record.value.is_some())
-                    .map(|(_, record)| record.proof.clone()),
-            );
+        let mut out = self
+            .standing(cid, &prefix)
+            .map(|found| Ok(found?.1.proof.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        for eid in self.authorized(cid, role, log)? {
+            out.extend(self.location_proofs(&eid)?);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -729,23 +747,53 @@ impl Endpoints {
     /// again against `log`: its signatures must verify and it must give the record the store
     /// holds. A reply that does not is an error.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
-        let stored = Records::open(store)?;
         let mut held = Self::new();
-        for (by, name, record) in stored.all() {
-            let refused = |why: &str| {
-                crate::Error(format!(
-                    "the store holds the record {name} of {by}, which does not hold: {why}"
-                ))
-            };
-            let message = crate::kel::stored_message(&record.proof)?;
-            match held.process(&message, log).map_err(|e| refused(&e.0))? {
-                Outcome::Accepted => {}
-                Outcome::Stale(why) | Outcome::Waits(why) => return Err(refused(&why)),
-            }
-            if held.records.record(by, name) != Some(record) {
-                return Err(refused("its reply gives another record"));
-            }
+        for found in Records::stored(store) {
+            held.take_stored(found?, log)?;
         }
+        held.records.changes(&mut Saved::default())?;
         Ok(held)
+    }
+
+    /// The same, read through the store: each reply is taken in again as [`Endpoints::open`]
+    /// does, and is then out of memory. A record is read from the store when it is asked for,
+    /// and held to a digest, in memory, of every record taken in.
+    pub fn open_through<S>(store: &S, log: &Log) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        // What the state writes as it opens is what it reads: one handle, for both.
+        let store = &Shared::new(store.clone());
+        let mut writer = store.clone();
+        let mut held = Self {
+            records: Records::through(Reader::of(store)),
+        };
+        for found in Records::stored(store) {
+            held.take_stored(found?, log)?;
+            held.records.settle(&mut writer, BATCH)?;
+        }
+        held.records.settle(&mut writer, 0)?;
+        Ok(held)
+    }
+
+    fn take_stored(
+        &mut self,
+        (by, name, record): (String, String, Record),
+        log: &Log,
+    ) -> Result<()> {
+        let refused = |why: &str| {
+            crate::Error(format!(
+                "the store holds the record {name} of {by}, which does not hold: {why}"
+            ))
+        };
+        let message = crate::kel::stored_message(&record.proof)?;
+        match self.process(&message, log).map_err(|e| refused(&e.0))? {
+            Outcome::Accepted => {}
+            Outcome::Stale(why) | Outcome::Waits(why) => return Err(refused(&why)),
+        }
+        if self.records.record(&by, &name)?.as_deref() != Some(&record) {
+            return Err(refused("its reply gives another record"));
+        }
+        Ok(())
     }
 }

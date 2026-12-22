@@ -34,7 +34,8 @@ use crate::event::{Event, Format, Message, Pathed};
 use crate::kel::Log;
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
-use crate::store::{self, Change, Persist, Reader, Saved, Store};
+use crate::store::{self, paged, Change, Persist, Reader, Saved, Shared, Store, BATCH};
+use crate::tree::{Book, Own};
 
 /// The route of the message that forwards another.
 pub const FORWARD: &str = "/fwd";
@@ -53,8 +54,10 @@ const ARRIVED: &str = "mailbox.arrived";
 const FIRST: &str = "mailbox.first";
 const WAITED: &str = "mailbox.waiting";
 
-/// How many stored messages a mailbox reads at once when it opens.
-const PAGE: usize = 256;
+/// Of a mailbox read through its store, and built again each time it opens: what each shelf
+/// holds, and the nodes of its book.
+const SHELF: &str = "mailbox.shelf";
+const NODES: &str = "mailbox.tree";
 
 /// A topic as it is kept and queried: with its leading slash.
 fn topic_name(topic: &str) -> String {
@@ -69,13 +72,10 @@ pub const ACCEPT: &str = "Accept";
 /// sent: `/receipt=3,/reply=1`.
 pub const NEXT: &str = "Keri-Mailbox-Next";
 
-/// One message held, and when it came by the host's clock, where that is known. Where the
-/// mailbox reads through its store, a message written to the store is not kept in memory: its
-/// length is, and its bytes are read back when it is sent.
+/// One message held, and when it came by the host's clock, where that is known.
 #[derive(Debug, Clone)]
 struct Kept {
-    bytes: Option<Vec<u8>>,
-    len: usize,
+    bytes: Vec<u8>,
     arrived: String,
 }
 
@@ -87,33 +87,80 @@ struct Shelf {
     messages: VecDeque<Kept>,
 }
 
-impl Shelf {
-    fn next(&self) -> u64 {
-        self.first + self.messages.len() as u64
+/// What a shelf holds, counted: the place of the oldest message, the place the next gets, the
+/// bytes of them all, and how many came at a time that is not known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Counts {
+    first: u64,
+    next: u64,
+    bytes: u64,
+    undated: u64,
+}
+
+impl Counts {
+    fn write(self) -> Vec<u8> {
+        let Self {
+            first,
+            next,
+            bytes,
+            undated,
+        } = self;
+        format!("{first:x} {next:x} {bytes:x} {undated:x}").into_bytes()
+    }
+
+    fn read(value: &[u8]) -> Result<Self> {
+        let numbers: Option<Vec<u64>> = std::str::from_utf8(value).ok().and_then(|text| {
+            text.split(' ')
+                .map(|n| u64::from_str_radix(n, 16).ok())
+                .collect()
+        });
+        match numbers.as_deref() {
+            Some([first, next, bytes, undated]) => Ok(Self {
+                first: *first,
+                next: *next,
+                bytes: *bytes,
+                undated: *undated,
+            }),
+            _ => err("the count of a mailbox in the store is not in its form"),
+        }
     }
 }
 
+/// A recipient and a topic.
+type Name = (String, String);
 type Place = (String, String, u64);
 
+fn shelf_key((pre, topic): &Name) -> Vec<u8> {
+    store::key(&[pre, topic])
+}
+
+fn place_key((pre, topic): &Name, place: u64) -> Vec<u8> {
+    store::key(&[pre, topic, &store::number(u128::from(place))])
+}
+
 /// The messages held for each recipient, by topic, in the order they came.
+///
+/// A mailbox read through its store ([`Mailbox::open_through`]) holds no message in memory:
+/// each is read back when it is sent, and held to a digest of what was put. A message the
+/// store no longer gives back is an error, and is never passed over.
 #[derive(Debug, Clone, Default)]
 pub struct Mailbox {
-    held: BTreeMap<(String, String), Shelf>,
+    held: BTreeMap<Name, Shelf>,
     fresh: Vec<Place>,
     /// Places whose time of arrival was set after the message was stored.
     stamped: Vec<Place>,
     /// Places removed since the last write.
     gone: Vec<Place>,
     /// Shelves whose first place moved since the last write.
-    moved: BTreeSet<(String, String)>,
+    moved: BTreeSet<Name>,
     /// Queries for a log that wait for an event of it to anchor a seal: the place each came
     /// in, who asked, whose log, and the seal. The oldest goes first past [`WAITING`]. Each is
     /// a record in the store, so that a host that starts again still answers it.
     waiting: VecDeque<(u64, String, String, Value)>,
     /// The place the next query that waits gets.
     next_wait: u64,
-    /// The store the messages are read back from, where the mailbox reads through it.
-    through: Option<Reader>,
+    /// The messages, where the mailbox reads through its store.
+    book: Own,
 }
 
 /// How many queries a mailbox holds that wait for a seal to be anchored.
@@ -153,98 +200,178 @@ impl Mailbox {
     /// Answers the queries that waited for a seal the log of `pre` now anchors: each asker
     /// gets the log under `/replay`. It gives how many were answered.
     pub fn answer(&mut self, log: &Log, pre: &str, now: &str) -> Result<usize> {
-        let Some(kel) = log.kel(pre) else {
-            return Ok(0);
-        };
-        let messages = kel.replay_messages();
-        let anchors = |seal: &Value| messages.iter().any(|m| m.event.anchors().contains(seal));
-        let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(|(_, _, of, seal)| of == pre && anchors(seal));
-        self.waiting = rest.into();
-        for (_, asker, _, _) in &ready {
-            for message in &messages {
-                self.put_at(asker, "/replay", &message.encode_bytes()?, now);
+        let mut ready = BTreeMap::new();
+        for (place, asker, of, seal) in &self.waiting {
+            if of == pre {
+                if let Some(kel) = log.read(pre)? {
+                    if kel.first_anchoring(seal)?.is_some() {
+                        ready.insert(*place, asker.clone());
+                    }
+                }
             }
+        }
+        if ready.is_empty() {
+            return Ok(0);
+        }
+        let mut messages = Vec::new();
+        if let Some(kel) = log.read(pre)? {
+            for message in kel.replay_messages(0) {
+                messages.push(message?.encode_bytes()?);
+            }
+        }
+        // A query leaves the queue once its asker has the whole answer.
+        for (place, asker) in &ready {
+            for message in &messages {
+                self.put_at(asker, "/replay", message, now)?;
+            }
+            self.waiting.retain(|(at, ..)| at != place);
         }
         Ok(ready.len())
     }
 
     /// Keeps a message for `pre` under a topic, and gives its place there. When it came is not
     /// recorded: [`Mailbox::trim`] counts it from the first trim that finds it.
-    pub fn put(&mut self, pre: &str, topic: &str, message: &[u8]) -> u64 {
+    pub fn put(&mut self, pre: &str, topic: &str, message: &[u8]) -> Result<u64> {
         self.put_at(pre, topic, message, "")
     }
 
     /// Keeps a message for `pre` under a topic, with the time it came by the host's clock, and
     /// gives its place there.
-    pub fn put_at(&mut self, pre: &str, topic: &str, message: &[u8], now: &str) -> u64 {
-        let topic = topic_name(topic);
-        let shelf = self
-            .held
-            .entry((pre.to_string(), topic.clone()))
-            .or_default();
-        let place = shelf.next();
-        shelf.messages.push_back(Kept {
-            bytes: Some(message.to_vec()),
-            len: message.len(),
-            arrived: now.to_string(),
-        });
-        self.fresh.push((pre.to_string(), topic, place));
-        place
+    pub fn put_at(&mut self, pre: &str, topic: &str, message: &[u8], now: &str) -> Result<u64> {
+        // The store keeps a recipient, a topic and a place as one key, with a zero byte
+        // between each two.
+        if pre.contains('\0') || topic.contains('\0') {
+            return err("the name of a mailbox or a topic holds no zero byte");
+        }
+        let name = (pre.to_string(), topic_name(topic));
+        let Some(book) = &self.book.0 else {
+            let shelf = self.held.entry(name.clone()).or_default();
+            let place = shelf.first + shelf.messages.len() as u64;
+            shelf.messages.push_back(Kept {
+                bytes: message.to_vec(),
+                arrived: now.to_string(),
+            });
+            self.fresh.push((name.0, name.1, place));
+            return Ok(place);
+        };
+        let mut counts = self.counts(&name)?;
+        let place = counts.next;
+        counts.next += 1;
+        counts.bytes += message.len() as u64;
+        counts.undated += u64::from(now.is_empty());
+        let key = place_key(&name, place);
+        book.put(TABLE, &key, message.to_vec());
+        if !now.is_empty() {
+            book.put(ARRIVED, &key, now.as_bytes().to_vec());
+        }
+        book.put(SHELF, &shelf_key(&name), counts.write());
+        Ok(place)
     }
 
-    /// The messages held for `pre` under a topic from a place on, each with its place. A
-    /// message the store no longer gives back is passed over.
-    pub fn from(&self, pre: &str, topic: &str, from: u64) -> Vec<(u64, Vec<u8>)> {
-        let topic = topic_name(topic);
-        let Some(shelf) = self.held.get(&(pre.to_string(), topic.clone())) else {
-            return Vec::new();
+    fn counts(&self, name: &Name) -> Result<Counts> {
+        match &self.book.0 {
+            Some(book) => match book.get(SHELF, &shelf_key(name))? {
+                Some(value) => Counts::read(&value),
+                None => Ok(Counts::default()),
+            },
+            None => Ok(self.held.get(name).map_or(Counts::default(), |shelf| {
+                let undated = shelf.messages.iter().filter(|m| m.arrived.is_empty());
+                Counts {
+                    first: shelf.first,
+                    next: shelf.first + shelf.messages.len() as u64,
+                    bytes: shelf.messages.iter().map(|m| m.bytes.len() as u64).sum(),
+                    undated: undated.count() as u64,
+                }
+            })),
+        }
+    }
+
+    /// The message at a place the shelf is known to hold.
+    fn message(&self, name: &Name, place: u64) -> Result<Vec<u8>> {
+        let found = match &self.book.0 {
+            Some(book) => book.get(TABLE, &place_key(name, place))?,
+            None => self.kept(name, place).map(|kept| kept.bytes.clone()),
         };
-        let skip = usize::try_from(from.saturating_sub(shelf.first)).unwrap_or(usize::MAX);
-        shelf
-            .messages
-            .iter()
-            .enumerate()
-            .skip(skip)
-            .filter_map(|(at, kept)| {
-                let place = shelf.first + at as u64;
-                let bytes = match &kept.bytes {
-                    Some(bytes) => bytes.clone(),
-                    None => self.read_back(pre, &topic, place)?,
-                };
-                Some((place, bytes))
-            })
+        found.ok_or_else(|| {
+            crate::Error(format!(
+                "the mailbox of {} under {} does not hold the message at {place}",
+                name.0, name.1
+            ))
+        })
+    }
+
+    /// When the message at a place came. Empty where that is not known.
+    fn arrived(&self, name: &Name, place: u64) -> Result<String> {
+        Ok(match &self.book.0 {
+            Some(book) => book
+                .get(ARRIVED, &place_key(name, place))?
+                .map_or(String::new(), |v| String::from_utf8_lossy(&v).into_owned()),
+            None => self
+                .kept(name, place)
+                .map_or(String::new(), |kept| kept.arrived.clone()),
+        })
+    }
+
+    fn kept(&self, name: &Name, place: u64) -> Option<&Kept> {
+        let shelf = self.held.get(name)?;
+        let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
+        shelf.messages.get(at)
+    }
+
+    /// The messages held for `pre` under a topic from a place on, each with its place.
+    pub fn from(&self, pre: &str, topic: &str, from: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+        let name = (pre.to_string(), topic_name(topic));
+        let counts = self.counts(&name)?;
+        (from.max(counts.first)..counts.next)
+            .map(|place| Ok((place, self.message(&name, place)?)))
             .collect()
     }
 
-    /// A message the store holds, where the mailbox reads through it.
-    fn read_back(&self, pre: &str, topic: &str, place: u64) -> Option<Vec<u8>> {
-        let key = store::key(&[pre, topic, &store::number(u128::from(place))]);
-        self.through.as_ref()?.get(TABLE, &key).ok()?
-    }
-
     /// How many messages are held for `pre` under a topic.
-    pub fn count(&self, pre: &str, topic: &str) -> u64 {
-        let shelf = self.held.get(&(pre.to_string(), topic_name(topic)));
-        shelf.map_or(0, |shelf| shelf.messages.len() as u64)
+    pub fn count(&self, pre: &str, topic: &str) -> Result<u64> {
+        let counts = self.counts(&(pre.to_string(), topic_name(topic)))?;
+        Ok(counts.next - counts.first)
     }
 
     /// The place the next message for `pre` under a topic is given: one past the last, whether
     /// or not the earlier ones are still held.
-    pub fn next(&self, pre: &str, topic: &str) -> u64 {
-        let shelf = self.held.get(&(pre.to_string(), topic_name(topic)));
-        shelf.map_or(0, Shelf::next)
+    pub fn next(&self, pre: &str, topic: &str) -> Result<u64> {
+        Ok(self.counts(&(pre.to_string(), topic_name(topic)))?.next)
+    }
+
+    /// Every recipient and topic with a shelf, in order.
+    fn shelves(&self) -> impl Iterator<Item = Result<Name>> + '_ {
+        let held = self.held.keys().map(|name| Ok(name.clone()));
+        let stored = self.book.0.iter().flat_map(|book| {
+            book.scan(SHELF, Vec::new(), Vec::new())
+                .map(|found| shelf_name(&found?.0))
+        });
+        held.chain(stored)
+    }
+
+    /// The topics `pre` has a shelf under.
+    fn topics(&self, pre: &str) -> Result<Vec<Name>> {
+        match &self.book.0 {
+            Some(book) => book
+                .scan(SHELF, store::key(&[pre, ""]), Vec::new())
+                .map(|found| shelf_name(&found?.0))
+                .collect(),
+            None => Ok(self
+                .held
+                .range((pre.to_string(), String::new())..)
+                .take_while(|((held, _), _)| held == pre)
+                .map(|(name, _)| name.clone())
+                .collect()),
+        }
     }
 
     /// How many bytes of messages are held for `pre`, over every topic.
-    pub fn size(&self, pre: &str) -> usize {
-        self.held
-            .iter()
-            .filter(|((held, _), _)| held == pre)
-            .flat_map(|(_, shelf)| shelf.messages.iter())
-            .map(|kept| kept.len)
-            .sum()
+    pub fn size(&self, pre: &str) -> Result<usize> {
+        let mut size = 0;
+        for name in self.topics(pre)? {
+            size += self.counts(&name)?.bytes;
+        }
+        Ok(usize::try_from(size).unwrap_or(usize::MAX))
     }
 
     /// What a reader is sent: each message held for `pre` under the topics it asked for, from
@@ -252,10 +379,11 @@ impl Mailbox {
     /// so the next call gives only what came since. Empty when nothing new is held. A message
     /// that is not one line of text, such as an event in CBOR, cannot be the data of an event
     /// and is passed over: a reader that asks for a plain stream ([`Mailbox::stream`]) gets it.
-    pub fn events(&self, pre: &str, topics: &mut BTreeMap<String, u64>) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (topic, next) in topics.iter_mut() {
-            for (place, message) in self.from(pre, topic, *next) {
+    /// Where a message does not read back from the store, that is an error, and no place moves.
+    pub fn events(&self, pre: &str, topics: &mut BTreeMap<String, u64>) -> Result<Vec<u8>> {
+        let (mut out, mut moved) = (Vec::new(), topics.clone());
+        for (topic, next) in moved.iter_mut() {
+            for (place, message) in self.from(pre, topic, *next)? {
                 if is_text(&message) {
                     out.extend(
                         format!("id: {place}\nevent: {topic}\nretry: {RETRY}\ndata: ").bytes(),
@@ -266,28 +394,27 @@ impl Mailbox {
                 *next = place + 1;
             }
         }
-        out
+        *topics = moved;
+        Ok(out)
     }
 
     /// What a reader that asked for a plain stream is sent: each message held for `pre` under
     /// the topics it asked for, from the place it named, one after the other as they are, text
     /// or not. Each topic's place moves past what was sent; [`places`] writes the places for
-    /// the answer's [`NEXT`] header.
-    pub fn stream(&self, pre: &str, topics: &mut BTreeMap<String, u64>) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (topic, next) in topics.iter_mut() {
-            for (place, message) in self.from(pre, topic, *next) {
+    /// the answer's [`NEXT`] header. An error is as for [`Mailbox::events`].
+    pub fn stream(&self, pre: &str, topics: &mut BTreeMap<String, u64>) -> Result<Vec<u8>> {
+        let (mut out, mut moved) = (Vec::new(), topics.clone());
+        for (topic, next) in moved.iter_mut() {
+            for (place, message) in self.from(pre, topic, *next)? {
                 out.extend(message);
                 *next = place + 1;
             }
             // A reader that named a place before the oldest message held is moved up to it.
-            *next = (*next).max(
-                self.held
-                    .get(&(pre.to_string(), topic.clone()))
-                    .map_or(0, |s| s.first),
-            );
+            let counts = self.counts(&(pre.to_string(), topic_name(topic)))?;
+            *next = (*next).max(counts.first);
         }
-        out
+        *topics = moved;
+        Ok(out)
     }
 
     /// Takes a forwarding message: checks who sent it, and keeps the message it wraps for the
@@ -304,21 +431,67 @@ impl Mailbox {
             return Ok(checked);
         }
         let (pre, topic, wrapped) = forwarded(message)?;
-        self.put_at(&pre, &topic, &wrapped.encode_bytes()?, now);
+        self.put_at(&pre, &topic, &wrapped.encode_bytes()?, now)?;
         Ok(checked)
     }
 
-    fn remove_first(&mut self, key: &(String, String)) -> usize {
-        let Some(shelf) = self.held.get_mut(key) else {
-            return 0;
+    /// Removes the oldest message of a shelf that holds one, and gives its length.
+    fn remove_first(&mut self, name: &Name) -> Result<u64> {
+        let Some(book) = &self.book.0 else {
+            let shelf = self.held.entry(name.clone()).or_default();
+            let Some(kept) = shelf.messages.pop_front() else {
+                return Ok(0);
+            };
+            self.gone
+                .push((name.0.clone(), name.1.clone(), shelf.first));
+            shelf.first += 1;
+            self.moved.insert(name.clone());
+            return Ok(kept.bytes.len() as u64);
         };
-        let Some(kept) = shelf.messages.pop_front() else {
-            return 0;
+        let mut counts = self.counts(name)?;
+        let len = self.message(name, counts.first)?.len() as u64;
+        let key = place_key(name, counts.first);
+        counts.undated -= u64::from(!book.has(ARRIVED, &key)?);
+        counts.first += 1;
+        counts.bytes -= len;
+        book.delete(TABLE, &key);
+        book.delete(ARRIVED, &key);
+        book.put(SHELF, &shelf_key(name), counts.write());
+        let first = store::number(u128::from(counts.first)).into_bytes();
+        book.put(FIRST, &shelf_key(name), first);
+        Ok(len)
+    }
+
+    /// Sets the time of each message of a shelf that has none.
+    fn stamp(&mut self, name: &Name, now: &str) -> Result<()> {
+        let Some(book) = &self.book.0 else {
+            if let Some(shelf) = self.held.get_mut(name) {
+                for (at, kept) in shelf.messages.iter_mut().enumerate() {
+                    if kept.arrived.is_empty() {
+                        kept.arrived = now.to_string();
+                        self.stamped.push((
+                            name.0.clone(),
+                            name.1.clone(),
+                            shelf.first + at as u64,
+                        ));
+                    }
+                }
+            }
+            return Ok(());
         };
-        self.gone.push((key.0.clone(), key.1.clone(), shelf.first));
-        shelf.first += 1;
-        self.moved.insert(key.clone());
-        kept.len
+        let mut counts = self.counts(name)?;
+        if counts.undated == 0 {
+            return Ok(());
+        }
+        for place in counts.first..counts.next {
+            let key = place_key(name, place);
+            if !book.has(ARRIVED, &key)? {
+                book.put(ARRIVED, &key, now.as_bytes().to_vec());
+            }
+        }
+        counts.undated = 0;
+        book.put(SHELF, &shelf_key(name), counts.write());
+        Ok(())
     }
 
     /// Removes what the host no longer keeps, oldest first, and gives how many messages went:
@@ -329,136 +502,137 @@ impl Mailbox {
     ///
     /// A place is never given again, so a reader's place still means what it did: it is sent
     /// what is held from there on.
-    pub fn trim(&mut self, now: &str, before: Option<&str>, bytes: Option<usize>) -> usize {
-        for ((pre, topic), shelf) in self.held.iter_mut() {
-            for (at, kept) in shelf.messages.iter_mut().enumerate() {
-                if kept.arrived.is_empty() {
-                    kept.arrived = now.to_string();
-                    self.stamped
-                        .push((pre.clone(), topic.clone(), shelf.first + at as u64));
-                }
-            }
-        }
-        let keys: Vec<(String, String)> = self.held.keys().cloned().collect();
+    pub fn trim(&mut self, now: &str, before: Option<&str>, bytes: Option<usize>) -> Result<usize> {
+        let names: Vec<Name> = self.shelves().collect::<Result<_>>()?;
         let mut removed = 0;
-        if let Some(before) = before {
-            for key in &keys {
-                while self.held[key]
-                    .messages
-                    .front()
-                    .is_some_and(|kept| kept.arrived.as_str() < before)
-                {
-                    self.remove_first(key);
-                    removed += 1;
+        for name in &names {
+            self.stamp(name, now)?;
+            let counts = self.counts(name)?;
+            let Some(before) = before else { continue };
+            for place in counts.first..counts.next {
+                if self.arrived(name, place)?.as_str() >= before {
+                    break;
+                }
+                self.remove_first(name)?;
+                removed += 1;
+            }
+        }
+        let Some(limit) = bytes else {
+            return Ok(removed);
+        };
+        let limit = limit as u64;
+        for shelves in names.chunk_by(|a, b| a.0 == b.0) {
+            // Of each shelf that holds a message, when its oldest came.
+            let (mut size, mut oldest) = (0, BTreeSet::new());
+            for name in shelves {
+                let counts = self.counts(name)?;
+                size += counts.bytes;
+                if counts.first < counts.next {
+                    oldest.insert((self.arrived(name, counts.first)?, name));
+                }
+            }
+            while size > limit {
+                // The oldest message of the recipient is the oldest of its shelves' firsts.
+                let Some((_, name)) = oldest.pop_first() else {
+                    break;
+                };
+                size -= self.remove_first(name)?;
+                removed += 1;
+                let counts = self.counts(name)?;
+                if counts.first < counts.next {
+                    oldest.insert((self.arrived(name, counts.first)?, name));
                 }
             }
         }
-        if let Some(limit) = bytes {
-            let mut recipients: Vec<&String> = keys.iter().map(|(pre, _)| pre).collect();
-            recipients.dedup();
-            for pre in recipients {
-                let mut size = self.size(pre);
-                while size > limit {
-                    // The oldest message of the recipient is the oldest of its shelves' firsts.
-                    let oldest = keys
-                        .iter()
-                        .filter(|(held, _)| held == pre)
-                        .filter_map(|key| {
-                            let kept = self.held[key].messages.front()?;
-                            Some((kept.arrived.clone(), key))
-                        })
-                        .min();
-                    let Some((_, key)) = oldest else { break };
-                    size -= self.remove_first(key);
-                    removed += 1;
-                }
-            }
-        }
-        removed
+        Ok(removed)
     }
 
     /// The mailbox a store holds.
     pub fn open(store: &dyn Store) -> Result<Self> {
-        Self::opened(store, None)
-    }
-
-    /// The mailbox a store holds, read through the store: each message's place, length and
-    /// time of arrival are held in memory, and its bytes are read back from the store when it
-    /// is sent.
-    pub fn open_through<S>(store: &S) -> Result<Self>
-    where
-        S: Store + Clone + Send + Sync + 'static,
-    {
-        Self::opened(store, Some(Reader::of(store)))
-    }
-
-    fn opened(store: &dyn Store, through: Option<Reader>) -> Result<Self> {
         let mut mailbox = Self::new();
-        for (key, value) in store.range(FIRST, &[])? {
-            let parts = store::parts(&key)?;
-            let [pre, topic] = parts.as_slice() else {
-                return err("a stored mailbox's first place is not under a recipient and a topic");
-            };
-            let first = std::str::from_utf8(&value)
-                .ok()
-                .and_then(|text| store::number_of(text).ok())
-                .and_then(|n| u64::try_from(n).ok());
-            let Some(first) = first else {
-                return err("a stored mailbox's first place is not a number");
-            };
-            mailbox
-                .held
-                .entry((pre.clone(), topic.clone()))
-                .or_default()
-                .first = first;
+        for found in paged(store, FIRST) {
+            let (key, value) = found?;
+            let shelf = mailbox.held.entry(shelf_name(&key)?).or_default();
+            shelf.first = first_of(&value)?;
         }
-        let placed = |key: &[u8]| -> Result<(String, String, u128)> {
-            let parts = store::parts(key)?;
-            let [pre, topic, place] = parts.as_slice() else {
-                return err(
-                    "a stored mailbox message is not under a recipient, a topic and a place",
-                );
-            };
-            Ok((pre.clone(), topic.clone(), store::number_of(place)?))
-        };
-        // The messages a page at a time, so that a mailbox that reads through its store never
-        // holds more than a page of their bytes.
-        let mut from: Vec<u8> = Vec::new();
-        loop {
-            let page = store.page(TABLE, &from, PAGE)?;
-            let Some((last, _)) = page.last() else {
-                break;
-            };
-            from = last.clone();
-            from.push(0);
-            for (key, value) in page {
-                let (pre, topic, place) = placed(&key)?;
-                let shelf = mailbox
-                    .held
-                    .entry((pre.clone(), topic.clone()))
-                    .or_default();
-                if place != u128::from(shelf.next()) {
-                    return err(format!(
-                        "the store's mailbox for {pre} under {topic} skips a place"
-                    ));
-                }
-                shelf.messages.push_back(Kept {
-                    len: value.len(),
-                    bytes: through.is_none().then_some(value),
-                    arrived: String::new(),
-                });
-            }
+        for found in paged(store, TABLE) {
+            let (key, value) = found?;
+            let (name, place) = placed_at(&key)?;
+            let shelf = mailbox.held.entry(name.clone()).or_default();
+            next_place(&name, place, shelf.first + shelf.messages.len() as u64)?;
+            shelf.messages.push_back(Kept {
+                bytes: value,
+                arrived: String::new(),
+            });
         }
-        for (key, value) in store.range(ARRIVED, &[])? {
-            let (pre, topic, place) = placed(&key)?;
-            let kept = mailbox.held.get_mut(&(pre, topic)).and_then(|shelf| {
-                let at = usize::try_from(place.checked_sub(u128::from(shelf.first))?).ok()?;
+        for found in paged(store, ARRIVED) {
+            let (key, value) = found?;
+            let (name, place) = placed_at(&key)?;
+            let kept = mailbox.held.get_mut(&name).and_then(|shelf| {
+                let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
                 shelf.messages.get_mut(at)
             });
             if let Some(kept) = kept {
                 kept.arrived = String::from_utf8_lossy(&value).into_owned();
             }
         }
+        mailbox.open_waiting(store)?;
+        Ok(mailbox)
+    }
+
+    /// The mailbox a store holds, read through the store: no message of it stays in memory.
+    /// Each is read back when it is sent, and held to a digest, in memory, of everything the
+    /// mailbox holds.
+    pub fn open_through<S>(store: &S) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
+        // What the state writes as it opens is what it reads: one handle, for both.
+        let store = &Shared::new(store.clone());
+        let mut writer = store.clone();
+        let book = Book::new(Reader::of(store), NODES);
+        let mut mailbox = Self::new();
+        mailbox.book = Own(Some(book.clone()));
+        for found in paged(store, FIRST) {
+            let (key, value) = found?;
+            let first = first_of(&value)?;
+            let name = shelf_name(&key)?;
+            let counts = Counts {
+                first,
+                next: first,
+                ..Counts::default()
+            };
+            book.put(FIRST, &key, value);
+            book.put(SHELF, &shelf_key(&name), counts.write());
+        }
+        for found in paged(store, TABLE) {
+            let (key, value) = found?;
+            let (name, place) = placed_at(&key)?;
+            next_place(&name, place, mailbox.next(&name.0, &name.1)?)?;
+            mailbox.put(&name.0, &name.1, &value)?;
+            if book.owed() >= BATCH {
+                book.settle(&mut writer)?;
+            }
+        }
+        for found in paged(store, ARRIVED) {
+            let (key, value) = found?;
+            let (name, place) = placed_at(&key)?;
+            let mut counts = mailbox.counts(&name)?;
+            if (counts.first..counts.next).contains(&place) && !value.is_empty() {
+                counts.undated -= 1;
+                book.put(ARRIVED, &key, value);
+                book.put(SHELF, &shelf_key(&name), counts.write());
+            }
+            if book.owed() >= BATCH {
+                book.settle(&mut writer)?;
+            }
+        }
+        book.settle(&mut writer)?;
+        mailbox.open_waiting(store)?;
+        Ok(mailbox)
+    }
+
+    fn open_waiting(&mut self, store: &dyn Store) -> Result<()> {
         for (key, value) in store.range(WAITED, &[])? {
             let place = std::str::from_utf8(&key)
                 .ok()
@@ -473,13 +647,48 @@ impl Mailbox {
             let [Value::String(asker), Value::String(pre), seal] = fields.as_slice() else {
                 return err("a stored query that waits is its asker, a log and a seal");
             };
-            mailbox
-                .waiting
+            self.waiting
                 .push_back((place, asker.clone(), pre.clone(), seal.clone()));
-            mailbox.next_wait = place + 1;
+            self.next_wait = place + 1;
         }
-        mailbox.through = through;
-        Ok(mailbox)
+        Ok(())
+    }
+}
+
+/// The recipient and the topic of a shelf, from its key.
+fn shelf_name(key: &[u8]) -> Result<Name> {
+    match <[String; 2]>::try_from(store::parts(key)?) {
+        Ok([pre, topic]) => Ok((pre, topic)),
+        Err(_) => err("a stored mailbox's first place is not under a recipient and a topic"),
+    }
+}
+
+fn first_of(value: &[u8]) -> Result<u64> {
+    let first = std::str::from_utf8(value)
+        .ok()
+        .and_then(|text| store::number_of(text).ok())
+        .and_then(|n| u64::try_from(n).ok());
+    first.ok_or_else(|| crate::Error("a stored mailbox's first place is not a number".into()))
+}
+
+/// The recipient, the topic and the place of a message, from its key.
+fn placed_at(key: &[u8]) -> Result<(Name, u64)> {
+    let Ok([pre, topic, place]) = <[String; 3]>::try_from(store::parts(key)?) else {
+        return err("a stored mailbox message is not under a recipient, a topic and a place");
+    };
+    match u64::try_from(store::number_of(&place)?) {
+        Ok(place) => Ok(((pre, topic), place)),
+        Err(_) => err("the place of a stored mailbox message is too large"),
+    }
+}
+
+/// Holds a stored message to the place the one before it leaves next.
+fn next_place((pre, topic): &Name, place: u64, next: u64) -> Result<()> {
+    match place == next {
+        true => Ok(()),
+        false => err(format!(
+            "the store's mailbox for {pre} under {topic} skips a place"
+        )),
     }
 }
 
@@ -489,6 +698,10 @@ impl Persist for Mailbox {
     /// has its first place as a record too, so that a place is not given again. A query that
     /// waits for a seal is a record under its place: its asker, the log and the seal.
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
+        let stored = match &self.book.0 {
+            Some(book) => book.flush()?,
+            None => Vec::new(),
+        };
         let waiting = self
             .waiting
             .iter()
@@ -501,29 +714,27 @@ impl Persist for Mailbox {
             })
             .collect();
         let mut changes = saved.diff(WAITED, waiting);
+        if self.book.0.is_some() {
+            changes.extend(stored);
+            return Ok(changes);
+        }
         let key_of = |(pre, topic, place): &Place| {
             store::key(&[pre, topic, &store::number(u128::from(*place))])
         };
-        let held = &self.held;
-        let kept = |(pre, topic, place): &Place| {
-            let shelf = held.get(&(pre.clone(), topic.clone()))?;
-            let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
-            shelf.messages.get(at)
-        };
-        let fresh = std::mem::take(&mut self.fresh);
-        for place in &fresh {
+        for place in std::mem::take(&mut self.fresh) {
+            let name = (place.0.clone(), place.1.clone());
             // A message removed before it was written leaves nothing to write.
-            if let Some(kept) = kept(place) {
-                let Some(bytes) = &kept.bytes else { continue };
-                changes.push(Change::put(TABLE, key_of(place), bytes.clone()));
+            if let Some(kept) = self.kept(&name, place.2) {
+                changes.push(Change::put(TABLE, key_of(&place), kept.bytes.clone()));
                 if !kept.arrived.is_empty() {
                     let arrived = kept.arrived.clone().into_bytes();
-                    changes.push(Change::put(ARRIVED, key_of(place), arrived));
+                    changes.push(Change::put(ARRIVED, key_of(&place), arrived));
                 }
             }
         }
         for place in std::mem::take(&mut self.stamped) {
-            if let Some(kept) = kept(&place) {
+            let name = (place.0.clone(), place.1.clone());
+            if let Some(kept) = self.kept(&name, place.2) {
                 let arrived = kept.arrived.clone().into_bytes();
                 changes.push(Change::put(ARRIVED, key_of(&place), arrived));
             }
@@ -532,23 +743,10 @@ impl Persist for Mailbox {
             changes.push(Change::delete(TABLE, key_of(&place)));
             changes.push(Change::delete(ARRIVED, key_of(&place)));
         }
-        for (pre, topic) in std::mem::take(&mut self.moved) {
-            let first = self.held[&(pre.clone(), topic.clone())].first;
+        for name in std::mem::take(&mut self.moved) {
+            let first = self.held.get(&name).map_or(0, |shelf| shelf.first);
             let value = store::number(u128::from(first)).into_bytes();
-            changes.push(Change::put(FIRST, store::key(&[&pre, &topic]), value));
-        }
-        // Where the mailbox reads through its store, a message written there leaves memory.
-        if self.through.is_some() {
-            for (pre, topic, place) in &fresh {
-                let shelf = self.held.get_mut(&(pre.clone(), topic.clone()));
-                let kept = shelf.and_then(|shelf| {
-                    let at = usize::try_from(place.checked_sub(shelf.first)?).ok()?;
-                    shelf.messages.get_mut(at)
-                });
-                if let Some(kept) = kept {
-                    kept.bytes = None;
-                }
-            }
+            changes.push(Change::put(FIRST, shelf_key(&name), value));
         }
         Ok(changes)
     }
@@ -602,13 +800,15 @@ pub enum Reach {
 /// is and to every host in the `mailbox` role as a forwarding message, where there is any of
 /// the three; otherwise to one of its witnesses as a forwarding message. Only identifiers with
 /// a URL on record count; [`Endpoints::locations`] gives the URLs.
-pub fn reach(endpoints: &Endpoints, log: &Log, pre: &str) -> Reach {
-    let acting = |role: &str| -> Vec<String> {
-        endpoints
-            .authorized(pre, role, log)
-            .into_iter()
-            .filter(|eid| !endpoints.locations(eid).is_empty())
-            .collect()
+pub fn reach(endpoints: &Endpoints, log: &Log, pre: &str) -> Result<Reach> {
+    let acting = |role: &str| -> Result<Vec<String>> {
+        let mut acting = Vec::new();
+        for eid in endpoints.authorized(pre, role, log)? {
+            if !endpoints.locations(&eid)?.is_empty() {
+                acting.push(eid);
+            }
+        }
+        Ok(acting)
     };
     let mut each = Vec::new();
     for (role, way) in [
@@ -616,15 +816,15 @@ pub fn reach(endpoints: &Endpoints, log: &Log, pre: &str) -> Reach {
         ("agent", Way::Direct),
         ("mailbox", Way::Forward),
     ] {
-        each.extend(acting(role).into_iter().map(|eid| (way, eid)));
+        each.extend(acting(role)?.into_iter().map(|eid| (way, eid)));
     }
     if !each.is_empty() {
-        return Reach::Each(each);
+        return Ok(Reach::Each(each));
     }
-    match acting("witness") {
+    Ok(match acting("witness")? {
         witnesses if witnesses.is_empty() => Reach::Unknown,
         witnesses => Reach::OneOf(witnesses),
-    }
+    })
 }
 
 /// The first bytes of an answer to a mailbox query: how long the reader waits before it asks
@@ -727,20 +927,20 @@ pub fn asked(event: &Event) -> Option<(String, BTreeMap<String, u64>)> {
 
 /// Whether the one who signed a query may read `pre`'s mailbox: `pre` itself, or an identifier
 /// one of whose current keys is among `pre`'s, as a member of a group signs for the group.
-pub fn may_read(checked: &Checked, pre: &str, log: &Log) -> bool {
+pub fn may_read(checked: &Checked, pre: &str, log: &Log) -> Result<bool> {
     let Checked::By(authors) = checked else {
-        return false;
+        return Ok(false);
     };
-    let keys = |of: &str| {
-        log.kel(of)
-            .and_then(|kel| kel.state().cloned())
-            .map(|s| s.keys.clone())
+    let keys = |of: &str| -> Result<Vec<String>> {
+        Ok(log.latest(of)?.map(|state| state.keys).unwrap_or_default())
     };
-    let own = keys(pre).unwrap_or_default();
-    authors.iter().any(|author| {
-        author.pre == pre
-            || keys(&author.pre).is_some_and(|theirs| theirs.iter().any(|key| own.contains(key)))
-    })
+    let own = keys(pre)?;
+    for author in authors {
+        if author.pre == pre || keys(&author.pre)?.iter().any(|key| own.contains(key)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One message a mailbox gave: its place under its topic, and the message's bytes.

@@ -67,30 +67,30 @@ fn topics(names: &[&str]) -> BTreeMap<String, u64> {
 #[test]
 fn a_mailbox_removes_what_is_older_than_it_keeps_and_never_gives_a_place_again() {
     let mut mailbox = Mailbox::new();
-    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"one", T0), 0);
-    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"two", T1), 1);
-    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"three", T2), 2);
-    assert_eq!(mailbox.put_at("EXyz", "/reply", b"four", T0), 0);
+    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"one", T0).unwrap(), 0);
+    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"two", T1).unwrap(), 1);
+    assert_eq!(mailbox.put_at("EAbc", "/receipt", b"three", T2).unwrap(), 2);
+    assert_eq!(mailbox.put_at("EXyz", "/reply", b"four", T0).unwrap(), 0);
 
     // With no limit nothing goes.
-    assert_eq!(mailbox.trim(NOW, None, None), 0);
+    assert_eq!(mailbox.trim(NOW, None, None).unwrap(), 0);
     // What came before the time given goes, for every recipient.
-    assert_eq!(mailbox.trim(NOW, Some(T1), None), 2);
-    assert_eq!(mailbox.count("EAbc", "/receipt"), 2);
-    assert_eq!(mailbox.count("EXyz", "/reply"), 0);
+    assert_eq!(mailbox.trim(NOW, Some(T1), None).unwrap(), 2);
+    assert_eq!(mailbox.count("EAbc", "/receipt").unwrap(), 2);
+    assert_eq!(mailbox.count("EXyz", "/reply").unwrap(), 0);
     // The places of what is left are what they were, and the next is one past the last.
     assert_eq!(
-        mailbox.from("EAbc", "/receipt", 0),
+        mailbox.from("EAbc", "/receipt", 0).unwrap(),
         vec![(1, b"two".to_vec()), (2, b"three".to_vec())]
     );
-    assert_eq!(mailbox.from("EAbc", "/receipt", 2).len(), 1);
-    assert_eq!(mailbox.next("EAbc", "/receipt"), 3);
-    assert_eq!(mailbox.next("EXyz", "/reply"), 1);
-    assert_eq!(mailbox.put_at("EXyz", "/reply", b"five", NOW), 1);
+    assert_eq!(mailbox.from("EAbc", "/receipt", 2).unwrap().len(), 1);
+    assert_eq!(mailbox.next("EAbc", "/receipt").unwrap(), 3);
+    assert_eq!(mailbox.next("EXyz", "/reply").unwrap(), 1);
+    assert_eq!(mailbox.put_at("EXyz", "/reply", b"five", NOW).unwrap(), 1);
 
     // A reader that was at a place now gone is sent what is held from there on.
     let mut places = topics(&["/receipt"]);
-    let events = mailbox.events("EAbc", &mut places);
+    let events = mailbox.events("EAbc", &mut places).unwrap();
     let deliveries = mailbox::deliveries(&events);
     assert_eq!(
         deliveries.iter().map(|d| d.place).collect::<Vec<_>>(),
@@ -102,25 +102,28 @@ fn a_mailbox_removes_what_is_older_than_it_keeps_and_never_gives_a_place_again()
 #[test]
 fn a_mailbox_keeps_no_more_than_its_limit_for_one_recipient() {
     let mut mailbox = Mailbox::new();
-    mailbox.put_at("EAbc", "/receipt", &[1; 40], T0);
-    mailbox.put_at("EAbc", "/reply", &[2; 40], T1);
-    mailbox.put_at("EAbc", "/receipt", &[3; 40], T2);
-    mailbox.put_at("EXyz", "/receipt", &[4; 90], T0);
-    assert_eq!(mailbox.size("EAbc"), 120);
+    mailbox.put_at("EAbc", "/receipt", &[1; 40], T0).unwrap();
+    mailbox.put_at("EAbc", "/reply", &[2; 40], T1).unwrap();
+    mailbox.put_at("EAbc", "/receipt", &[3; 40], T2).unwrap();
+    mailbox.put_at("EXyz", "/receipt", &[4; 90], T0).unwrap();
+    assert_eq!(mailbox.size("EAbc").unwrap(), 120);
 
     // The oldest of a recipient goes first, whatever its topic, until the rest fits. A
     // recipient within the limit loses nothing.
-    assert_eq!(mailbox.trim(NOW, None, Some(100)), 1);
-    assert_eq!(mailbox.size("EAbc"), 80);
-    assert_eq!(mailbox.from("EAbc", "/receipt", 0)[0].0, 1);
-    assert_eq!(mailbox.count("EAbc", "/reply"), 1);
-    assert_eq!(mailbox.size("EXyz"), 90);
-    assert_eq!(mailbox.trim(NOW, None, Some(50)), 2);
-    assert_eq!((mailbox.size("EAbc"), mailbox.size("EXyz")), (40, 0));
+    assert_eq!(mailbox.trim(NOW, None, Some(100)).unwrap(), 1);
+    assert_eq!(mailbox.size("EAbc").unwrap(), 80);
+    assert_eq!(mailbox.from("EAbc", "/receipt", 0).unwrap()[0].0, 1);
+    assert_eq!(mailbox.count("EAbc", "/reply").unwrap(), 1);
+    assert_eq!(mailbox.size("EXyz").unwrap(), 90);
+    assert_eq!(mailbox.trim(NOW, None, Some(50)).unwrap(), 2);
+    assert_eq!(
+        (mailbox.size("EAbc").unwrap(), mailbox.size("EXyz").unwrap()),
+        (40, 0)
+    );
     // One message larger than the limit is not kept.
-    assert_eq!(mailbox.trim(NOW, None, Some(10)), 1);
-    assert_eq!(mailbox.size("EAbc"), 0);
-    assert_eq!(mailbox.next("EAbc", "/receipt"), 2);
+    assert_eq!(mailbox.trim(NOW, None, Some(10)).unwrap(), 1);
+    assert_eq!(mailbox.size("EAbc").unwrap(), 0);
+    assert_eq!(mailbox.next("EAbc", "/receipt").unwrap(), 2);
 }
 
 #[test]
@@ -128,10 +131,10 @@ fn what_a_mailbox_removes_is_removed_from_its_store_and_its_places_survive() {
     let mut stored = Stored::new(Mailbox::new(), Memory::new()).unwrap();
     stored
         .update(|mailbox| {
-            mailbox.put_at("EAbc", "/receipt", b"one", T0);
-            mailbox.put_at("EAbc", "/receipt", b"two", T2);
+            mailbox.put_at("EAbc", "/receipt", b"one", T0).unwrap();
+            mailbox.put_at("EAbc", "/receipt", b"two", T2).unwrap();
             // A message whose time is not known, as one stored before times were kept.
-            mailbox.put("EAbc", "/reply", b"three");
+            mailbox.put("EAbc", "/reply", b"three").unwrap();
         })
         .unwrap();
     // Three messages, and the time of two.
@@ -139,44 +142,47 @@ fn what_a_mailbox_removes_is_removed_from_its_store_and_its_places_survive() {
 
     // The message with no time is taken to have come at the first removal that finds it.
     stored
-        .update(|mailbox| assert_eq!(mailbox.trim(T1, Some(T1), None), 1))
+        .update(|mailbox| assert_eq!(mailbox.trim(T1, Some(T1), None).unwrap(), 1))
         .unwrap();
     // One message and its time went; one time and one first place were written.
     assert_eq!(stored.store().len(), 5);
     let (_, store) = stored.into_parts();
     let opened = Mailbox::open(&store).unwrap();
     assert_eq!(
-        opened.from("EAbc", "/receipt", 0),
+        opened.from("EAbc", "/receipt", 0).unwrap(),
         vec![(1, b"two".to_vec())]
     );
-    assert_eq!(opened.count("EAbc", "/reply"), 1);
+    assert_eq!(opened.count("EAbc", "/reply").unwrap(), 1);
 
     // The reply came at T1 by the store's record, so a later removal takes it by its age.
     let mut stored = Stored::open(store, |store| Mailbox::open(store)).unwrap();
     stored
-        .update(|mailbox| assert_eq!(mailbox.trim(NOW, Some(NOW), None), 2))
+        .update(|mailbox| assert_eq!(mailbox.trim(NOW, Some(NOW), None).unwrap(), 2))
         .unwrap();
     // Nothing is held, and each topic's first place is on record.
     assert_eq!(stored.store().len(), 2);
     let (_, store) = stored.into_parts();
     let mut opened = Mailbox::open(&store).unwrap();
-    assert_eq!(opened.count("EAbc", "/receipt"), 0);
+    assert_eq!(opened.count("EAbc", "/receipt").unwrap(), 0);
     // A place is not given twice, though the store holds no message.
-    assert_eq!(opened.put_at("EAbc", "/receipt", b"four", NOW), 2);
-    assert_eq!(opened.put_at("EAbc", "/reply", b"five", NOW), 1);
+    assert_eq!(opened.put_at("EAbc", "/receipt", b"four", NOW).unwrap(), 2);
+    assert_eq!(opened.put_at("EAbc", "/reply", b"five", NOW).unwrap(), 1);
 
     // A message put and removed before anything was written leaves nothing in the store.
     let mut stored = Stored::new(Mailbox::new(), Memory::new()).unwrap();
     stored
         .update(|mailbox| {
-            mailbox.put_at("EAbc", "/receipt", b"gone", T0);
-            mailbox.put_at("EAbc", "/receipt", b"kept", T2);
-            mailbox.trim(NOW, Some(T1), None);
+            mailbox.put_at("EAbc", "/receipt", b"gone", T0).unwrap();
+            mailbox.put_at("EAbc", "/receipt", b"kept", T2).unwrap();
+            mailbox.trim(NOW, Some(T1), None).unwrap();
         })
         .unwrap();
     let (_, store) = stored.into_parts();
     assert_eq!(
-        Mailbox::open(&store).unwrap().from("EAbc", "/receipt", 0),
+        Mailbox::open(&store)
+            .unwrap()
+            .from("EAbc", "/receipt", 0)
+            .unwrap(),
         vec![(1, b"kept".to_vec())]
     );
 }
@@ -219,9 +225,11 @@ fn a_reader_that_asks_for_a_plain_stream_gets_messages_that_are_not_text() {
     let pre = icp.event.pre().to_string();
     let posted = host.answer(&http::put(&icp.encode_bytes().unwrap(), "/"));
     assert_eq!(posted.status, 204, "{}", posted.reason());
-    assert_eq!(host.mailbox.count(&pre, "/receipt"), 1);
+    assert_eq!(host.mailbox.count(&pre, "/receipt").unwrap(), 1);
     // A text message beside it, under another topic.
-    host.mailbox.put_at(&pre, "/reply", b"{\"text\":1}", NOW);
+    host.mailbox
+        .put_at(&pre, "/reply", b"{\"text\":1}", NOW)
+        .unwrap();
 
     let query = mailbox::query(
         &pre,
@@ -242,7 +250,7 @@ fn a_reader_that_asks_for_a_plain_stream_gets_messages_that_are_not_text() {
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].topic, "/reply");
     let mut places = topics(&["/receipt", "/reply"]);
-    assert!(!host.mailbox.events(&pre, &mut places).is_empty());
+    assert!(!host.mailbox.events(&pre, &mut places).unwrap().is_empty());
     assert_eq!(places["/receipt"], 1);
 
     // Asked for as a plain stream, both come as they are, with the places in a header.
@@ -254,7 +262,9 @@ fn a_reader_that_asks_for_a_plain_stream_gets_messages_that_are_not_text() {
     assert_eq!(stream.status, 200);
     assert_eq!(stream.header("Content-Type"), Some(http::CESR_STREAM));
     assert_eq!(stream.header(mailbox::NEXT), Some("/receipt=1,/reply=1"));
-    let receipt = host.mailbox.from(&pre, "/receipt", 0)[0].1.to_vec();
+    let receipt = host.mailbox.from(&pre, "/receipt", 0).unwrap()[0]
+        .1
+        .to_vec();
     assert!(std::str::from_utf8(&receipt).is_err() || receipt.contains(&b'\n'));
     let mut both = receipt.clone();
     both.extend(b"{\"text\":1}");
@@ -320,17 +330,23 @@ fn a_message_goes_where_the_recipient_says_and_else_to_one_of_its_witnesses() {
     assert_eq!(log.process(inception).unwrap(), Outcome::Accepted);
 
     // Witnesses with no URL on record are nowhere to send to.
-    assert_eq!(mailbox::reach(&endpoints, &log, &pre), Reach::Unknown);
-    assert_eq!(mailbox::reach(&endpoints, &log, "EUnknown"), Reach::Unknown);
+    assert_eq!(
+        mailbox::reach(&endpoints, &log, &pre).unwrap(),
+        Reach::Unknown
+    );
+    assert_eq!(
+        mailbox::reach(&endpoints, &log, "EUnknown").unwrap(),
+        Reach::Unknown
+    );
 
     // With a URL for one witness, a forwarding message goes to it.
     located(&mut endpoints, &log, &witness_key(1), "http://one.example/");
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &pre),
+        mailbox::reach(&endpoints, &log, &pre).unwrap(),
         Reach::OneOf(vec![witness_key(1).public_key()])
     );
     located(&mut endpoints, &log, &witness_key(2), "http://two.example/");
-    let Reach::OneOf(witnesses) = mailbox::reach(&endpoints, &log, &pre) else {
+    let Reach::OneOf(witnesses) = mailbox::reach(&endpoints, &log, &pre).unwrap() else {
         panic!("the witnesses take the message");
     };
     assert_eq!(witnesses.len(), 2);
@@ -340,7 +356,7 @@ fn a_message_goes_where_the_recipient_says_and_else_to_one_of_its_witnesses() {
     located(&mut endpoints, &log, &host, "http://mailbox.example/");
     named(&mut endpoints, &log, 1, &pre, "mailbox", &host.public_key());
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &pre),
+        mailbox::reach(&endpoints, &log, &pre).unwrap(),
         Reach::Each(vec![(Way::Forward, host.public_key())])
     );
 
@@ -349,7 +365,7 @@ fn a_message_goes_where_the_recipient_says_and_else_to_one_of_its_witnesses() {
     located(&mut endpoints, &log, &agent, "http://agent.example/");
     named(&mut endpoints, &log, 1, &pre, "agent", &agent.public_key());
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &pre),
+        mailbox::reach(&endpoints, &log, &pre).unwrap(),
         Reach::Each(vec![
             (Way::Direct, agent.public_key()),
             (Way::Forward, host.public_key())
@@ -467,7 +483,7 @@ fn a_watcher_keeps_evidence_of_a_fork_it_sees_and_gives_it_to_whoever_asks() {
         Endpoints::new(),
         Mailbox::new(),
     );
-    assert_eq!(opened.0.juror.evidence(&pre).len(), 1);
+    assert_eq!(opened.0.juror.evidence(&pre).unwrap().len(), 1);
     assert_eq!(ask(&mut opened, &asked).body, second.body);
 }
 
@@ -510,10 +526,16 @@ fn a_credential_travels_with_its_logs_in_one_stream_as_keripy_exports_it() {
     // The stream: key events, the registry's events with the place of each anchor, and the
     // credential with the place of the event that seals its issuance.
     let mut stream = Vec::new();
-    for message in log.kel(&pre).unwrap().replay_messages() {
+    for message in log
+        .kel(&pre)
+        .unwrap()
+        .replay_messages(0)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+    {
         stream.extend(message.encode_bytes().unwrap());
     }
-    for message in registries.replay(vcp.pre(), None, &log) {
+    for message in registries.replay(vcp.pre(), None, &log).unwrap() {
         assert!(message.seal_source.is_some());
         stream.extend(message.encode_bytes().unwrap());
     }
@@ -576,7 +598,7 @@ fn a_credential_travels_with_its_logs_in_one_stream_as_keripy_exports_it() {
     );
     assert!(report.ok, "{:?}", report.problems);
     assert!(matches!(
-        held.status(vcp.pre(), made.said(), &theirs),
+        held.status(vcp.pre(), made.said()).unwrap(),
         Status::Issued { .. }
     ));
 }
@@ -761,7 +783,10 @@ fn a_query_that_names_a_seal_is_answered_when_the_log_anchors_it() {
     );
     assert!(first.body.is_empty());
     let replayed = |host: &Host| {
-        let stream = host.mailbox.stream(asker.pre(), &mut topics(&["/replay"]));
+        let stream = host
+            .mailbox
+            .stream(asker.pre(), &mut topics(&["/replay"]))
+            .unwrap();
         Message::parse_bytes(&stream).unwrap()
     };
     assert!(replayed(&host).is_empty());

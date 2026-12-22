@@ -92,7 +92,11 @@ fn log_reopens(log: &Log) -> Log {
     let again = Log::open(&store).unwrap();
     for pre in log.identifiers() {
         let (was, is) = (log.kel(pre).unwrap(), again.kel(pre).unwrap());
-        assert_eq!(is.replay(), was.replay(), "{pre}");
+        assert_eq!(
+            is.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            was.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            "{pre}"
+        );
         assert_eq!(is.state(), was.state(), "{pre}");
     }
     assert_eq!(again.escrowed().len(), log.escrowed().len());
@@ -111,10 +115,10 @@ fn reopens(log: &Log, registries: &Registries) {
         again.identifiers().collect::<Vec<_>>(),
         registries.identifiers().collect::<Vec<_>>()
     );
-    for id in registries.identifiers() {
+    for id in registries.identifiers().map(Result::unwrap) {
         assert_eq!(
-            format!("{:?}", again.registry(id, &log)),
-            format!("{:?}", registries.registry(id, &log))
+            format!("{:?}", again.registry(&id).unwrap()),
+            format!("{:?}", registries.registry(&id).unwrap())
         );
     }
     assert_eq!(again.escrowed().count(), registries.escrowed().count());
@@ -262,7 +266,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         tel::Outcome::Accepted
     );
     assert_eq!(registries.escrowed().count(), 0);
-    let held = registries.registry(&registry, &log).unwrap();
+    let held = registries.registry(&registry).unwrap().unwrap();
     assert!(!held.no_backers());
     assert_eq!(
         (held.backers(), held.threshold()),
@@ -298,6 +302,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
             .unwrap()
             .event_at(place.0 - 1)
             .unwrap()
+            .unwrap()
             .said()
             .to_string(),
     ));
@@ -307,11 +312,11 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     );
     rotation.seal_source = Some(place.clone());
     registries.process_message(&rotation, &log).unwrap();
-    let held = registries.registry(&registry, &log).unwrap();
+    let held = registries.registry(&registry).unwrap().unwrap();
     assert_eq!(held.backers(), [b0.clone(), b1.clone()]);
-    assert_eq!(held.management().len(), 2);
-    assert_eq!(held.management()[1].anchored_at, place.0);
-    assert_eq!(held.management()[1].signatures.len(), 2);
+    assert_eq!(held.management().unwrap().len(), 2);
+    assert_eq!(held.management().unwrap()[1].anchored_at, place.0);
+    assert_eq!(held.management().unwrap()[1].signatures.len(), 2);
 
     // The simple events belong to a registry that states NB.
     let iss = tel::issue(CREDENTIAL, &registry, DT).unwrap();
@@ -335,16 +340,18 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     let issued = issuer.anchor(&bis, &mut log);
     registries.retry(&log);
     assert_eq!(
-        registries.status(&registry, CREDENTIAL, &log),
+        registries.status(&registry, CREDENTIAL).unwrap(),
         Status::Issued {
             anchored_at: issued.0
         }
     );
     assert_eq!(
         registries
-            .registry(&registry, &log)
+            .registry(&registry)
             .unwrap()
-            .signatures(CREDENTIAL)[0]
+            .unwrap()
+            .signatures(CREDENTIAL)
+            .unwrap()[0]
             .len(),
         2
     );
@@ -366,7 +373,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         .process_message(&backed(&cut, &[(1, 0)]), &log)
         .unwrap();
     assert_eq!(
-        registries.registry(&registry, &log).unwrap().backers(),
+        registries.registry(&registry).unwrap().unwrap().backers(),
         std::slice::from_ref(&b1)
     );
     let brv = tel::backed_revoke(CREDENTIAL, &registry, 2, cut.said(), bis.said(), DT).unwrap();
@@ -379,7 +386,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
         .process_message(&backed(&brv, &[(1, 0)]), &log)
         .unwrap();
     assert_eq!(
-        registries.status(&registry, CREDENTIAL, &log),
+        registries.status(&registry, CREDENTIAL).unwrap(),
         Status::Revoked {
             issued_at: issued.0,
             revoked_at: revoked.0
@@ -393,7 +400,7 @@ fn a_registry_with_backers_takes_events_its_backers_sign() {
     message.receipts = vec![(b1.clone(), backer(1).sign(&second.raw))];
     registries.process_message(&message, &log).unwrap();
     assert!(matches!(
-        registries.status(&registry, other, &log),
+        registries.status(&registry, other).unwrap(),
         Status::Issued { .. }
     ));
     reopens(&log, &registries);
@@ -436,7 +443,12 @@ fn a_witness_backs_a_registry_that_names_it() {
         signed
     );
     assert_eq!(
-        w.tel.registry(&registry, &w.log).unwrap().management()[0]
+        w.tel
+            .registry(&registry)
+            .unwrap()
+            .unwrap()
+            .management()
+            .unwrap()[0]
             .signatures
             .len(),
         2
@@ -533,7 +545,11 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
     let plain = tel::registry_incept(&issuer.pre, NONCE).unwrap();
     issuer.anchor(&plain, &mut log);
     registries.process(plain.clone(), &log).unwrap();
-    assert!(registries.registry(plain.pre(), &log).unwrap().no_backers());
+    assert!(registries
+        .registry(plain.pre())
+        .unwrap()
+        .unwrap()
+        .no_backers());
     let vrt = tel::registry_rotate(
         plain.pre(),
         plain.said(),
@@ -613,9 +629,11 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
     assert_eq!(registries.escrowed().count(), 0);
     assert_eq!(
         registries
-            .registry(&registry, &log)
+            .registry(&registry)
+            .unwrap()
             .unwrap()
             .management()
+            .unwrap()
             .len(),
         2
     );
@@ -677,7 +695,7 @@ fn registry_rotation_and_backed_events_keep_their_rules() {
         tel::Outcome::Accepted
     );
     assert!(matches!(
-        registries.status(&registry, bis.pre(), &log),
+        registries.status(&registry, bis.pre()).unwrap(),
         Status::Revoked { .. }
     ));
     // An issuance that names one registry in `ii` and another in `ra` is refused.
@@ -710,7 +728,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
     issuer.anchor(&iis, &mut log);
     registries.process(iis.clone(), &log).unwrap();
     assert_eq!(
-        registries.digest_of(plain.pre(), name, &log).as_deref(),
+        registries.digest_of(plain.pre(), name).unwrap().as_deref(),
         Some(CREDENTIAL)
     );
     // The revocation is of the same kind and holds the same digest.
@@ -724,7 +742,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
     issuer.anchor(&irv, &mut log);
     registries.process(irv, &log).unwrap();
     assert!(matches!(
-        registries.status(plain.pre(), name, &log),
+        registries.status(plain.pre(), name).unwrap(),
         Status::Revoked { .. }
     ));
 
@@ -764,7 +782,7 @@ fn a_credential_named_by_another_identifier_carries_its_digest() {
         .process_message(&backed(&ibr, &[(0, 0)]), &log)
         .unwrap();
     assert!(matches!(
-        registries.status(vcp.pre(), name, &log),
+        registries.status(vcp.pre(), name).unwrap(),
         Status::Revoked { .. }
     ));
     refused(
@@ -791,7 +809,7 @@ fn registry_events_travel_with_their_attachments() {
     let read = Message::parse_stream(&stream).unwrap();
     assert_eq!(read, [message]);
     registries.process_message(&read[0], &log).unwrap();
-    assert!(registries.registry(vcp.pre(), &log).is_some());
+    assert!(registries.registry(vcp.pre()).unwrap().is_some());
     reopens(&log, &registries);
 }
 
@@ -870,9 +888,15 @@ fn a_registrar_supports_an_event_by_anchoring_it_on_its_ledger() {
             said: icp.said().into()
         }
     );
-    first.anchored(&entry);
-    assert!(first.log.on_ledger(&pre, icp.said(), &r0));
-    assert_eq!(witness::tally(&first.log, &pre, 0).unwrap().receipts, 1);
+    first.anchored(&entry).unwrap();
+    assert!(first.log.on_ledger(&pre, icp.said(), &r0).unwrap());
+    assert_eq!(
+        witness::tally(&first.log, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        1
+    );
     // Another event, for the validator to be told of below.
     let other = incept(&Inception {
         next: vec![key_digest(&signer(7).public_key())],
@@ -882,27 +906,37 @@ fn a_registrar_supports_an_event_by_anchoring_it_on_its_ledger() {
     assert_ne!(other.said(), icp.said());
 
     // The validator reads the ledgers and tells its log what it found.
-    validator.anchored_on_ledger(&pre, icp.said(), &r0);
+    validator.anchored_on_ledger(&pre, icp.said(), &r0).unwrap();
     assert!(validator.kel(&pre).is_none());
     // An anchoring by an identifier that is not one of the registrars does not count.
-    validator.anchored_on_ledger(&pre, icp.said(), &backer(9).public_key());
+    validator
+        .anchored_on_ledger(&pre, icp.said(), &backer(9).public_key())
+        .unwrap();
     assert!(validator.kel(&pre).is_none());
     // Nor does one of another event.
-    validator.anchored_on_ledger(&pre, other.said(), &r1);
+    validator
+        .anchored_on_ledger(&pre, other.said(), &r1)
+        .unwrap();
     assert!(validator.kel(&pre).is_none());
-    validator.anchored_on_ledger(&pre, icp.said(), &r2);
-    let tally = witness::tally(&validator, &pre, 0).unwrap();
+    validator.anchored_on_ledger(&pre, icp.said(), &r2).unwrap();
+    let tally = witness::tally(&validator, &pre, 0).unwrap().unwrap();
     assert_eq!(
         (tally.receipts, tally.threshold, tally.witnesses),
         (2, 2, 3)
     );
-    assert!(witness::agreed(&validator, &pre, 0, None));
-    assert!(!witness::agreed(&validator, &pre, 0, Some(3)));
+    assert!(witness::agreed(&validator, &pre, 0, None).unwrap());
+    assert!(!witness::agreed(&validator, &pre, 0, Some(3)).unwrap());
 
     // A registrar that is not named gives no entry.
     let mut outside = Registrar::new(&backer(9).public_key()).unwrap();
-    outside.log.anchored_on_ledger(&pre, icp.said(), &r0);
-    outside.log.anchored_on_ledger(&pre, icp.said(), &r1);
+    outside
+        .log
+        .anchored_on_ledger(&pre, icp.said(), &r0)
+        .unwrap();
+    outside
+        .log
+        .anchored_on_ledger(&pre, icp.said(), &r1)
+        .unwrap();
     assert_eq!(
         outside
             .register(signed(icp.clone(), &signer(1)), Source::Local)
@@ -914,11 +948,11 @@ fn a_registrar_supports_an_event_by_anchoring_it_on_its_ledger() {
     assert_eq!(registrar::seal(&icp, &r1).as_deref(), Some(block));
     assert_eq!(registrar::seal(&icp, &backer(9).public_key()), None);
     assert_eq!(
-        registrar::designation(&validator, &pre, &r1),
+        registrar::designation(&validator, &pre, &r1).unwrap(),
         Some((0, block.to_string()))
     );
     assert_eq!(
-        registrar::designation(&validator, &pre, &backer(9).public_key()),
+        registrar::designation(&validator, &pre, &backer(9).public_key()).unwrap(),
         None
     );
     let heading = Heading {
@@ -961,7 +995,7 @@ fn a_log_moves_between_witnesses_and_registrars() {
     let pre = icp.pre().to_string();
     assert_eq!(registrar::seal(&icp, &r0).as_deref(), Some(block));
     let mut log = Log::new();
-    log.anchored_on_ledger(&pre, icp.said(), &r0);
+    log.anchored_on_ledger(&pre, icp.said(), &r0).unwrap();
     assert_eq!(
         log.receive(signed(icp.clone(), &signer(1)), Source::Remote)
             .unwrap(),
@@ -990,7 +1024,7 @@ fn a_log_moves_between_witnesses_and_registrars() {
     )
     .unwrap();
     let rotation = signed(rot.clone(), &signer(2));
-    log.anchored_on_ledger(&pre, rot.said(), &w);
+    log.anchored_on_ledger(&pre, rot.said(), &w).unwrap();
     assert_eq!(
         log.receive(rotation.clone(), Source::Remote).unwrap(),
         Outcome::Escrowed(Escrow::PartlyWitnessed)
@@ -1002,6 +1036,6 @@ fn a_log_moves_between_witnesses_and_registrars() {
         Outcome::Accepted
     );
     assert!(!log.kel(&pre).unwrap().state().unwrap().registrar_backers);
-    assert_eq!(registrar::designation(&log, &pre, &r0), None);
+    assert_eq!(registrar::designation(&log, &pre, &r0).unwrap(), None);
     log_reopens(&log);
 }

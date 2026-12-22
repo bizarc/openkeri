@@ -74,7 +74,7 @@ impl Observer {
     /// then one credential's, or every credential's where none is named.
     pub fn replay(&self, registry: &str, credential: Option<&str>) -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        for message in self.tel.replay(registry, credential, &self.log) {
+        for message in self.tel.replay(registry, credential, &self.log)? {
             out.extend(message.encode_bytes()?);
         }
         Ok(out)
@@ -83,16 +83,24 @@ impl Observer {
     /// The events of a registry of the specification as a stream to send. An event taken in
     /// under a Merkle root is sent like any other; its proof travels beside the stream
     /// ([`Observer::proofs`]), and a reader takes the proofs in first.
-    pub fn stream(&self, rd: &str) -> Option<Vec<u8>> {
-        let held = self.registries.registry(rd, &self.log)?;
-        Some(held.events().flat_map(|event| event.raw.clone()).collect())
+    pub fn stream(&self, rd: &str) -> Result<Option<Vec<u8>>> {
+        let Some(held) = self.registries.registry(rd)? else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for event in held.events() {
+            out.extend(&event?.raw);
+        }
+        Ok(Some(out))
     }
 
     /// The proofs of a registry's events that were taken in under a Merkle root, as JSON to
     /// send beside the stream: each under its event's sequence number in hex.
-    pub fn proofs(&self, rd: &str) -> Option<Vec<u8>> {
-        let held = self.registries.registry(rd, &self.log)?;
-        Some(held.proofs().to_string().into_bytes())
+    pub fn proofs(&self, rd: &str) -> Result<Option<Vec<u8>>> {
+        match self.registries.registry(rd)? {
+            Some(held) => Ok(Some(held.proofs()?.to_string().into_bytes())),
+            None => Ok(None),
+        }
     }
 
     /// Takes the proofs of a registry's events, as [`Observer::proofs`] gives them, ahead of
@@ -100,7 +108,7 @@ impl Observer {
     pub fn take_proofs(&mut self, rd: &str, bytes: &[u8]) -> Result<usize> {
         let proofs = serde_json::from_slice(bytes)
             .map_err(|e| crate::Error(format!("the proofs are not JSON: {e}")))?;
-        self.registries.offer_proofs(rd, &proofs, &self.log)
+        self.registries.offer_proofs(rd, &proofs)
     }
 
     /// What a store holds: the logs, and the registries taken in again against them.
@@ -109,8 +117,8 @@ impl Observer {
     }
 
     /// The same, read through the store: at most `limit` key event logs in memory, and at most
-    /// `limit` registries of each kind, and each of the rest read back and verified again when
-    /// it is asked for ([`Log::open_through`]).
+    /// `limit` registries of each kind, with the latest events of each. The rest is read from
+    /// the store when it is asked for ([`Log::open_through`]).
     pub fn open_through<S>(store: &S, limit: usize) -> Result<Self>
     where
         S: Store + Clone + Send + Sync + 'static,

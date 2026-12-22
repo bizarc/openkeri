@@ -262,20 +262,19 @@ fn proof() -> Value {
 #[test]
 fn a_proof_offered_again_when_the_waiting_proofs_are_full_is_kept_in_its_place() {
     // The limit refuses a new place; a proof for a place already waiting replaces it.
-    let log = Log::new();
     let mut registries = Registries::new();
     let full: serde_json::Map<String, Value> = (0..registry::WAITING_PROOFS)
         .map(|sn| (format!("{sn:x}"), proof()))
         .collect();
     assert_eq!(
         registries
-            .offer_proofs(DIGEST, &Value::Object(full), &log)
+            .offer_proofs(DIGEST, &Value::Object(full))
             .unwrap(),
         registry::WAITING_PROOFS
     );
     assert_eq!(
         registries
-            .offer_proofs(DIGEST, &json!({ "1": proof() }), &log)
+            .offer_proofs(DIGEST, &json!({ "1": proof() }))
             .unwrap(),
         1
     );
@@ -283,7 +282,6 @@ fn a_proof_offered_again_when_the_waiting_proofs_are_full_is_kept_in_its_place()
         registries.offer_proofs(
             DIGEST,
             &json!({ format!("{:x}", registry::WAITING_PROOFS): proof() }),
-            &log,
         ),
         "proofs already wait for their events",
     );
@@ -312,11 +310,11 @@ fn an_update_whose_prior_is_not_the_event_before_it_is_refused() {
 
 #[test]
 fn a_disclosed_block_whose_digest_does_not_hold_is_refused() {
-    let (issuer, mut registries, rip) = held();
+    let (_, mut registries, rip) = held();
     let mut block = Blinded::new(NONCE, DIGEST, "issued").unwrap();
     block.ts = "revoked".into();
     refused(
-        registries.disclose(rip.said(), block, &issuer.log),
+        registries.disclose(rip.said(), block),
         "the digest of the blinded block is not the digest of the block",
     );
 }
@@ -331,7 +329,6 @@ fn a_salt_is_not_tried_against_a_registry_not_held() {
             &[],
             &[],
             None,
-            &Log::new(),
         ),
         &format!("the registry {DIGEST} is not held"),
     );
@@ -374,7 +371,7 @@ fn a_stored_inception_of_another_registry_under_a_registrys_name_is_refused() {
         .unwrap();
     refused(
         Registries::open_through(&store, &issuer.log, 4),
-        "the store holds events of another registry under",
+        "under a key that is not its place",
     );
 }
 
@@ -393,7 +390,7 @@ fn a_stored_record_with_no_sequence_number_is_refused_whether_read_whole_or_thro
         .unwrap();
     refused(
         Registries::open_through(&store, &issuer.log, 4),
-        "a registry event of the store has a key of two parts, and the one of stray is not",
+        "a registry event of the store has a key of two parts",
     );
     refused(
         Registries::open(&store, &issuer.log),

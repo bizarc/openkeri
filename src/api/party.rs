@@ -488,7 +488,7 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
             c.states.process(event, &c.log)?;
             // The blocks attached open the registry's blinded updates for whoever holds them.
             for block in message.blinded {
-                c.states.disclose(&rd, block, &c.log)?;
+                c.states.disclose(&rd, block)?;
             }
             json!({ "outcome": "accepted" })
         }
@@ -534,13 +534,13 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
         let Some(by_registry) = proofs.as_object() else {
             return err("'proofs' is a map by registry");
         };
-        let (states, log) = match &mut party.kind {
-            Kind::Controller(c) => (&mut c.states, &c.log),
-            Kind::Observer(o) => (&mut o.registries, &o.log),
+        let states = match &mut party.kind {
+            Kind::Controller(c) => &mut c.states,
+            Kind::Observer(o) => &mut o.registries,
             _ => return err("this party holds no registries of the specification"),
         };
         for (rd, proofs) in by_registry {
-            states.offer_proofs(rd, proofs, log)?;
+            states.offer_proofs(rd, proofs)?;
         }
     }
     match &mut party.kind {
@@ -787,7 +787,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
         }
         "registry" => {
             let (rd, credential) = (text(args, "registry")?, text(args, "credential")?);
-            let stated = match c.states.state(&rd, &credential, &c.log) {
+            let stated = match c.states.state(&rd, &credential)? {
                 registry::State::Unstated => json!({ "known": true, "state": null }),
                 registry::State::Stated(s) => {
                     json!({ "known": true, "state": s.state, "at": count(s.at), "anchored_at": count(s.anchored_at) })
@@ -797,7 +797,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 }
             };
             Ok(
-                json!({ "status": status(&c.registries.status(&rd, &credential, &c.log)), "stated": stated }),
+                json!({ "status": status(&c.registries.status(&rd, &credential)?), "stated": stated }),
             )
         }
         "disclose" if args.contains_key("salt") => {
@@ -824,7 +824,6 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                 &credentials,
                 &states,
                 bound,
-                &c.log,
             )?;
             Ok(json!({ "disclosed": n }))
         }
@@ -833,7 +832,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             let blocks = registry::Blinded::read(&text(args, "attachment")?)?;
             let n = blocks.len();
             for block in blocks {
-                c.states.disclose(&rd, block, &c.log)?;
+                c.states.disclose(&rd, block)?;
             }
             Ok(json!({ "disclosed": n }))
         }
@@ -876,12 +875,12 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             let (cid, role) = (text(args, "cid")?, text(args, "role")?);
             let found: Vec<Value> = c
                 .endpoints
-                .endpoints(&cid, &role, &c.log)
+                .endpoints(&cid, &role, &c.log)?
                 .into_iter()
                 .map(|e| json!({ "eid": e.eid, "scheme": e.scheme, "url": e.url }))
                 .collect();
             Ok(
-                json!({ "endpoints": found, "authorized": c.endpoints.authorized(&cid, &role, &c.log) }),
+                json!({ "endpoints": found, "authorized": c.endpoints.authorized(&cid, &role, &c.log)? }),
             )
         }
         "introduced" => {
@@ -912,24 +911,24 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
         }
         "reach" => {
             let pre = text(args, "pre")?;
-            let named = |way: Way, eid: String| {
+            let named = |(way, eid): (Way, String)| -> Result<Value> {
                 let urls: Vec<String> = c
                     .endpoints
-                    .locations(&eid)
+                    .locations(&eid)?
                     .into_iter()
                     .map(|e| e.url)
                     .collect();
-                json!({ "eid": eid, "forward": way == Way::Forward, "urls": urls })
+                Ok(json!({ "eid": eid, "forward": way == Way::Forward, "urls": urls }))
             };
-            Ok(match mailbox::reach(&c.endpoints, &c.log, &pre) {
+            Ok(match mailbox::reach(&c.endpoints, &c.log, &pre)? {
                 Reach::Each(each) => json!({
-                    "each": each.into_iter().map(|(way, eid)| named(way, eid)).collect::<Vec<_>>(),
+                    "each": each.into_iter().map(named).collect::<Result<Vec<_>>>()?,
                 }),
                 Reach::OneOf(witnesses) => json!({
                     "one_of": witnesses
                         .into_iter()
-                        .map(|eid| named(Way::Forward, eid))
-                        .collect::<Vec<_>>(),
+                        .map(|eid| named((Way::Forward, eid)))
+                        .collect::<Result<Vec<_>>>()?,
                 }),
                 Reach::Unknown => json!({}),
             })
@@ -938,7 +937,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             let Some(Value::Object(sad)) = args.get("notice") else {
                 return err("the argument 'notice' is missing or is not a map");
             };
-            let standing = match notice::compare(&Notice::from_sad(sad)?, &c.log) {
+            let standing = match notice::compare(&Notice::from_sad(sad)?, &c.log)? {
                 notice::Standing::Same => "same",
                 notice::Standing::Behind => "behind",
                 notice::Standing::Ahead => "ahead",
@@ -959,7 +958,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
         }
         "approval" => {
             let delegated = event_arg(args, "event")?;
-            match delegation::approval(&c.log, &text(args, "delegator")?, &delegated) {
+            match delegation::approval(&c.log, &text(args, "delegator")?, &delegated)? {
                 Some(message) => Ok(json!({ "approved": true, "message": encoded(&message)? })),
                 None => Ok(json!({ "approved": false })),
             }
@@ -1008,11 +1007,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             } else if let Some(member) = optional_text(args, "member")? {
                 // The member's key is the keeper's: the first of its current keys that the
                 // keeper holds.
-                let keys = c
-                    .log
-                    .kel(&member)
-                    .and_then(|kel| kel.state().cloned())
-                    .map(|s| s.keys.clone());
+                let keys = c.log.latest(&member)?.map(|state| state.keys);
                 let held = c.keeper.as_ref().and_then(|keeper| {
                     keys.iter()
                         .flatten()
@@ -1085,13 +1080,13 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             Ok(json!({ "report": report(&c.ipex.verify(&grant, &held)?) }))
         }
         "examine" => {
-            let found = c.juror.examine(&c.log);
+            let found = c.juror.examine(&c.log)?;
             let pre = optional_text(args, "pre")?;
             let listed: Vec<Value> = match &pre {
                 Some(pre) => c
                     .juror
-                    .evidence(pre)
-                    .into_iter()
+                    .evidence(pre)?
+                    .iter()
                     .map(evidence)
                     .collect::<Result<_>>()?,
                 None => vec![],
@@ -1257,7 +1252,7 @@ fn poll(args: &Args) -> Result<Value> {
                 _ => return err(format!("the party {handle} is not an open watcher")),
             }
         }
-        Ok(match watch::poll(&watchers, &pre, quorum) {
+        Ok(match watch::poll(&watchers, &pre, quorum)? {
             watch::Agreement::Unknown => json!({ "agreement": "unknown" }),
             watch::Agreement::Agreed { sn, said } => {
                 json!({ "agreement": "agreed", "sn": count(sn), "said": said })
@@ -1299,9 +1294,9 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "state" => with(args, |party| {
             let log = party.log();
             Ok(match optional_text(args, "pre")? {
-                Some(pre) => json!({ "identifier": identifier(log, &pre) }),
+                Some(pre) => json!({ "identifier": identifier(log, &pre)? }),
                 None => {
-                    json!({ "identifiers": log.identifiers().map(|pre| identifier(log, pre)).collect::<Vec<_>>() })
+                    json!({ "identifiers": log.identifiers().map(|pre| identifier(log, pre)).collect::<Result<Vec<_>>>()? })
                 }
             })
         }),
@@ -1311,10 +1306,10 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             if party.tel().is_none() && party.states().is_none() {
                 return err("this party holds no registries");
             }
-            let mut messages = party
-                .tel()
-                .map(|r| r.replay(&rd, credential.as_deref(), party.log()))
-                .unwrap_or_default();
+            let mut messages = match party.tel() {
+                Some(tel) => tel.replay(&rd, credential.as_deref(), party.log())?,
+                None => Vec::new(),
+            };
             if messages.is_empty() {
                 if let Some(states) = party.states() {
                     messages = states.replay(&rd, credential.as_deref(), party.log())?;
@@ -1331,18 +1326,18 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         }),
         "log" => with(args, |party| {
             let pre = text(args, "pre")?;
-            let Some(kel) = party.log().kel(&pre) else {
+            let Some(kel) = party.log().read(&pre)? else {
                 return err(format!("the party holds no log of {pre}"));
             };
             let mut stream = Vec::new();
-            for message in kel.replay_messages() {
-                stream.extend(message.encode_bytes()?);
+            for message in kel.replay_messages(0) {
+                stream.extend(message?.encode_bytes()?);
             }
             Ok(json!({ "stream": given(&stream) }))
         }),
         "notice" => with(args, |party| {
             let pre = text(args, "pre")?;
-            let Some(kel) = party.log().kel(&pre) else {
+            let Some(kel) = party.log().read(&pre)? else {
                 return err(format!("the party holds no log of {pre}"));
             };
             Ok(json!({ "notice": Notice::of(&kel, &text(args, "dt")?)?.to_sad()? }))
@@ -1350,9 +1345,9 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "tally" => with(args, |party| {
             let (pre, sn) = (text(args, "pre")?, number(args, "sn", None)?.into());
             let log = party.log();
-            Ok(match witness::tally(log, &pre, sn) {
+            Ok(match witness::tally(log, &pre, sn)? {
                 Some(t) => {
-                    json!({ "held": true, "receipts": t.receipts, "threshold": t.threshold, "witnesses": t.witnesses, "agreed": witness::agreed(log, &pre, sn, None) })
+                    json!({ "held": true, "receipts": t.receipts, "threshold": t.threshold, "witnesses": t.witnesses, "agreed": witness::agreed(log, &pre, sn, None)? })
                 }
                 None => json!({ "held": false }),
             })
@@ -1363,25 +1358,25 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 true => Some(number(args, "bytes", None)? as usize),
                 false => None,
             };
-            let removed = party.mailbox.trim(&now, before.as_deref(), bytes);
+            let removed = party.mailbox.trim(&now, before.as_deref(), bytes)?;
             Ok(json!({ "removed": removed }))
         }),
         "proofs" => with(args, |party| {
             let rd = text(args, "registry")?;
-            let (states, log) = match &party.kind {
-                Kind::Controller(c) => (&c.states, &c.log),
-                Kind::Observer(o) => (&o.registries, &o.log),
+            let states = match &party.kind {
+                Kind::Controller(c) => &c.states,
+                Kind::Observer(o) => &o.registries,
                 _ => return err("this party holds no registries of the specification"),
             };
-            match states.registry(&rd, log) {
-                Some(held) => Ok(json!({ "held": true, "proofs": held.proofs() })),
+            match states.registry(&rd)? {
+                Some(held) => Ok(json!({ "held": true, "proofs": held.proofs()? })),
                 None => Ok(json!({ "held": false })),
             }
         }),
         "wanted" => with(args, |party| {
             let wanted: Vec<Value> = party
                 .log()
-                .wanted()
+                .wanted()?
                 .iter()
                 .map(|(registrar, e)| json!({ "registrar": registrar, "pre": e.pre, "sn": count(e.sn), "said": e.said }))
                 .collect();
@@ -1397,14 +1392,14 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
                 Kind::Registrar(r) => &mut r.log,
                 Kind::Observer(o) => &mut o.log,
             };
-            log.anchored_on_ledger(&pre, &said, &registrar);
-            Ok(json!({ "wanted": log.wanted().len() }))
+            log.anchored_on_ledger(&pre, &said, &registrar)?;
+            Ok(json!({ "wanted": log.wanted()?.len() }))
         }),
         "due" => with(args, |party| match &mut party.kind {
             Kind::Registrar(r) => {
                 let anchored = number(args, "anchored", Some(0))? as usize;
                 for entry in r.due().iter().take(anchored).cloned().collect::<Vec<_>>() {
-                    r.anchored(&entry);
+                    r.anchored(&entry)?;
                 }
                 let due: Vec<Value> = r
                     .due()

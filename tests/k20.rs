@@ -128,6 +128,14 @@ fn a_log_past_its_limit_reads_each_identifier_back_from_its_store() {
     assert_eq!(Log::open(&shared).unwrap().identifiers().count(), 13);
 }
 
+/// The key of the last stored event of `pre`.
+fn last_event(shared: &Shared<Memory>, pre: &str) -> Vec<u8> {
+    let events = shared.range("kel.event", &[]).unwrap();
+    let mut keys = events.into_iter().map(|(key, _)| key);
+    keys.rfind(|key| store::parts(key).unwrap()[0] == pre)
+        .unwrap()
+}
+
 /// The key of the first stored event of `pre` and the stored record of another event.
 fn swap(shared: &Shared<Memory>, pre: &str, other: &str) -> Change {
     let events = shared.range("kel.event", &[]).unwrap();
@@ -148,25 +156,34 @@ fn swap(shared: &Shared<Memory>, pre: &str, other: &str) -> Change {
 fn a_store_altered_after_the_log_opened_is_found_when_a_log_is_read_back() {
     let (mut shared, mut parties) = many_logs(3);
     let log = Log::open_through(&shared, 1).unwrap();
-    // The logs are read in the order of their identifiers, and the last one read stays in
+    // The events are read in the order they were taken in, and the last log read stays in
     // memory: the first two are in the store alone.
     assert_eq!((log.identifiers().count(), log.in_memory()), (3, 1));
-    let sorted: Vec<String> = log.identifiers().cloned().collect();
-    let (first, second) = (sorted[0].clone(), sorted[1].clone());
-    let at = parties.iter().position(|p| p.pre == first).unwrap();
+    let (first, second) = (parties[0].pre.clone(), parties[1].pre.clone());
 
     // The store is changed under the log: the first identifier's inception is replaced by the
     // second's.
     shared.apply(&[swap(&shared, &first, &second)]).unwrap();
 
-    // The log of the first identifier no longer verifies, so it is not given, and an event of
-    // it is refused rather than starting the log again.
+    // What reads the altered event is an error, and never a log without it.
     let mut log = log;
+    let kel = log.read(&first).unwrap().unwrap();
+    assert!(kel.message_at(0).is_err());
+    assert!(kel.messages().any(|m| m.is_err()));
+    assert!(kel.replay_messages(0).any(|m| m.is_err()));
+    let kel = log.read(&second).unwrap().unwrap();
+    assert!(kel.messages().all(|m| m.is_ok()));
+
+    // Where the latest event is the altered one, the log is not given, and an event of it is
+    // refused rather than starting the log again.
+    let latest = last_event(&shared, &first);
+    shared
+        .apply(&[Change::put("kel.event", latest, b"{}".to_vec())])
+        .unwrap();
+    let ixn = parties[0].interact(vec![]);
+    assert!(log.process(ixn).is_err());
+    assert!(log.read(&first).is_err());
     assert!(log.kel(&first).is_none());
-    assert!(log.kel(&second).is_some());
-    let ixn = parties[at].interact(vec![]);
-    let refused = log.process(ixn).unwrap_err();
-    assert!(refused.0.contains("the store holds"), "{refused}");
 
     // Opened again, whole or through the store, the altered store is refused.
     assert!(Log::open(&shared).is_err());
@@ -251,7 +268,7 @@ fn many_registries(count: u8) -> Registries {
 }
 
 fn stated(observer: &Observer, rd: &str, td: &str) -> Option<String> {
-    match observer.registries.state(rd, td, &observer.log) {
+    match observer.registries.state(rd, td).unwrap() {
         registry::State::Stated(standing) => Some(standing.state),
         _ => None,
     }
@@ -271,7 +288,7 @@ fn registries_past_their_limit_are_read_back_and_taken_in_again() {
     assert_eq!(through.registries.in_memory(), 2);
     for (registry, credential, _) in &held.tel {
         assert!(matches!(
-            through.tel.status(registry, credential, &through.log),
+            through.tel.status(registry, credential).unwrap(),
             Status::Issued { .. }
         ));
     }
@@ -307,7 +324,7 @@ fn registries_past_their_limit_are_read_back_and_taken_in_again() {
 
     let again = Observer::open(&held.shared).unwrap();
     assert!(matches!(
-        again.tel.status(&registry, &credential, &again.log),
+        again.tel.status(&registry, &credential).unwrap(),
         Status::Revoked { .. }
     ));
     assert_eq!(stated(&again, &rd, &credential).as_deref(), Some("revoked"));
@@ -325,32 +342,39 @@ fn a_mailbox_keeps_its_messages_in_its_store() {
     for n in 0..10u8 {
         stored
             .update(|m| m.put_at("EAbc", "/receipt", &[n; 100], DT))
+            .unwrap()
             .unwrap();
     }
     let mut stored = Stored::open(shared.clone(), Mailbox::open_through).unwrap();
-    let held = stored.held_mut().from("EAbc", "/receipt", 7);
+    let held = stored.held_mut().from("EAbc", "/receipt", 7).unwrap();
     assert_eq!(
         held,
         vec![(7, vec![7; 100]), (8, vec![8; 100]), (9, vec![9; 100])]
     );
-    assert_eq!(stored.held_mut().size("EAbc"), 1000);
+    assert_eq!(stored.held_mut().size("EAbc").unwrap(), 1000);
 
     // A message put now is written, and read back like the others.
     let place = stored
         .update(|m| m.put_at("EAbc", "/receipt", b"new", DT))
+        .unwrap()
         .unwrap();
     assert_eq!(place, 10);
     assert_eq!(
-        stored.held_mut().from("EAbc", "/receipt", 10),
+        stored.held_mut().from("EAbc", "/receipt", 10).unwrap(),
         vec![(10, b"new".to_vec())]
     );
 
     // Trimmed by size, the oldest go, from memory and from the store.
-    let removed = stored.update(|m| m.trim(DT, None, Some(503))).unwrap();
+    let removed = stored
+        .update(|m| m.trim(DT, None, Some(503)).unwrap())
+        .unwrap();
     assert_eq!(removed, 5);
     let opened = Mailbox::open(&shared).unwrap();
-    assert_eq!(opened.from("EAbc", "/receipt", 0).len(), 6);
-    assert_eq!(opened.from("EAbc", "/receipt", 0)[0], (5, vec![5; 100]));
+    assert_eq!(opened.from("EAbc", "/receipt", 0).unwrap().len(), 6);
+    assert_eq!(
+        opened.from("EAbc", "/receipt", 0).unwrap()[0],
+        (5, vec![5; 100])
+    );
 }
 
 /// A value that is wiped when it is dropped.

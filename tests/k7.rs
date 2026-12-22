@@ -817,7 +817,7 @@ fn a_record_takes_only_a_later_update() {
         take(&mut records, "3", Some(json!("blue")), signed(Some(0), T1)),
         Taken::Stale(_)
     ));
-    assert_eq!(records.value("A", "color"), Some(&json!("red")));
+    assert_eq!(records.value("A", "color").unwrap(), Some(json!("red")));
     // The same key state and a later date: accepted.
     assert_eq!(
         take(&mut records, "4", Some(json!("green")), signed(Some(0), T2)),
@@ -842,8 +842,8 @@ fn a_record_takes_only_a_later_update() {
         take(&mut records, "7", None, signed(Some(3), T1)),
         Taken::Accepted
     );
-    assert_eq!(records.value("A", "color"), None);
-    assert_eq!(records.record("A", "color").unwrap().said, "7");
+    assert_eq!(records.value("A", "color").unwrap(), None);
+    assert_eq!(records.record("A", "color").unwrap().unwrap().said, "7");
     assert!(matches!(
         take(&mut records, "5", Some(json!("blue")), signed(Some(3), T0)),
         Taken::Stale(_)
@@ -892,14 +892,16 @@ fn a_record_takes_only_a_later_update() {
     use openkeri::store::{Memory, Stored};
     let was: Vec<(String, String, openkeri::bada::Record)> = records
         .all()
-        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .map(Result::unwrap)
+        .map(|(by, name, record)| (by, name, record.into_owned()))
         .collect();
     assert!(was.iter().any(|(_, _, r)| r.value.is_none()));
     let (_, store) = Stored::new(records, Memory::new()).unwrap().into_parts();
     let again = Records::open(&store).unwrap();
     let is: Vec<(String, String, openkeri::bada::Record)> = again
         .all()
-        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .map(Result::unwrap)
+        .map(|(by, name, record)| (by, name, record.into_owned()))
         .collect();
     assert_eq!(is, was);
 }
@@ -954,23 +956,23 @@ fn endpoints_are_authorized_by_signed_replies() {
     };
 
     // A role the key state does not name needs the controller's signed reply.
-    assert!(held.authorized(&c.pre, "watcher", &log).is_empty());
+    assert!(held.authorized(&c.pre, "watcher", &log).unwrap().is_empty());
     assert_eq!(
         held.process(&role(&c, T0, true), &log).unwrap(),
         Took::Accepted
     );
     assert_eq!(
-        held.authorized(&c.pre, "watcher", &log),
+        held.authorized(&c.pre, "watcher", &log).unwrap(),
         std::slice::from_ref(&e.pre)
     );
     // The provider is authorized, and has no endpoint until it signs for its own URL.
-    assert!(held.endpoints(&c.pre, "watcher", &log).is_empty());
+    assert!(held.endpoints(&c.pre, "watcher", &log).unwrap().is_empty());
     assert_eq!(
         held.process(&loc(&e, T0, "https://example.com/watcher/wes"), &log)
             .unwrap(),
         Took::Accepted
     );
-    let found = held.endpoints(&c.pre, "watcher", &log);
+    let found = held.endpoints(&c.pre, "watcher", &log).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         (
@@ -980,16 +982,16 @@ fn endpoints_are_authorized_by_signed_replies() {
         ),
         (e.pre.as_str(), "https", "https://example.com/watcher/wes")
     );
-    assert_eq!(held.roles(&c.pre, &log), ["watcher"]);
+    assert_eq!(held.roles(&c.pre, &log).unwrap(), ["watcher"]);
     // What proves it can be handed on: the two signed replies, as they arrived.
-    let proofs = held.proofs(&c.pre, "watcher", &log);
+    let proofs = held.proofs(&c.pre, "watcher", &log).unwrap();
     assert_eq!(proofs.len(), 2);
     let mut second = Endpoints::new();
     for proof in &proofs {
         let message = Message::parse_bytes(proof).unwrap().remove(0);
         assert_eq!(second.process(&message, &log).unwrap(), Took::Accepted);
     }
-    assert_eq!(second.endpoints(&c.pre, "watcher", &log), found);
+    assert_eq!(second.endpoints(&c.pre, "watcher", &log).unwrap(), found);
 
     // A reply about one identifier signed by another is refused. An unsigned one is dropped.
     let forged = Endpoints::role_reply(
@@ -1022,15 +1024,16 @@ fn endpoints_are_authorized_by_signed_replies() {
         held.process(&role(&c, T1, false), &log).unwrap(),
         Took::Accepted
     );
-    assert!(held.authorized(&c.pre, "watcher", &log).is_empty());
+    assert!(held.authorized(&c.pre, "watcher", &log).unwrap().is_empty());
     assert!(matches!(
         held.process(&first, &log).unwrap(),
         Took::Stale(_)
     ));
-    assert!(held.authorized(&c.pre, "watcher", &log).is_empty());
+    assert!(held.authorized(&c.pre, "watcher", &log).unwrap().is_empty());
     assert!(held
         .records()
         .record(&c.pre, &format!("end/watcher/{}", e.pre))
+        .unwrap()
         .unwrap()
         .value
         .is_none());
@@ -1040,14 +1043,14 @@ fn endpoints_are_authorized_by_signed_replies() {
         held.process(&role(&c, T0, true), &log).unwrap(),
         Took::Accepted
     );
-    assert_eq!(held.authorized(&c.pre, "watcher", &log).len(), 1);
+    assert_eq!(held.authorized(&c.pre, "watcher", &log).unwrap().len(), 1);
 
     // An empty URL withdraws the location; an older reply does not bring it back.
     assert_eq!(
         held.process(&loc(&e, T1, ""), &log).unwrap(),
         Took::Accepted
     );
-    assert!(held.endpoints(&c.pre, "watcher", &log).is_empty());
+    assert!(held.endpoints(&c.pre, "watcher", &log).unwrap().is_empty());
     assert!(matches!(
         held.process(&loc(&e, T0, "https://example.com/watcher/wes"), &log)
             .unwrap(),
@@ -1076,11 +1079,17 @@ fn endpoints_are_authorized_by_signed_replies() {
         .push(wit.sign_indexed(&icp.raw, 0));
     assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
     assert_eq!(
-        held.authorized(icp.pre(), "witness", &log),
+        held.authorized(icp.pre(), "witness", &log).unwrap(),
         [wit.public_key()]
     );
-    assert!(held.authorized(icp.pre(), "watcher", &log).is_empty());
-    assert!(held.endpoints(icp.pre(), "witness", &log).is_empty());
+    assert!(held
+        .authorized(icp.pre(), "watcher", &log)
+        .unwrap()
+        .is_empty());
+    assert!(held
+        .endpoints(icp.pre(), "witness", &log)
+        .unwrap()
+        .is_empty());
     let location = Endpoints::location_reply(
         Heading {
             sender: &wit.public_key(),
@@ -1099,10 +1108,10 @@ fn endpoints_are_authorized_by_signed_replies() {
         .push((wit.public_key(), wit.sign(&location.raw)));
     assert_eq!(held.process(&message, &log).unwrap(), Took::Accepted);
     assert_eq!(
-        held.endpoints(icp.pre(), "witness", &log)[0].url,
+        held.endpoints(icp.pre(), "witness", &log).unwrap()[0].url,
         "http://192.0.2.5:8080/witness/wilma"
     );
-    assert_eq!(held.roles(icp.pre(), &log), ["witness"]);
+    assert_eq!(held.roles(icp.pre(), &log).unwrap(), ["witness"]);
 
     // A reply whose signer's log is not held waits.
     let stranger = Party::new(60, &mut Log::new());
@@ -1127,7 +1136,8 @@ fn endpoints_are_authorized_by_signed_replies() {
     let was: Vec<(String, String, openkeri::bada::Record)> = held
         .records()
         .all()
-        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .map(Result::unwrap)
+        .map(|(by, name, record)| (by, name, record.into_owned()))
         .collect();
     assert!(!was.is_empty());
     let (_, store) = Stored::new(held, Memory::new()).unwrap().into_parts();
@@ -1135,7 +1145,8 @@ fn endpoints_are_authorized_by_signed_replies() {
     let is: Vec<(String, String, openkeri::bada::Record)> = again
         .records()
         .all()
-        .map(|(by, name, record)| (by.to_string(), name.to_string(), record.clone()))
+        .map(Result::unwrap)
+        .map(|(by, name, record)| (by, name, record.into_owned()))
         .collect();
     assert_eq!(is, was);
     assert!(Endpoints::open(&store, &Log::new()).is_err());
@@ -1233,7 +1244,7 @@ fn an_introduction_is_data_until_it_is_proven() {
     let e = Party::new(20, &mut log);
     let mut held = Endpoints::new();
     let intro = Oobi::parse(&format!("https://old.example.com/oobi/{}/agent", c.pre)).unwrap();
-    assert!(intro.proven(&held, &log).is_empty());
+    assert!(intro.proven(&held, &log).unwrap().is_empty());
     held.process(
         &c.sign(
             Endpoints::role_reply(c.heading(T0, ""), &c.pre, "agent", &e.pre, true, v2).unwrap(),
@@ -1241,7 +1252,7 @@ fn an_introduction_is_data_until_it_is_proven() {
         &log,
     )
     .unwrap();
-    assert!(intro.proven(&held, &log).is_empty());
+    assert!(intro.proven(&held, &log).unwrap().is_empty());
     held.process(
         &e.sign(
             Endpoints::location_reply(
@@ -1256,7 +1267,7 @@ fn an_introduction_is_data_until_it_is_proven() {
         &log,
     )
     .unwrap();
-    let proven = intro.proven(&held, &log);
+    let proven = intro.proven(&held, &log).unwrap();
     assert_eq!(proven.len(), 1);
     assert_eq!(proven[0].url, "https://new.example.com/agent");
     assert_ne!(proven[0].url, intro.url);
@@ -1265,12 +1276,14 @@ fn an_introduction_is_data_until_it_is_proven() {
         Oobi::parse(&format!("https://x.example/oobi/{}/witness", c.pre))
             .unwrap()
             .proven(&held, &log)
+            .unwrap()
             .is_empty()
     );
     assert_eq!(
         Oobi::parse(&format!("https://x.example/oobi/{}", c.pre))
             .unwrap()
             .proven(&held, &log)
+            .unwrap()
             .len(),
         1
     );
@@ -1279,10 +1292,11 @@ fn an_introduction_is_data_until_it_is_proven() {
         Oobi::parse(&format!("https://x.example/oobi/{}", e.pre))
             .unwrap()
             .proven(&held, &log)
+            .unwrap()
             .len(),
         1
     );
-    assert!(blind.proven(&held, &log).is_empty());
+    assert!(blind.proven(&held, &log).unwrap().is_empty());
 
     // The same identifier at well-known URLs in namespaces under separate control: the target
     // that enough of them agree on.
@@ -1391,7 +1405,7 @@ fn a_key_state_notice_matches_keripy_and_is_checked_against_a_log() {
     assert_eq!(made.establishment.1, a.est.1);
     assert_eq!(made.keys, [a.key().public_key()]);
     assert_eq!(Notice::from_sad(&made.to_sad().unwrap()).unwrap(), made);
-    assert_eq!(notice::compare(&made, &log), Standing::Same);
+    assert_eq!(notice::compare(&made, &log).unwrap(), Standing::Same);
 
     // It travels in a signed reply, and is believed as far as its signer.
     let b = Party::new(20, &mut log);
@@ -1402,24 +1416,27 @@ fn a_key_state_notice_matches_keripy_and_is_checked_against_a_log() {
 
     // Against a log that has moved on, one that is behind, and one that disagrees.
     a.anchor(vec![], &mut log);
-    assert_eq!(notice::compare(&made, &log), Standing::Behind);
-    assert_eq!(notice::compare(&made, &Log::new()), Standing::Ahead);
+    assert_eq!(notice::compare(&made, &log).unwrap(), Standing::Behind);
+    assert_eq!(
+        notice::compare(&made, &Log::new()).unwrap(),
+        Standing::Ahead
+    );
     let ahead = Notice {
         sn: 9,
         ..made.clone()
     };
-    assert_eq!(notice::compare(&ahead, &log), Standing::Ahead);
+    assert_eq!(notice::compare(&ahead, &log).unwrap(), Standing::Ahead);
     let other = Notice {
         said: a.est.1.clone(),
         ..made.clone()
     };
-    assert_eq!(notice::compare(&other, &log), Standing::Conflicts);
+    assert_eq!(notice::compare(&other, &log).unwrap(), Standing::Conflicts);
     let latest = Notice::of(&log.kel(&a.pre).unwrap(), T0).unwrap();
     let lying = Notice {
         keys: vec![b.key().public_key()],
         ..latest
     };
-    assert_eq!(notice::compare(&lying, &log), Standing::Conflicts);
+    assert_eq!(notice::compare(&lying, &log).unwrap(), Standing::Conflicts);
 }
 
 #[test]

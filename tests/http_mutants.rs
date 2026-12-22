@@ -870,7 +870,9 @@ fn a_watcher_is_asked_to_watch_and_to_stop() {
     );
     assert_eq!(endpoints.process(&add, &log).unwrap(), Outcome::Accepted);
     assert_eq!(
-        endpoints.watched(&watcher, std::slice::from_ref(&cid)),
+        endpoints
+            .watched(&watcher, std::slice::from_ref(&cid))
+            .unwrap(),
         [Watched {
             cid: cid.clone(),
             oid: oid.clone(),
@@ -887,7 +889,10 @@ fn a_watcher_is_asked_to_watch_and_to_stop() {
     );
     assert_eq!(endpoints.process(&add, &log).unwrap(), Outcome::Accepted);
     assert_eq!(
-        endpoints.watched(&other, std::slice::from_ref(&cid))[0].oobi,
+        endpoints
+            .watched(&other, std::slice::from_ref(&cid))
+            .unwrap()[0]
+            .oobi,
         None
     );
 
@@ -913,6 +918,7 @@ fn a_watcher_is_asked_to_watch_and_to_stop() {
     assert_eq!(endpoints.process(&cut, &log).unwrap(), Outcome::Accepted);
     assert!(endpoints
         .watched(&watcher, std::slice::from_ref(&cid))
+        .unwrap()
         .is_empty());
 }
 
@@ -950,7 +956,7 @@ fn an_observer_is_asked_to_follow_a_registry_of_either_kind() {
     );
     assert_eq!(endpoints.process(&add, &log).unwrap(), Outcome::Accepted);
     assert_eq!(
-        endpoints.followed(std::slice::from_ref(&cid)),
+        endpoints.followed(std::slice::from_ref(&cid)).unwrap(),
         [Followed {
             cid: cid.clone(),
             oid: oid.clone(),

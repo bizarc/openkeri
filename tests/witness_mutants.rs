@@ -72,7 +72,7 @@ fn gossip_is_due_only_when_a_receipt_adds_something() {
             .unwrap(),
     );
     assert!(w0.gossip_due());
-    assert_eq!(w0.gossip(10).len(), 2);
+    assert_eq!(w0.gossip(10).unwrap().len(), 2);
     assert!(!w0.gossip_due());
 
     let from_w1 = receipt_of(
@@ -81,12 +81,12 @@ fn gossip_is_due_only_when_a_receipt_adds_something() {
     );
     assert_eq!(w0.receipt(from_w1.clone()).unwrap(), 1);
     assert!(w0.gossip_due());
-    assert!(!w0.gossip(10).is_empty());
+    assert!(!w0.gossip(10).unwrap().is_empty());
     assert!(!w0.gossip_due());
 
     assert_eq!(w0.receipt(from_w1).unwrap(), 0);
     assert!(!w0.gossip_due());
-    assert!(w0.gossip(10).is_empty());
+    assert!(w0.gossip(10).unwrap().is_empty());
 }
 
 /// Gossip takes the other witnesses in turn, starting one further along each round, so that the
@@ -101,13 +101,13 @@ fn each_round_of_gossip_starts_with_another_witness() {
         w0.witness(signed(icp.clone(), &signer(1)), Source::Local)
             .unwrap(),
     );
-    let first = w0.gossip(10);
+    let first = w0.gossip(10).unwrap();
     assert_eq!(first.len(), 2);
     assert!(!w0.gossip_due());
 
     let ixn = interact(&pre, 1, icp.said(), vec![]).unwrap();
     receipt_of(w0.witness(signed(ixn, &signer(1)), Source::Local).unwrap());
-    let second = w0.gossip(1);
+    let second = w0.gossip(1).unwrap();
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].witness, second[0].witness);
 }
@@ -125,16 +125,22 @@ fn a_receipt_by_key_counts_for_the_witness_it_names() {
     shown.witness_signatures = vec![witness_key(0).sign_indexed(&icp.raw, 0)];
     let mut validator = Log::new();
     assert_eq!(validator.process(shown).unwrap(), Outcome::Accepted);
-    assert_eq!(witness::tally(&validator, &pre, 0).unwrap().receipts, 1);
+    assert_eq!(
+        witness::tally(&validator, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        1
+    );
 
     let mut by_key = Message::new(receipt(&pre, 0, icp.said()).unwrap(), vec![]);
     by_key.receipts = vec![(witnesses[1].clone(), witness_key(1).sign(&icp.raw))];
     assert_eq!(validator.process(by_key).unwrap(), Outcome::Receipted(1));
-    let tally = witness::tally(&validator, &pre, 0).unwrap();
+    let tally = witness::tally(&validator, &pre, 0).unwrap().unwrap();
     assert_eq!(tally.receipts, 2);
     assert_eq!(tally.witnesses, 3);
-    assert!(witness::agreed(&validator, &pre, 0, Some(2)));
-    assert!(!witness::agreed(&validator, &pre, 0, Some(3)));
+    assert!(witness::agreed(&validator, &pre, 0, Some(2)).unwrap());
+    assert!(!witness::agreed(&validator, &pre, 0, Some(3)).unwrap());
 }
 
 // ---- the controller's spreading ----
@@ -228,7 +234,10 @@ fn a_receipt_by_the_witnesss_key_is_taken() {
     assert!(round.witnessed());
     assert_eq!(round.message().witness_signatures[0].index, 0);
     assert_eq!(
-        witness::tally(&controller, icp.pre(), 0).unwrap().receipts,
+        witness::tally(&controller, icp.pre(), 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
         1
     );
 }
@@ -288,6 +297,7 @@ fn finished() -> (Log, Vec<u8>) {
             .kel(icp.pre())
             .unwrap()
             .event_at(0)
+            .unwrap()
             .unwrap()
             .said(),
         icp.said()

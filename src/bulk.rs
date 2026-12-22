@@ -284,14 +284,14 @@ fn anchor(
 ) -> Result<Anchor> {
     match registry.or(credential.registry()) {
         Some(rd) => {
-            match registries.registry(rd, log) {
+            match registries.registry(rd)? {
                 None => return err(format!("the registry {rd} is not held")),
                 Some(held) if held.issuer != credential.issuer() => {
                     return err("the registry belongs to another issuer")
                 }
                 Some(_) => {}
             }
-            match registries.state(rd, aggregate, log) {
+            match registries.state(rd, aggregate)? {
                 State::Stated(standing) => Ok(Anchor::Registry(standing)),
                 State::Hidden(_) => err(
                     "a blinded event of the registry is not disclosed, so the state of the set is not known",
@@ -300,15 +300,15 @@ fn anchor(
             }
         }
         None => {
-            let Some(kel) = log.kel(credential.issuer()) else {
+            let Some(kel) = log.read(credential.issuer())? else {
                 return err(format!(
                     "the key event log of the issuer {} is not held",
                     credential.issuer()
                 ));
             };
-            let sealed = kel.find_seal(&Seal::digest(aggregate)?);
+            let sealed = kel.find_seal(&Seal::digest(aggregate)?)?;
             let sealed = match tree {
-                true => merkle::anchored(&kel, aggregate).or(sealed),
+                true => merkle::anchored(&kel, aggregate)?.or(sealed),
                 false => sealed,
             };
             match sealed {

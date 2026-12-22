@@ -52,7 +52,11 @@ fn reopens(log: &Log) {
     let again = Log::open(&store).unwrap();
     for pre in log.identifiers() {
         let (was, is) = (log.kel(pre).unwrap(), again.kel(pre).unwrap());
-        assert_eq!(is.replay(), was.replay(), "{pre}");
+        assert_eq!(
+            is.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            was.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            "{pre}"
+        );
         assert_eq!(is.state(), was.state(), "{pre}");
         assert_eq!(is.forks(), was.forks(), "{pre}");
         assert_eq!(is.superseded(), was.superseded(), "{pre}");
@@ -193,6 +197,7 @@ fn held_at(log: &Log, pre: &str, sn: u128) -> String {
         .unwrap()
         .event_at(sn)
         .unwrap()
+        .unwrap()
         .said()
         .to_string()
 }
@@ -206,9 +211,11 @@ fn snapshot(log: &Log, pre: &str) -> Snapshot {
     let state = kel.state().unwrap();
     (
         json!([state.sn.to_string(), state.said, state.keys, state.next]),
-        kel.replay().into_iter().map(|(_, m)| m.clone()).collect(),
-        kel.forks().to_vec(),
-        kel.superseded().to_vec(),
+        kel.replay()
+            .map(|seen| seen.unwrap().1.into_owned())
+            .collect(),
+        kel.forks().unwrap().to_vec(),
+        kel.superseded().unwrap().to_vec(),
     )
 }
 
@@ -269,7 +276,8 @@ fn a_recovery_rotation_supersedes_receipted_interactions_that_came_first() {
     assert_eq!(kel.state().unwrap().sn, 1);
     assert_eq!(kel.state().unwrap().said, recovery.said());
     assert_eq!(kel.state().unwrap().keys, vec![signer(2).public_key()]);
-    let superseded: Vec<&str> = kel.superseded().iter().map(|m| m.event.said()).collect();
+    let superseded_events = kel.superseded().unwrap();
+    let superseded: Vec<&str> = superseded_events.iter().map(|m| m.event.said()).collect();
     assert_eq!(superseded, [bad1.said(), bad2.said()]);
     assert!(!kel.is_duplicitous());
     drop(kel);
@@ -313,9 +321,9 @@ fn a_recovery_rotation_supersedes_receipted_interactions_that_came_first() {
         Outcome::Duplicitous
     );
     let kel = log.kel(&party.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), recovery.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), recovery.said());
     assert!(kel.is_duplicitous());
-    assert_eq!(kel.forks()[0].event.said(), again.said());
+    assert_eq!(kel.forks().unwrap()[0].event.said(), again.said());
     drop(kel);
     reopens(&log);
 }
@@ -400,7 +408,7 @@ fn a_recovery_waiting_for_its_receipts_ends_as_if_it_came_last() {
     for log in [&racing, &ordered] {
         let kel = log.kel(&at_zero.pre).unwrap();
         assert_eq!(kel.state().unwrap().said, recovery.said());
-        assert_eq!(kel.superseded().len(), 2);
+        assert_eq!(kel.superseded().unwrap().len(), 2);
         assert!(!kel.is_duplicitous());
         assert!(log.escrowed().is_empty());
     }
@@ -542,7 +550,7 @@ fn a_delegated_rotation_anchored_in_the_delegators_recovery_supersedes_from_an_e
         Outcome::Recovered(1)
     );
     let kel = log.kel(&child.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), own.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), own.said());
     assert!(!kel.is_duplicitous());
     drop(kel);
     reopens(&log);
@@ -715,7 +723,13 @@ fn a_seal_of_the_wrong_event_anchors_nothing() {
     // Now held, a copy that points at another of the delegator's events adds nothing: the
     // event stays as it was, with the couple of the event that anchors it.
     assert_eq!(log.process(pointed).unwrap(), Outcome::Duplicate);
-    let held = log.kel(&child.pre).unwrap().message_at(2).unwrap().clone();
+    let held = log
+        .kel(&child.pre)
+        .unwrap()
+        .message_at(2)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     assert_eq!(
         held.seal_source,
         Some((anchoring.sn().unwrap(), anchoring.said().to_string()))
@@ -758,8 +772,8 @@ fn a_duplicitous_delegator_delegates_through_the_version_held_and_no_other() {
         );
         let kel = log.kel(&delegator.pre).unwrap();
         assert!(kel.is_duplicitous());
-        assert_eq!(kel.event_at(1).unwrap().said(), first.said());
-        assert_eq!(kel.forks()[0].event.said(), second.said());
+        assert_eq!(kel.event_at(1).unwrap().unwrap().said(), first.said());
+        assert_eq!(kel.forks().unwrap()[0].event.said(), second.said());
         drop(kel);
         assert_eq!(held_at(&log, &held.0.pre, 0), held.1.said());
         assert!(log.kel(&waiting.0.pre).is_none());
@@ -770,7 +784,7 @@ fn a_duplicitous_delegator_delegates_through_the_version_held_and_no_other() {
             log.receive(delegator.sign(second), Source::Remote).unwrap(),
             Outcome::Duplicitous
         );
-        assert_eq!(log.kel(&delegator.pre).unwrap().forks().len(), 1);
+        assert_eq!(log.kel(&delegator.pre).unwrap().forks().unwrap().len(), 1);
         assert!(log.kel(&waiting.0.pre).is_none());
         reopens(&log);
     }
@@ -810,7 +824,13 @@ fn a_seal_source_couple_may_point_at_any_event_that_anchors_the_seal() {
     for message in [with_couple(&again), with_couple(&first), child.sign(&drt)] {
         let mut log = log.clone();
         assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
-        let held = log.kel(&child.pre).unwrap().message_at(1).unwrap().clone();
+        let held = log
+            .kel(&child.pre)
+            .unwrap()
+            .message_at(1)
+            .unwrap()
+            .unwrap()
+            .into_owned();
         assert_eq!(
             held.seal_source,
             Some((first.sn().unwrap(), first.said().to_string()))
@@ -853,7 +873,10 @@ fn a_delegated_rotation_stays_when_the_delegators_recovery_supersedes_its_anchor
         log.process(at_one.sign(&recovery)).unwrap(),
         Outcome::Recovered(1)
     );
-    assert_eq!(log.kel(&delegator.pre).unwrap().superseded().len(), 1);
+    assert_eq!(
+        log.kel(&delegator.pre).unwrap().superseded().unwrap().len(),
+        1
+    );
     assert_eq!(snapshot(&log, &child.pre), before);
     assert_eq!(held_at(&log, &child.pre, 1), drt.said());
     assert!(!log.kel(&child.pre).unwrap().is_duplicitous());
@@ -945,7 +968,7 @@ fn a_juror_checks_a_receipt_of_the_other_rotation_against_the_witnesses_it_names
     assert_eq!(log.process(forked).unwrap(), Outcome::Duplicitous);
 
     let mut juror = Juror::new();
-    assert_eq!(juror.examine(&log), 1);
+    assert_eq!(juror.examine(&log).unwrap(), 1);
     let receipt_by = |n: u8, place: u32| {
         let mut message = Message::new(receipt(&party.pre, 1, other.said()).unwrap(), vec![]);
         message.witness_signatures = vec![witness(n).sign_indexed(&other.raw, place)];
@@ -955,7 +978,7 @@ fn a_juror_checks_a_receipt_of_the_other_rotation_against_the_witnesses_it_names
     // the second version's is kept.
     assert!(juror.receipt(&receipt_by(1, 1), &log).is_err());
     assert_eq!(juror.receipt(&receipt_by(2, 1), &log).unwrap(), 1);
-    let evidence = juror.evidence(&party.pre)[0].clone();
+    let evidence = juror.evidence(&party.pre).unwrap()[0].clone();
     assert_eq!(evidence.other.witness_signatures.len(), 2);
     assert_eq!(
         judge(&judges_log, &evidence),
@@ -1201,7 +1224,7 @@ fn an_edge_to_a_revoked_credential_fails_the_chain_from_the_revocation_on() {
         .iter()
         .any(|r| r.problems.iter().any(|p| p.contains("not disclosed"))));
     // Disclosed, it is a revocation.
-    w.states.disclose(&issuer.rd, hidden, &w.log).unwrap();
+    w.states.disclose(&issuer.rd, hidden).unwrap();
     let report = w.report(&near);
     assert!(!report.ok);
     assert!(matches!(
@@ -1424,14 +1447,12 @@ fn a_blinded_state_disclosed_wrongly_is_refused() {
     let revoked = Blinded::bound(&blind(2), made.said(), "revoked", bound.0, &bound.1).unwrap();
     issuer.blinded(&revoked, &mut w);
     assert_eq!(
-        w.states.state(&issuer.rd, made.said(), &w.log),
+        w.states.state(&issuer.rd, made.said()).unwrap(),
         State::Hidden(None)
     );
     // The holder discloses the issuance, and not the revocation.
-    w.states
-        .disclose(&issuer.rd, issued.clone(), &w.log)
-        .unwrap();
-    let held = w.states.state(&issuer.rd, made.said(), &w.log);
+    w.states.disclose(&issuer.rd, issued.clone()).unwrap();
+    let held = w.states.state(&issuer.rd, made.said()).unwrap();
     assert!(
         matches!(&held, State::Hidden(Some(s)) if s.state == "issued" && s.anchored_at == issued_at)
     );
@@ -1469,14 +1490,12 @@ fn a_blinded_state_disclosed_wrongly_is_refused() {
     ];
     for block in cases.into_iter().flatten() {
         assert!(
-            w.states
-                .disclose(&issuer.rd, block.clone(), &w.log)
-                .is_err(),
+            w.states.disclose(&issuer.rd, block.clone()).is_err(),
             "{block:?}"
         );
-        assert_eq!(w.states.state(&issuer.rd, made.said(), &w.log), held);
-        let registry = w.states.registry(&issuer.rd, &w.log).unwrap();
-        assert!(registry.disclosed(&revoked.d).is_none());
+        assert_eq!(w.states.state(&issuer.rd, made.said()).unwrap(), held);
+        let registry = w.states.registry(&issuer.rd).unwrap().unwrap();
+        assert!(registry.disclosed(&revoked.d).unwrap().is_none());
     }
     // The block as an attachment, its last character changed: it does not read.
     let mut bytes = revoked.attachment().unwrap().into_bytes();
@@ -1492,16 +1511,15 @@ fn a_blinded_state_disclosed_wrongly_is_refused() {
                 Tier::Test,
                 &[made.said()],
                 &["issued", "revoked"],
-                Some((bound.0, &bound.1)),
-                &w.log,
+                Some((bound.0, &bound.1))
             )
             .unwrap(),
         0
     );
-    assert_eq!(w.states.state(&issuer.rd, made.said(), &w.log), held);
+    assert_eq!(w.states.state(&issuer.rd, made.said()).unwrap(), held);
 
     // The right block is taken, and the credential reads as revoked.
-    w.states.disclose(&issuer.rd, revoked, &w.log).unwrap();
+    w.states.disclose(&issuer.rd, revoked).unwrap();
     let report = w.report(&made);
     assert!(!report.ok);
     assert!(matches!(report.status, Status::Revoked { .. }));
@@ -1847,9 +1865,12 @@ fn a_recovery_code_used_twice_is_refused_or_recorded() {
         .remove(0);
     assert_eq!(log.process(again.clone()).unwrap(), Outcome::Duplicitous);
     let kel = log.kel(&pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), text(&first["said"]));
+    assert_eq!(
+        kel.event_at(1).unwrap().unwrap().said(),
+        text(&first["said"])
+    );
     assert!(kel.is_duplicitous());
-    assert_eq!(kel.forks()[0].event.said(), text(&other["said"]));
+    assert_eq!(kel.forks().unwrap()[0].event.said(), text(&other["said"]));
     drop(kel);
     // Once the wallet has rotated on, the same.
     let wallet_rotation = ask(
@@ -1949,8 +1970,9 @@ fn a_recovery_from_an_earlier_place_supersedes_the_taken_keys_interactions() {
         (1, text(&exit["said"]).as_str())
     );
     assert_eq!(state.last_establishment, 1);
-    assert!(kel.event_at(2).is_none());
-    let gone: Vec<&str> = kel.superseded().iter().map(|m| m.event.said()).collect();
+    assert!(kel.event_at(2).unwrap().is_none());
+    let superseded_events = kel.superseded().unwrap();
+    let gone: Vec<&str> = superseded_events.iter().map(|m| m.event.said()).collect();
     assert_eq!(gone, vec![text(&ixn1["said"]), text(&ixn2["said"])]);
     assert!(!kel.is_duplicitous());
     drop(kel);

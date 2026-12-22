@@ -215,12 +215,13 @@ pub fn typed_seal(root: &str) -> Result<Seal> {
 
 /// The sequence number of the first event of a log that anchors the root, in a Merkle tree root
 /// seal or in a typed seal of this construction.
-pub fn anchored(kel: &Kel, root: &str) -> Option<u128> {
-    kel.seals()
-        .find(|(_, seal)| match seal {
-            Seal::Root { rd } => rd == root,
-            Seal::Typed { t, d } => t == TYPE && d == root,
-            _ => false,
-        })
-        .map(|(sn, _)| sn)
+pub fn anchored(kel: &Kel, root: &str) -> Result<Option<u128>> {
+    let found = [
+        kel.find_seal(&Seal::Root { rd: root.into() })?,
+        kel.find_seal(&Seal::Typed {
+            t: TYPE.into(),
+            d: root.into(),
+        })?,
+    ];
+    Ok(found.into_iter().flatten().min())
 }

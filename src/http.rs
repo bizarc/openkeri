@@ -624,12 +624,13 @@ pub fn introduced(
     Ok(Introduced::Endpoints(if oobi.is_blind() {
         signers.sort();
         signers.dedup();
-        signers
-            .iter()
-            .flat_map(|eid| endpoints.locations(eid))
-            .collect()
+        let mut found = Vec::new();
+        for eid in &signers {
+            found.extend(endpoints.locations(eid)?);
+        }
+        found
     } else {
-        oobi.proven(endpoints, log)
+        oobi.proven(endpoints, log)?
     }))
 }
 
@@ -818,19 +819,25 @@ fn replayed(log: &Log, pre: &str, sn: u128) -> Result<Option<Vec<u8>>> {
 }
 
 /// The log of `pre` from `sn` on and from the first-seen number `seen` on, in the order first
-/// seen, as a stream to send. Each event of a log has the next first-seen number, so the
-/// place of an event in the replay is its number.
-fn replayed_from(log: &Log, pre: &str, sn: u128, seen: usize) -> Result<Option<Vec<u8>>> {
-    let Some(kel) = log.kel(pre) else {
+/// seen, as a stream to send. Only the events from there on are read: an event's first-seen
+/// number is never less than its sequence number.
+fn replayed_from(log: &Log, pre: &str, sn: u128, seen: u128) -> Result<Option<Vec<u8>>> {
+    let Some(kel) = log.read(pre)? else {
         return Ok(None);
     };
     let mut out = Vec::new();
-    for message in kel.replay_messages().into_iter().skip(seen) {
+    for message in kel.replay_messages(seen.max(sn)) {
+        let message = message?;
         if message.event.sn()? >= sn {
             out.extend(message.encode_bytes()?);
         }
     }
     Ok((!out.is_empty()).then_some(out))
+}
+
+/// A refusal where what is held could not be read: the store failed, or was altered.
+fn unread(e: crate::error::Error) -> Response {
+    Response::refused(500, e)
 }
 
 /// Takes one message that came in a `POST /`, a `PUT /` or on a direct connection, and adds
@@ -860,13 +867,15 @@ fn take<P: Party>(
             // either way, where a controller that posted the event looks for it.
             if let Some(receipt) = receipt.map_err(bad)? {
                 let bytes = receipt.encode_bytes().map_err(bad)?;
-                mailbox.put_at(&pre, "/receipt", &bytes, now);
+                mailbox
+                    .put_at(&pre, "/receipt", &bytes, now)
+                    .map_err(unread)?;
                 if direct {
                     out.extend(bytes);
                 }
             }
             // A query that waited for this log to anchor a seal is answered now.
-            mailbox.answer(party.log(), &pre, now).map_err(bad)?;
+            mailbox.answer(party.log(), &pre, now).map_err(unread)?;
         }
         "rpy" => {
             endpoints.process(&message, party.log()).map_err(bad)?;
@@ -889,7 +898,7 @@ fn take<P: Party>(
             // On a direct connection the messages go back as they are; over HTTP the query is
             // answered before it reaches here.
             let (pre, mut topics) = reading(party.log(), &message)?;
-            out.extend(mailbox.stream(&pre, &mut topics));
+            out.extend(mailbox.stream(&pre, &mut topics).map_err(unread)?);
         }
         "qry" => {
             // A query is signed, as keripy asks, and a signature that fails is refused. What is
@@ -898,14 +907,14 @@ fn take<P: Party>(
             let asked_by = routed::authenticate(&message, party.log()).map_err(bad)?;
             // The answer goes back at once, and into the mailbox of an asker who is known,
             // which is where a keripy controller looks for it.
-            let askers: Vec<String> = match &asked_by {
-                Checked::By(authors) => authors
-                    .iter()
-                    .filter(|a| party.log().kel(&a.pre).is_some())
-                    .map(|a| a.pre.clone())
-                    .collect(),
-                Checked::Waits(_) => vec![],
-            };
+            let mut askers: Vec<String> = Vec::new();
+            if let Checked::By(authors) = &asked_by {
+                for author in authors {
+                    if party.log().read(&author.pre).map_err(unread)?.is_some() {
+                        askers.push(author.pre.clone());
+                    }
+                }
+            }
             let event = &message.event;
             let q = event.ked.get("q");
             let field = |label: &str| q.and_then(|q| q.get(label));
@@ -929,7 +938,9 @@ fn take<P: Party>(
                 for asker in &askers {
                     for one in Message::parse_bytes(&stream).map_err(bad)? {
                         let bytes = one.encode_bytes().map_err(bad)?;
-                        mailbox.put_at(asker, "/replay", &bytes, now);
+                        mailbox
+                            .put_at(asker, "/replay", &bytes, now)
+                            .map_err(unread)?;
                     }
                 }
                 out.extend(stream);
@@ -951,7 +962,7 @@ fn take<P: Party>(
                 let Some((registries, log)) = party.tel() else {
                     return Err(Response::refused(400, "no registries are held here"));
                 };
-                let Some(held) = registries.registry(registry, log) else {
+                let Some(held) = registries.registry(registry).map_err(unread)? else {
                     return Err(Response::refused(
                         404,
                         format!("no registry {registry} is held"),
@@ -967,12 +978,14 @@ fn take<P: Party>(
                     .map_err(bad)?];
                 // A credential the registry does not hold as issued has no state to give: the
                 // registry's state goes back alone.
-                if let Some(state) = credential.and_then(|c| CredentialState::of(&held, c, log)) {
-                    replies.push(
-                        state
-                            .and_then(|state| state.reply(heading, event.format()))
-                            .map_err(bad)?,
-                    );
+                let state = match credential {
+                    Some(credential) => {
+                        CredentialState::of(&held, credential, log).map_err(unread)?
+                    }
+                    None => None,
+                };
+                if let Some(state) = state {
+                    replies.push(state.reply(heading, event.format()).map_err(bad)?);
                 }
                 let mut stream = Vec::new();
                 for reply in replies {
@@ -986,7 +999,9 @@ fn take<P: Party>(
                     reply.receipts.push((own.clone(), signature));
                     let bytes = reply.encode_bytes().map_err(bad)?;
                     for asker in &askers {
-                        mailbox.put_at(asker, "/reply", &bytes, now);
+                        mailbox
+                            .put_at(asker, "/reply", &bytes, now)
+                            .map_err(unread)?;
                     }
                     stream.extend(bytes);
                 }
@@ -1001,11 +1016,10 @@ fn take<P: Party>(
                     // A query that names a seal is for the log once it anchors the seal. Until
                     // then it is held, and the answer goes to the asker's mailbox.
                     if let Some(seal) = field("a").filter(|a| a.is_object()) {
-                        let anchored = party.log().kel(pre).is_some_and(|kel| {
-                            kel.replay_messages()
-                                .iter()
-                                .any(|m| m.event.anchors().contains(seal))
-                        });
+                        let anchored = match party.log().read(pre).map_err(unread)? {
+                            Some(kel) => kel.first_anchoring(seal).map_err(unread)?.is_some(),
+                            None => false,
+                        };
                         if !anchored {
                             if askers.is_empty() {
                                 return Err(Response::refused(
@@ -1021,21 +1035,17 @@ fn take<P: Party>(
                     }
                     let sn = number(field("s")).unwrap_or(0);
                     // keripy's `fn`: the first-seen number to replay from.
-                    let seen = number(field("fn"))
-                        .map_or(Ok(0), usize::try_from)
-                        .map_err(|_| Response::refused(400, "'fn' is too large"))?;
-                    let answer = replayed_from(party.log(), pre, sn, seen).map_err(bad)?;
+                    let seen = number(field("fn")).unwrap_or(0);
+                    let answer = replayed_from(party.log(), pre, sn, seen).map_err(unread)?;
                     // A delegated log is checked against its delegator's, which goes with it
                     // whole, as keripy sends it, so the asker can take the delegated events.
-                    let delegator = party
-                        .log()
-                        .kel(pre)
-                        .and_then(|kel| kel.state().and_then(|s| s.delegator.clone()));
+                    let state = party.log().latest(pre).map_err(unread)?;
+                    let delegator = state.and_then(|state| state.delegator);
                     let answer = match (answer, delegator) {
                         (Some(mut stream), Some(delegator)) => {
                             stream.extend(
                                 replayed(party.log(), &delegator, 0)
-                                    .map_err(bad)?
+                                    .map_err(unread)?
                                     .unwrap_or_default(),
                             );
                             Some(stream)
@@ -1047,7 +1057,9 @@ fn take<P: Party>(
                             for asker in &askers {
                                 for one in Message::parse_bytes(&stream).map_err(bad)? {
                                     let bytes = one.encode_bytes().map_err(bad)?;
-                                    mailbox.put_at(asker, "/replay", &bytes, now);
+                                    mailbox
+                                        .put_at(asker, "/replay", &bytes, now)
+                                        .map_err(unread)?;
                                 }
                             }
                             out.extend(stream)
@@ -1067,7 +1079,7 @@ fn take<P: Party>(
                             "this party has no key to sign a key state notice with",
                         ));
                     };
-                    let Some(kel) = party.log().kel(pre) else {
+                    let Some(kel) = party.log().read(pre).map_err(unread)? else {
                         return Err(Response::refused(404, format!("no log of {pre} is held")));
                     };
                     let heading = Heading {
@@ -1088,7 +1100,9 @@ fn take<P: Party>(
                     reply.receipts.push((own, signature));
                     let bytes = reply.encode_bytes().map_err(bad)?;
                     for asker in &askers {
-                        mailbox.put_at(asker, "/reply", &bytes, now);
+                        mailbox
+                            .put_at(asker, "/reply", &bytes, now)
+                            .map_err(unread)?;
                     }
                     out.extend(bytes);
                 }
@@ -1131,7 +1145,7 @@ fn reading(
             404,
             format!("the query cannot be checked yet: {why}"),
         )),
-        by if mailbox::may_read(&by, &pre, log) => Ok((pre, topics)),
+        by if mailbox::may_read(&by, &pre, log).map_err(unread)? => Ok((pre, topics)),
         _ => Err(Response::refused(
             403,
             format!("the query is not signed by {pre} or by a member of it"),
@@ -1168,25 +1182,19 @@ pub fn introduction(
     };
     let roles = match role {
         Some(role) => vec![role.to_string()],
-        None => endpoints.roles(cid, log),
+        None => endpoints.roles(cid, log)?,
     };
     let (mut logs, mut proofs): (Vec<String>, Vec<Vec<u8>>) = (vec![cid.into()], Vec::new());
     for role in &roles {
-        let acting = endpoints.authorized(cid, role, log);
+        let acting = endpoints.authorized(cid, role, log)?;
         if eid.is_some_and(|eid| !acting.iter().any(|a| a == eid)) {
             continue;
         }
         logs.extend(acting);
-        proofs.extend(endpoints.proofs(cid, role, log));
+        proofs.extend(endpoints.proofs(cid, role, log)?);
     }
     // The identifier may itself provide an endpoint.
-    proofs.extend(
-        endpoints
-            .records()
-            .under(cid, "loc/")
-            .filter(|(_, record)| record.value.is_some())
-            .map(|(_, record)| record.proof.clone()),
-    );
+    proofs.extend(endpoints.location_proofs(cid)?);
     let mut out = Vec::new();
     let mut sent: Vec<&String> = Vec::new();
     for pre in &logs {
@@ -1245,7 +1253,10 @@ fn serve<P: Party>(
                     .is_some_and(|accept| accept.contains("cesr"));
                 return match reading(party.log(), &messages[0]) {
                     Ok((pre, mut topics)) if plain => {
-                        let body = mailbox.stream(&pre, &mut topics);
+                        let body = match mailbox.stream(&pre, &mut topics) {
+                            Ok(body) => body,
+                            Err(e) => return unread(e),
+                        };
                         let mut response = Response::stream(body);
                         response
                             .headers
@@ -1254,7 +1265,10 @@ fn serve<P: Party>(
                     }
                     Ok((pre, mut topics)) => {
                         let mut body = mailbox::opening();
-                        body.extend(mailbox.events(&pre, &mut topics));
+                        match mailbox.events(&pre, &mut topics) {
+                            Ok(events) => body.extend(events),
+                            Err(e) => return unread(e),
+                        }
                         Response {
                             status: 200,
                             headers: vec![
@@ -1309,7 +1323,7 @@ fn serve<P: Party>(
                 }
                 None => 0,
             };
-            let seen = match request.param("fn").map(|n| crate::decimal::<usize>(&n)) {
+            let seen = match request.param("fn").map(|n| crate::decimal::<u128>(&n)) {
                 Some(Some(seen)) => seen,
                 Some(None) => {
                     return Response::refused(400, "'fn' is not a first-seen number in decimal")
@@ -1325,7 +1339,7 @@ fn serve<P: Party>(
                         _ => format!("no log of {pre} is held from first-seen number {seen}"),
                     },
                 ),
-                Err(e) => bad(e),
+                Err(e) => unread(e),
             }
         }
         ("GET", route) => {
@@ -1367,8 +1381,10 @@ pub fn witness(
             _ => witness_answer(witness, endpoints, mailbox, request, now),
         };
         witness.present(None, now);
-        witness.admissions(endpoints, now);
-        response
+        match witness.admissions(endpoints, now) {
+            Ok(_) => response,
+            Err(e) => unread(e),
+        }
     }
     #[cfg(not(feature = "codes"))]
     witness_answer(witness, endpoints, mailbox, request, now)
@@ -1512,7 +1528,10 @@ pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> 
         Ok(issued) => issued,
         Err(e) => return Response::refused(400, e),
     };
-    let locations = endpoints.locations(&own);
+    let locations = match endpoints.locations(&own) {
+        Ok(locations) => locations,
+        Err(e) => return unread(e),
+    };
     let Some(url) = ["https", "http"]
         .iter()
         .find_map(|scheme| locations.iter().find(|l| l.scheme == *scheme))
@@ -1645,38 +1664,19 @@ fn witness_answer(
             let Some(pre) = request.param("pre") else {
                 return Response::refused(400, "query param 'pre' is required");
             };
-            let Some(kel) = witness.log.kel(&pre) else {
-                return Response::refused(404, format!("no log of {pre} is held"));
-            };
             let sn = match (request.param("sn"), request.param("said")) {
                 (Some(sn), _) => match crate::decimal::<u128>(&sn) {
-                    Some(sn) => Some(sn),
+                    Some(sn) => Ok(sn),
                     None => {
                         return Response::refused(400, "'sn' is not a sequence number in decimal")
                     }
                 },
-                (None, Some(said)) => kel
-                    .messages()
-                    .find(|m| m.event.said() == said)
-                    .and_then(|m| m.event.sn().ok()),
+                (None, Some(said)) => Err(said),
                 (None, None) => {
                     return Response::refused(400, "either 'sn' or 'said' query param is required")
                 }
             };
-            let named = sn.and_then(|sn| Some((sn, kel.state_at(sn)?)));
-            let Some((sn, state)) = named else {
-                return Response::refused(404, format!("event for {pre} not found"));
-            };
-            if !state.witnesses.iter().any(|w| w == witness.pre()) {
-                return Response::refused(
-                    400,
-                    format!("{} is not a witness of the event", witness.pre()),
-                );
-            }
-            match witness.receipts(&pre, sn).map(|r| r.encode_bytes()) {
-                Some(Ok(bytes)) => Response::stream(bytes),
-                _ => Response::refused(404, format!("event for {pre} not found")),
-            }
+            witnessed(witness, &pre, sn).unwrap_or_else(unread)
         }
         ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
             registry_query(request, |registry, credential| {
@@ -1684,6 +1684,38 @@ fn witness_answer(
             })
         }
         _ => serve(witness, endpoints, mailbox, request, now),
+    }
+}
+
+/// The answer to `GET /receipts` for the event of `pre` at a sequence number or with a digest.
+fn witnessed(
+    witness: &Witness,
+    pre: &str,
+    event: std::result::Result<u128, String>,
+) -> Result<Response> {
+    let Some(kel) = witness.log.read(pre)? else {
+        return Ok(Response::refused(404, format!("no log of {pre} is held")));
+    };
+    let not_found = Response::refused(404, format!("event for {pre} not found"));
+    let sn = match event {
+        Ok(sn) => Some(sn),
+        Err(said) => kel.sn_of(&said)?,
+    };
+    let Some(sn) = sn else {
+        return Ok(not_found);
+    };
+    let Some(state) = kel.state_at(sn)? else {
+        return Ok(not_found);
+    };
+    if !state.witnesses.iter().any(|w| w == witness.pre()) {
+        return Ok(Response::refused(
+            400,
+            format!("{} is not a witness of the event", witness.pre()),
+        ));
+    }
+    match witness.receipts(pre, sn)? {
+        Some(receipts) => Ok(Response::stream(receipts.encode_bytes()?)),
+        None => Ok(not_found),
     }
 }
 
@@ -1706,10 +1738,11 @@ pub fn watcher(
             let Some(pre) = request.param("pre") else {
                 return Response::refused(400, "'pre' query param is required");
             };
-            match evidence_stream(&watcher.juror.evidence(&pre)) {
+            let evidence = watcher.juror.evidence(&pre);
+            match evidence.and_then(|evidence| evidence_stream(&evidence)) {
                 Ok(stream) if stream.is_empty() => Response::status(204),
                 Ok(stream) => Response::stream(stream),
-                Err(e) => Response::refused(400, e),
+                Err(e) => unread(e),
             }
         }
         _ => serve(watcher, endpoints, mailbox, request, now),
@@ -1723,7 +1756,7 @@ pub fn duplicity_query(pre: &str) -> Request {
 
 /// Evidence as a stream: for each piece, the version first seen and then the other, each
 /// with its signatures and receipts.
-pub fn evidence_stream(evidence: &[&Evidence]) -> Result<Vec<u8>> {
+pub fn evidence_stream(evidence: &[Evidence]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     for one in evidence {
         out.extend(one.held.encode_bytes()?);
@@ -1770,7 +1803,7 @@ fn registry_query(
     match replay(&registry, request.param("vcid").as_deref()) {
         Ok(stream) if !stream.is_empty() => Response::stream(stream),
         Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
-        Err(e) => Response::refused(400, e),
+        Err(e) => unread(e),
     }
 }
 
@@ -1820,19 +1853,21 @@ pub fn observer(
                 .trim_start_matches("/registry/")
                 .trim_end_matches("/proofs");
             match observer.proofs(rd) {
-                Some(body) => Response {
+                Ok(Some(body)) => Response {
                     status: 200,
                     headers: vec![("Content-Type".into(), "application/json".into())],
                     body,
                 },
-                None => Response::refused(404, format!("no registry {rd} is held")),
+                Ok(None) => Response::refused(404, format!("no registry {rd} is held")),
+                Err(e) => unread(e),
             }
         }
         ("GET", route) if route.starts_with("/registry/") => {
             let rd = route.trim_start_matches("/registry/");
             match observer.stream(rd) {
-                Some(stream) => Response::stream(stream),
-                None => Response::refused(404, format!("no registry {rd} is held")),
+                Ok(Some(stream)) => Response::stream(stream),
+                Ok(None) => Response::refused(404, format!("no registry {rd} is held")),
+                Err(e) => unread(e),
             }
         }
         _ => serve(observer, endpoints, mailbox, request, now),
@@ -1922,8 +1957,10 @@ pub fn witness_stream(
     now: &str,
 ) -> Vec<u8> {
     let back = direct(witness, endpoints, mailbox, bytes, now);
+    // An admission that could not be read is acted on after the next request, whose answer says
+    // so where it cannot be read again.
     #[cfg(feature = "codes")]
-    witness.admissions(endpoints, now);
+    let _ = witness.admissions(endpoints, now);
     back
 }
 

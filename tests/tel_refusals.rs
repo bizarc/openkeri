@@ -189,8 +189,8 @@ fn a_backers_signature_given_twice_counts_once() {
     registries
         .process_message(&backed(&vcp, &[(0, 0), (0, 0)]), &issuer.log)
         .unwrap();
-    let held = registries.registry(vcp.pre(), &issuer.log).unwrap();
-    assert_eq!(held.management()[0].signatures.len(), 1);
+    let held = registries.registry(vcp.pre()).unwrap().unwrap();
+    assert_eq!(held.management().unwrap()[0].signatures.len(), 1);
 }
 
 #[test]
@@ -240,8 +240,8 @@ fn copies_of_a_waiting_event_add_only_signatures_it_does_not_hold() {
         registries.receive(third, &issuer.log).unwrap(),
         Outcome::Accepted
     );
-    let held = registries.registry(vcp.pre(), &issuer.log).unwrap();
-    assert_eq!(held.management()[0].signatures.len(), 2);
+    let held = registries.registry(vcp.pre()).unwrap().unwrap();
+    assert_eq!(held.management().unwrap()[0].signatures.len(), 2);
 }
 
 // Inceptions and rotations.
@@ -370,7 +370,9 @@ fn a_replay_of_one_credential_leaves_out_the_others() {
     let other = tel::issue(OTHER_CREDENTIAL, vcp.pre(), DT).unwrap();
     issuer.anchor(&other);
     registries.process(other, &issuer.log).unwrap();
-    let replay = registries.replay(vcp.pre(), Some(CREDENTIAL), &issuer.log);
+    let replay = registries
+        .replay(vcp.pre(), Some(CREDENTIAL), &issuer.log)
+        .unwrap();
     let saids: Vec<&str> = replay.iter().map(|m| m.event.said()).collect();
     assert_eq!(saids, vec![vcp.said(), iss.said()]);
 }
@@ -395,7 +397,7 @@ fn a_stored_record_with_no_place_is_refused_whether_read_whole_or_through_the_st
         .unwrap();
     refused(
         Registries::open_through(&store, &issuer.log, 4),
-        "a stored registry event is under its registry and its place, and the one of stray is not",
+        "a stored registry event is under its registry and its place",
     );
     refused(
         Registries::open(&store, &issuer.log),
@@ -427,7 +429,7 @@ fn stored_records_under_a_registrys_name_that_hold_no_inception_of_it_are_refuse
     store.apply(&[stored(vcp.pre(), 0, &other)]).unwrap();
     refused(
         Registries::open_through(&store, &issuer.log, 4),
-        "the store holds no inception of the registry",
+        "the store holds events of another registry",
     );
 }
 

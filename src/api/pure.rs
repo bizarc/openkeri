@@ -84,18 +84,19 @@ fn recovery_log(args: &Args) -> Result<(crate::kel::Log, String)> {
             }
         }
     };
-    if log.kel(&pre).and_then(|k| k.state().cloned()).is_none() {
+    if log.latest(&pre)?.is_none() {
         return crate::error::err(format!("the log holds no events of {pre}"));
     }
     Ok((log, pre))
 }
 
 /// The events of the log from `from` on: those a recovery rotation at `from` supersedes.
-fn events_from(kel: &crate::kel::Kel, from: u128) -> Vec<Value> {
+fn events_from(kel: &crate::kel::Kel, from: u128) -> Result<Vec<Value>> {
     kel.messages()
         .skip(usize::try_from(from).unwrap_or(usize::MAX))
         .map(|m| {
-            json!({
+            let m = m?;
+            Ok(json!({
                 "sn": super::count(m.event.sn().unwrap_or(0)),
                 "type": m.event.ilk(),
                 "said": m.event.said(),
@@ -105,7 +106,7 @@ fn events_from(kel: &crate::kel::Kel, from: u128) -> Vec<Value> {
                     .iter()
                     .filter(|a| crate::seal::Seal::of(a).is_some())
                     .count(),
-            })
+            }))
         })
         .collect()
 }
@@ -117,14 +118,14 @@ fn recovery_places(args: &Args) -> Result<Value> {
     let kel = log.kel(&pre).expect("checked to hold events");
     let state = kel.state().expect("checked to hold events");
     let places = keep::recovery_places(&kel)?;
-    let fork = kel.forks().iter().filter_map(|m| m.event.sn().ok()).min();
+    let fork = kel.forks()?.iter().filter_map(|m| m.event.sn().ok()).min();
     Ok(json!({
         "pre": pre,
         "from": super::count(*places.start()),
         "to": super::count(*places.end()),
         "end": super::count(state.sn + 1),
         "fork": fork.map(super::count),
-        "events": events_from(&kel, *places.start()),
+        "events": events_from(&kel, *places.start())?,
     }))
 }
 
@@ -161,15 +162,13 @@ fn recovery_rotate(args: &Args) -> Result<Value> {
         ));
     }
     let prior = kel
-        .state_at(sn - 1)
-        .cloned()
-        .expect("a place follows an event the log holds");
-    let superseded = events_from(&kel, sn);
+        .state_at(sn - 1)?
+        .expect("a place follows an event the log holds")
+        .into_owned();
+    let superseded = events_from(&kel, sn)?;
     let format = kel
-        .messages()
-        .last()
+        .event_at(state.sn)?
         .expect("checked to hold events")
-        .event
         .format();
     drop(kel);
     let next = texts(args, "next")?;

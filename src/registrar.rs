@@ -43,19 +43,28 @@ pub fn seal(event: &Event, registrar: &str) -> Option<String> {
 /// Where a log names `registrar` as a backer now, the sequence number of the establishment
 /// event that sealed its metadata last, and the digest sealed. Nothing where the log's backers
 /// are witnesses or `registrar` is not one of them.
-pub fn designation(log: &Log, pre: &str, registrar: &str) -> Option<(u128, String)> {
-    let kel = log.kel(pre)?;
-    let state = kel.state()?;
+pub fn designation(log: &Log, pre: &str, registrar: &str) -> Result<Option<(u128, String)>> {
+    let Some(kel) = log.read(pre)? else {
+        return Ok(None);
+    };
+    let Some(state) = kel.state() else {
+        return Ok(None);
+    };
     if !state.registrar_backers || !state.witnesses.iter().any(|w| w == registrar) {
-        return None;
+        return Ok(None);
     }
-    (0..=state.sn).rev().find_map(|sn| {
-        let event = kel.event_at(sn)?;
-        if event.ilk() == "ixn" {
-            return None;
+    // From one establishment event to the one before it.
+    let mut at = Some(state.last_establishment);
+    while let Some(sn) = at {
+        if let Some(digest) = kel.event_at(sn)?.and_then(|e| seal(&e, registrar)) {
+            return Ok(Some((sn, digest)));
         }
-        Some((sn, seal(event, registrar)?))
-    })
+        at = match sn.checked_sub(1) {
+            Some(before) => kel.state_at(before)?.map(|s| s.last_establishment),
+            None => None,
+        };
+    }
+    Ok(None)
 }
 
 /// A block of metadata about a registrar, with its digest in `d`. The digest is what the
@@ -160,18 +169,20 @@ impl Registrar {
             Outcome::Escrowed(reason) => return Ok(Registered::Waits(reason)),
             Outcome::Duplicitous => return Ok(Registered::Discarded),
             _ => {
-                let kel = self.log.kel(&pre).expect("the event was just taken");
-                let (Some(state), Some(held)) = (kel.state_at(sn), kel.event_at(sn)) else {
+                let Some(kel) = self.log.read(&pre)? else {
                     return err("the log does not hold the event");
                 };
-                (state.clone(), held.said().to_string())
+                let (Some(state), Some(held)) = (kel.state_at(sn)?, kel.event_at(sn)?) else {
+                    return err("the log does not hold the event");
+                };
+                (state.into_owned(), held.said().to_string())
             }
         };
         if !state.registrar_backers || !state.witnesses.contains(&self.pre) {
             return Ok(Registered::NotRegistrar);
         }
         let entry = Entry { pre, sn, said };
-        if !self.due.contains(&entry) && !self.log.on_ledger(&entry.pre, &entry.said, &self.pre) {
+        if !self.due.contains(&entry) && !self.log.on_ledger(&entry.pre, &entry.said, &self.pre)? {
             self.due.push(entry.clone());
         }
         Ok(Registered::Anchor(entry))
@@ -194,7 +205,7 @@ impl Registrar {
         for entry in self.due.clone() {
             match ledger.anchor(&entry) {
                 Ok(Found::Final(_)) => {
-                    self.anchored(&entry);
+                    self.anchored(&entry)?;
                     written += 1;
                 }
                 Ok(_) => {}
@@ -208,10 +219,11 @@ impl Registrar {
     }
 
     /// Records that the registrar's ledger holds this entry for good.
-    pub fn anchored(&mut self, entry: &Entry) {
-        self.due.retain(|due| due != entry);
+    pub fn anchored(&mut self, entry: &Entry) -> Result<()> {
         self.log
-            .anchored_on_ledger(&entry.pre, &entry.said, &self.pre);
+            .anchored_on_ledger(&entry.pre, &entry.said, &self.pre)?;
+        self.due.retain(|due| due != entry);
+        Ok(())
     }
 }
 

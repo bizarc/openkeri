@@ -729,7 +729,7 @@ proptest! {
         let mut held: Option<Record> = None;
         for u in shuffled {
             let taken = records.update("by", "name", u.clone()).expect("an update");
-            let now = records.record("by", "name").expect("held").clone();
+            let now = records.record("by", "name").expect("reads").expect("held").into_owned();
             if let Some(prior) = &held {
                 // A record never moves to an update that is not later.
                 prop_assert!(now == *prior || now.basis.later_than(&prior.basis).expect("dates"));

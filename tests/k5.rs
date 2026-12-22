@@ -152,7 +152,11 @@ fn reopens(log: &Log) {
     );
     for pre in log.identifiers() {
         let (was, is) = (log.kel(pre).unwrap(), again.kel(pre).unwrap());
-        assert_eq!(is.replay(), was.replay(), "{pre}");
+        assert_eq!(
+            is.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            was.replay().map(Result::unwrap).collect::<Vec<_>>(),
+            "{pre}"
+        );
         assert_eq!(is.state(), was.state(), "{pre}");
         assert_eq!(is.forks(), was.forks(), "{pre}");
         assert_eq!(is.superseded(), was.superseded(), "{pre}");
@@ -387,20 +391,27 @@ fn every_kind_of_seal_is_built_read_anchored_and_found() {
     let kel = log.kel(&party.pre).unwrap();
     assert_eq!(kel.seals().count(), 7);
     for seal in &seals {
-        assert_eq!(kel.find_seal(seal), Some(1));
+        assert_eq!(kel.find_seal(seal).unwrap(), Some(1));
     }
-    assert_eq!(kel.find_seal(&Seal::digest(rot.said()).unwrap()), None);
+    assert_eq!(
+        kel.find_seal(&Seal::digest(rot.said()).unwrap()).unwrap(),
+        None
+    );
 
     // A key event seal names its event; a source event seal does within the log its context
     // gives; a latest establishment event seal names the rotation, not the interaction after it.
-    assert_eq!(log.resolve(&seals[3]).unwrap().said(), ixn.said());
+    assert_eq!(log.resolve(&seals[3]).unwrap().unwrap().said(), ixn.said());
     assert_eq!(
-        log.resolve_for(&other.pre, &seals[2]).unwrap().said(),
+        log.resolve_for(&other.pre, &seals[2])
+            .unwrap()
+            .unwrap()
+            .said(),
         rot.said()
     );
-    assert_eq!(log.resolve(&seals[4]).unwrap().said(), rot.said());
+    assert_eq!(log.resolve(&seals[4]).unwrap().unwrap().said(), rot.said());
     assert!(log
         .resolve(&Seal::event(&other.pre, 2, rot.said()).unwrap())
+        .unwrap()
         .is_none());
 
     // An event whose seal is out of order is refused.
@@ -470,14 +481,14 @@ fn each_configuration_trait_binds_the_log_that_states_it() {
     let (mut leaf, dip) = Party::start(50, Some(&middle.pre), &[]);
     middle.anchor(&[&dip], &mut log);
     leaf.accept(&dip, &mut log);
-    assert_eq!(log.principal(&leaf.pre), root.pre);
-    assert_eq!(log.principal(&root.pre), root.pre);
+    assert_eq!(log.principal(&leaf.pre).unwrap(), root.pre);
+    assert_eq!(log.principal(&root.pre).unwrap(), root.pre);
     // Without the trait a delegate stands for itself.
     let mut plain = Party::new(60, &mut log);
     let (mut under, dip) = Party::start(70, Some(&plain.pre), &[]);
     plain.anchor(&[&dip], &mut log);
     under.accept(&dip, &mut log);
-    assert_eq!(log.principal(&under.pre), under.pre);
+    assert_eq!(log.principal(&under.pre).unwrap(), under.pre);
 
     // The traits of an inception are not a rotation's to state.
     let v2 = Format::v2(Kind::Json);
@@ -642,25 +653,34 @@ fn each_accepted_event_has_a_first_seen_number_and_the_log_replays_in_that_order
         Outcome::Recovered(2)
     );
     let kel = log.kel(&party.pre).unwrap();
-    let order: Vec<(u128, u128, &str)> = kel
+    let order: Vec<(u128, u128, String)> = kel
         .replay()
-        .into_iter()
-        .map(|(number, m)| (number, m.event.sn().unwrap(), m.event.ilk()))
+        .map(Result::unwrap)
+        .map(|(number, m)| (number, m.event.sn().unwrap(), m.event.ilk().to_string()))
         .collect();
     assert_eq!(
         order,
-        [(0, 0, "icp"), (1, 1, "ixn"), (2, 2, "ixn"), (3, 1, "rot")]
+        [(0, 0, "icp"), (1, 1, "ixn"), (2, 2, "ixn"), (3, 1, "rot")].map(|(n, sn, ilk)| (
+            n,
+            sn,
+            ilk.to_string()
+        ))
     );
-    assert_eq!(kel.first_seen(two.said()), Some(2));
-    assert_eq!(kel.first_seen(recovery.said()), Some(3));
-    assert_eq!(kel.first_seen(DIGEST), None);
+    assert_eq!(kel.first_seen(two.said()).unwrap(), Some(2));
+    assert_eq!(kel.first_seen(recovery.said()).unwrap(), Some(3));
+    assert_eq!(kel.first_seen(DIGEST).unwrap(), None);
     // What it superseded stays out: seen once, it is not a fork and does not come back.
     let refused = log.process(signed(one.clone(), &signer(1))).unwrap_err();
     assert!(refused.0.contains("supersede"), "{refused}");
     assert!(!log.kel(&party.pre).unwrap().is_duplicitous());
 
     // A replay carries each event's first-seen number and time as an attachment.
-    let sent: Vec<Message> = log.kel(&party.pre).unwrap().replay_messages();
+    let sent: Vec<Message> = log
+        .kel(&party.pre)
+        .unwrap()
+        .replay_messages(0)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
     let text = sent[3].encode().unwrap();
     assert!(text.contains("-EAB") && text.contains("1AAG2026-12-06T10c00c00d000000p00c00"));
     let read = &Message::parse_stream(&text).unwrap()[0];
@@ -671,9 +691,11 @@ fn each_accepted_event_has_a_first_seen_number_and_the_log_replays_in_that_order
         other.process_stream(&message.encode().unwrap()).unwrap();
     }
     let theirs = other.kel(&party.pre).unwrap();
-    assert_eq!(theirs.first_seen(recovery.said()), Some(1));
+    assert_eq!(theirs.first_seen(recovery.said()).unwrap(), Some(1));
     assert!(theirs
-        .replay_messages()
+        .replay_messages(0)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
         .iter()
         .all(|m| m.first_seen.is_none()));
     reopens(&log);
@@ -786,6 +808,7 @@ fn an_event_with_too_few_signatures_waits_for_more() {
             .unwrap()
             .message_at(0)
             .unwrap()
+            .unwrap()
             .signatures
             .len(),
         2
@@ -871,7 +894,13 @@ fn receipts_wait_for_their_event_and_an_event_waits_for_its_receipts() {
         log.receive(receipt_by(3), Source::Remote).unwrap(),
         Outcome::Receipted(1)
     );
-    let held = log.kel(icp.pre()).unwrap().message_at(0).unwrap().clone();
+    let held = log
+        .kel(icp.pre())
+        .unwrap()
+        .message_at(0)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     assert_eq!(held.witness_signatures.len(), 3);
     // A second copy of the event brings a signature the log already has: nothing is added.
     assert_eq!(
@@ -906,7 +935,13 @@ fn a_delegated_event_waits_for_its_delegators_seal() {
 
     // The event is kept with the place of the delegator's event that anchors it, as a seal
     // source couple, though it came without one: whoever takes the log from here finds it.
-    let held = log.kel(&child.pre).unwrap().message_at(0).unwrap().clone();
+    let held = log
+        .kel(&child.pre)
+        .unwrap()
+        .message_at(0)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     assert_eq!(held.seal_source, Some((1, anchoring.said().to_string())));
     assert!(held.encode().unwrap().contains("-GAB"));
     // A receipt may carry the seal source too. It is checked in the delegator's log, and the
@@ -939,7 +974,13 @@ fn a_delegated_event_waits_for_its_delegators_seal() {
 fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
     let mut log = Log::new();
     let party = Party::new(1, &mut log);
-    let icp = log.kel(&party.pre).unwrap().event_at(0).unwrap().clone();
+    let icp = log
+        .kel(&party.pre)
+        .unwrap()
+        .event_at(0)
+        .unwrap()
+        .unwrap()
+        .into_owned();
 
     // The validator's own log is not held yet: its endorsement waits.
     let (mut validator, validator_icp) = Party::start(60, None, &[]);
@@ -963,22 +1004,27 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
         log.receive(first.clone(), Source::Remote).unwrap(),
         Outcome::Escrowed(Escrow::Endorsement)
     );
-    assert!(!log.endorsed_by(&party.pre, 0, &validator.pre));
+    assert!(!log.endorsed_by(&party.pre, 0, &validator.pre).unwrap());
     log.process(validator.sign(&validator_icp)).unwrap();
     assert!(log.escrowed().is_empty());
-    assert!(log.endorsed_by(&party.pre, 0, &validator.pre));
+    assert!(log.endorsed_by(&party.pre, 0, &validator.pre).unwrap());
 
     // The validator rotates. Its old endorsement still holds, under the keys of its inception.
     let rot = validator.rot(vec![]);
     validator.accept(&rot, &mut log);
-    assert!(log.endorsed_by(&party.pre, 0, &validator.pre));
+    assert!(log.endorsed_by(&party.pre, 0, &validator.pre).unwrap());
     // A new one under the rotated key may name no event: it is checked against the latest
     // establishment event the log holds, and kept under that event's name.
     let latest = endorsing(None, &signer(61));
     let text = latest.encode().unwrap();
     assert!(text.contains(&format!("-HAB{}", validator.pre)));
     assert_eq!(log.process_stream(&text).unwrap(), [Outcome::Receipted(1)]);
-    let held = log.kel(&party.pre).unwrap().endorsements_at(0).to_vec();
+    let held = log
+        .kel(&party.pre)
+        .unwrap()
+        .endorsements_at(0)
+        .unwrap()
+        .to_vec();
     assert_eq!(held.len(), 2);
     assert_eq!(held[1].at, Some((1, rot.said().to_string())));
     // The same signature under the rotation's name is the one the log has.
@@ -1029,7 +1075,13 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
     // controller can hand a validator back its own signed endorsement.
     let mut other = Log::new();
     other.process(validator.clone_log_messages(&log)).unwrap();
-    let held = log.kel(&party.pre).unwrap().message_at(0).unwrap().clone();
+    let held = log
+        .kel(&party.pre)
+        .unwrap()
+        .message_at(0)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     assert_eq!(held.endorsements.len(), 2);
     let replayed = held.encode().unwrap();
     assert_eq!(
@@ -1037,7 +1089,15 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
         [Outcome::Accepted]
     );
     // The validator's rotation is not in that log yet: the endorsement under it waits.
-    assert_eq!(other.kel(&party.pre).unwrap().endorsements_at(0).len(), 1);
+    assert_eq!(
+        other
+            .kel(&party.pre)
+            .unwrap()
+            .endorsements_at(0)
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(other.escrowed()[0].reason, Escrow::Endorsement);
     other
         .process(
@@ -1045,11 +1105,20 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
                 .unwrap()
                 .message_at(1)
                 .unwrap()
-                .clone(),
+                .unwrap()
+                .into_owned(),
         )
         .unwrap();
     assert!(other.escrowed().is_empty());
-    assert_eq!(other.kel(&party.pre).unwrap().endorsements_at(0).len(), 2);
+    assert_eq!(
+        other
+            .kel(&party.pre)
+            .unwrap()
+            .endorsements_at(0)
+            .unwrap()
+            .len(),
+        2
+    );
 
     // A receipt couple by a key that is no witness is an endorsement too, and is verified.
     let by_key = |signature: Vec<u8>| {
@@ -1068,7 +1137,12 @@ fn a_validator_whose_keys_rotate_endorses_an_event_under_the_keys_it_held() {
 impl Party {
     /// The inception of this party as `log` holds it.
     fn clone_log_messages(&self, log: &Log) -> Message {
-        log.kel(&self.pre).unwrap().message_at(0).unwrap().clone()
+        log.kel(&self.pre)
+            .unwrap()
+            .message_at(0)
+            .unwrap()
+            .unwrap()
+            .into_owned()
     }
 }
 
@@ -1194,11 +1268,11 @@ fn a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation() {
     delegator.anchor(&[&own], &mut log);
     assert!(log.escrowed().is_empty());
     let kel = log.kel(&child.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), own.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), own.said());
     assert_eq!(kel.state().unwrap().sn, 1);
-    assert_eq!(kel.superseded.len(), 2);
+    assert_eq!(kel.superseded().unwrap().len(), 2);
     assert!(!kel.is_duplicitous());
-    assert_eq!(kel.first_seen(own.said()), Some(3));
+    assert_eq!(kel.first_seen(own.said()).unwrap(), Some(3));
     // The superseded rotation does not come back.
     assert!(log.process(child.sign(&taken)).is_err());
     assert!(!log.kel(&child.pre).unwrap().is_duplicitous());
@@ -1217,6 +1291,7 @@ fn a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation() {
             .unwrap()
             .event_at(0)
             .unwrap()
+            .unwrap()
             .said()
             .into(),
     );
@@ -1227,7 +1302,12 @@ fn a_delegator_recovers_a_delegate_by_anchoring_a_later_rotation() {
         Outcome::Duplicitous
     );
     assert_eq!(
-        log.kel(&child.pre).unwrap().event_at(1).unwrap().said(),
+        log.kel(&child.pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         own.said()
     );
     reopens(&log);
@@ -1252,7 +1332,7 @@ fn of_two_rotations_one_event_delegates_the_later_seal_holds() {
     assert_eq!(log.process(child.sign(&b)).unwrap(), Outcome::Accepted);
     assert_eq!(log.process(child.sign(&a)).unwrap(), Outcome::Duplicitous);
     let kel = log.kel(&child.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), b.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), b.said());
     assert!(kel.is_duplicitous());
 
     // A rotation the delegator anchored earlier does not supersede one it anchored later.
@@ -1286,7 +1366,12 @@ fn recovery_reaches_down_from_the_log_where_a_rule_is_met() {
         Outcome::Recovered(1)
     );
     assert_eq!(
-        log.kel(&child.pre).unwrap().event_at(1).unwrap().said(),
+        log.kel(&child.pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         own.said()
     );
 
@@ -1318,7 +1403,7 @@ fn recovery_reaches_down_from_the_log_where_a_rule_is_met() {
         Outcome::Recovered(1)
     );
     let kel = log.kel(&leaf.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), leaf_own.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), leaf_own.said());
     assert!(!kel.is_duplicitous());
     // The taken rotation's delegation is gone with the event that held it: it is refused.
     assert!(log.process(leaf.sign(&leaf_taken)).is_err());

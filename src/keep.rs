@@ -381,7 +381,7 @@ pub fn recovery_places(kel: &crate::kel::Kel) -> Result<std::ops::RangeInclusive
         return err("the identifier can no longer rotate");
     }
     let from = state.last_establishment + 1;
-    let fork = kel.forks().iter().filter_map(|m| m.event.sn().ok()).min();
+    let fork = kel.forks()?.iter().filter_map(|m| m.event.sn().ok()).min();
     match fork {
         Some(at) if at < from => err(format!(
             "the log holds two versions of the event at sequence number {at}, at or before its last establishment event at {}: no rotation can supersede both",

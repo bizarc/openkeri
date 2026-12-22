@@ -100,7 +100,7 @@ fn a_witness_signs_an_event_posted_to_it_and_leaves_the_receipt_in_the_mailbox()
 
     // Posted to `/`, as keripy's command line posts it: taken, and nothing comes back.
     assert_eq!(host.post(&icp).status, 204);
-    assert_eq!(host.mailbox.count(&pre, "/receipt"), 1);
+    assert_eq!(host.mailbox.count(&pre, "/receipt").unwrap(), 1);
 
     // The controller reads its mailbox with a signed query, and finds the receipt.
     let query = reads(&host, &pre, &pre, &signer(1), &["/receipt", "/reply"]);
@@ -124,7 +124,7 @@ fn a_witness_signs_an_event_posted_to_it_and_leaves_the_receipt_in_the_mailbox()
     let mut next = topics(&["/receipt", "/reply"]);
     mailbox::read(&mut next, &deliveries);
     assert_eq!(next["/receipt"], 1);
-    assert!(host.mailbox.events(&pre, &mut next).is_empty());
+    assert!(host.mailbox.events(&pre, &mut next).unwrap().is_empty());
 
     // The request names whose mailbox it reads, for a host that keeps the connection open.
     let request = http::post(&query, None, "/").unwrap();
@@ -135,7 +135,10 @@ fn a_witness_signs_an_event_posted_to_it_and_leaves_the_receipt_in_the_mailbox()
     // An event that does not name the witness is held as any validator holds it: no receipt.
     let other = inception(5, &[2]);
     assert_eq!(host.post(&other).status, 204);
-    assert_eq!(host.mailbox.count(other.event.pre(), "/receipt"), 0);
+    assert_eq!(
+        host.mailbox.count(other.event.pre(), "/receipt").unwrap(),
+        0
+    );
     assert!(host.witness.log.kel(other.event.pre()).is_none());
 }
 
@@ -248,7 +251,7 @@ fn a_forwarded_message_is_kept_for_its_recipient_with_all_it_carries() {
         signatures: vec![signer(40).sign_indexed(&early.event.raw, 0)],
     });
     assert_eq!(host.post(&early).status, 404);
-    assert_eq!(host.mailbox.count(&to, "/delegate"), 1);
+    assert_eq!(host.mailbox.count(&to, "/delegate").unwrap(), 1);
 
     // Any other exchange message is still not taken here.
     assert!(mailbox::forwarded(&recipient).is_err());
@@ -323,7 +326,7 @@ fn the_answer_to_a_query_also_goes_to_the_mailbox_of_an_asker_who_is_known() {
     );
     let response = host.post(&query);
     assert_eq!(response.status, 200);
-    let held = host.mailbox.from(&pre, "/reply", 0);
+    let held = host.mailbox.from(&pre, "/reply", 0).unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].1, response.body.as_slice());
 
@@ -338,7 +341,7 @@ fn the_answer_to_a_query_also_goes_to_the_mailbox_of_an_asker_who_is_known() {
     };
     let logs = openkeri::routed::query(heading, "", q, openkeri::event::Format::V1).unwrap();
     assert_eq!(host.post(&endorsed(logs, &pre, &signer(1))).status, 200);
-    let replay = host.mailbox.from(&pre, "/replay", 0);
+    let replay = host.mailbox.from(&pre, "/replay", 0).unwrap();
     assert_eq!(replay.len(), 1);
     let replayed = Message::parse_bytes(&replay[0].1).unwrap().remove(0);
     assert_eq!(replayed.event.said(), icp.event.said());
@@ -351,7 +354,10 @@ fn the_answer_to_a_query_also_goes_to_the_mailbox_of_an_asker_who_is_known() {
         .receipts
         .push((asker.public_key(), asker.sign(&query.raw)));
     assert_eq!(host.post(&message).status, 200);
-    assert_eq!(host.mailbox.count(&asker.public_key(), "/reply"), 0);
+    assert_eq!(
+        host.mailbox.count(&asker.public_key(), "/reply").unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -369,7 +375,7 @@ fn a_mailbox_query_on_a_direct_connection_gets_the_messages_as_they_are() {
         NOW,
     );
     assert_eq!(Message::parse_bytes(&back).unwrap()[0].event.ilk(), "rct");
-    assert_eq!(host.mailbox.count(&pre, "/receipt"), 1);
+    assert_eq!(host.mailbox.count(&pre, "/receipt").unwrap(), 1);
 
     let query = reads(&host, &pre, &pre, &signer(1), &["/receipt"]);
     let answer = http::witness_stream(
@@ -400,7 +406,10 @@ fn a_witness_with_a_list_signs_only_for_the_identifiers_on_it() {
     assert!(host.witness.log.kel(other.event.pre()).is_none());
     assert_eq!(host.post(&other).status, 204);
     assert!(host.witness.log.kel(other.event.pre()).is_none());
-    assert_eq!(host.mailbox.count(other.event.pre(), "/receipt"), 0);
+    assert_eq!(
+        host.mailbox.count(other.event.pre(), "/receipt").unwrap(),
+        0
+    );
 
     // With the list lifted the witness signs for it.
     host.witness.serve_only(None);
@@ -412,27 +421,27 @@ fn a_mailbox_is_written_to_a_store_and_opens_from_it() {
     let mut stored = Stored::new(Mailbox::new(), Memory::new()).unwrap();
     stored
         .update(|mailbox| {
-            assert_eq!(mailbox.put("EAbc", "receipt", b"one"), 0);
-            assert_eq!(mailbox.put("EAbc", "/receipt", b"two"), 1);
-            assert_eq!(mailbox.put("EAbc", "/reply", b"three"), 0);
-            assert_eq!(mailbox.put("EXyz", "/receipt", b"four"), 0);
+            assert_eq!(mailbox.put("EAbc", "receipt", b"one").unwrap(), 0);
+            assert_eq!(mailbox.put("EAbc", "/receipt", b"two").unwrap(), 1);
+            assert_eq!(mailbox.put("EAbc", "/reply", b"three").unwrap(), 0);
+            assert_eq!(mailbox.put("EXyz", "/receipt", b"four").unwrap(), 0);
         })
         .unwrap();
     let (_, store) = stored.into_parts();
     assert_eq!(store.len(), 4);
 
     let opened = Mailbox::open(&store).unwrap();
-    let held = opened.from("EAbc", "/receipt", 0);
+    let held = opened.from("EAbc", "/receipt", 0).unwrap();
     assert_eq!(held, vec![(0, b"one".to_vec()), (1, b"two".to_vec())]);
-    assert_eq!(opened.from("EAbc", "/receipt", 1).len(), 1);
-    assert_eq!(opened.from("EAbc", "/receipt", 2).len(), 0);
-    assert_eq!(opened.count("EXyz", "/receipt"), 1);
-    assert_eq!(opened.count("EXyz", "/reply"), 0);
+    assert_eq!(opened.from("EAbc", "/receipt", 1).unwrap().len(), 1);
+    assert_eq!(opened.from("EAbc", "/receipt", 2).unwrap().len(), 0);
+    assert_eq!(opened.count("EXyz", "/receipt").unwrap(), 1);
+    assert_eq!(opened.count("EXyz", "/reply").unwrap(), 0);
 
     // Opened, it takes more at the next place, and writes only what is new.
     let mut stored = Stored::open(store, |store| Mailbox::open(store)).unwrap();
     stored
-        .update(|mailbox| assert_eq!(mailbox.put("EAbc", "/receipt", b"five"), 2))
+        .update(|mailbox| assert_eq!(mailbox.put("EAbc", "/receipt", b"five").unwrap(), 2))
         .unwrap();
     assert_eq!(stored.store().len(), 5);
 }
@@ -440,11 +449,13 @@ fn a_mailbox_is_written_to_a_store_and_opens_from_it() {
 #[test]
 fn an_answer_that_is_still_arriving_gives_only_its_whole_events() {
     let mut mailbox = Mailbox::new();
-    mailbox.put("EAbc", "/receipt", b"{\"v\":\"one\"}-AAB");
-    mailbox.put("EAbc", "/receipt", b"{\"v\":\"two\"}");
+    mailbox
+        .put("EAbc", "/receipt", b"{\"v\":\"one\"}-AAB")
+        .unwrap();
+    mailbox.put("EAbc", "/receipt", b"{\"v\":\"two\"}").unwrap();
     let mut from = topics(&["/receipt"]);
     let mut stream = mailbox::opening();
-    stream.extend(mailbox.events("EAbc", &mut from));
+    stream.extend(mailbox.events("EAbc", &mut from).unwrap());
     assert_eq!(mailbox::deliveries(&stream).len(), 2);
     // Cut inside the second event: the first alone is whole.
     let cut = &stream[..stream.len() - 5];
@@ -571,7 +582,8 @@ mod registries {
             registrar
                 .observer
                 .tel
-                .status(&registry, CREDENTIAL, &registrar.observer.log),
+                .status(&registry, CREDENTIAL)
+                .unwrap(),
             Status::NotIssued
         );
         let asks = Request::get(&format!("/query?typ=tel&reg={registry}&vcid={CREDENTIAL}"));
@@ -584,7 +596,8 @@ mod registries {
             registrar
                 .observer
                 .tel
-                .status(&registry, CREDENTIAL, &registrar.observer.log),
+                .status(&registry, CREDENTIAL)
+                .unwrap(),
             Status::Issued { .. }
         ));
 
@@ -599,10 +612,7 @@ mod registries {
         assert_eq!(Message::parse_bytes(&events.body).unwrap().len(), 2);
         assert_eq!(observer.answer(&http::put(&events.body, "/")).status, 204);
         assert!(matches!(
-            observer
-                .observer
-                .tel
-                .status(&registry, CREDENTIAL, &observer.observer.log),
+            observer.observer.tel.status(&registry, CREDENTIAL).unwrap(),
             Status::Issued { .. }
         ));
         // It serves what it holds in turn, byte for byte.
@@ -620,10 +630,7 @@ mod registries {
         let events = registrar.answer(&asks);
         observer.answer(&http::put(&events.body, "/"));
         assert!(matches!(
-            observer
-                .observer
-                .tel
-                .status(&registry, CREDENTIAL, &observer.observer.log),
+            observer.observer.tel.status(&registry, CREDENTIAL).unwrap(),
             Status::Revoked { .. }
         ));
 
@@ -650,7 +657,7 @@ mod registries {
         let (_, store) = stored.into_parts();
         let opened = Observer::open(&store).unwrap();
         assert!(matches!(
-            opened.tel.status(&registry, CREDENTIAL, &opened.log),
+            opened.tel.status(&registry, CREDENTIAL).unwrap(),
             Status::Revoked { .. }
         ));
     }
@@ -680,7 +687,7 @@ mod registries {
         }
         assert_eq!(registrar.answer(&hand(&stream)).status, 204);
         assert!(matches!(
-            registrar.observer.registries.state(&rd, CREDENTIAL, &registrar.observer.log),
+            registrar.observer.registries.state(&rd, CREDENTIAL).unwrap(),
             registry::State::Stated(standing) if standing.state == "issued"
         ));
 
@@ -692,14 +699,12 @@ mod registries {
         observer.answer(&http::put(&log.body, "/"));
         assert_eq!(observer.answer(&hand(&served.body)).status, 204);
         assert_eq!(
-            observer
-                .observer
-                .registries
-                .state(&rd, CREDENTIAL, &observer.observer.log),
+            observer.observer.registries.state(&rd, CREDENTIAL).unwrap(),
             registrar
                 .observer
                 .registries
-                .state(&rd, CREDENTIAL, &registrar.observer.log)
+                .state(&rd, CREDENTIAL)
+                .unwrap()
         );
         assert_eq!(
             observer.answer(&Request::get("/registry/ENone")).status,
@@ -749,9 +754,9 @@ mod registries {
 
         // The service writes the entry and reports it: nothing is owed, and the event counts.
         let due = registrar.due()[0].clone();
-        registrar.anchored(&due);
+        registrar.anchored(&due).unwrap();
         assert!(registrar.due().is_empty());
-        assert!(registrar.log.on_ledger(&pre, event.said(), &own));
+        assert!(registrar.log.on_ledger(&pre, event.said(), &own).unwrap());
         answer(
             &mut registrar,
             &http::post(&icp, None, "/receipts").unwrap(),

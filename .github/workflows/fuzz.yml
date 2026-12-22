@@ -51,6 +51,11 @@ jobs:
       # Release: the key event log properties sign and verify at every step.
       - name: Property tests
         run: cargo test --locked --release --test properties
+      # A state read through its store against the same one held whole, and its memory.
+      - name: States read through their stores
+        env:
+          PROPTEST_CASES: "1000"
+        run: cargo test --locked --release --test bounded --test memory
       - name: Property tests of the file store
         run: cargo test --locked --release -p openkeri-store --test properties
       # The limits at full size: a 16 MiB stream and an escrow of 10,000 events.

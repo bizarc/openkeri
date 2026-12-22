@@ -516,6 +516,24 @@ impl Kel {
         Ok(self.place_of(seal)?.map(|a| a.sn))
     }
 
+    /// Whether a now-superseded event anchored this seal and no accepted event does: a recovery
+    /// rotation replaced the event that anchored it. This tells a registry event orphaned by a
+    /// recovery, which is itself superseded, from one the log never anchored, which is an error.
+    pub fn superseded_anchor(&self, seal: &Seal) -> Result<bool> {
+        if self.find_seal(seal)?.is_some() {
+            return Ok(false);
+        }
+        if let Some(past) = &self.past {
+            return Ok(past.sealed(&seal.to_json())?.is_some());
+        }
+        Ok(self.superseded.iter().any(|m| {
+            m.event
+                .anchors()
+                .iter()
+                .any(|a| Seal::of(a).as_ref() == Some(seal))
+        }))
+    }
+
     /// The first-seen number of the first event, accepted or since superseded, whose list of
     /// anchors holds this value, a seal or any other data.
     pub fn first_anchoring(&self, data: &Value) -> Result<Option<u128>> {

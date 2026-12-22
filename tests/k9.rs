@@ -231,6 +231,63 @@ fn registry_events_with_backers_are_keripys_byte_for_byte() {
 }
 
 #[test]
+fn a_registry_orphaned_by_a_recovery_opens_and_rolls_back() {
+    // An issuer and a registry anchored by an interaction in its log.
+    let icp = incept(&Inception::single(
+        &signer(1).public_key(),
+        &key_digest(&signer(2).public_key()),
+    ))
+    .unwrap();
+    let pre = icp.pre().to_string();
+    let mut log = Log::new();
+    log.process(signed(icp.clone(), &signer(1))).unwrap();
+    let vcp = tel::registry_incept(&pre, NONCE).unwrap();
+    let anchor = interact(&pre, 1, icp.said(), vec![seal(vcp.pre(), 0, vcp.said())]).unwrap();
+    log.process(signed(anchor.clone(), &signer(1))).unwrap();
+    let mut registries = Registries::new();
+    registries.process(vcp.clone(), &log).unwrap();
+    assert!(registries.registry(vcp.pre()).unwrap().is_some());
+
+    // The issuer recovers: a rotation at sequence number 1 supersedes the interaction that
+    // anchored the registry, and nothing re-anchors the registry in the recovered branch.
+    let recovery = rotate_as(
+        &Rotation {
+            pre: pre.clone(),
+            sn: 1,
+            prior: icp.said().into(),
+            keys: vec![signer(2).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&signer(3).public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: false,
+            config: vec![],
+        },
+        Format::V1,
+    )
+    .unwrap();
+    assert_eq!(
+        log.process(signed(recovery, &signer(2))).unwrap(),
+        Outcome::Recovered(1)
+    );
+
+    // The registry's anchor is now among the superseded events, not the live log. Stored and
+    // opened against the recovered log, the store must still open: the orphaned registry is
+    // rolled back, not a reason to refuse the whole store. Before this fix, open errored and
+    // the service could not restart.
+    use openkeri::store::{Memory, Stored};
+    let (_, store) = Stored::new(registries.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = Registries::open(&store, &log).unwrap();
+    assert!(again.registry(vcp.pre()).unwrap().is_none());
+    assert!(again.identifiers().next().is_none());
+}
+
+#[test]
 fn a_registry_with_backers_takes_events_its_backers_sign() {
     let (mut log, mut registries) = (Log::new(), Registries::new());
     let mut issuer = Issuer::new(&mut log);

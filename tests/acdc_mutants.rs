@@ -4,7 +4,9 @@
 //! listed with the reason at the end of the file.
 
 use openkeri::acdc::{self, credential_as, Credential, Edge, EdgeGroup, EdgeNode, Terms};
-use openkeri::event::{incept, interact, seal, Event, Format, Inception, Message};
+use openkeri::event::{
+    incept, interact, rotate_as, seal, Event, Format, Inception, Message, Rotation,
+};
 use openkeri::kel::Log;
 use openkeri::keys::{key_digest, Signer};
 use openkeri::merkle;
@@ -14,6 +16,7 @@ use openkeri::said::{self, Kind, Sad};
 use openkeri::salt::Tier;
 use openkeri::store::{Memory, Shared, Stored};
 use openkeri::tel::{self, Outcome, Status, Wait};
+use openkeri::threshold::Threshold;
 use serde_json::{json, Value};
 
 const DT: &str = "2021-01-01T00:00:00.000000+00:00";
@@ -580,6 +583,57 @@ fn specified(format: Format) -> (Issuer, Log, registry::Registries, Transaction)
     let mut registries = registry::Registries::new();
     registries.process(rip.clone(), &log).unwrap();
     (issuer, log, registries, rip)
+}
+
+/// A recovery that supersedes the key event anchoring a registry leaves the registry orphaned.
+/// The store still opens: the registry is rolled back with the event that anchored it, rather
+/// than the whole store being refused as damaged.
+#[test]
+fn a_registry_orphaned_by_a_recovery_opens_and_rolls_back() {
+    let format = Format::v2(Kind::Json);
+    let (mut issuer, mut log) = Issuer::with_log();
+    let at_inception = issuer.prior.clone();
+    let rip = registry::incept(&issuer.pre, RIP_NONCE, DT, format).unwrap();
+    issuer.anchor(vec![rip.anchor().unwrap()], &mut log);
+    let mut registries = registry::Registries::new();
+    registries.process(rip.clone(), &log).unwrap();
+    assert!(registries.registry(rip.said()).unwrap().is_some());
+
+    // A superseding recovery at sequence number 1 replaces the interaction event that
+    // anchored the registry inception, so nothing in the issuer's log anchors it any more.
+    let recovery = rotate_as(
+        &Rotation {
+            pre: issuer.pre.clone(),
+            sn: 1,
+            prior: at_inception,
+            keys: vec![signer(2).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&signer(3).public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: false,
+            config: vec![],
+        },
+        Format::V1,
+    )
+    .unwrap();
+    let signature = signer(2).sign_indexed(&recovery.raw, 0);
+    assert!(matches!(
+        log.process(Message::new(recovery, vec![signature]))
+            .unwrap(),
+        openkeri::kel::Outcome::Recovered(1)
+    ));
+
+    // The store opens, and the orphaned registry is gone rather than refused.
+    let (_, store) = Stored::new(registries.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = registry::Registries::open(&store, &log).unwrap();
+    assert!(again.registry(rip.said()).unwrap().is_none());
+    assert!(again.identifiers().next().is_none());
 }
 
 #[test]

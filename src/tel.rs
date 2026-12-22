@@ -661,6 +661,10 @@ pub struct Registries {
     /// The events accepted since the store was last told, each with its place and its
     /// registry.
     fresh: Vec<(u64, String, Message)>,
+    /// Registries a recovery orphaned while the store was opening: an event of theirs was
+    /// anchored only by a key event the issuer's log has since superseded, so the registry is
+    /// rolled back at that event, and the events the store holds after it are skipped.
+    truncated: BTreeSet<String>,
 }
 
 impl Default for Registries {
@@ -672,6 +676,7 @@ impl Default for Registries {
             grew: false,
             order: 0,
             fresh: Vec::new(),
+            truncated: BTreeSet::new(),
         }
     }
 }
@@ -727,6 +732,23 @@ fn anchored(log: &Log, issuer: &str, message: &Message) -> Taken<u128> {
         .into());
     }
     Ok(*at)
+}
+
+/// Whether a recovery in the issuer's key event log superseded the event that anchored this
+/// registry event. A recovery that rolls back the issuer's log can leave a registry event
+/// anchored only by a key event the log no longer accepts: the registry event is then itself
+/// superseded, which this tells from one the log simply never anchored.
+fn anchor_superseded(message: &Message, log: &Log, issuer: &str) -> Result<bool> {
+    let event = &message.event;
+    let Some(kel) = log.read(issuer)? else {
+        return Ok(false);
+    };
+    let seal = Seal::Event {
+        i: event.pre().to_string(),
+        s: event.sn()?,
+        d: event.said().to_string(),
+    };
+    kel.superseded_anchor(&seal)
 }
 
 /// The backers' signatures on an event that verify, against this list. Short of the threshold
@@ -1424,12 +1446,32 @@ impl Registries {
     fn take_stored(&mut self, id: &str, order: u64, message: &Message, log: &Log) -> Result<()> {
         self.order = order;
         let said = message.event.said();
-        self.take(message, log).map_err(|f| {
-            Error(format!(
+        // A recovery earlier in the opening rolled this registry back: the rest of its events
+        // the store holds are superseded with it, so they are skipped rather than taken in.
+        if self.truncated.contains(id) {
+            return Ok(());
+        }
+        if let Err(fail) = self.take(message, log) {
+            // A key event the issuer's log superseded may have been the only thing anchoring
+            // this event. Then the event is superseded too: the registry rolls back here, and
+            // the events the store holds after it are skipped, rather than the store refused.
+            let issuer = match self.registry(id)? {
+                Some(registry) => Some(registry.issuer.clone()),
+                None => said::text(&message.event.ked, "ii")
+                    .ok()
+                    .map(str::to_string),
+            };
+            if let Some(issuer) = issuer {
+                if anchor_superseded(message, log, &issuer)? {
+                    self.truncated.insert(id.to_string());
+                    return Ok(());
+                }
+            }
+            return Err(Error(format!(
                 "the store holds the registry event {said}, which does not hold: {}",
-                f.error.0
-            ))
-        })?;
+                fail.error.0
+            )));
+        }
         if !self.grew {
             return err(format!("the store holds the registry event {said} twice"));
         }

@@ -971,6 +971,53 @@ pub struct Registries {
     /// Proofs handed over ahead of their events, by registry and sequence number. They are
     /// claims until an event uses one, and they are not stored.
     waiting: BTreeMap<(String, u128), merkle::Proof>,
+    /// While opening a store: registries whose anchor a recovery has superseded, so the rest of
+    /// each is rolled back and not taken in again. Empty except during an open.
+    truncated: BTreeSet<String>,
+}
+
+/// What taking a registry event in did.
+enum Took {
+    /// A new event, now held.
+    New,
+    /// An event the registry already held; nothing changed.
+    Already,
+    /// The issuer's key event log superseded the event that anchored it: a recovery rolled it
+    /// back, so it is itself superseded and is not held.
+    Superseded,
+}
+
+/// The issuer's key event log superseded the event that anchored a registry event.
+const SUPERSEDED_ANCHOR: &str =
+    "the issuer's key event log superseded the event that anchors this registry event";
+
+/// Whether a recovery superseded the key event that anchored this registry event: its seal, or
+/// a Merkle root a proof says holds it, was anchored only by an event the log has since
+/// superseded. Then the registry event is itself superseded, not corrupt.
+fn anchor_superseded(
+    kel: &crate::kel::Kel,
+    event: &Transaction,
+    proof: Option<&merkle::Proof>,
+) -> Result<bool> {
+    if kel.superseded_anchor(&event.seal()?)? {
+        return Ok(true);
+    }
+    let Some(proof) = proof else {
+        return Ok(false);
+    };
+    let root = proof.root_of(event.said())?;
+    for seal in [
+        Seal::Root { rd: root.clone() },
+        Seal::Typed {
+            t: merkle::TYPE.into(),
+            d: root,
+        },
+    ] {
+        if kel.superseded_anchor(&seal)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Registries {
@@ -1041,7 +1088,10 @@ impl Registries {
     /// already held is accepted again, and another event at a number already held is refused.
     pub fn process(&mut self, event: Transaction, log: &Log) -> Result<()> {
         self.registries.trim();
-        self.take(event, log, None).map(|_| ())
+        match self.take(event, log, None)? {
+            Took::Superseded => err(SUPERSEDED_ANCHOR),
+            _ => Ok(()),
+        }
     }
 
     /// As [`Registries::process`], for an event the issuer anchors with many others under one
@@ -1055,16 +1105,20 @@ impl Registries {
         log: &Log,
     ) -> Result<()> {
         self.registries.trim();
-        self.take(event, log, Some(proof)).map(|_| ())
+        match self.take(event, log, Some(proof))? {
+            Took::Superseded => err(SUPERSEDED_ANCHOR),
+            _ => Ok(()),
+        }
     }
 
-    /// Takes an event in. Gives whether it is new.
+    /// Takes an event in. Gives whether it is new, already held, or superseded by a recovery
+    /// that rolled back the key event that anchored it.
     fn take(
         &mut self,
         event: Transaction,
         log: &Log,
         proof: Option<&merkle::Proof>,
-    ) -> Result<bool> {
+    ) -> Result<Took> {
         let rd = event.registry().to_string();
         let sn = match event.ilk() {
             "rip" => 0,
@@ -1081,7 +1135,7 @@ impl Registries {
         if let Some(registry) = &registry {
             if let Some((held, ..)) = registry.held_at(sn)? {
                 return if *held == event {
-                    Ok(false)
+                    Ok(Took::Already)
                 } else {
                     err(format!(
                         "the registry holds another event at sequence number {sn:x}"
@@ -1091,15 +1145,18 @@ impl Registries {
         }
         let waiting = self.waiting.get(&(rd.clone(), sn)).cloned();
         // Where the issuer's log anchors the event, and the proof that showed it where one did.
-        let anchor = |issuer: &str| -> Result<(u128, Option<merkle::Proof>)> {
+        // `None` means a recovery superseded the key event that anchored it, so the event is
+        // itself superseded rather than an error.
+        let anchor = |issuer: &str| -> Result<Option<(u128, Option<merkle::Proof>)>> {
             let Some(kel) = log.read(issuer)? else {
                 return err(format!(
                     "the key event log of the issuer {issuer} is not held"
                 ));
             };
-            let in_tree = |proof: &merkle::Proof| {
+            let in_tree = |proof: &merkle::Proof| -> Result<Option<(u128, Option<merkle::Proof>)>> {
                 match merkle::anchored(&kel, &proof.root_of(event.said())?)? {
-                    Some(at) => Ok((at, Some(proof.clone()))),
+                    Some(at) => Ok(Some((at, Some(proof.clone())))),
+                    None if anchor_superseded(&kel, &event, Some(proof))? => Ok(None),
                     None => err(
                         "the issuer's key event log anchors no Merkle root that holds this registry event",
                     ),
@@ -1107,8 +1164,9 @@ impl Registries {
             };
             match (proof, kel.find_seal(&event.seal()?)?, &waiting) {
                 (Some(proof), _, _) => in_tree(proof),
-                (None, Some(at), _) => Ok((at, None)),
+                (None, Some(at), _) => Ok(Some((at, None))),
                 (None, None, Some(proof)) => in_tree(proof),
+                (None, None, None) if anchor_superseded(&kel, &event, None)? => Ok(None),
                 (None, None, None) => {
                     err("the issuer's key event log does not anchor this registry event")
                 }
@@ -1116,7 +1174,9 @@ impl Registries {
         };
         if event.ilk() == "rip" {
             let issuer = event.field("i").to_string();
-            let (at, proof) = anchor(&issuer)?;
+            let Some((at, proof)) = anchor(&issuer)? else {
+                return Ok(Took::Superseded);
+            };
             let past = self.registries.book().map(|book| Past {
                 book: book.clone(),
                 rd: rd.clone(),
@@ -1126,12 +1186,14 @@ impl Registries {
             self.waiting.remove(&(rd.clone(), 0));
             self.registries.insert(&rd, registry);
             self.touch(&rd, 0);
-            return Ok(true);
+            return Ok(Took::New);
         }
         let Some(registry) = registry else {
             return err(format!("the registry {rd} is not held"));
         };
-        let (at, proof) = anchor(&registry.issuer)?;
+        let Some((at, proof)) = anchor(&registry.issuer)? else {
+            return Ok(Took::Superseded);
+        };
         if sn != registry.length || event.field("p") != registry.latest.said() {
             return err(
                 "a registry event follows the one before it: the next sequence number, and its digest as prior",
@@ -1145,7 +1207,7 @@ impl Registries {
         self.held_mut(&rd)?.push(event, at, proof, disclosed)?;
         self.waiting.remove(&(rd.clone(), sn));
         self.touch(&rd, sn);
-        Ok(true)
+        Ok(Took::New)
     }
 
     /// Notes an event the store is to be told of, where the book does not hold it.
@@ -1348,6 +1410,7 @@ impl Registries {
         }
         held.touched.clear();
         held.touched_blocks.clear();
+        held.truncated.clear();
         Ok(held)
     }
 
@@ -1395,19 +1458,30 @@ impl Registries {
         }
         let (event, proof) = stored_event(value)?;
         let said = event.said().to_string();
-        let place = store::key(&[event.registry(), &store::number(event.sn())]);
-        let new = self.take(event, log, proof.as_ref()).map_err(|e| {
+        let rd = event.registry().to_string();
+        let place = store::key(&[&rd, &store::number(event.sn())]);
+        // A recovery superseded the anchor of an earlier event of this registry, so the rest of
+        // it is rolled back: skip this one too, rather than take it onto a broken chain.
+        if self.truncated.contains(&rd) {
+            return Ok(());
+        }
+        let took = self.take(event, log, proof.as_ref()).map_err(|e| {
             crate::Error(format!(
                 "the store holds the registry event {said}, which does not hold: {}",
                 e.0
             ))
         })?;
-        if !new || place != key {
-            return err(format!(
+        match took {
+            // The recovery orphaned this event: roll the registry back from here and keep opening.
+            Took::Superseded => {
+                self.truncated.insert(rd);
+                Ok(())
+            }
+            Took::New if place == key => Ok(()),
+            _ => err(format!(
                 "the store holds the registry event {said} under a key that is not its place"
-            ));
+            )),
         }
-        Ok(())
     }
 
     fn disclose_stored(&mut self, key: &[u8], value: Vec<u8>) -> Result<()> {

@@ -51,11 +51,49 @@ pub struct File {
     seal: Arc<Mutex<Held>>,
 }
 
-/// The seal of an open store, and whether the one on disk is behind it: a commit was made and
-/// its seal could not be written.
+/// The seal of an open store, with its file held open: each commit writes the count over the one
+/// before, in place.
 struct Held {
     seal: Seal,
-    behind: bool,
+    file: std::fs::File,
+    /// How long the seal in the file is.
+    length: usize,
+}
+
+impl Held {
+    fn open(seal: Seal) -> Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&seal.path)
+            .map_err(|e| failed("open its seal", e))?;
+        let length = seal.text().len();
+        Ok(Self { seal, file, length })
+    }
+
+    /// Writes the seal in place, in one sector of the disk. It is not synced: the count is kept
+    /// when the process is killed, and a power cut can only leave the count behind the store's,
+    /// which the next open takes and brings up. Where the count has one digit more, the file
+    /// would grow, and a power cut could keep the digits and lose the length: the seal is then
+    /// made again whole.
+    fn write(&mut self) -> Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        if self.seal.text().len() != self.length {
+            self.seal.make()?;
+            *self = Self::open(self.seal.clone())?;
+            return Ok(());
+        }
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.write_all(self.seal.text().as_bytes()))
+            .map_err(|e| failed("write its seal", e))
+    }
+}
+
+impl Drop for Held {
+    /// A store that is closed leaves its seal synced.
+    fn drop(&mut self) {
+        let _ = self.file.sync_all();
+    }
 }
 
 impl std::fmt::Debug for File {
@@ -155,14 +193,18 @@ impl Seal {
         }))
     }
 
-    /// Writes the seal whole: to a file beside it, synced, then moved into its place, and the
+    /// The seal as its file holds it, as openkeri-store 0.10.0 writes it too.
+    fn text(&self) -> String {
+        format!("{SEAL_HEADING}\nid {}\ncommits {}\n", self.id, self.commits)
+    }
+
+    /// Makes the seal's file whole: to a file beside it, synced, then moved into its place, and the
     /// directory synced. A crash leaves the seal before or the seal after, never a torn one; and
     /// once this returns, the seal is kept.
-    fn write(&self) -> Result<()> {
+    fn make(&self) -> Result<()> {
         let new = beside(&self.path, ".new");
-        let text = format!("{SEAL_HEADING}\nid {}\ncommits {}\n", self.id, self.commits);
         let mut file = std::fs::File::create(&new).map_err(|e| failed("write its seal", e))?;
-        std::io::Write::write_all(&mut file, text.as_bytes())
+        std::io::Write::write_all(&mut file, self.text().as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|e| failed("write its seal", e))?;
         drop(file);
@@ -199,12 +241,11 @@ fn own_record(database: &Database) -> Result<Option<(String, u64)>> {
     Ok(Some((id, u64::from_be_bytes(commits))))
 }
 
-/// Writes the store's own record in a commit of its own, in two phases.
+/// Writes the store's own record in a commit of its own.
 fn write_own_record(database: &Database, id: &str, commits: u64) -> Result<()> {
-    let mut write = database
+    let write = database
         .begin_write()
         .map_err(|e| failed("begin a write", e))?;
-    write.set_two_phase_commit(true);
     {
         let mut held = write
             .open_table(table(OWN))
@@ -242,7 +283,7 @@ fn make(path: &Path) -> Result<()> {
         id,
         commits: 0,
     }
-    .write()?;
+    .make()?;
     std::fs::rename(&new, path).map_err(|e| failed("move its new file into place", e))?;
     sync_directory(path)
 }
@@ -269,16 +310,17 @@ impl File {
     ///
     /// **The seal.** An older state of the file is a sound file, and nothing inside it tells it
     /// from the latest: a whole older copy put in its place, or a file its writer did not close
-    /// whose header bit naming the latest commit was flipped back. So the store counts its
+    /// whose latest commit was damaged since, which redb takes for one a crash tore, and opens at
+    /// the commit before. So the store counts its
     /// commits, in the file, in the transaction of each commit, and keeps the count in a seal
     /// beside it ([`seal_path`]: the name with `.seal` added), written after each commit and
     /// before the write returns. On open:
     ///
     /// - the file's count equal to the seal's: it opens;
-    /// - one more than the seal's: a crash came between a commit and its seal; it opens, and the
-    ///   seal is brought up to it;
+    /// - more than the seal's: a crash came between a commit and its seal, or a power cut lost
+    ///   the seal's last writes; it opens, and the seal is brought up to it. Nothing the seal
+    ///   counted is missing;
     /// - fewer than the seal's: the file was rolled back, and it is refused;
-    /// - more than one more: the seal was put back from an older copy, and it is refused;
     /// - no seal, a seal of another store, or one this crate did not write: refused;
     /// - a file made before stores were sealed: refused, until it is sealed once ([`File::seal`]).
     ///
@@ -287,7 +329,9 @@ impl File {
     ///
     /// What stays out of reach: an older copy of both the file and its seal, put back together,
     /// is a sound store and seal of an earlier state, and it opens. That takes a record kept
-    /// somewhere else again, such as another host.
+    /// somewhere else again, such as another host. And the seal is synced when the store is made,
+    /// opened and closed, not at each commit: after a power cut, and not after a killed process,
+    /// it may be behind, and a rollback of the commits it lost is not seen.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let sealed = Seal::read(&seal_path(path))?;
@@ -313,7 +357,7 @@ impl File {
                 path.display()
             )));
         };
-        let Some(mut seal) = sealed else {
+        let Some(seal) = sealed else {
             return Err(Error(format!(
                 "the store {} has no seal beside it ({}), so it cannot be shown to be the \
                  latest copy. Where it is, seal it again: `openkeri-serve seal <configuration>`, \
@@ -336,25 +380,17 @@ impl File {
                 seal.commits
             )));
         }
-        if commits > seal.commits + 1 {
-            return Err(Error(format!(
-                "the seal {} is older than its store: it says {} commits and the store holds \
-                 {commits}. A seal is written after every commit, so this one was put back",
-                seal.path.display(),
-                seal.commits
-            )));
-        }
-        if commits == seal.commits + 1 {
-            // A crash between the last commit and its seal.
-            seal.commits = commits;
-            seal.write()?;
+        let mut held = Held::open(seal)?;
+        if commits > held.seal.commits {
+            held.seal.commits = commits;
+            held.write()?;
+            held.file
+                .sync_all()
+                .map_err(|e| failed("sync its seal", e))?;
         }
         Ok(Self {
             database: Arc::new(database),
-            seal: Arc::new(Mutex::new(Held {
-                seal,
-                behind: false,
-            })),
+            seal: Arc::new(Mutex::new(held)),
         })
     }
 
@@ -379,7 +415,7 @@ impl File {
             id,
             commits,
         }
-        .write()?;
+        .make()?;
         Ok(commits)
     }
 
@@ -469,23 +505,10 @@ impl Store for File {
         let mut held = self.seal.lock().map_err(|_| {
             Error("the store's seal was left broken by a writer that failed".into())
         })?;
-        // A seal that could not be written after the last commit, as on a full disk, is written
-        // before the next one: a store two commits ahead of its seal is refused when it opens.
-        if held.behind {
-            held.seal.write()?;
-            held.behind = false;
-        }
-        let mut write = self
+        let write = self
             .database
             .begin_write()
             .map_err(|e| failed("begin a write", e))?;
-        // Each commit is written in two phases: its commit slot is on disk before the file names
-        // it the latest. With one phase, redb takes a latest commit that fails its checks, in a
-        // file a writer did not close, for one a crash tore before it was answered, and opens
-        // the commit before it: a store damaged on disk after a kill came back without the last
-        // events it had answered for. With two, the latest commit is known to have been whole,
-        // and a damaged one is refused. Test plan 5.3.
-        write.set_two_phase_commit(true);
         // A transaction dropped before its commit leaves the file as it was.
         for change in changes {
             let (name, key) = match change {
@@ -515,13 +538,10 @@ impl Store for File {
                 .map_err(|e| failed("count a commit", e))?;
         }
         write.commit().map_err(|e| failed("commit a write", e))?;
-        // Sealed before the write returns. Where the seal cannot be written, the error goes back
-        // and the store is one commit ahead of its seal, which the next open takes. Nothing more
-        // is committed until it is written.
+        // Sealed before the write returns, so that a store damaged or put back after its process
+        // was killed is found to be behind. Where the seal cannot be written, the error goes back
+        // and the store is ahead of its seal, which the next open takes.
         held.seal.commits = commits;
-        held.behind = true;
-        held.seal.write()?;
-        held.behind = false;
-        Ok(())
+        held.write()
     }
 }

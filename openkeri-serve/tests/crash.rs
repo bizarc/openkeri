@@ -1442,9 +1442,8 @@ async fn damage(killed: bool) {
     eprintln!("damage ({name}): cut short: {cuts:?}");
     eprintln!("damage ({name}): an older copy: {swapped:?}");
     // Nothing it never held is served: `on_copy` fails on that. Nor is an older state, for any
-    // damage: a store older than its seal is refused, the god byte's lowest bit flipped back
-    // after a kill included, which leaves the file as a crash just before a commit's last step
-    // would, and which the file alone cannot tell.
+    // damage: a store older than its seal is refused, one whose latest commit was damaged
+    // after a kill included, which redb takes for a commit a crash tore, and drops.
     assert!(
         flips.older.is_empty(),
         "seed {seed}: a flipped bit rolled the store back: {:?}",
@@ -1455,8 +1454,8 @@ async fn damage(killed: bool) {
         "seed {seed}: a cut rolled the store back: {:?}",
         cuts.older
     );
-    // An older copy of the store, a seal put back from an older copy, and a missing seal are
-    // refused. An older copy of both, put back together, is a sound store and seal of an
+    // An older copy of the store and a missing seal are refused. The latest store beside an
+    // older seal is served whole: a power cut leaves the same. An older copy of both, put back together, is a sound store and seal of an
     // earlier state, and nothing on the host tells it from the latest: it is served. See the
     // README's limits.
     assert_eq!(
@@ -1464,7 +1463,7 @@ async fn damage(killed: bool) {
         vec!["an older copy with its seal".to_string()],
         "{swapped:?}"
     );
-    assert_eq!(swapped.refused, 3, "{swapped:?}");
+    assert_eq!(swapped.refused, 2, "{swapped:?}");
     tidy(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>());
 }
 

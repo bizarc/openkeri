@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clap",
  "openkeri",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-net"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-serve"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "openkeri",
  "openkeri-net",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-store"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "openkeri",
  "proptest",

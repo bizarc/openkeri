@@ -13,7 +13,7 @@ use openkeri::event::Message;
 use openkeri::store::Store;
 use serde_json::{json, Map, Value};
 
-use crate::id::{alias_of, own_pre};
+use crate::id::alias_of;
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::log::bytes_of;
 use crate::out::{lines, plain, print};
@@ -31,11 +31,16 @@ pub enum Receipts {
 
 #[derive(Args)]
 pub struct Gather {
-    /// The identifier's alias or prefix.
+    /// The identifier's alias or prefix, or a group's.
     name: String,
     /// Keep trying for this many seconds, until every witness has receipted.
     #[arg(long, value_name = "SECONDS", default_value_t = 0)]
     wait: u64,
+    /// The code an authenticator app shows for a witness that asks for one, as W=123456, where
+    /// W is the witness's alias or prefix. Repeat for more than one. A witness whose secret
+    /// 'witness authenticate' kept needs none.
+    #[arg(long = "code", value_name = "W=CODE")]
+    codes: Vec<String>,
 }
 
 #[derive(Args)]
@@ -66,6 +71,8 @@ pub struct Sent {
     pub receipts: u64,
     pub threshold: u64,
     pub witnesses: u64,
+    /// The witnesses that refused the event for want of a valid code.
+    pub needs_code: Vec<String>,
 }
 
 impl Sent {
@@ -74,6 +81,7 @@ impl Sent {
             "pre": self.pre, "sn": self.sn, "said": self.said, "message": self.message,
             "witnessed": self.witnessed, "receipts": self.receipts,
             "threshold": self.threshold, "witnesses": self.witnesses,
+            "needs_code": self.needs_code,
         })
     }
 
@@ -89,6 +97,12 @@ impl Sent {
             receipts: number("receipts"),
             threshold: number("threshold"),
             witnesses: number("witnesses"),
+            needs_code: value["needs_code"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(plain)
+                .collect(),
         }
     }
 
@@ -101,6 +115,7 @@ impl Sent {
         json!({
             "sn": self.sn, "said": self.said, "witnessed": self.witnessed,
             "receipts": self.receipts, "threshold": self.threshold, "witnesses": self.witnesses,
+            "needs_code": self.needs_code,
         })
     }
 }
@@ -152,15 +167,45 @@ pub struct Spread {
     pub unreached: Vec<String>,
 }
 
+/// What one round-robin gave: the event with the receipts gathered, and the witnesses that no
+/// URL is known for or that asked for a code.
+struct Round {
+    message: Value,
+    witnessed: bool,
+    unreached: Vec<String>,
+    needs_code: Vec<String>,
+}
+
 /// One round-robin: the event goes to each witness, and a second pass gives each the receipts
 /// gathered after its turn. A witness with no known URL, or that does not answer, is silent.
-fn round(session: &Session, message: &Value) -> Result<(Value, bool, Vec<String>)> {
+/// A witness that asks for codes gets one with the request, where the controller has its secret.
+fn round(session: &Session, pre: &str, message: &Value) -> Result<Round> {
     let mut state = session.call("party.promulgate", json!({ "message": message }))?;
     let mut unreached = Vec::new();
+    let mut needs_code = Vec::new();
     while let Some(visit) = state.get("visit").filter(|v| !v.is_null()).cloned() {
         let witness = visit["witness"].as_str().unwrap_or_default().to_string();
         let answer = match place(session, &witness)? {
-            Some(url) => net::send(&url, &visit)?,
+            Some(url) => {
+                let mut visit = visit.clone();
+                if let Some(header) = crate::codes::authorization(session, pre, &witness)? {
+                    visit["headers"]["Authorization"] = json!(header);
+                }
+                let answer = net::send(&url, &visit)?;
+                // openkeri's witness refuses an event with no valid code with 401; the KERI
+                // Foundation's refuses one with 412 where the identifier has no secret yet.
+                // A command that did not open the keeper could not use the secret it has: the
+                // next gather does.
+                if answer
+                    .as_ref()
+                    .is_some_and(|a| a["status"] == 401 || a["status"] == 412)
+                    && !crate::codes::shut(session, pre, &witness)?
+                    && !needs_code.contains(&witness)
+                {
+                    needs_code.push(witness);
+                }
+                answer
+            }
             None => {
                 if !unreached.contains(&witness) {
                     unreached.push(witness);
@@ -177,7 +222,12 @@ fn round(session: &Session, message: &Value) -> Result<(Value, bool, Vec<String>
         state = session.call("party.visited", args)?;
     }
     let witnessed = state["witnessed"].as_bool().unwrap_or(false);
-    Ok((state["message"].clone(), witnessed, unreached))
+    Ok(Round {
+        message: state["message"].clone(),
+        witnessed,
+        unreached,
+        needs_code,
+    })
 }
 
 /// Sends a signed event of one of the controller's own identifiers to its witnesses, and keeps
@@ -197,7 +247,12 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
     let until = Instant::now() + wait;
     let mut message = message.clone();
     loop {
-        let (gathered, witnessed, unreached) = round(session, &message)?;
+        let Round {
+            message: gathered,
+            witnessed,
+            unreached,
+            needs_code,
+        } = round(session, &pre, &message)?;
         message = gathered;
         let witness_signatures = Message::parse_bytes(&bytes_of(&message)?)?
             .first()
@@ -230,6 +285,7 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
             receipts,
             threshold,
             witnesses,
+            needs_code,
         };
         if sent.done() || Instant::now() >= until {
             match sent.done() {
@@ -357,6 +413,12 @@ pub fn spread_lines(a: &Map<String, Value>) -> Vec<(&'static str, String)> {
     let Some(receipts) = a.get("receipts").filter(|r| !r.is_null()) else {
         return vec![];
     };
+    // A group's event is told without the group's alias.
+    let name = plain(
+        a.get("alias")
+            .or_else(|| a.get("pre"))
+            .unwrap_or(&Value::Null),
+    );
     let mut rows = vec![(
         "receipts",
         format!(
@@ -369,18 +431,30 @@ pub fn spread_lines(a: &Map<String, Value>) -> Vec<(&'static str, String)> {
     if let Some(unreached) = a.get("unreached").filter(|u| !plain(u).eq("none")) {
         rows.push(("no URL for", plain(unreached)));
     }
-    if receipts["witnessed"] != true {
+    if let Some(asks) = receipts["needs_code"].as_array().filter(|w| !w.is_empty()) {
+        rows.push((
+            "needs a code",
+            asks.iter().map(plain).collect::<Vec<_>>().join(" "),
+        ));
         rows.push((
             "next",
-            format!("openkeri receipts gather {}", plain(&a["alias"])),
+            format!(
+                "openkeri witness authenticate {} --witness {}",
+                name,
+                plain(&asks[0])
+            ),
         ));
+    }
+    if receipts["witnessed"] != true {
+        rows.push(("next", format!("openkeri receipts gather {}", name)));
     }
     rows
 }
 
 fn gather(c: Gather, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
-    let pre = own_pre(&session, &c.name)?;
+    let pre = crate::exchange::party_pre(&session, &c.name)?;
+    crate::codes::typed(&mut session, &c.codes)?;
     let waiting: Vec<Sent> = outbox(session.file(), Some(&pre))?
         .into_iter()
         .filter(|s| !s.done())
@@ -425,6 +499,16 @@ fn gather(c: Gather, global: &Global) -> Result<()> {
                     false => ", still waiting",
                 }
             ));
+        }
+        for event in a["events"].as_array().into_iter().flatten() {
+            for witness in event["needs_code"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{} asks for a code: openkeri witness authenticate {} --witness {}\n",
+                    plain(witness),
+                    c.name,
+                    plain(witness)
+                ));
+            }
         }
         for event in a["registry_events"].as_array().into_iter().flatten() {
             out.push_str(&format!(

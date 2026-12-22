@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod codes;
 mod contact;
 mod credential;
 mod delegation;
@@ -79,6 +80,9 @@ enum Command {
     /// Witness receipts: gather them for events that lack them, and show them.
     #[command(subcommand)]
     Receipts(witness::Receipts),
+    /// Witnesses that ask for codes: get the secret an identifier's codes come from.
+    #[command(subcommand)]
+    Witness(codes::Witness),
     /// Introductions (OOBIs): take in an identifier's log and endpoints from a URL.
     #[command(subcommand)]
     Oobi(oobi::Oobi),
@@ -163,6 +167,7 @@ fn main() -> ExitCode {
         Command::Identifier(c) => id::run(*c, &global),
         Command::Log(c) => log::run(c, &global),
         Command::Receipts(c) => witness::run(c, &global),
+        Command::Witness(c) => codes::run(c, &global),
         Command::Oobi(c) => oobi::run(c, &global),
         Command::Endpoint(c) => endpoint::run(c, &global),
         Command::Location(c) => endpoint::run_location(c, &global),

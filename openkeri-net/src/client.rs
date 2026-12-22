@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Body as _;
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use openkeri::endpoint::{Endpoints, Oobi};
@@ -598,6 +599,10 @@ where
             )
         })
         .collect();
+    // An answer that says it is over the limit is refused before any of it is read.
+    if incoming.body().size_hint().lower() > MAX_BODY as u64 {
+        return failed("the answer's body is larger than is read", MAX_BODY);
+    }
     let body = match reading {
         None => match Limited::new(incoming.into_body(), MAX_BODY).collect().await {
             Ok(body) => body.to_bytes().to_vec(),

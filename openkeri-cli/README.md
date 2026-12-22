@@ -115,12 +115,38 @@ weights. Without one it is a majority of the keys.
 | command | does | status |
 |---|---|---|
 | `id new --witness W... [--toad N] [--wait S]`, `id rotate --add-witness W --cut-witness W [--toad N] [--wait S]` | names and changes witnesses; the event goes to them in the same command | built |
-| `receipts gather <id> [--wait S]` | sends the identifier's events that lack receipts to their witnesses again, and collects the receipts | built |
+| `receipts gather <id> [--wait S] [--code W=CODE...]` | sends the events of an identifier or a group that lack receipts to their witnesses again, and collects the receipts | built |
 | `receipts show <id> [--sn N]` | receipts held against the witness threshold | built |
-| `witness authenticate <id> --witness W`, then `receipts gather` with codes | a witness that asks for codes | planned |
+| `witness authenticate <id> --witness W [--secret-file F] [--authenticator]` | gets the secret of an identifier's codes from a witness that asks for codes | built |
 | `watcher add <id> --watcher W [--watch OID] [--remove]` | asks a watcher to watch an identifier (the signer's own by default), giving it the request and the signer's log | built |
 | `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one | built |
 | `duplicity show <id> [--watcher W...]` | evidence of duplicity, after taking in what the watchers hold as evidence | built |
+
+Some witnesses take events only from identifiers their operator admitted,
+and ask for a time-based code with each event: the KERI Foundation's
+witness does, and openkeri's with `codes` set. The first event sent to such
+a witness waits, and `pending` names the witness that asks. Once its
+operator has admitted the identifier, `witness authenticate` gets the
+secret and keeps it, and `receipts gather` sends the event again. From then
+on every command that sends the witness an event sends a code with it. The
+secret is sealed to a random key the keeper holds for this alone, so the
+passcode guards it, and rotations and a new passcode leave it in use.
+
+`--authenticator` prints the secret as an `otpauth` URL for an
+authenticator app instead, and keeps nothing. Each event then waits for
+`receipts gather --code W=123456`, with the code the app shows.
+
+A witness seals the secret to the keys of the identifier's inception. After
+a rotation the keeper no longer uses those keys, so the command makes the
+secret itself and gives it to the witness. It does that over https, or to
+this machine, and refuses over plain http, where others could read it.
+`--secret-file` gives the witness a secret of your own over either. The
+members of a group each run the command with the same file, because the
+witness keeps one secret for the group and a new one puts the old out of
+use.
+
+`recovery rotate` does not ask for the passcode, so it sends no code: run
+`receipts gather` after it.
 
 ### Introductions
 
@@ -250,7 +276,7 @@ registry's events then go to each of its witnesses, as keripy's issuer
 sends them.
 
 A registry made with `--backer` has each event signed by its backers:
-witnesses, named by prefix, whose introductions are held. Once the anchor
+witnesses, named by alias or prefix, whose introductions are held. Once the anchor
 holds, the event goes to each backer with the issuer's log and the
 registry's events; a backer signs it, and it counts when the signatures
 reach the threshold. Until then it waits: `pending` says so, and
@@ -396,11 +422,14 @@ line sends a request to its mailbox at the witness, by way of a proxy,
 `kli delegate confirm` finds it there and anchors it, and the delegated
 event holds once the command line takes in keripy's log. For credentials,
 keripy's holder takes in a credential the command line issues, and the
-command line takes in and verifies one keripy's issuer made.
+command line takes in and verifies one keripy's issuer made. A last step
+runs this crate's witness with codes: the command line's events are
+receipted with the secret it keeps and with codes that Python's standard
+library computes from the `otpauth` URL, and keripy takes the log.
 [`tests/KERIPY.md`](../tests/KERIPY.md) lists every flow the job runs against
 keripy, in each direction, and what is not run and why.
 
-The witness, introduction, watcher, delegation, group and credential tests run openkeri's own
+The witness, code, introduction, watcher, delegation, group and credential tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of
 the machine's own, so they need to bind to `127.0.0.1`.
 

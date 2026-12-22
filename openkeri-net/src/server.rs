@@ -5,18 +5,20 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use openkeri::http::{Request, Response};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Semaphore};
+use tokio::time::{timeout, Instant};
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
-use crate::MAX_BODY;
+use crate::limits::{accepted, Watched};
+use crate::{Limits, LIMITS, MAX_BODY};
 
 /// How often a connection that is kept open is given what arrived since.
 pub const BEAT: Duration = Duration::from_millis(250);
@@ -49,22 +51,87 @@ pub trait Handler: Send + Sync + 'static {
 
 /// Answers HTTP requests on a listener, each through the handler, until the task is dropped.
 /// With a TLS configuration the listener speaks HTTPS. A body over [`MAX_BODY`] is refused.
+/// It keeps to [`LIMITS`], and does not end of itself: a connection it could not take, as when
+/// the process has no file descriptor left, is taken once it can be.
 pub async fn serve(
     listener: TcpListener,
     handler: Arc<dyn Handler>,
     tls: Option<Arc<ServerConfig>>,
 ) -> std::io::Result<()> {
+    serve_with(listener, handler, tls, LIMITS).await
+}
+
+/// The answer to a connection over the limit, sent before it is closed.
+const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\n\
+Content-Type: application/json\r\n\
+Content-Length: 55\r\n\
+Retry-After: 1\r\n\
+Connection: close\r\n\
+\r\n\
+{\"description\":\"the server has no connection to spare\"}";
+
+/// How many connections over the limit are told so at once, each for two seconds at most.
+const REFUSALS: usize = 64;
+
+/// Tells a connection over the limit so, and closes it. The answer goes after the request's
+/// head, or after half a second without one: a client that is sent an answer before it has
+/// asked takes it for an error of the connection. What the peer sends after is read, so that
+/// closing does not reset the connection, which would lose the answer on its way.
+async fn refuse(mut stream: TcpStream) {
+    let telling = async {
+        let (mut sent, mut buffer) = (Vec::new(), [0u8; 4096]);
+        let head = async {
+            while !sent.windows(4).any(|w| w == b"\r\n\r\n") && sent.len() < 8192 {
+                match stream.read(&mut buffer).await {
+                    Ok(n) if n > 0 => sent.extend_from_slice(&buffer[..n]),
+                    _ => break,
+                }
+            }
+        };
+        let _ = timeout(Duration::from_millis(500), head).await;
+        stream.write_all(BUSY).await?;
+        stream.shutdown().await?;
+        while stream.read(&mut buffer).await? > 0 {}
+        Ok::<_, std::io::Error>(())
+    };
+    let _ = timeout(Duration::from_secs(2), telling).await;
+}
+
+/// As [`serve`], with other limits.
+pub async fn serve_with(
+    listener: TcpListener,
+    handler: Arc<dyn Handler>,
+    tls: Option<Arc<ServerConfig>>,
+    limits: Limits,
+) -> std::io::Result<()> {
     let acceptor = tls.map(TlsAcceptor::from);
+    let places = Arc::new(Semaphore::new(limits.connections));
+    let refusals = Arc::new(Semaphore::new(REFUSALS));
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, place) = accepted(&listener, &places).await;
+        let Some(place) = place else {
+            // Every place is taken. Over plain HTTP the peer is told so, while few others are
+            // being told; past that, and over HTTPS, the connection is closed unanswered.
+            if let (None, Ok(refusing)) = (&acceptor, refusals.clone().try_acquire_owned()) {
+                tokio::spawn(async move {
+                    refuse(stream).await;
+                    drop(refusing);
+                });
+            }
+            continue;
+        };
         let (handler, acceptor) = (handler.clone(), acceptor.clone());
         tokio::spawn(async move {
-            let service = service_fn(move |incoming| answer(handler.clone(), incoming));
-            let http = hyper::server::conn::http1::Builder::new();
+            let stream = Watched::new(stream, limits.send);
+            let service = service_fn(move |incoming| answer(handler.clone(), incoming, limits));
+            let mut http = hyper::server::conn::http1::Builder::new();
+            http.timer(TokioTimer::new())
+                .header_read_timeout(limits.head);
             // A connection that fails is the peer's to retry: there is no one here to tell.
             match acceptor {
                 Some(acceptor) => {
-                    if let Ok(stream) = acceptor.accept(stream).await {
+                    let handshake = timeout(limits.head, acceptor.accept(stream)).await;
+                    if let Ok(Ok(stream)) = handshake {
                         let _ = http.serve_connection(TokioIo::new(stream), service).await;
                     }
                 }
@@ -72,6 +139,7 @@ pub async fn serve(
                     let _ = http.serve_connection(TokioIo::new(stream), service).await;
                 }
             }
+            drop(place);
         });
     }
 }
@@ -93,12 +161,42 @@ impl Body for Feed {
     }
 }
 
+/// A refusal after which the connection is closed.
+fn closing(mut response: Response) -> Response {
+    response.headers.push(("Connection".into(), "close".into()));
+    response
+}
+
 async fn answer(
     handler: Arc<dyn Handler>,
     incoming: hyper::Request<Incoming>,
+    limits: Limits,
 ) -> Result<hyper::Response<BoxBody<Bytes, Infallible>>, Infallible> {
     let (head, body) = incoming.into_parts();
-    let (response, follow) = match Limited::new(body, MAX_BODY).collect().await {
+    // A body that says it is over the limit is refused before any of it is read.
+    let over = || {
+        closing(Response::refused(
+            413,
+            "the body is larger than this server takes",
+        ))
+    };
+    let read = match body.size_hint().lower() > MAX_BODY as u64 {
+        true => Err(over()),
+        false => match timeout(limits.body, Limited::new(body, MAX_BODY).collect()).await {
+            Ok(Ok(body)) => Ok(body.to_bytes().to_vec()),
+            // The connection is closed after a refusal of its body, which may be partly unread.
+            Ok(Err(e)) if e.is::<LengthLimitError>() => Err(over()),
+            Ok(Err(_)) => Err(closing(Response::refused(
+                400,
+                "the body was cut short or is not well formed",
+            ))),
+            Err(_) => Err(closing(Response::refused(
+                408,
+                "the body did not arrive in time",
+            ))),
+        },
+    };
+    let (response, follow) = match read {
         Ok(body) => {
             let request = Request {
                 method: head.method.as_str().to_string(),
@@ -117,16 +215,13 @@ async fn answer(
                         )
                     })
                     .collect(),
-                body: body.to_bytes().to_vec(),
+                body,
             };
             let response = handler.request(request.clone());
             let follow = handler.follow(&request, &response);
             (response, follow)
         }
-        Err(_) => (
-            Response::refused(413, "the body is larger than this server takes"),
-            None,
-        ),
+        Err(refusal) => (refusal, None),
     };
     let mut builder = hyper::Response::builder().status(response.status);
     for (name, value) in &response.headers {

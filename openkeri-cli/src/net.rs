@@ -65,6 +65,11 @@ pub fn send(url: &str, request: &Value) -> Result<Option<Map<String, Value>>> {
     Ok(block(client().send(url, &request))?.ok().map(answered))
 }
 
+/// Sends a request to an endpoint's URL and gives its answer.
+pub fn ask(url: &str, request: &Request) -> Result<openkeri::http::Response> {
+    block(client().send(url, request))?
+}
+
 /// Posts one message to an endpoint's `/`, naming the host it is for. Gives the status, and
 /// the reason the host gave where it refused.
 pub fn post(
@@ -85,9 +90,26 @@ pub fn publish(url: &str, stream: &[u8]) -> Result<()> {
 }
 
 /// Hands a stream to an endpoint and gives the messages it answers with: a witness that is
-/// one of a registry's backers answers each event of the registry it signs.
-pub fn submit(url: &str, stream: &[u8]) -> Result<Vec<openkeri::event::Message>> {
-    block(client().submit(url, stream))?
+/// one of a registry's backers answers each event of the registry it signs. `authorization` is
+/// the code for a witness that asks for one.
+pub fn submit(
+    url: &str,
+    stream: &[u8],
+    authorization: Option<String>,
+) -> Result<Vec<openkeri::event::Message>> {
+    let mut request = openkeri::http::put(stream, "/");
+    if let Some(header) = authorization {
+        request.headers.push(("Authorization".into(), header));
+    }
+    let response = ask(url, &request)?;
+    match response.status {
+        204 => Ok(Vec::new()),
+        200..=299 => openkeri::http::messages(&response),
+        status => fail(format!(
+            "the stream was refused: {status} {}",
+            response.reason()
+        )),
+    }
 }
 
 /// Reads a mailbox with a signed query. The answer is taken once a message has come and nothing

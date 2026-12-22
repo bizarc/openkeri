@@ -1176,6 +1176,55 @@ jobs:
           grep -Eq 'Receipts:[[:space:]]+1' "$home/status"
           curl -sf "$at/receipts?pre=$pre&sn=0" | grep -q '"t":"rct"'
 
+      # The command line as the controller of the same witness. One identifier's secret is kept
+      # by the command line, which makes the codes itself; the other's is given as an otpauth
+      # URL, and the codes come from Python's standard library, as an authenticator app makes
+      # them. keripy then takes the first one's log from the witness.
+      - name: This crate's command line uses a witness with codes, and keripy takes the log
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-codes"
+          mkdir -p "$home"
+          wit="$(cat "$RUNNER_TEMP/openkeri-codes/identifier")"
+          at="http://127.0.0.1:5662"
+          cargo build --locked -p openkeri-cli
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          "$cli" keeper new --no-passcode --tier test
+          "$cli" oobi resolve "$at/oobi/$wit/controller" --alias coded
+          for name in kept typed; do
+            made="$("$cli" id new "$name" --witness coded --json)"
+            echo "$made" | jq -e --arg wit "$wit" \
+              '.outcome == "waits for witness receipts" and .receipts.needs_code == [$wit]'
+            pre="$(echo "$made" | jq -r .pre)"
+            curl -sf -X POST -H 'Content-Type: application/json' -d "{\"aid\": \"$pre\"}" \
+              http://127.0.0.1:5663/witnesses
+          done
+          "$cli" witness authenticate kept --witness coded --json | jq -e .kept
+          "$cli" receipts gather kept --json | jq -e '.events[0].witnessed'
+          "$cli" id rotate kept --json | jq -e '.outcome == "accepted"'
+          url="$("$cli" witness authenticate typed --witness coded --authenticator --json | jq -r .url)"
+          code="$(python3 - "$url" <<'PY'
+          import base64, hashlib, hmac, struct, sys, time, urllib.parse
+          url = urllib.parse.urlparse(sys.argv[1])
+          key = base64.b32decode(urllib.parse.parse_qs(url.query)["secret"][0])
+          # A code made as its 30 seconds end would be late by the time it is sent.
+          if time.time() % 30 > 25:
+              time.sleep(6)
+          mac = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+          at = mac[19] & 15
+          print("%06d" % ((struct.unpack(">I", mac[at:at + 4])[0] & 0x7FFFFFFF) % 1000000))
+          PY
+          )"
+          "$cli" receipts gather typed --code "coded=$code" --json | jq -e '.events[0].witnessed'
+          "$cli" pending | grep -q "nothing is pending"
+          pre="$("$cli" id show kept --json | jq -r .pre)"
+          oobi="$("$cli" oobi make kept --json | jq -r '.urls[0]')"
+          kli init --name codelooker --nopasscode --salt 0AAopenkeri-ci-salt-0061
+          timeout 60 kli oobi resolve --name codelooker --oobi-alias kept --oobi "$oobi"
+          kli kevers --name codelooker --prefix "$pre" | tee "$home/kevers"
+          grep -Eq "^Seq No:[[:space:]]+1$" "$home/kevers"
+
       - name: The coded witness's log
         if: ${{ failure() }}
         run: cat "$RUNNER_TEMP/openkeri-codes.log"

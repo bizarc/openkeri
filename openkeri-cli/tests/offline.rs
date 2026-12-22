@@ -787,7 +787,9 @@ fn a_store_a_thief_issued_from_opens_after_the_recovery() {
             &["credential", "verify", said, "--json"],
             None,
         );
-        String::from_utf8_lossy(&shown.stdout).into_owned()
+        // A credential that does not verify gives its report, then the error on a second line.
+        let out = String::from_utf8_lossy(&shown.stdout).into_owned();
+        out.lines().next().unwrap_or_default().to_string()
     };
     let shown: Value = serde_json::from_str(&show(&good)).unwrap();
     assert_eq!(shown["report"]["status"]["state"], "issued", "{shown}");

@@ -236,7 +236,9 @@
 //! | `party.keeper.incept` | optionally `count`, `next_count`, `random`, `stem`, `key_salt`, `transferable` | `keys`, `next` |
 //! | `party.keeper.rename` | `old`, `new` | |
 //! | `party.keeper.rotate` | `pre`, and optionally `next_count` | `keys`, `next` |
-//! | `party.keeper.sign` | `pre`, `text` | `signatures` |
+//! | `party.keeper.replace` | `pre`, `with` (a record made with no next keys): its keys come into use for `pre`, whose next keys are held elsewhere | `keys` |
+//! | `party.keeper.forget` | `pre`: its record and seeds are erased | |
+//! | `party.keeper.sign` | `pre`, `text`, and optionally `places`, for each key in use its `index` in the event's keys and its `ondex` in the prior next keys, or null | `signatures` |
 //! | `party.keeper.protect` | optionally `keeper_seed` | `aeid`: the keeper's secrets sealed again to the new seed's key, or held in the clear without one |
 //! | `party.keeper.identifiers` | | `identifiers` |
 //! | `party.keeper.decrypt` | `pre`, `cipher` | `plain` |

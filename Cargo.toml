@@ -15,7 +15,7 @@ categories = ["cryptography", "authentication"]
 exclude = ["site/", ".github/", "tools/", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs"]
 
 [workspace]
-members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store"]
+members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "tools/stress"]
 # The fuzz targets are a crate of their own, never built with these or published.
 exclude = ["fuzz"]
 

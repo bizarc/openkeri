@@ -14,7 +14,7 @@
 //! goes, and what orders it against the next update stays (read, update,
 //! nullify).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -84,6 +84,11 @@ pub enum Taken {
 #[derive(Debug, Default)]
 pub struct Records {
     held: BTreeMap<(String, String), Record>,
+    /// The records accepted since the store was last written. A record is never removed, so
+    /// these are all a write needs: what is written costs as much as what changed, however
+    /// many records are held (a watcher holds one for each identifier it was ever asked to
+    /// follow).
+    touched: BTreeSet<(String, String)>,
 }
 
 impl Records {
@@ -144,6 +149,7 @@ impl Records {
                 ));
             }
         }
+        self.touched.insert(key.clone());
         self.held.insert(key, update);
         Ok(Taken::Accepted)
     }
@@ -186,22 +192,28 @@ fn basis_of(fields: &Value) -> Result<Basis> {
 
 impl Persist for Records {
     /// Each record is one stored record under its identifier and name: the value, the digest
-    /// and basis of the update, and the update as it arrived.
-    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
-        let records = self
-            .held
-            .iter()
-            .map(|((by, name), record)| {
-                let fields = serde_json::json!({
-                    "value": record.value,
-                    "nullified": record.value.is_none(),
-                    "said": record.said,
-                    "basis": basis_fields(&record.basis),
-                });
-                (store::key(&[by, name]), store::pack(&fields, &record.proof))
-            })
-            .collect();
-        Ok(saved.diff(RECORDS, records))
+    /// and basis of the update, and the update as it arrived. Only the records accepted since
+    /// the last write are written.
+    fn changes(&mut self, _saved: &mut Saved) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        for key in std::mem::take(&mut self.touched) {
+            let Some(record) = self.held.get(&key) else {
+                continue;
+            };
+            let (by, name) = &key;
+            let fields = serde_json::json!({
+                "value": record.value,
+                "nullified": record.value.is_none(),
+                "said": record.said,
+                "basis": basis_fields(&record.basis),
+            });
+            changes.push(Change::put(
+                RECORDS,
+                store::key(&[by, name]),
+                store::pack(&fields, &record.proof),
+            ));
+        }
+        Ok(changes)
     }
 }
 

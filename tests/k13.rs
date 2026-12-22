@@ -331,6 +331,12 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
     assert_eq!(tail.len(), 1);
     assert_eq!(tail[0].event.said(), ixn.said());
     assert_eq!(hosts[0].answer(&http::log_query(&pre, Some(9))).status, 404);
+    // From a place in the order the host first saw the events.
+    let seen = http::messages(&hosts[0].answer(&http::log_query_seen(&pre, 1))).unwrap();
+    assert_eq!(seen, tail);
+    assert_eq!(hosts[0].answer(&http::log_query_seen(&pre, 9)).status, 404);
+    let odd = Request::get(&format!("/query?typ=kel&pre={pre}&fn=x"));
+    assert_eq!(hosts[0].answer(&odd).status, 400);
     assert_eq!(hosts[0].answer(&Request::get("/query?pre=x")).status, 400);
     assert_eq!(
         hosts[0]

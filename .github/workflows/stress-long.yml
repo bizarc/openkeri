@@ -1,0 +1,53 @@
+name: stress-long
+
+# The long load (test plan 5.1 and 5.5): the four services under steady traffic for five
+# hours a week, the longest a hosted job holds, judged by tools/stress. A week-long soak needs
+# a host of its own: tools/stress/README.md says how to run one on a staging host.
+#
+# It runs on the schedule and when started by hand, never on a pull request.
+
+on:
+  schedule:
+    # Saturdays at 03:00 UTC, clear of the long fuzz run on Sundays.
+    - cron: "0 3 * * 6"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes of load (at most 320, inside the 6-hour limit of a hosted job)"
+        default: "300"
+      rate:
+        description: "Operations a second"
+        default: "20"
+
+concurrency:
+  group: stress-long
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  long:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked --release -p openkeri-serve -p openkeri-stress
+      - name: Load
+        env:
+          MINUTES: ${{ inputs.minutes || '300' }}
+          RATE: ${{ inputs.rate || '20' }}
+        run: |
+          minutes=$(( MINUTES > 320 ? 320 : MINUTES ))
+          target/release/openkeri-stress run --soak --rate "$RATE" --duration "${minutes}m" \
+            --interval 60s --out stress-report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-long-report
+          path: |
+            stress-report/*.json
+            stress-report/*.csv
+            stress-report/services/*/stderr.log

@@ -226,6 +226,39 @@ fn a_witness_receipts_the_first_version_it_sees_and_discards_another() {
 }
 
 #[test]
+fn a_receipt_that_arrives_before_its_event_is_joined_to_it() {
+    // An inception that names one witness under a threshold of one.
+    let icp = incept(&terms(1, &[0], 1)).unwrap();
+    let pre = icp.pre().to_string();
+    let mut w0 = Witness::new(witness_key(0)).unwrap();
+    let r0 = receipt_of(
+        w0.witness(signed(icp.clone(), &signer(1)), Source::Local)
+            .unwrap(),
+    );
+
+    let mut validator = Log::new();
+    // The witness receipt reaches the validator before the event it receipts: it waits.
+    assert_eq!(
+        validator.receive(r0, Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Receipt)
+    );
+    assert!(validator.kel(&pre).is_none());
+
+    // The event arrives carrying no receipt of its own. It must gather the receipt that waited
+    // for it and, meeting the threshold of one, be taken in — the receipt not left stranded,
+    // which before this fix left both waiting until a restart.
+    assert_eq!(
+        validator
+            .receive(signed(icp.clone(), &signer(1)), Source::Remote)
+            .unwrap(),
+        Outcome::Accepted
+    );
+    assert!(validator.kel(&pre).is_some());
+    // Nothing is left waiting.
+    assert!(validator.escrowed().is_empty());
+}
+
+#[test]
 fn a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts() {
     let mut w0 = Witness::new(witness_key(0)).unwrap();
     let mut w1 = Witness::new(witness_key(1)).unwrap();

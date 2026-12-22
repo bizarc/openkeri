@@ -1080,10 +1080,11 @@ fn a_changed_record_of_a_watcher_a_mailbox_or_the_replies_is_an_error() {
     check(&found, &["bada.record"]);
 }
 
-/// Two messages that wait, and hold together, are taken in when their store opens. What they
-/// made is written then, so the next event leaves no gap in the store.
+/// An interaction and the witness receipt that arrived before it hold together: the event
+/// gathers the waiting receipt and is accepted at once. What it made is written, so it survives
+/// a reopen and the next event leaves no gap in the store.
 #[test]
-fn an_event_taken_in_as_its_store_opens_is_written() {
+fn an_event_and_the_receipt_that_waited_for_it_are_written_across_a_reopen() {
     let (mut world, items) = World::new();
     let mut pair = observers(1);
     let mut late = world.step((2, 1, 0, false));
@@ -1093,7 +1094,7 @@ fn an_event_taken_in_as_its_store_opens_is_written() {
     }
     let pre = world.parties[1].pre.clone();
     let sn = |o: &Observer| o.log.read(&pre).unwrap().unwrap().state().unwrap().sn;
-    assert_eq!(sn(pair.whole.held_mut()), 0);
+    assert_eq!(sn(pair.whole.held_mut()), 1);
     pair.reopen(observer_answers);
     assert_eq!(sn(pair.whole.held_mut()), 1);
     let next = world.anchor(1, vec![]);

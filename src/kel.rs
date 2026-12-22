@@ -1784,6 +1784,9 @@ impl Log {
         if let Some(result) = self.join_escrowed(&message, source) {
             return result;
         }
+        // A key event gathers any receipts that reached the log before it, so a receipt that
+        // came before its event is not left stranded while the event then waits for its witnesses.
+        let (message, borrowed) = self.gather_escrowed_receipts(message);
         match self.take(message.clone(), source) {
             Ok(outcome) => {
                 self.sweep();
@@ -1795,8 +1798,13 @@ impl Log {
                 ..
             }) => {
                 if self.escrows.len() >= self.escrow_limit {
+                    // The event cannot wait: put the gathered receipts back so none is lost.
+                    for held in borrowed {
+                        self.escrows.push(held);
+                    }
                     return err(format!("{}; and the escrow is full", error.0));
                 }
+                // The gathered receipts now ride with the event; they are not escrowed apart.
                 let held = Escrowed {
                     reason,
                     message,
@@ -1807,8 +1815,56 @@ impl Log {
                 }
                 Ok(Outcome::Escrowed(reason))
             }
-            Err(fail) => Err(fail.error),
+            Err(fail) => {
+                // The event does not hold: restore the receipts gathered for it.
+                for held in borrowed {
+                    self.escrows.push(held);
+                }
+                Err(fail.error)
+            }
         }
+    }
+
+    /// Takes out of escrow every receipt that waited for this key event, merging each into it,
+    /// and returns them so they can be restored if the event turns out not to hold. A receipt
+    /// message gathers nothing: [`Log::join_escrowed`] joins it to an escrowed event instead.
+    fn gather_escrowed_receipts(&mut self, mut message: Message) -> (Message, Vec<Escrowed>) {
+        if message.event.ilk() == "rct" {
+            return (message, Vec::new());
+        }
+        let pre = message.event.pre().to_string();
+        let said = message.event.said().to_string();
+        let key = (true, pre.clone(), said.clone());
+        if self
+            .escrows
+            .position(&key, |e| {
+                e.message.event.ilk() == "rct"
+                    && e.message.event.pre() == pre
+                    && e.message.event.said() == said
+            })
+            .is_none()
+        {
+            return (message, Vec::new());
+        }
+        let ats: Vec<usize> = self
+            .escrows
+            .held
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.message.event.ilk() == "rct"
+                    && e.message.event.pre() == pre
+                    && e.message.event.said() == said
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut borrowed = Vec::new();
+        for at in ats.into_iter().rev() {
+            let held = self.escrows.remove(at);
+            merge(&mut message, &held.message);
+            borrowed.push(held);
+        }
+        (message, borrowed)
     }
 
     /// Where an escrowed key event has this message's digest, the two are joined: the signatures,

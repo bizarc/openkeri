@@ -1147,6 +1147,24 @@ fn visit(c: &mut Controller, said: &str) -> Result<Value> {
     Ok(answer)
 }
 
+/// The places `places` gives, one for each key: `index`, and `ondex`, a number or null.
+fn places(args: &Args) -> Result<Vec<(u32, Option<u32>)>> {
+    let place = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    super::list(args, "places")
+        .iter()
+        .map(|given| {
+            let ondex = match given.get("ondex") {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => place(v).map(Some),
+            };
+            match (given.get("index").and_then(place), ondex) {
+                (Some(index), Some(ondex)) => Ok((index, ondex)),
+                _ => err("a place holds 'index', a whole number, and 'ondex', one or null"),
+            }
+        })
+        .collect()
+}
+
 fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> {
     if operation == "keeper" {
         let mut keeper = keep::Keeper::new(optional_text(args, "salt")?.as_deref(), tier(args)?)?;
@@ -1192,8 +1210,20 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
             )?;
             Ok(json!({ "keys": keys.keys, "next": keys.next }))
         }
+        "keeper.replace" => {
+            let keys = keeper.replace(&text(args, "pre")?, &text(args, "with")?)?;
+            Ok(json!({ "keys": keys.keys }))
+        }
+        "keeper.forget" => {
+            keeper.forget(&text(args, "pre")?)?;
+            Ok(json!({}))
+        }
         "keeper.sign" => {
-            let signatures = keeper.sign(&text(args, "pre")?, &bytes(args, "text")?)?;
+            let (pre, signed) = (text(args, "pre")?, bytes(args, "text")?);
+            let signatures = match args.contains_key("places") {
+                true => keeper.sign_at(&pre, &signed, &places(args)?)?,
+                false => keeper.sign(&pre, &signed)?,
+            };
             let signatures: Vec<String> = signatures
                 .iter()
                 .map(IndexedSignature::encode)

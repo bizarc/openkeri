@@ -13,7 +13,7 @@
   h2 { font-size: 1.15rem; margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
   p.lead, .muted { color: var(--muted); }
   label { display: block; font-weight: 600; margin-top: 1rem; }
-  textarea, input { width: 100%; box-sizing: border-box; font: 14px/1.4 ui-monospace, monospace; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea, input, select { width: 100%; box-sizing: border-box; font: 14px/1.4 ui-monospace, monospace; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
   textarea { min-height: 6rem; }
   button { font: inherit; margin-top: 1rem; padding: .5rem 1rem; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
   button.primary { background: var(--accent); color: white; border-color: var(--accent); }
@@ -44,6 +44,14 @@
 <input id="secret" autocomplete="off" spellcheck="false" placeholder="the code, with or without its spaces">
 <label for="kel">The identifier's key event log</label>
 <textarea id="kel" spellcheck="false" placeholder="the log as a CESR stream, from the service, a witness or a watcher"></textarea>
+<button id="read">Read the log</button>
+<div id="places" hidden>
+  <label for="from">Recover from</label>
+  <select id="from"></select>
+  <p class="muted">If someone used your passkey to sign interactions since the last rotation, recover from the first of them. The rotation then takes their place, and validators drop them from the identifier's state. It cannot take the place of a rotation.</p>
+  <p id="fork" class="error" hidden></p>
+  <div class="out" id="events"></div>
+</div>
 <label for="next">The next-key digests of your new wallet, one per line</label>
 <textarea id="next" spellcheck="false" placeholder="E..."></textarea>
 <label for="nt">Next threshold (optional; 1 if left empty)</label>
@@ -112,19 +120,53 @@ $("make").onclick = async () => {
   } catch (e) { shown(e); }
 };
 
+// Where the rotation can be: at the end of the log, or over the interactions since the last
+// rotation, from any of them on (KERI rule A0). Each choice says what it drops.
+$("read").onclick = async () => {
+  shown(null);
+  $("places").hidden = true;
+  try {
+    const p = await call("recovery.places", { kel: $("kel").value.trim() });
+    const events = p.events || [];
+    const select = $("from");
+    select.replaceChildren();
+    for (let sn = Number(p.to); sn >= Number(p.from); sn--) {
+      const dropped = events.filter((e) => Number(e.sn) >= sn);
+      const option = document.createElement("option");
+      option.value = sn === Number(p.end) ? "" : String(sn);
+      option.textContent = dropped.length
+        ? `sequence number ${sn}: drops ${dropped.length} interaction(s), ${dropped.map((e) => e.sn).join(", ")}`
+        : `the end of the log, sequence number ${sn}: drops nothing`;
+      select.append(option);
+    }
+    $("fork").hidden = p.fork === null;
+    $("fork").textContent = p.fork === null ? "" :
+      `The log holds two versions of the event at sequence number ${p.fork}. Recover from there or earlier: the rotation then takes the place of both.`;
+    $("events").textContent = events.length
+      ? "Since the last rotation:\n" + events.map((e) => `${e.sn}  ${e.type}  ${e.said}  ${e.seals} seal(s)`).join("\n")
+      : "No interactions since the last rotation.";
+    $("places").hidden = false;
+  } catch (e) { shown(e); }
+};
+$("kel").oninput = () => { $("places").hidden = true; $("from").replaceChildren(); };
+
 $("rotate").onclick = async () => {
   shown(null);
   $("rotated").hidden = true;
   try {
     const next = $("next").value.split(/\s+/).filter(Boolean);
     const args = { secret: $("secret").value, kel: $("kel").value.trim(), next };
+    if ($("from").value) args.sn = Number($("from").value);
     const nt = $("nt").value.trim();
     if (nt) args.next_threshold = /^\d+$/.test(nt) ? Number(nt) : JSON.parse(nt);
     const answer = await call("recovery.rotate", args);
     const text = typeof answer.message === "string" ? answer.message : JSON.stringify(answer.message);
     $("message").value = text;
     let summary = `Rotation ${answer.sn} of ${(typeof answer.event === "string" && answer.event.match(/"i":"([^"]+)"/)?.[1]) || "the identifier"} reveals the recovery key (place ${answer.place} of the committed next keys). `;
+    const dropped = answer.superseded || [];
+    if (dropped.length) summary += `It takes the place of ${dropped.length} interaction(s), at sequence number(s) ${dropped.map((e) => e.sn).join(", ")}: ${dropped.map((e) => e.said).join(", ")}. `;
     if (answer.outcome === "accepted") summary += "A validator of the log accepts it as it is.";
+    else if (answer.outcome === "recovered") summary += "A validator of the log accepts it in their place.";
     else if (answer.outcome === "escrowed") summary += `It waits for receipts from the identifier's ${answer.witnesses.length} witness(es): send it to them.`;
     else summary += `A validator of the log reaches: ${answer.outcome}.`;
     if (answer.delegated) summary += " The identifier is delegated: its delegator must also approve the rotation.";

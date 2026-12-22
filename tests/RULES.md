@@ -35,6 +35,8 @@ rules, each with a change of its own.
 | **Fields.** ... in their order | `rules::rule_fields_an_event_has_its_fields_in_their_order` | `kt` and `k` swapped |
 | **Fields.** ... and no others | `rules::rule_fields_an_event_has_no_other_fields` | A field `x` added |
 | **Delegation.** The delegator's log anchors a delegated event in a seal | `rules::rule_delegation_the_delegators_log_anchors_the_event_in_a_seal` | The delegator has not anchored the delegated inception |
+| **Delegation.** A seal source couple may point at any event of the delegator's log that holds the seal | `attacks_trust::a_seal_source_couple_may_point_at_any_event_that_anchors_the_seal` | The couple points at the second of two events that anchor the rotation, then at one that anchors nothing |
+| **Delegation.** ... and the log keeps the couple of the first such event | `attacks_trust::a_seal_source_couple_may_point_at_any_event_that_anchors_the_seal` | The couple the rotation came with points at the later anchor; a rival rotation anchored between the two still supersedes it (B1) |
 | **Forks.** A second validly signed event at a sequence number the log holds makes the log duplicitous | `rules::two_valid_events_at_one_sequence_number_are_a_fork` | The second interaction unsigned (refused, no fork), then signed (a fork) |
 | **Forks.** The log keeps the event it saw first and holds the other as evidence | `rules::two_valid_events_at_one_sequence_number_are_a_fork` | Which event the log holds at sequence number 1, and which in its forks |
 | **Recovery.** A rotation supersedes an interaction at its sequence number, and every event after it | `rules::a_rotation_supersedes_interactions_and_recovers_the_log` | A rotation at sequence number 1 over interactions at 1 and 2 |
@@ -45,6 +47,7 @@ rules, each with a change of its own.
 | **Recovery.** ... later in one event's seal list | `k5::of_two_rotations_one_event_delegates_the_later_seal_holds` | Both seals in one event: the later seal supersedes, the earlier one is a fork |
 | **Recovery.** ... or in an event that superseded the one that anchored the other | `k5::recovery_reaches_down_from_the_log_where_a_rule_is_met` | The delegator's recovery rotation anchors the delegate's own rotation |
 | **Recovery.** ... and not in an event the delegator's log held before the one that anchored the other, though a rotation has since superseded that one | `attacks_trust::a_delegated_rotation_anchored_before_the_delegators_recovery_does_not_supersede` | The delegator anchored the delegate's own rotation at 2 and the taken one at 3, then recovered at 3: the own rotation, seen last, is a fork |
+| **Recovery.** A delegated event stays accepted when the delegator's recovery supersedes the event that anchored it | `attacks_trust::a_delegated_rotation_stays_when_the_delegators_recovery_supersedes_its_anchor` | The delegator's recovery rotation takes the place of the interaction that anchored the delegated rotation; a validator that sees the rotation only after the recovery holds it in escrow |
 | **First seen.** Each accepted event gets a first-seen number | `rules::rule_first_seen_each_accepted_event_gets_a_number` | A refused interaction gets none; accepted, it gets the next number |
 | **First seen.** Superseded events stay | `rules::rule_first_seen_superseded_events_stay` | A recovery rotation over an interaction: the interaction stays, with its number |
 | **First seen.** The log replays every event in the order it saw them | `rules::rule_first_seen_the_log_replays_every_event_in_the_order_it_saw_them` | The replay holds the interaction before the rotation at the same sequence number |
@@ -71,3 +74,26 @@ it, and the cure taking it in.
 | Held: a remote event that must come from a local source | `rules::rule_escrow_a_remote_event_that_must_come_from_a_local_source` | The validator's own inception from a remote source; then from a local one |
 | The escrow has a limit | `rules::rule_escrow_has_a_limit` | The same second event, under a limit of one instead of two |
 | The caller drops what has waited too long: the crate reads no clock | `rules::rule_escrow_the_caller_drops_what_has_waited_too_long` | The caller drops the held event before its cure comes; kept, it is taken |
+
+## The recovery rotation
+
+What `recovery.rotate` and `recovery.places` enforce on the log a recovery
+page is given.
+
+| Rule | Test | What the test changes |
+|---|---|---|
+| Without `sn`, the rotation follows the last event of the log | `attacks_trust::a_recovery_from_an_earlier_place_supersedes_the_taken_keys_interactions` | No `sn`, and `sn` at the end: the interactions stay |
+| With `sn`, the rotation takes the place of the interactions from there on, and names them | `attacks_trust::a_recovery_from_an_earlier_place_supersedes_the_taken_keys_interactions` | `sn` 1 over interactions at 1 and 2, then `sn` 2 |
+| `sn` is after the last establishment event (rule A0) | `attacks_trust::a_recovery_before_the_last_establishment_event_is_refused` | `sn` 0 and 1, where a rotation is at 1 |
+| `sn` is no later than the end of the log | `attacks_trust::a_recovery_before_the_last_establishment_event_is_refused` | `sn` 4, where the log ends at 2 |
+| Where the log holds two versions of an event, the rotation is at that sequence number or earlier | `attacks_trust::a_log_with_two_versions_of_an_event_is_recovered_from_before_them` | No `sn`, and `sn` 3, over two versions at 2 |
+| ... and a log with two versions at or before its last establishment event is refused | `attacks_trust::a_log_with_two_versions_of_an_event_is_recovered_from_before_them` | Two versions at 1, then a rotation at 2 |
+
+## Verification and evidence
+
+| Rule | Test | What the test changes |
+|---|---|---|
+| A credential does not verify where a delegator up its issuer's chain holds a fork | `attacks_trust::a_duplicitous_delegator_up_the_chain_fails_the_credential` | The root delegator's log, then the middle one's, gets a second version of an interaction |
+| A juror checks a receipt of the other version against the witnesses that version names | `attacks_trust::a_juror_checks_a_receipt_of_the_other_rotation_against_the_witnesses_it_names` | The other rotation cuts a witness and adds one |
+| A controller party reopens with the local events it took, its own names known from the start of the replay | `api::a_controller_party_reopens_with_what_it_took_from_a_local_source` | The records lose the table of its own names, and `own` is given again |
+| A log opened with names of its own writes those its store lacks | `attacks_trust::a_log_opened_with_names_of_its_own_writes_them_to_its_store` | Opened by `Log::open_owning` and `Log::open_through_owning` on an empty store, then opened with no name given |

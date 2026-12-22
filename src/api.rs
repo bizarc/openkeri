@@ -66,7 +66,8 @@
 //! | `keep.passcode` | `passcode`, `tier` | `seed`, `key` |
 //! | `keep.derive` | `secret`, and optionally `stem`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `digest`, `path` |
 //! | `recovery.key` | `secret` | `key`, `digest` |
-//! | `recovery.rotate` | `secret`, `kel`, `next`, and optionally `next_threshold`, `pre` | `message`, `event`, `said`, `sn`, `key`, `place`, `outcome`, `delegated`, `witnesses` |
+//! | `recovery.places` | `kel`, and optionally `pre` | `pre`, `from`, `to`, `end`, `fork`, `events` (each with `sn`, `type`, `said`, `seals`) |
+//! | `recovery.rotate` | `secret`, `kel`, `next`, and optionally `next_threshold`, `pre`, `sn` | `message`, `event`, `said`, `sn`, `key`, `place`, `outcome`, `superseded` (each with `sn`, `type`, `said`, `seals`), `delegated`, `witnesses` |
 //! | `schema.said` | `schema` | `schema`, `said` |
 //! | `schema.check` | `schema`, and optionally `issued` | `said` |
 //! | `schema.follows` | `older`, `newer`, `breaking` | |
@@ -110,6 +111,21 @@
 //! It keeps the witnesses and their threshold, and gives the rotation's
 //! `outcome` as a validator of the log reaches it: `escrowed` where it
 //! waits for witness receipts.
+//!
+//! Without `sn`, the rotation follows the last event of the log. With `sn`,
+//! it is at that sequence number, and its prior digest is that of the event
+//! before. It then takes the place of the interactions from there on, which
+//! the answer lists in `superseded`: a key that was taken may have signed
+//! them. KERI rule A0 allows this only over interactions that no rotation
+//! follows, so `sn` is after the last establishment event and no later than
+//! the end of the log. `recovery.places` gives that range, `from` to `to`,
+//! and the interactions in it. Where the log holds two versions of an event
+//! after its last establishment event, at `fork`, the range ends there: a
+//! rotation at `fork` or earlier takes the place of both versions, so a
+//! validator takes it whichever version it saw first. A later rotation would
+//! build on one version, and the call is refused with the sequence number.
+//! A log with two versions at or before its last establishment event is
+//! refused.
 //!
 //! # Parties
 //!
@@ -477,6 +493,7 @@ pub(crate) fn report(r: &Report) -> Value {
         "keys_at_issuance": r.keys_at_issuance,
         "keys_now": r.keys_now,
         "issuer_duplicitous": r.issuer_duplicitous,
+        "duplicitous_delegators": r.duplicitous_delegators,
         "edges": edges,
         "problems": r.problems,
         "ok": r.ok,

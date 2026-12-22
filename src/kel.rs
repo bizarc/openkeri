@@ -1211,9 +1211,10 @@ impl Log {
             endorsements,
             pending,
         } = valid;
-        // A delegated event is kept with the place of the delegator's event that anchors it, as
-        // a seal source couple, so that whoever takes the log from here can find its anchor.
-        if let (None, Some(anchor)) = (&message.seal_source, &delegation) {
+        // A delegated event is kept with the place of the first event of the delegator's log that
+        // anchors it, as a seal source couple, so that whoever takes the log from here can find
+        // its anchor. A couple the event came with that points at a later anchor gives way to it.
+        if let Some(anchor) = &delegation {
             message.seal_source = Some((anchor.sn, anchor.said.clone()));
         }
         message.endorsements.clear();
@@ -1676,10 +1677,15 @@ impl Log {
                 return Err(Error("the delegator does not delegate".into()).into());
             }
             let found = kel.anchor_place(event.pre(), sn, event.said());
+            // A seal source couple may point at any accepted event of the delegator's log that
+            // anchors the seal. The delegation is placed at the first such event either way, so
+            // the order of two delegations (rule B) does not hang on the couple a sender chose.
             delegation = match (&message.seal_source, found) {
                 (_, None) => None,
                 (None, found) => found,
-                (Some((at, digest)), Some(found)) if found.sn == *at && found.said == *digest => {
+                (Some((at, digest)), Some(found))
+                    if self.sealed(delegator, *at, digest, event).is_ok() =>
+                {
                     Some(found)
                 }
                 (Some(_), Some(_)) => {
@@ -2259,13 +2265,18 @@ impl Log {
     /// The same, for a validator with a part of its own in each of `own` from the start, as a
     /// witness has in its own identifier ([`Log::own`]). The store is replayed with them known,
     /// as the log took its events: an event a witness took on its controller's signatures,
-    /// before its receipts came, holds again. They need not be in the store.
+    /// before its receipts came, holds again. They need not be in the store: those it lacks
+    /// are written with the log's next changes, so that it opens again without them given.
     pub fn open_owning(store: &dyn Store, own: &[&str]) -> Result<Self> {
         let mut log = Self::new();
         for pre in own {
             log.own(pre);
         }
         log.load(store)?;
+        // A name the store did not hold is written with the log's next changes, so that the
+        // store opens again without it being given.
+        let stored: BTreeSet<String> = owned(store)?.into_iter().map(|(_, pre)| pre).collect();
+        log.touched_own = own.iter().any(|pre| !stored.contains(*pre));
         Ok(log)
     }
 
@@ -2316,6 +2327,8 @@ impl Log {
             log.own_from.insert(pre.clone(), from);
             log.own.insert(pre);
         }
+        // A name the store did not hold is written with the log's next changes.
+        let unstored = own.iter().any(|pre| !log.own.contains(*pre));
         for pre in own {
             log.own(pre);
         }
@@ -2358,7 +2371,7 @@ impl Log {
         }
         log.touched.clear();
         log.touched_forks.clear();
-        log.touched_own = false;
+        log.touched_own = unstored;
         log.touched_ledger = false;
         Ok(log)
     }

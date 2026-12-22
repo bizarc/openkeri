@@ -41,7 +41,7 @@ turns it off.
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1, ECDSA secp256r1 and Ed448; verification by the algorithm the key's code names |
 | `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
-| `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; keys derived from a passkey's secret or a recovery code with HKDF-SHA-256, the same keys WebCrypto makes, and the rotation a recovery key makes alone; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
+| `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; keys derived from a passkey's secret or a recovery code with HKDF-SHA-256, the same keys WebCrypto makes, and the rotation a recovery key makes alone, at the end of the log or in place of the interactions since the last rotation; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
 | `event` | inception, rotation, interaction, delegated inception and rotation, receipts, seals, and messages with their attachments, in version 1 or version 2 of the protocol; signatures on a part of a message (pathed material), and a message enclosed in a group |
@@ -65,7 +65,7 @@ turns it off.
 | `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits. A witness named as a backer signs the events its issuer's log anchors |
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event, owe its ledger the entry, and write what is owed on any ledger), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator's log reads a registrar's ledger, and each registrar whose ledger holds an event for good counts toward the backer threshold |
 | `ledger` | what this crate asks of a ledger, and no ledger of its own choosing: the reading trait a validator uses and the writing trait a registrar uses, the rules an implementation keeps (an entry is final, pending or absent, and only a final one counts), a ledger in memory, and a check that runs any implementation against the rules |
-| `verify` | a report on a credential and every credential its edges name: its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
+| `verify` | a report on a credential and every credential its edges name: a fork in the issuer's log or in the log of any delegator up its chain; its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether a signature was made by the keys in force at an event |
 | `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported whole or write by write and opened again. A message that is not text travels in Base64 |
 
 The rules a log enforces:
@@ -93,6 +93,8 @@ The rules a log enforces:
 - **Fields.** An event has the fields of its type, in their order, and no
   others.
 - **Delegation.** The delegator's log anchors a delegated event in a seal.
+  A seal source couple may point at any event of that log that holds the
+  seal. The log keeps the couple of the first such event.
 - **Forks.** A second validly signed event at a sequence number the log
   holds makes the log duplicitous. The log keeps the event it saw first and
   holds the other as evidence.
@@ -102,7 +104,9 @@ The rules a log enforces:
   A delegated rotation also supersedes the latest delegated rotation at its
   sequence number when the delegator anchored it later: in a later event,
   later in one event's seal list, or in an event that superseded the one
-  that anchored the other.
+  that anchored the other. A delegated event stays accepted when the
+  delegator's recovery supersedes the event that anchored it. The
+  delegator and the delegate recover it with a new delegated rotation.
 - **First seen.** Each accepted event gets a first-seen number. Superseded
   events stay, and the log replays every event in the order it saw them.
 - **Local and remote.** A validator takes an event of an identifier it

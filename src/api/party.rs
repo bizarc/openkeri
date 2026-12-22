@@ -312,7 +312,11 @@ fn open(args: &Args) -> Result<Value> {
     let mut pre = None;
     let kind = match kind.as_str() {
         "controller" => {
-            let log = Log::open(&logs)?;
+            // The identifiers the host names as the party's own are known as the store is
+            // replayed, as when the log took its events, whether or not the records hold them.
+            let own = texts(args, "own")?;
+            let named: Vec<&str> = own.iter().map(String::as_str).collect();
+            let log = Log::open_owning(&logs, &named)?;
             let mut c = Controller {
                 registries: tel::Registries::open(&scoped(&store, "tel")?, &log)?,
                 states: registry::Registries::open(&scoped(&store, "registry")?, &log)?,
@@ -347,9 +351,6 @@ fn open(args: &Args) -> Result<Value> {
             }
             c.promulgations = witness::Promulgations::open(&scoped(&store, "promulgation")?, &log)?;
             c.log = log;
-            for own in texts(args, "own")? {
-                c.log.own(&own);
-            }
             Kind::Controller(Box::new(c))
         }
         "witness" => {

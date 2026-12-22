@@ -26,6 +26,9 @@ pub struct Report {
     pub keys_now: Vec<String>,
     /// Whether the issuer's key event log holds a fork.
     pub issuer_duplicitous: bool,
+    /// The delegators up the issuer's chain, from its own delegator to the root, whose key event
+    /// logs hold a fork. Empty where the issuer is not delegated, or no delegator holds one.
+    pub duplicitous_delegators: Vec<String>,
     /// Each edge, with the report on the credential it names where that credential was found.
     pub edges: Vec<(Edge, Option<Report>)>,
     pub problems: Vec<String>,
@@ -70,7 +73,8 @@ struct Walk {
     reached: usize,
 }
 
-/// Checks `credential`: its issuer's log is held and has no fork, its registry belongs to that issuer and
+/// Checks `credential`: its issuer's log is held and has no fork, nor has the log of any delegator up the
+/// issuer's chain, its registry belongs to that issuer and
 /// shows it issued and not revoked, and the same holds for every credential its edges name. `resolve`
 /// gives the credential with a digest, where the verifier holds it. No schema is run and no
 /// registry of the specification is held: `credential_with` takes both.
@@ -96,6 +100,7 @@ pub fn credential(
 /// Checks `credential` against everything in `held`:
 ///
 /// - the issuer's key event log is held and has no fork;
+/// - where the issuer is delegated, no log of a delegator up its chain has a fork;
 /// - the credential is issued and not revoked: by the registry it names, of either kind, which
 ///   must belong to the issuer, or, where it names none, by a seal of its digest in the
 ///   issuer's log;
@@ -248,6 +253,28 @@ fn against_schema(credential: &Credential, said: &str, held: &Held) -> Vec<Strin
     }
 }
 
+/// The delegators of `pre`, from its own to the root, whose logs hold a fork. The walk ends at
+/// an identifier that is not delegated, or whose log is not held, and visits each once.
+fn duplicitous_delegators(log: &Log, pre: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = vec![pre.to_string()];
+    let mut at = log.kel(pre).and_then(|k| k.state()?.delegator.clone());
+    while let Some(delegator) = at.take() {
+        if seen.contains(&delegator) {
+            break;
+        }
+        let Some(kel) = log.kel(&delegator) else {
+            break;
+        };
+        if kel.is_duplicitous() {
+            found.push(delegator.clone());
+        }
+        at = kel.state().and_then(|s| s.delegator.clone());
+        seen.push(delegator);
+    }
+    found
+}
+
 fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
     let issuer = credential.issuer().to_string();
     let mut problems = Vec::new();
@@ -264,6 +291,15 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
             "The issuer's key event log holds two different events at one sequence number."
                 .to_string(),
         );
+    }
+    // A delegate's authority holds only as far as its delegator's: "Control authority for the
+    // delegated identifier ... requires verification of a given delegated establishment event,
+    // which in turn requires verification of the delegating identifier's establishment event."
+    let duplicitous_delegators = duplicitous_delegators(held.log, &issuer);
+    for delegator in &duplicitous_delegators {
+        problems.push(format!(
+            "The key event log of {delegator}, a delegator in the issuer's chain, holds two different events at one sequence number."
+        ));
     }
     let (status, state) = status_of(credential, &issuer, held, &mut problems, &mut notes);
     let issued_at = match &status {
@@ -306,6 +342,7 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
         keys_at_issuance,
         keys_now,
         issuer_duplicitous,
+        duplicitous_delegators,
         edges,
         problems,
         notes,

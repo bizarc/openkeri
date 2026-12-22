@@ -776,6 +776,193 @@ fn a_duplicitous_delegator_delegates_through_the_version_held_and_no_other() {
     }
 }
 
+/// A seal source couple that points at a later event of the delegator's log that also anchors
+/// the seal. KERI: "A Validator MUST be given or find the delegating seal in the delegator's
+/// KEL before the event may be accepted as valid." Any accepted event that holds the seal is in
+/// that log, so the couple may point at any of them; keripy 1.3.6 (`Kever.validateDelegation`)
+/// accepts a couple that points at any such event too. The log places the delegation at the
+/// first anchor all the same, and stores that couple, so that whether a rival rotation
+/// supersedes it (rule B1) does not hang on the couple the sender chose.
+#[test]
+fn a_seal_source_couple_may_point_at_any_event_that_anchors_the_seal() {
+    let mut log = Log::new();
+    let (mut delegator, child) = delegation(&mut log);
+    let drt = child.rot(vec![]);
+    let rival = child.rot_to(99, vec![]);
+    // The delegator anchors the rotation at 2, a rival rotation at 3, and the rotation again at 4.
+    let first = delegator.anchor(&[&drt], &mut log);
+    delegator.anchor(&[&rival], &mut log);
+    let again = delegator.anchor(&[&drt], &mut log);
+    let nothing = delegator.anchor(&[], &mut log);
+    assert_eq!((first.sn().unwrap(), again.sn().unwrap()), (2, 4));
+
+    let with_couple = |at: &Event| {
+        let mut message = child.sign(&drt);
+        message.seal_source = Some((at.sn().unwrap(), at.said().to_string()));
+        message
+    };
+    // A couple that points at an event that does not anchor the seal is refused.
+    assert!(log.clone().process(with_couple(&nothing)).is_err());
+
+    // Pointed at the later anchor, at the first, or at none, the rotation is accepted, stored
+    // with the couple of the first anchor, and superseded by the rival rotation, whose anchor at 3
+    // is later than the one at 2 (B1).
+    for message in [with_couple(&again), with_couple(&first), child.sign(&drt)] {
+        let mut log = log.clone();
+        assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
+        let held = log.kel(&child.pre).unwrap().message_at(1).unwrap().clone();
+        assert_eq!(
+            held.seal_source,
+            Some((first.sn().unwrap(), first.said().to_string()))
+        );
+        reopens(&log);
+        assert_eq!(
+            log.process(child.sign(&rival)).unwrap(),
+            Outcome::Recovered(1)
+        );
+        assert_eq!(held_at(&log, &child.pre, 1), rival.said());
+        reopens(&log);
+    }
+}
+
+/// The delegator's event that anchored a delegated rotation is later superseded by the
+/// delegator's recovery. The delegated rotation stays accepted.
+///
+/// KERI, superseding recovery: "anytime the sealing (anchoring) event in the delegator's KEL may
+/// be superseded by another event, then the delegator and Delegatee may execute a superseding
+/// recovery of an establishment event in the Delegatee's KEL". The recovery is theirs to make,
+/// with a new delegated rotation (rule B3 where the delegator's recovery rotation anchors it, B1
+/// where a later event does); nothing undoes the rotation before then: "Once an event has been
+/// first seen, it is always seen and can't be unseen." keripy 1.3.6 does the same. A validator
+/// that first sees the rotation after the recovery finds no anchor in the delegator's log, and
+/// the rotation waits: keripy's `validateDelegation` looks for the anchor among the events
+/// that have not been superseded too.
+#[test]
+fn a_delegated_rotation_stays_when_the_delegators_recovery_supersedes_its_anchor() {
+    let mut log = Log::new();
+    let (mut delegator, child) = delegation(&mut log);
+    let at_one = delegator.clone();
+    let drt = child.rot(vec![]);
+    let fresh = log.clone();
+    delegator.anchor(&[&drt], &mut log);
+    assert_eq!(log.process(child.sign(&drt)).unwrap(), Outcome::Accepted);
+    let before = snapshot(&log, &child.pre);
+
+    let recovery = at_one.rot(vec![]);
+    assert_eq!(
+        log.process(at_one.sign(&recovery)).unwrap(),
+        Outcome::Recovered(1)
+    );
+    assert_eq!(log.kel(&delegator.pre).unwrap().superseded().len(), 1);
+    assert_eq!(snapshot(&log, &child.pre), before);
+    assert_eq!(held_at(&log, &child.pre, 1), drt.said());
+    assert!(!log.kel(&child.pre).unwrap().is_duplicitous());
+    reopens(&log);
+
+    // A validator that takes the delegator's recovered log, then the rotation.
+    let mut late = fresh;
+    assert_eq!(
+        late.process(at_one.sign(&recovery)).unwrap(),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        late.receive(child.sign(&drt), Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Delegation)
+    );
+    assert_eq!(late.kel(&child.pre).unwrap().state().unwrap().sn, 0);
+}
+
+// ---- Restarts ----
+
+/// A log opened with names of its own that its store does not hold yet (`Log::open_owning`,
+/// `Log::open_through_owning`) writes them with its next changes, as [`Log::own`] does. It takes a witnessed
+/// inception locally on the controller's signature alone, as a witness of it does; the store
+/// then opens again with no name given, and the inception holds. Were the names not written,
+/// the replay would ask for the witness receipt the log never needed.
+#[test]
+fn a_log_opened_with_names_of_its_own_writes_them_to_its_store() {
+    use openkeri::store::{Memory, Shared, Stored};
+    let (_, icp) = Party::start(1, None, &[0]);
+    let own = witness(0).public_key();
+    let opens: [fn(&Shared<Memory>, &str) -> Log; 2] = [
+        |store, own| Log::open_owning(store, &[own]).unwrap(),
+        |store, own| Log::open_through_owning(store, 4, &[own]).unwrap(),
+    ];
+    for open in opens {
+        let shared = Shared::new(Memory::new());
+        let mut stored = Stored::new(open(&shared, &own), shared.clone()).unwrap();
+        let outcome = stored
+            .update(|log| log.process_local(signed(&icp, &signer(1))))
+            .unwrap();
+        assert_eq!(outcome.unwrap(), Outcome::Accepted);
+        let again = Log::open(&shared).unwrap();
+        assert_eq!(again.kel(icp.pre()).unwrap().state().unwrap().sn, 0);
+        assert!(again.owns(&own));
+    }
+}
+
+// ---- Jurors ----
+
+/// Two versions of a rotation at one sequence number, the second naming other witnesses: it cuts
+/// witness 0 and adds witness 2. A receipt of the second version counts against the witnesses it
+/// names, [1, 2], where the signature at place 1 is witness 2's; the version first seen names
+/// [0, 1]. A juror that checked the receipt against the first version's list would refuse
+/// witness 2's receipt, and keep witness 1's signature placed where the second version names
+/// witness 2, which then fails the judge. KERI: "A set of witness-indexed signatures on an
+/// interaction, inception, or rotation (delegated or not) for which the effective witness list
+/// is not empty MUST satisfy the current witness threshold": the list is that of the event
+/// itself.
+#[test]
+fn a_juror_checks_a_receipt_of_the_other_rotation_against_the_witnesses_it_names() {
+    use openkeri::watch::{judge, Juror, Verdict};
+    let mut log = Log::new();
+    let (mut party, icp) = Party::start(1, None, &[0, 1]);
+    party.accept(&icp, &mut log);
+    let judges_log = log.clone();
+    let held = party.rot(vec![]);
+    let other = rotate(&Rotation {
+        pre: party.pre.clone(),
+        sn: 1,
+        prior: party.prior.clone(),
+        keys: vec![signer(2).public_key()],
+        threshold: Threshold::Simple(1),
+        next: vec![commit(3)],
+        next_threshold: Threshold::Simple(1),
+        witness_threshold: 1,
+        cuts: vec![witness(0).public_key()],
+        adds: vec![witness(2).public_key()],
+        data: vec![],
+        delegated: false,
+        config: vec![],
+    })
+    .unwrap();
+    assert_eq!(
+        log.process(party.receipted(&held, &[0, 1])).unwrap(),
+        Outcome::Accepted
+    );
+    let mut forked = party.sign(&other);
+    forked.witness_signatures = vec![witness(1).sign_indexed(&other.raw, 0)];
+    assert_eq!(log.process(forked).unwrap(), Outcome::Duplicitous);
+
+    let mut juror = Juror::new();
+    assert_eq!(juror.examine(&log), 1);
+    let receipt_by = |n: u8, place: u32| {
+        let mut message = Message::new(receipt(&party.pre, 1, other.said()).unwrap(), vec![]);
+        message.witness_signatures = vec![witness(n).sign_indexed(&other.raw, place)];
+        message
+    };
+    // Witness 1 at its place in the first version's list is refused; witness 2 at its place in
+    // the second version's is kept.
+    assert!(juror.receipt(&receipt_by(1, 1), &log).is_err());
+    assert_eq!(juror.receipt(&receipt_by(2, 1), &log).unwrap(), 1);
+    let evidence = juror.evidence(&party.pre)[0].clone();
+    assert_eq!(evidence.other.witness_signatures.len(), 2);
+    assert_eq!(
+        judge(&judges_log, &evidence),
+        Verdict::Duplicitous { sn: 1 }
+    );
+}
+
 // ---- 4.8 Credentials ----
 
 const DT: &str = "2026-12-06T10:00:00.000000+00:00";
@@ -837,7 +1024,12 @@ struct Issuer {
 
 impl Issuer {
     fn new(base: u8, w: &mut Verifier) -> Self {
-        let mut party = Party::new(base, &mut w.log);
+        let party = Party::new(base, &mut w.log);
+        Self::of(party, w)
+    }
+
+    /// The issuer `party`, whose log the verifier holds, with a new registry.
+    fn of(mut party: Party, w: &mut Verifier) -> Self {
         let rip = registry::incept(&party.pre, NONCE, DT, v2()).unwrap();
         party.anchor_values(vec![rip.anchor().unwrap()], &mut w.log);
         w.states.process(rip.clone(), &w.log).unwrap();
@@ -1315,6 +1507,53 @@ fn a_blinded_state_disclosed_wrongly_is_refused() {
     assert!(matches!(report.status, Status::Revoked { .. }));
 }
 
+/// A credential whose issuer is delegated, two levels down from a root, where a delegator up the
+/// chain is duplicitous. KERI: "Control authority for the delegated identifier, therefore,
+/// requires verification of a given delegated establishment event, which in turn requires
+/// verification of the delegating identifier's establishment event", and "An honest validator
+/// MUST trust when there is no evidence of duplicity and MUST NOT trust when there is any
+/// evidence of duplicity unless and until the duplicity has been reconciled." A fork in a
+/// delegator's log is such evidence against the delegate's authority, so the credential does
+/// not verify. The report names each duplicitous delegator. keripy 1.3.6 checks no duplicity
+/// when it verifies a credential, of the issuer or of a delegator.
+#[test]
+fn a_duplicitous_delegator_up_the_chain_fails_the_credential() {
+    let mut w = Verifier::new();
+    let mut root = Party::new(1, &mut w.log);
+    let (mut middle, dip) = Party::start(20, Some(&root.pre), &[]);
+    root.anchor(&[&dip], &mut w.log);
+    middle.accept(&dip, &mut w.log);
+    let (mut party, dip) = Party::start(40, Some(&middle.pre), &[]);
+    middle.anchor(&[&dip], &mut w.log);
+    party.accept(&dip, &mut w.log);
+    let mut issuer = Issuer::of(party, &mut w);
+    let credential = issuer.issue("delegated", None, &mut w);
+    let report = w.report(&credential);
+    assert!(report.ok, "{:?}", report.problems);
+    assert!(report.duplicitous_delegators.is_empty());
+
+    let held = w.log.clone();
+    for (forked, name) in [(&root, "root"), (&middle, "middle")] {
+        w.log = held.clone();
+        // Two versions of the delegator's next interaction, both signed.
+        let one = forked.ixn(vec![]);
+        let other = forked.ixn(vec![json!({ "note": name })]);
+        assert_eq!(w.log.process(forked.sign(&one)).unwrap(), Outcome::Accepted);
+        assert_eq!(
+            w.log.process(forked.sign(&other)).unwrap(),
+            Outcome::Duplicitous
+        );
+        let report = w.report(&credential);
+        assert!(!report.ok, "{name}");
+        assert!(!report.issuer_duplicitous);
+        assert_eq!(report.duplicitous_delegators, vec![forked.pre.clone()]);
+        assert!(report
+            .problems
+            .iter()
+            .any(|p| p.contains(&forked.pre) && p.contains("a delegator")));
+    }
+}
+
 // ---- 4.10 Passkey-held keys ----
 //
 // The browser derives keys from a passkey's secret with `keep.derive`, and a recovery key from a
@@ -1628,4 +1867,255 @@ fn a_recovery_code_used_twice_is_refused_or_recorded() {
     }
     assert_eq!(log.process(again).unwrap(), Outcome::Duplicitous);
     assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 2);
+}
+
+/// Each message of `stream`, processed by a new log.
+fn log_of(stream: &str) -> Log {
+    let mut log = Log::new();
+    for message in Message::parse_stream(stream).unwrap() {
+        log.process(message).unwrap();
+    }
+    log
+}
+
+/// The exit rotation in an answer of `recovery.rotate`.
+fn exit_of(answer: &Value) -> Message {
+    Message::parse_stream(&text(&answer["message"]))
+        .unwrap()
+        .remove(0)
+}
+
+/// A passkey key that was taken signs interactions after the last establishment event. The
+/// recovery code supersedes them: `recovery.places` gives where the rotation can be and what
+/// each place drops, and `recovery.rotate` with `sn` writes the rotation there, its prior digest
+/// that of the event before it, and names the interactions it supersedes. KERI, rule A0: "Any
+/// rotation event may supersede an interaction event at the same `sn` where that interaction
+/// event is not before any other rotation event." A validator that holds the whole log takes the
+/// rotation in place of the interactions, which leave its key state. Without `sn` the rotation
+/// is at the end of the log, as before, and the interactions stay under it.
+#[test]
+fn a_recovery_from_an_earlier_place_supersedes_the_taken_keys_interactions() {
+    let (inception, icp) = passkey_identifier();
+    let (ixn1, m1) = passkey_interaction(&inception["pre"], 1, &inception["said"], 0);
+    let (ixn2, m2) = passkey_interaction(&inception["pre"], 2, &ixn1["said"], 0);
+    let whole = format!("{icp}{m1}{m2}");
+    let pre = text(&inception["pre"]);
+
+    let places = ask("recovery.places", json!({ "kel": whole }));
+    assert_eq!(
+        (
+            &places["pre"],
+            &places["from"],
+            &places["to"],
+            &places["end"]
+        ),
+        (&inception["pre"], &json!(1), &json!(3), &json!(3))
+    );
+    assert_eq!(places["fork"], Value::Null);
+    let listed: Vec<&Value> = places["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["said"])
+        .collect();
+    assert_eq!(listed, vec![&ixn1["said"], &ixn2["said"]]);
+    assert_eq!(places["events"][0]["seals"], 0);
+
+    let exit = ask(
+        "recovery.rotate",
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": 1 }),
+    );
+    assert_eq!(exit["sn"], 1);
+    assert_eq!(exit["outcome"], "recovered");
+    let superseded: Vec<(&Value, &Value)> = exit["superseded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (&e["sn"], &e["said"]))
+        .collect();
+    assert_eq!(
+        superseded,
+        vec![(&json!(1), &ixn1["said"]), (&json!(2), &ixn2["said"])]
+    );
+    let body: Value = serde_json::from_str(&text(&exit["event"])).unwrap();
+    assert_eq!(body["p"], inception["said"]);
+
+    let mut log = log_of(&whole);
+    assert_eq!(log.process(exit_of(&exit)).unwrap(), Outcome::Recovered(2));
+    let kel = log.kel(&pre).unwrap();
+    let state = kel.state().unwrap();
+    assert_eq!(
+        (state.sn, state.said.as_str()),
+        (1, text(&exit["said"]).as_str())
+    );
+    assert_eq!(state.last_establishment, 1);
+    assert!(kel.event_at(2).is_none());
+    let gone: Vec<&str> = kel.superseded().iter().map(|m| m.event.said()).collect();
+    assert_eq!(gone, vec![text(&ixn1["said"]), text(&ixn2["said"])]);
+    assert!(!kel.is_duplicitous());
+    drop(kel);
+    reopens(&log);
+
+    // At sequence number 2 it supersedes the second interaction alone.
+    let exit = ask(
+        "recovery.rotate",
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": 2 }),
+    );
+    assert_eq!(exit["superseded"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        log_of(&whole).process(exit_of(&exit)).unwrap(),
+        Outcome::Recovered(1)
+    );
+
+    // Without `sn`, and with `sn` at the end: the rotation follows the interactions, which stay.
+    for args in [
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)] }),
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": 3 }),
+    ] {
+        let exit = ask("recovery.rotate", args);
+        assert_eq!(exit["sn"], 3);
+        assert_eq!(exit["outcome"], "accepted");
+        assert_eq!(exit["superseded"], json!([]));
+        let mut log = log_of(&whole);
+        assert_eq!(log.process(exit_of(&exit)).unwrap(), Outcome::Accepted);
+        assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 3);
+    }
+}
+
+/// A recovery rotation is refused at or before the last establishment event: there it would
+/// supersede a rotation, and rule A0 lets a rotation supersede only "an interaction event ...
+/// not before any other rotation event". Past the end of the log it would leave a gap.
+#[test]
+fn a_recovery_before_the_last_establishment_event_is_refused() {
+    let (inception, icp) = passkey_identifier();
+    let next = ask("keep.derive", json!({ "secret": PASSKEY, "ridx": 1 }));
+    let after = ask("keep.derive", json!({ "secret": PASSKEY, "ridx": 2 }));
+    let recovery = ask("recovery.key", json!({ "secret": RECOVERY }));
+    let rotation = ask(
+        "rotate",
+        json!({
+            "pre": inception["pre"], "sn": 1, "prior": inception["said"],
+            "keys": [next["key"]], "next": [after["digest"], recovery["digest"]],
+        }),
+    );
+    let rotated = browser_signs(&rotation["event"], &next["seed"]);
+    let (_, m2) = passkey_interaction(&inception["pre"], 2, &rotation["said"], 1);
+    let whole = format!("{icp}{rotated}{m2}");
+
+    let places = ask("recovery.places", json!({ "kel": whole }));
+    assert_eq!((&places["from"], &places["to"]), (&json!(2), &json!(3)));
+    for sn in [0, 1] {
+        let error = refusal(
+            "recovery.rotate",
+            json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": sn }),
+        );
+        assert!(error.contains("rule A0"), "{error}");
+        assert!(error.contains("is at sequence number 1"), "{error}");
+    }
+    let error = refusal(
+        "recovery.rotate",
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": 4 }),
+    );
+    assert!(error.contains("ends at sequence number 2"), "{error}");
+    let exit = ask(
+        "recovery.rotate",
+        json!({ "secret": RECOVERY, "kel": whole, "next": [wallet(1)], "sn": 2 }),
+    );
+    assert_eq!(exit["outcome"], "recovered");
+}
+
+/// The log handed over holds two versions of an interaction at one sequence number, each signed
+/// by the taken key. A rotation at the end would build on the version the log happened to take
+/// first, and a validator that took the other would not take it, so `recovery.rotate` refuses
+/// it and names the sequence number. A rotation there or earlier supersedes both versions, and
+/// every validator takes it, whichever it saw first. Where the two versions are at or before
+/// the last establishment event, no rotation can supersede both, and the log is refused.
+#[test]
+fn a_log_with_two_versions_of_an_event_is_recovered_from_before_them() {
+    let (inception, icp) = passkey_identifier();
+    let (ixn1, m1) = passkey_interaction(&inception["pre"], 1, &inception["said"], 0);
+    let key = ask("keep.derive", json!({ "secret": PASSKEY }));
+    let version = |note: &str| {
+        let ixn = ask(
+            "interact",
+            json!({ "pre": inception["pre"], "sn": 2, "prior": ixn1["said"], "data": [{ "note": note }] }),
+        );
+        browser_signs(&ixn["event"], &key["seed"])
+    };
+    let (a, b) = (version("a"), version("b"));
+    let forked = format!("{icp}{m1}{a}{b}");
+    let pre = text(&inception["pre"]);
+    assert!(log_of(&forked).kel(&pre).unwrap().is_duplicitous());
+
+    let places = ask("recovery.places", json!({ "kel": forked }));
+    assert_eq!(
+        (
+            &places["from"],
+            &places["to"],
+            &places["end"],
+            &places["fork"]
+        ),
+        (&json!(1), &json!(2), &json!(3), &json!(2))
+    );
+    for args in [
+        json!({ "secret": RECOVERY, "kel": forked, "next": [wallet(1)] }),
+        json!({ "secret": RECOVERY, "kel": forked, "next": [wallet(1)], "sn": 3 }),
+    ] {
+        let error = refusal("recovery.rotate", args);
+        assert!(
+            error.contains("two versions of the event at sequence number 2"),
+            "{error}"
+        );
+    }
+    for sn in [1, 2] {
+        let exit = ask(
+            "recovery.rotate",
+            json!({ "secret": RECOVERY, "kel": forked, "next": [wallet(1)], "sn": sn }),
+        );
+        assert_eq!(exit["outcome"], "recovered");
+        // Whichever version a validator took first, it takes the rotation.
+        for first in [&a, &b] {
+            let mut log = log_of(&format!("{icp}{m1}{first}"));
+            assert!(matches!(
+                log.process(exit_of(&exit)).unwrap(),
+                Outcome::Recovered(_)
+            ));
+            assert_eq!(
+                log.kel(&pre).unwrap().state().unwrap().said,
+                text(&exit["said"])
+            );
+        }
+    }
+
+    // Two versions at 1, then a rotation at 2 by the passkey's next key: nothing can supersede
+    // both versions.
+    let (_, other1) = {
+        let ixn = ask(
+            "interact",
+            json!({ "pre": inception["pre"], "sn": 1, "prior": inception["said"], "data": [{ "note": "c" }] }),
+        );
+        (ixn.clone(), browser_signs(&ixn["event"], &key["seed"]))
+    };
+    let next = ask("keep.derive", json!({ "secret": PASSKEY, "ridx": 1 }));
+    let after = ask("keep.derive", json!({ "secret": PASSKEY, "ridx": 2 }));
+    let recovery = ask("recovery.key", json!({ "secret": RECOVERY }));
+    let rotation = ask(
+        "rotate",
+        json!({
+            "pre": inception["pre"], "sn": 2, "prior": ixn1["said"],
+            "keys": [next["key"]], "next": [after["digest"], recovery["digest"]],
+        }),
+    );
+    let rotated = browser_signs(&rotation["event"], &next["seed"]);
+    let stream = format!("{icp}{m1}{other1}{rotated}");
+    for operation in ["recovery.places", "recovery.rotate"] {
+        let error = refusal(
+            operation,
+            json!({ "secret": RECOVERY, "kel": stream, "next": [wallet(1)] }),
+        );
+        assert!(
+            error.contains("at sequence number 1, at or before"),
+            "{error}"
+        );
+    }
 }

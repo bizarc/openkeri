@@ -276,3 +276,89 @@ fn a_map_gets_its_own_digest_under_the_label_asked_for() {
     .unwrap();
     assert_eq!(again["said"], answer["said"]);
 }
+
+/// A controller party restarts from its exported records with what it took from a local
+/// source: the identifiers it names as its own are in the records (`kel.own`), and the log
+/// replays each from the place it was named at. Two cases. Its own identifier's inception,
+/// taken locally before the witness receipt came, waits in escrow, and after the restart the
+/// receipt brings it in. An inception it witnesses, taken locally on the controller's signature
+/// alone, as a witness takes it, verifies again on reopening, whether or not `own` is given
+/// again. Where the records have lost the names, and `own` gives them again, the party opens
+/// with them known from the start of the replay (`Log::open_owning`).
+#[test]
+fn a_controller_party_reopens_with_what_it_took_from_a_local_source() {
+    let seed = |n: u8| cesr::encode(cesr::SEED, &[n; 32]).unwrap();
+    let witness = s(&ask("key", json!({ "seed": seed(50), "transferable": false }))["key"]);
+    let key = ask("key", json!({ "seed": seed(1) }));
+    let next = ask("key", json!({ "seed": seed(2) }));
+    let icp = ask(
+        "incept",
+        json!({ "keys": [key["key"]], "next": [next["digest"]], "witnesses": [witness], "witness_threshold": 1 }),
+    );
+    let pre = s(&icp["pre"]);
+    let signature =
+        ask("sign", json!({ "seed": seed(1), "text": icp["event"] }))["signature"].clone();
+    let alone = s(&ask(
+        "message",
+        json!({ "event": icp["event"], "signatures": [signature] }),
+    )["message"]);
+    let receipt =
+        ask("sign", json!({ "seed": seed(50), "text": icp["event"] }))["signature"].clone();
+    let receipted = s(&ask(
+        "message",
+        json!({ "event": icp["event"], "signatures": [signature], "witness_signatures": [receipt] }),
+    )["message"]);
+    let take = |party: &Value, stream: &str| {
+        ask(
+            "party.take",
+            json!({ "party": party, "stream": stream, "local": true }),
+        )["taken"][0]["outcome"]
+            .clone()
+    };
+    let reopened = |party: &Value, own: Option<&str>| {
+        let records = ask("party.export", json!({ "party": party }))["records"].clone();
+        let mut args = json!({ "records": records });
+        if let Some(own) = own {
+            args["own"] = json!([own]);
+        }
+        ask("party.open", args)["party"].clone()
+    };
+    let sn = |party: &Value| {
+        ask("party.state", json!({ "party": party, "pre": pre }))["identifier"]["sn"].clone()
+    };
+
+    // The controller of the identifier.
+    let controller = ask("party.open", json!({}))["party"].clone();
+    ask("party.own", json!({ "party": controller, "pre": pre }));
+    assert_eq!(take(&controller, &alone), "escrowed");
+    let again = reopened(&controller, None);
+    assert_eq!(sn(&again), Value::Null);
+    assert_eq!(take(&again, &receipted), "accepted");
+    assert_eq!(sn(&reopened(&again, None),), 0);
+
+    // A controller party that names the witness as its own.
+    let witnessing = ask("party.open", json!({ "own": [witness] }))["party"].clone();
+    assert_eq!(take(&witnessing, &alone), "accepted");
+    for own in [None, Some(witness.as_str())] {
+        let again = reopened(&witnessing, own);
+        assert_eq!(sn(&again), 0);
+        assert_eq!(sn(&reopened(&again, None)), 0);
+    }
+
+    // Records without the table of its own names, from a host that kept only part of them:
+    // given `own` again, the party replays them with the witness known from the start, and
+    // writes the name back.
+    let mut records = ask("party.export", json!({ "party": witnessing }))["records"].clone();
+    assert!(records
+        .as_object_mut()
+        .unwrap()
+        .remove("log/kel.own")
+        .is_some());
+    let again = ask(
+        "party.open",
+        json!({ "records": records, "own": [witness] }),
+    )["party"]
+        .clone();
+    assert_eq!(sn(&again), 0);
+    assert_eq!(sn(&reopened(&again, None)), 0);
+}

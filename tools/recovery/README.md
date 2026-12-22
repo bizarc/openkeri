@@ -12,7 +12,14 @@ It does two things, on the device alone:
    identifier commits to as one of its next keys. The code is not stored.
 2. With a recovery code, the identifier's key event log and the next-key
    digests of a new wallet, it writes and signs the rotation that reveals
-   the recovery key alone (`recovery.rotate`).
+   the recovery key alone (`recovery.rotate`). "Read the log" lists the
+   interactions since the last rotation (`recovery.places`), and the
+   person chooses where the rotation goes. At the end of the log it drops
+   nothing. At an earlier interaction it takes the place of that one and
+   all after it, for interactions a stolen passkey key signed (KERI rule
+   A0). It cannot go before the last rotation. Where the log holds two
+   versions of one event, the rotation goes at that event or earlier, so
+   that it takes the place of both.
 3. Where the identifier's witnesses ask for codes (`codes`), and the service
    that made the identifier gave the secret of its codes at each witness, it
    writes a command per witness that posts the rotation to the witness's

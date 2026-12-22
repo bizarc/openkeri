@@ -175,8 +175,7 @@ fn a_damaged_file_is_refused_without_a_panic() {
 /// latest commit, opened with the commit before it, and so without the last batch it had
 /// written. redb marks a file that its writer has open as one to repair; its repair took a
 /// latest commit that failed its checksum, written in one phase, for one a crash tore before it
-/// was answered. Each commit is now written in two phases, so the latest one is known to have
-/// been whole, and a damaged one is refused.
+/// was answered. The seal beside the store has counted that commit, so the store is refused.
 #[test]
 fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
     let temp = Temp::new("rollback");
@@ -205,7 +204,10 @@ fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
         damaged[at] ^= 0x10;
         let copy = Temp::holding("rollback-damaged", &damaged, &seal);
         match File::open(&copy.0) {
-            Err(refused) => assert!(refused.0.contains("open its file"), "{refused}"),
+            Err(refused) => assert!(
+                refused.0.contains("open its file") || refused.0.contains("rolled back"),
+                "{refused}"
+            ),
             Ok(opened) => panic!(
                 "a damaged latest commit at byte {at} was opened, holding b = {:?}",
                 opened.get("t", b"b").unwrap()
@@ -272,56 +274,73 @@ fn an_older_copy_of_the_store_is_refused_as_rolled_back() {
     assert_eq!(opened.get("t", b"b").unwrap(), None);
 }
 
-/// Test plan 5.3 (22 December 2026): where the seal could not be written twice running, as on a
-/// full disk, the store went two commits ahead of it, and a sound store was refused from then
-/// on. Now nothing more is committed until the seal of the last commit is written.
+/// The seal is not synced at each commit, so a power cut may leave it any number of commits
+/// behind a store that is whole. That store opens, with everything, and its seal is brought up:
+/// refusing it would lock out a sound store.
 #[test]
-fn a_seal_that_cannot_be_written_never_leaves_the_store_two_ahead() {
-    let temp = Temp::new("unsealed");
+fn a_seal_left_behind_by_a_power_cut_is_brought_up() {
+    let temp = Temp::new("power");
     let mut file = File::open(&temp.0).unwrap();
-    let put = |key: &[u8]| [Change::put("t", key.to_vec(), b"v".to_vec())];
-    file.apply(&put(b"a")).unwrap();
-    // A directory where the new seal is made: no seal can be written.
-    let mut blocked = temp.seal().into_os_string();
-    blocked.push(".new");
-    std::fs::create_dir(&blocked).unwrap();
-    let (second, third) = (file.apply(&put(b"b")), file.apply(&put(b"c")));
-    std::fs::remove_dir(&blocked).unwrap();
-    assert!(second.is_err() && third.is_err());
-    assert_eq!(file.get("t", b"c").unwrap(), None);
+    let made = std::fs::read(temp.seal()).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        file.apply(&[Change::put("t", key.to_vec(), b"v".to_vec())])
+            .unwrap();
+    }
     drop(file);
-    // One commit ahead of its seal: it opens, and goes on.
-    let mut file = File::open(&temp.0).unwrap();
-    assert!(file.get("t", b"b").unwrap().is_some());
-    file.apply(&put(b"c")).unwrap();
-    drop(file);
-    assert!(File::open(&temp.0)
-        .unwrap()
-        .get("t", b"c")
-        .unwrap()
-        .is_some());
+    let last = std::fs::read(temp.seal()).unwrap();
+    std::fs::write(temp.seal(), &made).unwrap();
+    let opened = File::open(&temp.0).unwrap();
+    assert!(opened.get("t", b"c").unwrap().is_some());
+    assert_eq!(std::fs::read(temp.seal()).unwrap(), last);
 }
 
 /// Test plan 5.3 (21 December 2026): in a store a killed process left, the god byte's lowest
-/// bit, which names the latest commit slot, flipped back, opened the commit before: the state a
-/// crash just before the last step of a commit leaves, which the file alone cannot tell apart.
-/// The seal can: that commit was answered, and sealed.
+/// bit, which names the latest commit slot, flipped back. redb's repair takes the newer of two
+/// whole commits, so the store opens with everything; were it to open the commit before, as it
+/// does where commits are written in two phases, the seal would refuse it.
 #[test]
-fn the_latest_commit_slot_flipped_back_is_refused_as_rolled_back() {
+fn the_latest_commit_slot_flipped_back_loses_nothing() {
     let (_, _, second, second_seal) = two_commits("slot");
     let mut flipped = second.clone();
     flipped[9] ^= 1;
-    let copy = Temp::holding("slot-flipped", &flipped, &second_seal);
-    let refused = File::open(&copy.0).expect_err("the commit before");
-    assert!(refused.0.contains("rolled back"), "{refused}");
-    // Unflipped, it opens whole.
-    let whole = Temp::holding("slot-whole", &second, &second_seal);
-    let opened = File::open(&whole.0).unwrap();
-    assert_eq!(opened.get("t", b"b").unwrap(), Some(b"second".to_vec()));
+    for (name, bytes) in [("slot-flipped", &flipped), ("slot-whole", &second)] {
+        let copy = Temp::holding(name, bytes, &second_seal);
+        match File::open(&copy.0) {
+            Ok(opened) => assert_eq!(
+                opened.get("t", b"b").unwrap(),
+                Some(b"second".to_vec()),
+                "{name}"
+            ),
+            Err(refused) => {
+                assert_eq!(name, "slot-flipped");
+                assert!(refused.0.contains("rolled back"), "{refused}");
+            }
+        }
+    }
 }
 
-/// The seal itself: one commit behind is a crash between a commit and its seal, and is brought
-/// up; further behind, missing, another store's or not a seal at all, the store is refused.
+/// The seal's text is the one openkeri-store 0.10.0 writes and reads, and it holds the count past
+/// each digit it gains.
+#[test]
+fn a_seal_keeps_its_form_as_the_count_grows() {
+    let temp = Temp::new("digits");
+    let mut file = File::open(&temp.0).unwrap();
+    let first = String::from_utf8(std::fs::read(temp.seal()).unwrap()).unwrap();
+    let id = first.lines().nth(1).unwrap().to_string();
+    for n in 1..=101u32 {
+        file.apply(&[Change::put("t", b"a".to_vec(), n.to_be_bytes().to_vec())])
+            .unwrap();
+        assert_eq!(
+            std::fs::read(temp.seal()).unwrap(),
+            format!("openkeri-store seal 1\n{id}\ncommits {n}\n").into_bytes()
+        );
+    }
+    drop(file);
+    assert!(File::open(&temp.0).is_ok());
+}
+
+/// The seal itself: one behind the store is a crash between a commit and its seal, or a power
+/// cut, and is brought up; missing, another store's or not a seal at all, the store is refused.
 #[test]
 fn a_store_opens_only_with_its_own_seal() {
     let (first, first_seal, second, second_seal) = two_commits("seal");
@@ -331,18 +350,10 @@ fn a_store_opens_only_with_its_own_seal() {
     drop(File::open(&behind.0).unwrap());
     assert_eq!(std::fs::read(behind.seal()).unwrap(), second_seal);
 
-    // Two behind: the seal of the store's first state.
+    // The seal of the store's first state, before any commit, for use as another store's.
     let made = Temp::new("seal-made");
     drop(File::open(&made.0).unwrap());
     let empty_seal = std::fs::read(made.seal()).unwrap();
-    let further = Temp::holding("seal-further", &second, &first_seal);
-    let mut file = File::open(&further.0).unwrap();
-    file.apply(&[Change::put("t", b"c".to_vec(), b"third".to_vec())])
-        .unwrap();
-    drop(file);
-    std::fs::write(further.seal(), &first_seal).unwrap();
-    let refused = File::open(&further.0).expect_err("a seal put back");
-    assert!(refused.0.contains("older than its store"), "{refused}");
 
     // No seal: refused, until the store is sealed again.
     let missing = Temp::holding("seal-missing", &first, b"");

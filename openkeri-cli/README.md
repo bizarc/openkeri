@@ -402,7 +402,7 @@ does not verify. A copy of a set, exported with its proof, is read as
 
 The store file is sealed after every write, and a file older than its
 seal is refused as rolled back (see `openkeri-store`). `seal` is for a
-store made by 0.8.0 or before, which is refused until it is sealed once,
+store made by 0.1.1 or before, which is refused until it is sealed once,
 and for a copy put back on purpose. Seal only the latest copy.
 
 ## Tests

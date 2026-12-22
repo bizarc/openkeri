@@ -35,7 +35,7 @@ let outcome = log.update(|log| log.process(message))??;
   refused as rolled back; one more is a crash between a commit and its
   seal, and the seal is brought up. A seal two or more behind, missing,
   another store's, or not a seal, is refused, and so is a missing file
-  whose seal is past its first commit. A store made before seals, by 0.8.0
+  whose seal is past its first commit. A store made before seals, by 0.9.0
   or before, is refused until it is sealed once with `File::seal`
   (`openkeri-serve seal`, `openkeri seal`). What stays out of reach: an
   older copy of both the file and its seal, put back together, opens. That

@@ -56,6 +56,20 @@ pub struct Held<'a> {
 /// The edges are followed no deeper than this.
 const MAX_DEPTH: usize = 16;
 
+/// The edges are followed to no more than this many credentials in all, each counted once for
+/// each path that reaches it. Edges that fan out and meet again reach the credentials below them
+/// by more paths at each level: a chain 14 deep in which each of 3 credentials names all 3 below
+/// it has 3^13 paths to its bottom.
+pub const MAX_CREDENTIALS: usize = 1024;
+
+/// A walk down the edges: the credentials on the path to where it is, and how many credentials
+/// it has reached in all.
+#[derive(Default)]
+struct Walk {
+    trail: Vec<String>,
+    reached: usize,
+}
+
 /// Checks `credential`: its issuer's log is held and has no fork, its registry belongs to that issuer and
 /// shows it issued and not revoked, and the same holds for every credential its edges name. `resolve`
 /// gives the credential with a digest, where the verifier holds it. No schema is run and no
@@ -88,7 +102,7 @@ pub fn credential(
 /// - where `held.schemas` is given, the credential validates against its schema;
 /// - the edge section holds: each edge by its operators, each group by its own, down the chain.
 pub fn credential_with(credential: &Credential, held: &Held) -> Report {
-    check(credential, held, &mut Vec::new())
+    check(credential, held, &mut Walk::default())
 }
 
 /// What one member of the edge section came to.
@@ -234,7 +248,7 @@ fn against_schema(credential: &Credential, said: &str, held: &Held) -> Vec<Strin
     }
 }
 
-fn check(credential: &Credential, held: &Held, trail: &mut Vec<String>) -> Report {
+fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
     let issuer = credential.issuer().to_string();
     let mut problems = Vec::new();
     let mut notes = Vec::new();
@@ -273,9 +287,9 @@ fn check(credential: &Credential, held: &Held, trail: &mut Vec<String>) -> Repor
     let mut edges = Vec::new();
     problems.extend(credential.unread_edges());
     if let Ok(Some(section)) = credential.edge_group() {
-        trail.push(credential.said().to_string());
-        let outcome = group(&section, &issuer, held, trail, &mut edges);
-        trail.pop();
+        walk.trail.push(credential.said().to_string());
+        let outcome = group(&section, &issuer, held, walk, &mut edges);
+        walk.trail.pop();
         if outcome.valid {
             notes.extend(outcome.problems);
         } else {
@@ -306,7 +320,7 @@ fn group(
     section: &EdgeGroup,
     issuer: &str,
     held: &Held,
-    trail: &mut Vec<String>,
+    walk: &mut Walk,
     reports: &mut Vec<(Edge, Option<Report>)>,
 ) -> Outcome {
     let name = if section.name.is_empty() {
@@ -318,8 +332,8 @@ fn group(
         .members
         .iter()
         .map(|member| match member {
-            EdgeNode::Edge(e) => edge(e, issuer, held, trail, reports),
-            EdgeNode::Group(g) => group(g, issuer, held, trail, reports),
+            EdgeNode::Edge(e) => edge(e, issuer, held, walk, reports),
+            EdgeNode::Group(g) => group(g, issuer, held, walk, reports),
             EdgeNode::Compact { name, said } => match (held.credentials)(said) {
                 Some(found) if found.said() == said => {
                     let short = Edge {
@@ -331,7 +345,7 @@ fn group(
                         block: None,
                         properties: Default::default(),
                     };
-                    edge(&short, issuer, held, trail, reports)
+                    edge(&short, issuer, held, walk, reports)
                 }
                 _ => Outcome::failed(format!(
                     "The edge '{name}' is given by one digest, and no credential with that digest is held: it is an edge that is not disclosed, or it names a credential that is not held."
@@ -381,7 +395,7 @@ fn edge(
     edge: &Edge,
     issuer: &str,
     held: &Held,
-    trail: &mut Vec<String>,
+    walk: &mut Walk,
     reports: &mut Vec<(Edge, Option<Report>)>,
 ) -> Outcome {
     let name = &edge.name;
@@ -389,7 +403,7 @@ fn edge(
         reports.push((edge.clone(), None));
         Outcome::failed(problem)
     };
-    if trail.contains(&edge.said) {
+    if walk.trail.contains(&edge.said) {
         return fail(
             reports,
             format!(
@@ -397,10 +411,19 @@ fn edge(
             ),
         );
     }
-    if trail.len() > MAX_DEPTH {
+    if walk.trail.len() > MAX_DEPTH {
         return fail(
             reports,
             format!("The chain of credentials is deeper than {MAX_DEPTH}."),
+        );
+    }
+    walk.reached += 1;
+    if walk.reached > MAX_CREDENTIALS {
+        return fail(
+            reports,
+            format!(
+                "The edges lead to more than {MAX_CREDENTIALS} credentials, each counted once for each path that reaches it."
+            ),
         );
     }
     let target = match (held.credentials)(&edge.said) {
@@ -434,7 +457,7 @@ fn edge(
             ));
         }
     }
-    let report = check(&target, held, trail);
+    let report = check(&target, held, walk);
     let inverted = edge.operators.iter().any(|o| o == "NOT");
     match (report.ok, inverted) {
         (false, false) => problems.push(format!(

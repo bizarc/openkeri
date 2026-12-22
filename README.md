@@ -303,6 +303,11 @@ Limits of what is built:
   overflow the stack of whatever reads it.
 - A signature, receipt or endorsing signature attached twice to one message
   is held, and verified, once.
+- A credential's edges are followed at most 16 deep, and to at most 1024
+  credentials in all (`verify::MAX_CREDENTIALS`). A credential counts once
+  for each path that reaches it. The specification sets no bound. Edges
+  that fan out and meet again reach the credentials below them by more
+  paths at each level, and a chain past the bound is refused.
 
 ## Tests
 

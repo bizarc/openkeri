@@ -9,7 +9,9 @@
 //!   controller's witnesses, and asks a witness or a watcher for a log, for
 //!   receipts or for a key state.
 //! - [`serve`] answers HTTP and HTTPS requests, and [`tcp::serve`] a stream
-//!   over TCP, each through a [`Handler`].
+//!   over TCP, each through a [`Handler`], within [`Limits`]: a count of
+//!   connections, and a time for each part of a request, so that a slow,
+//!   stalled or silent peer costs a server a bounded amount.
 //! - [`Host`] puts a party of the core crate behind a server with a store
 //!   behind the party: what a request changed is written before its answer
 //!   goes out. [`WitnessHost`], [`WatcherHost`], [`ObserverHost`] and
@@ -30,6 +32,7 @@
 mod client;
 mod clock;
 mod host;
+mod limits;
 mod server;
 pub mod tcp;
 
@@ -41,7 +44,8 @@ pub use host::{
     ledger_answer, open_registrar, open_registrar_through, Host, ObserverHost, RegistrarHost,
     Service, Shelf, WatcherHost, WitnessHost, HOLD, LEDGER_SIGNATURE,
 };
-pub use server::{serve, Follow, Handler, BEAT};
+pub use limits::{Limits, LIMITS};
+pub use server::{serve, serve_with, Follow, Handler, BEAT};
 pub use tokio_rustls::rustls;
 
 use openkeri::error::Error;

@@ -19,7 +19,7 @@
 mod config;
 mod ledger;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -363,8 +363,9 @@ async fn peer_round(
 /// a round asks for what is new and not for everything again.
 #[derive(Default)]
 struct Following {
-    /// The registries, by registrar URL, fetched whole since the service started.
-    whole: BTreeSet<(String, String)>,
+    /// The registries, by registrar URL, fetched whole since the service started, and how many
+    /// rounds ago each was.
+    whole: BTreeMap<(String, String), u32>,
     /// The registry events that new anchors in an issuer's log name and the observer does not
     /// hold yet, by registrar URL, registry and credential: the sequence number of the event
     /// in the credential's history, and how many rounds have asked for it.
@@ -376,13 +377,19 @@ struct Following {
 /// registrar after the anchor that names it.
 const ASKED: u32 = 5;
 
+/// How many rounds go by before a registry is fetched whole again whatever the anchors say. A
+/// revocation may reach the registrar long after its anchor did, when it is no longer asked for
+/// by name, and the observer would answer that the credential stands: this bounds for how long.
+const WHOLE: u32 = 60;
+
 /// One round of an observer: from each registrar it follows, the issuers' logs first, since
 /// they anchor the registries, then the registries. The Merkle proofs of a registry of the
 /// specification come before its events, which are taken in under them.
 ///
 /// After a registry of keripy's kind was fetched whole once, a round asks each issuer's log
 /// from the last event the observer holds, and then only the credentials whose events the new
-/// anchors name: what a round costs follows what changed, not what the registrar holds.
+/// anchors name: what a round costs follows what changed, not what the registrar holds. Every
+/// [`WHOLE`] rounds it fetches the registry whole again.
 async fn follow_round(
     client: &Client,
     host: &Host<Observer>,
@@ -390,6 +397,10 @@ async fn follow_round(
     follow: &[Source],
     following: &mut Following,
 ) {
+    for rounds in following.whole.values_mut() {
+        *rounds += 1;
+    }
+    following.whole.retain(|_, rounds| *rounds < WHOLE);
     for source in follow {
         // The anchors the issuers' new events hold: (issuer, what the seal names, its sn).
         let mut anchors: Vec<(String, String, u128)> = Vec::new();
@@ -409,12 +420,13 @@ async fn follow_round(
                 continue;
             };
             let mut messages = http::messages(&response).unwrap_or_default();
-            // Another version where the observer's log ends, as after a recovery: all of it.
-            let joins = match (&held, messages.first()) {
-                (Some((_, said)), Some(first)) => first.event.said() == said,
-                (Some(_), None) => true,
-                (None, _) => true,
-            };
+            // Another version where the observer's log ends, or nothing there, as after a recovery
+            // whose log is still the shorter one: all of it.
+            let joins = held.as_ref().is_none_or(|(_, said)| {
+                messages
+                    .first()
+                    .is_some_and(|first| first.event.said() == said)
+            });
             if !joins {
                 match client
                     .send(&source.url, &http::log_query(issuer, None))
@@ -467,12 +479,12 @@ async fn follow_round(
                         .or_insert((*sn, 0));
                 }
             }
-            if issuer.is_none() || !following.whole.contains(&key) {
+            if issuer.is_none() || !following.whole.contains_key(&key) {
                 let request = Request::get(&format!("/query?typ=tel&reg={registry}"));
                 if let Ok(response) = client.send(&source.url, &request).await {
                     if response.status == 200 {
                         hand(handler, &response.body, "/");
-                        following.whole.insert(key.clone());
+                        following.whole.insert(key.clone(), 0);
                         following
                             .due
                             .retain(|(url, reg, _), _| (url, reg) != (&key.0, &key.1));
@@ -487,22 +499,31 @@ async fn follow_round(
                 .map(|((_, _, credential), (sn, _))| (credential.clone(), *sn))
                 .collect();
             for (credential, sn) in due {
-                let request =
-                    Request::get(&format!("/query?typ=tel&reg={registry}&vcid={credential}"));
-                if let Ok(response) = client.send(&source.url, &request).await {
-                    if response.status == 200 {
-                        hand(handler, &response.body, "/");
+                // Whether the event is held, in any of the registries followed here: an anchor
+                // does not say which registry of its issuer the event is in.
+                let holds = |credential: &str| {
+                    host.with(|observer, _| {
+                        source.registries.iter().any(|registry| {
+                            match observer.tel.status(registry, credential, &observer.log) {
+                                tel::Status::NotIssued => false,
+                                tel::Status::Issued { .. } => sn == 0,
+                                tel::Status::Revoked { .. } => sn <= 1,
+                            }
+                        })
+                    })
+                };
+                if !holds(&credential) {
+                    let request =
+                        Request::get(&format!("/query?typ=tel&reg={registry}&vcid={credential}"));
+                    if let Ok(response) = client.send(&source.url, &request).await {
+                        if response.status == 200 {
+                            hand(handler, &response.body, "/");
+                        }
                     }
                 }
-                let held = host.with(|observer, _| {
-                    match observer.tel.status(registry, &credential, &observer.log) {
-                        tel::Status::NotIssued => None,
-                        tel::Status::Issued { .. } => Some(0),
-                        tel::Status::Revoked { .. } => Some(1),
-                    }
-                });
+                let held = holds(&credential);
                 let entry = (source.url.clone(), registry.clone(), credential);
-                if held.is_some_and(|held| held >= sn) {
+                if held {
                     following.due.remove(&entry);
                 } else if let Some((_, asked)) = following.due.get_mut(&entry) {
                     *asked += 1;

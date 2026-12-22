@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use openkeri::endpoint::{Endpoints, Oobi};
-use openkeri::event::{incept, interact, Endorsement, Event, Format, Inception, Message};
+use openkeri::event::{
+    incept, interact, rotate, Endorsement, Event, Format, Inception, Message, Rotation,
+};
 use openkeri::http::{self, Introduced, Request};
 use openkeri::kel::{Escrow, Log, Outcome};
 use openkeri::keys::{key_digest, Signer};
@@ -19,6 +21,7 @@ use openkeri::registry;
 use openkeri::said::Kind as Serialization;
 use openkeri::seal::Seal;
 use openkeri::tel;
+use openkeri::threshold::Threshold;
 use openkeri_net::{Client, LEDGER_SIGNATURE};
 use openkeri_serve::{new_key, read_key, run, Config, FileLedger, Kind, Running, Source};
 use serde_json::{json, Value};
@@ -540,7 +543,7 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
     }
     sent = issuer.sent.len();
 
-    let mut settings = config(&scratch("asking"), json!({"every": 0.1}));
+    let mut settings = config(&scratch("asking"), json!({"every": 0.5}));
     settings.follow = vec![Source {
         url: front.clone(),
         issuers: vec![issuer.pre.clone()],
@@ -571,7 +574,7 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
         false
     };
     assert!(held(credentials[1].clone(), "iss").await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
     asked.lock().unwrap().clear();
 
     // A third credential, and the first revoked.
@@ -622,6 +625,116 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
     assert_eq!(
         client.send(&observing, &whole).await.unwrap().body,
         client.send(&at, &whole).await.unwrap().body
+    );
+    observer.stop().await;
+    registrar.stop().await;
+}
+
+/// Test plan 5.1 (22 December 2026): an observer that asks only for what is new still comes to
+/// what it would have fetched whole. A revocation that reaches the registrar long after its
+/// anchor, when the observer has stopped asking for it by name, is taken in; and so is a
+/// recovery whose log ends before the one the observer holds, where a query from the last event
+/// it holds finds nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_takes_a_late_revocation_and_a_recovery_with_a_shorter_log() {
+    let registrar = run(Kind::Registrar, &config(&scratch("late"), json!({})))
+        .await
+        .unwrap();
+    let (client, at) = (client(), url(&registrar));
+    let mut issuer = Controller::new(1, Controller::terms(1));
+    let vcp =
+        tel::registry_incept(&issuer.pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U").unwrap();
+    let registry = vcp.pre().to_string();
+    let anchored = |issuer: &mut Controller, event: Event| {
+        let seal =
+            json!({"i": event.pre(), "s": format!("{:x}", event.sn().unwrap()), "d": event.said()});
+        issuer.interact(vec![seal]);
+        let mut message = Message::new(event, vec![]);
+        message.seal_source = Some((issuer.sn, issuer.prior.clone()));
+        message
+    };
+    let credential = openkeri::cesr::digest(b"a credential");
+    let vcp = anchored(&mut issuer, vcp);
+    let iss = anchored(&mut issuer, tel::issue(&credential, &registry, NOW).unwrap());
+    // Where the recovery will go: after the issuance.
+    let (sn, prior) = (issuer.sn, issuer.prior.clone());
+    let revoke = tel::revoke(&credential, &registry, iss.event.said(), NOW).unwrap();
+    for message in issuer.sent.iter().chain([&vcp, &iss]) {
+        assert_eq!(client.post(&at, message, None).await.unwrap().status, 204);
+    }
+
+    let mut settings = config(&scratch("late-observer"), json!({"every": 0.05}));
+    settings.follow = vec![Source {
+        url: at.clone(),
+        issuers: vec![issuer.pre.clone()],
+        registries: vec![registry.clone()],
+        specification: vec![],
+    }];
+    let observer = run(Kind::Observer, &settings).await.unwrap();
+    let observing = url(&observer);
+    // The type of the last event the observer serves for a query, once it is `wanted`.
+    let comes = |query: String, wanted: String| {
+        let (client, observing) = (client.clone(), observing.clone());
+        async move {
+            for _ in 0..600 {
+                let answer = client.send(&observing, &Request::get(&query)).await;
+                let last = answer
+                    .ok()
+                    .and_then(|a| Message::parse_bytes(&a.body).ok())
+                    .and_then(|m| m.last().map(|m| m.event.said().to_string()));
+                if last.as_deref() == Some(wanted.as_str()) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        }
+    };
+    let history = format!("/query?typ=tel&reg={registry}&vcid={credential}");
+    let log = format!("/query?typ=kel&pre={}", issuer.pre);
+    assert!(comes(history.clone(), iss.event.said().into()).await);
+
+    // The revocation's anchor now, and the revocation after many more rounds than it is asked
+    // for by name.
+    let revoked = anchored(&mut issuer, revoke);
+    let anchor = issuer.sent.last().unwrap().clone();
+    assert_eq!(client.post(&at, &anchor, None).await.unwrap().status, 204);
+    assert!(comes(log.clone(), anchor.event.said().into()).await);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(client.post(&at, &revoked, None).await.unwrap().status, 204);
+    assert!(
+        comes(history, revoked.event.said().into()).await,
+        "the late revocation never came"
+    );
+
+    // Two more interactions, then a rotation that supersedes from the revocation's anchor on.
+    for _ in 0..2 {
+        let more = issuer.interact(vec![]);
+        assert_eq!(client.post(&at, &more, None).await.unwrap().status, 204);
+    }
+    assert!(comes(log.clone(), issuer.prior.clone()).await);
+    let recovery = rotate(&Rotation {
+        pre: issuer.pre.clone(),
+        sn: sn + 1,
+        prior,
+        keys: vec![signer(2).public_key()],
+        threshold: Threshold::Simple(1),
+        next: vec![key_digest(&signer(3).public_key())],
+        next_threshold: Threshold::Simple(1),
+        witness_threshold: 0,
+        cuts: vec![],
+        adds: vec![],
+        data: vec![],
+        delegated: false,
+        config: vec![],
+    })
+    .unwrap();
+    let signature = signer(2).sign_indexed(&recovery.raw, 0);
+    let recovery = Message::new(recovery, vec![signature]);
+    assert_eq!(client.post(&at, &recovery, None).await.unwrap().status, 204);
+    assert!(
+        comes(log, recovery.event.said().into()).await,
+        "the observer kept the log the recovery superseded"
     );
     observer.stop().await;
     registrar.stop().await;

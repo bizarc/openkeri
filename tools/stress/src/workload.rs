@@ -256,7 +256,7 @@ impl Workload {
                 .introduce(&oobi, &mut log, &mut endpoints)
                 .await
                 .map_err(|e| format!("the introduction of witness {id} at {url}: {e}"))?;
-            if Client::place(&endpoints, id).is_none() {
+            if Client::place(&endpoints, id).map_err(|e| e.0)?.is_none() {
                 return Err(format!("witness {id} gives no URL in its introduction"));
             }
         }

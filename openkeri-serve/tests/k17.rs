@@ -218,11 +218,11 @@ async fn a_message_is_delivered_to_the_mailbox_at_the_recipients_witness() {
         .await
         .unwrap();
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &recipient.pre),
+        mailbox::reach(&endpoints, &log, &recipient.pre).unwrap(),
         mailbox::Reach::OneOf(vec![own.clone()])
     );
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &sender.pre),
+        mailbox::reach(&endpoints, &log, &sender.pre).unwrap(),
         mailbox::Reach::Unknown
     );
 

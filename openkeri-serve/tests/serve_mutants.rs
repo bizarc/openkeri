@@ -335,7 +335,7 @@ async fn a_witness_introduces_itself_as_its_own_controller() {
         .unwrap();
     assert!(matches!(introduced, Introduced::Endpoints(_)));
     assert_eq!(
-        endpoints.authorized(&own, "controller", &log),
+        endpoints.authorized(&own, "controller", &log).unwrap(),
         vec![own.clone()]
     );
     witness.stop().await;

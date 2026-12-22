@@ -994,10 +994,10 @@ impl Handler for Held {
             hold: self.hold,
             more: Box::new(move || {
                 beat += 1;
-                match every {
+                Ok(match every {
                     Some(every) if beat % every == 0 => b"-more".to_vec(),
                     _ => Vec::new(),
-                }
+                })
             }),
         })
     }

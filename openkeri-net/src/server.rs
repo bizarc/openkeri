@@ -24,10 +24,11 @@ use crate::{Limits, LIMITS, MAX_BODY};
 pub const BEAT: Duration = Duration::from_millis(250);
 
 /// More of an answer, for a connection that is kept open after the first part: what to send
-/// each time it is asked, and how long to keep asking.
+/// each time it is asked, and how long to keep asking. An error ends the answer there: the
+/// reader has what came before it, and is told why when it asks again.
 pub struct Follow {
     pub hold: Duration,
-    pub more: Box<dyn FnMut() -> Vec<u8> + Send>,
+    pub more: Box<dyn FnMut() -> openkeri::Result<Vec<u8>> + Send>,
 }
 
 /// What a server hands each request to. It is called on the server's task and does not wait on
@@ -245,7 +246,10 @@ async fn answer(
                         return;
                     }
                     tokio::time::sleep(BEAT).await;
-                    next = (follow.more)();
+                    next = match (follow.more)() {
+                        Ok(more) => more,
+                        Err(_) => return,
+                    };
                 }
             });
             Feed(feed).boxed()

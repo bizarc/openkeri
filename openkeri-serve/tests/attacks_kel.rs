@@ -291,8 +291,8 @@ fn duplicity_a_registrar_that_took_events_before_its_ledger_opens_again_from_its
     let (_, store) = stored.into_parts();
     let mut stored = open(store).unwrap();
     let kel = stored.log.kel(&pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), a.said());
-    assert_eq!(kel.forks()[0].event.said(), b.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), a.said());
+    assert_eq!(kel.forks().unwrap()[0].event.said(), b.said());
     let c = interact(&pre, 2, a.said(), vec![]).unwrap();
     let remote = stored
         .update(|r| r.register(signed(&c, 1), Source::Remote))
@@ -301,7 +301,7 @@ fn duplicity_a_registrar_that_took_events_before_its_ledger_opens_again_from_its
     assert!(matches!(remote, Registered::Waits(_)), "{remote:?}");
     let (_, store) = stored.into_parts();
     let through = open_registrar_through(&own, &store, 1).unwrap();
-    assert_eq!(through.log.kel(&pre).unwrap().forks().len(), 1);
+    assert_eq!(through.log.kel(&pre).unwrap().forks().unwrap().len(), 1);
 }
 
 // ---- 4.2 replay ----

@@ -28,7 +28,6 @@ use zeroize::Zeroizing;
 
 use openkeri::cesr::Primitive;
 use openkeri::endpoint::{Endpoints, Oobi};
-use openkeri::event::Event;
 use openkeri::event::{Format, Message};
 use openkeri::http::{self, Request, Response};
 use openkeri::keys::Signer;
@@ -52,7 +51,7 @@ pub use config::{Config, Kind, Source};
 pub use ledger::FileLedger;
 
 /// What removes from one host's mailbox: given the age and the size it keeps.
-type Trim = Box<dyn Fn(Option<Duration>, Option<usize>) -> usize + Send>;
+type Trim = Box<dyn Fn(Option<Duration>, Option<usize>) -> Result<usize> + Send>;
 
 /// The longest a service waits between two removals from its mailbox.
 pub const TRIM: Duration = Duration::from_secs(60);
@@ -252,7 +251,7 @@ fn targets(
         })
         .collect();
     if let (Some(own), false) = (own, by.is_empty()) {
-        for watched in host.with(|_, endpoints| endpoints.watched(own, by)) {
+        for watched in unread(host.with(|_, endpoints| endpoints.watched(own, by))) {
             if !targets
                 .iter()
                 .any(|t| t.pre.as_deref() == Some(watched.oid.as_str()))
@@ -265,6 +264,15 @@ fn targets(
         }
     }
     targets
+}
+
+/// Notes on standard error that a round of a service left something out, since its store did
+/// not give back what it holds. Requests for the same are answered with the error.
+fn unread<T: Default>(read: openkeri::Result<T>) -> T {
+    read.unwrap_or_else(|e| {
+        eprintln!("openkeri-serve: what is held could not be read: {e}");
+        T::default()
+    })
 }
 
 /// One round of a watcher: each introduction is fetched and taken in, then the log of each
@@ -286,16 +294,19 @@ async fn watch_round<T: openkeri_net::Service>(
         let Some(pre) = target.pre.clone() else {
             continue;
         };
-        let witnesses: Vec<String> = host.with(|party, endpoints| {
-            let state = party.log().kel(&pre).and_then(|kel| kel.state().cloned());
-            state
-                .map(|state| state.witnesses)
-                .unwrap_or_default()
+        let witnesses = unread(host.with(|party, endpoints| {
+            let kel = party.log().read(&pre)?;
+            let mut urls = Vec::new();
+            for witness in kel
                 .iter()
-                .filter_map(|witness| Client::place(endpoints, witness))
-                .filter(|url| !url.starts_with("tcp://"))
-                .collect()
-        });
+                .filter_map(|kel| kel.state())
+                .flat_map(|s| &s.witnesses)
+            {
+                urls.extend(Client::place(endpoints, witness)?);
+            }
+            urls.retain(|url| !url.starts_with("tcp://"));
+            Ok(urls)
+        }));
         for witness in witnesses {
             if let Ok(response) = client.send(&witness, &http::log_query(&pre, None)).await {
                 if response.status == 200 {
@@ -311,24 +322,25 @@ async fn watch_round<T: openkeri_net::Service>(
 /// it asks the registrar, where it has a URL for it, and records an entry the registrar's
 /// signed answer gives as final.
 async fn ledger_round(client: &Client, host: &Host<Watcher>) {
-    let wanted = host.with(|watcher, endpoints| {
-        let wanted = watcher.log.wanted();
-        wanted
-            .into_iter()
-            .filter_map(|(registrar, entry)| {
-                let url = Client::place(endpoints, &registrar)?;
-                (!url.starts_with("tcp://")).then_some((registrar, entry, url))
-            })
-            .collect::<Vec<_>>()
-    });
+    let wanted = unread(host.with(|watcher, endpoints| {
+        let mut wanted = Vec::new();
+        for (registrar, entry) in watcher.log.wanted()? {
+            if let Some(url) = Client::place(endpoints, &registrar)? {
+                if !url.starts_with("tcp://") {
+                    wanted.push((registrar, entry, url));
+                }
+            }
+        }
+        Ok(wanted)
+    }));
     for (registrar, entry, url) in wanted {
         if let Ok(found) = client.ledger(&url, &registrar, &entry).await {
             if found.is_final() {
-                host.with(|watcher, _| {
+                unread(host.with(|watcher, _| {
                     watcher
                         .log
                         .anchored_on_ledger(&entry.pre, &entry.said, &registrar)
-                });
+                }));
             }
         }
     }
@@ -449,20 +461,18 @@ async fn follow_round(
             hand(handler, &response.body, "/");
             // The next round asks from the last event before the first one the observer did not
             // take in: one that waits, for receipts for example, is fetched again.
-            let taken = host.with(|observer, _| {
-                let Some(kel) = observer.log.kel(issuer) else {
-                    return 0;
+            let taken = unread(host.with(|observer, _| {
+                let Some(kel) = observer.log.read(issuer)? else {
+                    return Ok(0);
                 };
-                let holds = |event: &Event| {
-                    let sn = event.sn().unwrap_or(u128::MAX);
-                    kel.event_at(sn).is_some_and(|e| e.said() == event.said())
-                        || kel
-                            .superseded()
-                            .iter()
-                            .any(|m| m.event.said() == event.said())
-                };
-                messages.iter().take_while(|m| holds(&m.event)).count()
-            });
+                for (at, message) in messages.iter().enumerate() {
+                    // The log knows each event it took in by its digest, superseded or not.
+                    if kel.first_seen(message.event.said())?.is_none() {
+                        return Ok(at);
+                    }
+                }
+                Ok(messages.len())
+            }));
             if let Some(end) = taken.checked_sub(1) {
                 let said = messages[end].event.said().to_string();
                 following.logs.insert(key, (place + end as u128, said));
@@ -482,12 +492,10 @@ async fn follow_round(
         }
         for registry in &source.registries {
             let key = (source.url.clone(), registry.clone());
-            let issuer = host.with(|observer, _| {
-                observer
-                    .tel
-                    .registry(registry, &observer.log)
-                    .map(|held| held.issuer.clone())
-            });
+            let issuer = unread(host.with(|observer, _| {
+                let held = observer.tel.registry(registry)?;
+                Ok(held.map(|held| held.issuer.clone()))
+            }));
             for (by, named, sn) in &anchors {
                 if issuer.as_deref() != Some(by.as_str()) {
                     continue;
@@ -525,15 +533,19 @@ async fn follow_round(
                 // Whether the event is held, in any of the registries followed here: an anchor
                 // does not say which registry of its issuer the event is in.
                 let holds = |credential: &str| {
-                    host.with(|observer, _| {
-                        source.registries.iter().any(|registry| {
-                            match observer.tel.status(registry, credential, &observer.log) {
+                    unread(host.with(|observer, _| {
+                        for registry in &source.registries {
+                            let held = match observer.tel.status(registry, credential)? {
                                 tel::Status::NotIssued => false,
                                 tel::Status::Issued { .. } => sn == 0,
                                 tel::Status::Revoked { .. } => sn <= 1,
+                            };
+                            if held {
+                                return Ok(true);
                             }
-                        })
-                    })
+                        }
+                        Ok(false)
+                    }))
                 };
                 if !holds(&credential) {
                     let request =
@@ -676,7 +688,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                     .iter()
                     .try_for_each(|reply| endpoints.process(reply, &witness.log).map(|_| ()))?;
                 // Admissions held from before, by operators listed now.
-                witness.admissions(endpoints, &openkeri_net::now());
+                witness.admissions(endpoints, &openkeri_net::now())?;
                 Ok::<_, openkeri::Error>(())
             })?;
             trims.push(Box::new({
@@ -778,7 +790,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                         // The `follow` setting, then what the controllers it takes requests
                         // from asked it to follow ([`openkeri::endpoint::Endpoints::followed`]).
                         let mut follow = fixed.clone();
-                        for asked in host.with(|_, endpoints| endpoints.followed(&by)) {
+                        for asked in unread(host.with(|_, endpoints| endpoints.followed(&by))) {
                             let keripy = asked.kind == "keripy";
                             follow.push(Source {
                                 url: asked.url,
@@ -837,7 +849,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         tasks.push(tokio::spawn(async move {
             loop {
                 for trim in &trims {
-                    trim(age, bytes);
+                    unread(trim(age, bytes));
                 }
                 tokio::time::sleep(every.clamp(Duration::from_millis(50), TRIM)).await;
             }

@@ -139,7 +139,10 @@ fn two_logs_share_a_file_and_come_back_after_a_close() {
     log.update(|l| l.process(signed(ixn.clone(), &signer(1))))
         .unwrap()
         .unwrap();
-    assert_eq!(log.kel(&pre).unwrap().first_seen(ixn.said()), Some(1));
+    assert_eq!(
+        log.kel(&pre).unwrap().first_seen(ixn.said()).unwrap(),
+        Some(1)
+    );
     assert_eq!(file.range("kel.event", b"").unwrap().len(), 2);
 
     // A stored event changed in the file: the log does not open.

@@ -40,7 +40,13 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             "said": sent.said,
             "witnessed": sent.witnessed,
             "waits_for": waits_for,
-            "next": format!("openkeri receipts gather {name}"),
+            "needs_code": sent.needs_code,
+            "next": match sent.needs_code.first() {
+                Some(witness) => format!(
+                    "openkeri witness authenticate {name} --witness {witness}, then openkeri receipts gather {name}"
+                ),
+                None => format!("openkeri receipts gather {name}"),
+            },
         }));
     }
     for record in awaiting(session.file(), None)? {

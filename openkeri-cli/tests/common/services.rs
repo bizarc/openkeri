@@ -48,6 +48,32 @@ impl Services {
         services
     }
 
+    /// A witness that asks for codes, with an admission port for its operator.
+    pub fn coded_witness(&mut self) -> usize {
+        let admission = format!("127.0.0.1:{}", free_port());
+        self.start(
+            Kind::Witness,
+            json!({ "codes": true, "admission": admission }),
+        )
+    }
+
+    /// Admits an identifier at a witness that asks for codes, as its operator does.
+    pub fn admit(&self, n: usize, pre: &str) {
+        let port = self.items[n].settings["admission"].as_str().unwrap();
+        let request = openkeri::http::Request {
+            method: "POST".into(),
+            path: "/witnesses".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: json!({ "aid": pre }).to_string().into_bytes(),
+        };
+        let client = openkeri_net::Client::new();
+        let response = self
+            .runtime
+            .block_on(client.send(&format!("http://{port}/"), &request))
+            .unwrap();
+        assert_eq!(response.status, 200, "{}", response.reason());
+    }
+
     /// Starts a service with a key of its own, and gives its place among these.
     pub fn start(&mut self, kind: Kind, settings: Value) -> usize {
         let dir = super::dir();

@@ -601,7 +601,7 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
     for path in &paths {
         if path.contains("typ=kel") {
             assert!(
-                path.contains("&sn="),
+                path.contains("&fn="),
                 "the whole log was asked for again: {path}"
             );
         }
@@ -633,8 +633,8 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
 /// Test plan 5.1 (22 December 2026): an observer that asks only for what is new still comes to
 /// what it would have fetched whole. A revocation that reaches the registrar long after its
 /// anchor, when the observer has stopped asking for it by name, is taken in; and so is a
-/// recovery whose log ends before the one the observer holds, where a query from the last event
-/// it holds finds nothing.
+/// recovery at a lower sequence number than the last event the observer holds, which a query
+/// from that number on leaves out.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observer_takes_a_late_revocation_and_a_recovery_with_a_shorter_log() {
     let registrar = run(Kind::Registrar, &config(&scratch("late"), json!({})))
@@ -655,7 +655,10 @@ async fn an_observer_takes_a_late_revocation_and_a_recovery_with_a_shorter_log()
     };
     let credential = openkeri::cesr::digest(b"a credential");
     let vcp = anchored(&mut issuer, vcp);
-    let iss = anchored(&mut issuer, tel::issue(&credential, &registry, NOW).unwrap());
+    let iss = anchored(
+        &mut issuer,
+        tel::issue(&credential, &registry, NOW).unwrap(),
+    );
     // Where the recovery will go: after the issuance.
     let (sn, prior) = (issuer.sn, issuer.prior.clone());
     let revoke = tel::revoke(&credential, &registry, iss.event.said(), NOW).unwrap();

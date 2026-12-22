@@ -12,6 +12,7 @@
 //! | `POST /receipts` | a key event, as `POST /` carries one | `200` with the witness's receipt, `202` where the event waits |
 //! | `GET /receipts?pre=&sn=` | | `200` with every receipt held for the event |
 //! | `GET /query?typ=kel&pre=&sn=` | | `200` with the log from that sequence number |
+//! | `GET /query?typ=kel&pre=&fn=` | | `200` with the log from that place in the order this host first saw it; openkeri's own |
 //! | `GET /oobi/{cid}/{role}/{eid}` and the shorter forms | | `200` with the logs and the signed replies that prove the endpoints |
 //! | `POST /` with a `qry` at the route `mbx` | a signed mailbox query | `200` with the messages held, as server-sent events |
 //! | `POST /` with an `exn` at the route `/fwd` | a message wrapped for a recipient's mailbox | `204` |
@@ -441,6 +442,15 @@ pub fn log_query(pre: &str, sn: Option<u128>) -> Request {
         Some(sn) => format!("/query?typ=kel&pre={pre}&sn={sn}"),
         None => format!("/query?typ=kel&pre={pre}"),
     })
+}
+
+/// Asks for a log from a place in the order the host first saw its events on: `GET /query?typ=kel`
+/// with `fn`, the place in decimal, from 0. It gives what the host took in from there on, a
+/// recovery among it, however low its sequence number; a query by sequence number leaves out a
+/// recovery whose own number is lower. The order is the host's own, and another host's differs. A
+/// host that does not know `fn`, as keripy's, gives the whole log.
+pub fn log_query_seen(pre: &str, seen: u128) -> Request {
+    Request::get(&format!("/query?typ=kel&pre={pre}&fn={seen}"))
 }
 
 /// Asks a witness for every receipt it holds for an event: `GET /receipts`.
@@ -1299,11 +1309,21 @@ fn serve<P: Party>(
                 }
                 None => 0,
             };
-            match replayed(party.log(), &pre, sn) {
+            let seen = match request.param("fn").map(|n| crate::decimal::<usize>(&n)) {
+                Some(Some(seen)) => seen,
+                Some(None) => {
+                    return Response::refused(400, "'fn' is not a first-seen number in decimal")
+                }
+                None => 0,
+            };
+            match replayed_from(party.log(), &pre, sn, seen) {
                 Ok(Some(stream)) => Response::stream(stream),
                 Ok(None) => Response::refused(
                     404,
-                    format!("no log of {pre} is held from sequence number {sn}"),
+                    match seen {
+                        0 => format!("no log of {pre} is held from sequence number {sn}"),
+                        _ => format!("no log of {pre} is held from first-seen number {seen}"),
+                    },
                 ),
                 Err(e) => bad(e),
             }

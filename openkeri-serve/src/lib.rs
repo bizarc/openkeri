@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 use openkeri::cesr::Primitive;
 use openkeri::endpoint::{Endpoints, Oobi};
+use openkeri::event::Event;
 use openkeri::event::{Format, Message};
 use openkeri::http::{self, Request, Response};
 use openkeri::keys::Signer;
@@ -363,6 +364,9 @@ async fn peer_round(
 /// a round asks for what is new and not for everything again.
 #[derive(Default)]
 struct Following {
+    /// The place, in the order the registrar first saw an issuer's events, of the last one the
+    /// observer took in, and that event's digest, by registrar URL and issuer.
+    logs: BTreeMap<(String, String), (u128, String)>,
     /// The registries, by registrar URL, fetched whole since the service started, and how many
     /// rounds ago each was.
     whole: BTreeMap<(String, String), u32>,
@@ -387,7 +391,7 @@ const WHOLE: u32 = 60;
 /// specification come before its events, which are taken in under them.
 ///
 /// After a registry of keripy's kind was fetched whole once, a round asks each issuer's log
-/// from the last event the observer holds, and then only the credentials whose events the new
+/// from the last event taken in, by its place in the registrar's order, and then only the credentials whose events the new
 /// anchors name: what a round costs follows what changed, not what the registrar holds. Every
 /// [`WHOLE`] rounds it fetches the registry whole again.
 async fn follow_round(
@@ -405,47 +409,67 @@ async fn follow_round(
         // The anchors the issuers' new events hold: (issuer, what the seal names, its sn).
         let mut anchors: Vec<(String, String, u128)> = Vec::new();
         for issuer in &source.issuers {
-            let held = host.with(|observer, _| {
-                let kel = observer.log.kel(issuer)?;
-                let state = kel.state()?;
-                Some((state.sn, state.said.clone()))
-            });
-            let Ok(mut response) = client
-                .send(
-                    &source.url,
-                    &http::log_query(issuer, held.as_ref().map(|h| h.0)),
-                )
-                .await
-            else {
+            let key = (source.url.clone(), issuer.clone());
+            let last = following.logs.get(&key).cloned();
+            let asks = match &last {
+                Some((seen, _)) => http::log_query_seen(issuer, *seen),
+                None => http::log_query(issuer, None),
+            };
+            let Ok(mut response) = client.send(&source.url, &asks).await else {
                 continue;
             };
             let mut messages = http::messages(&response).unwrap_or_default();
-            // Another version where the observer's log ends, or nothing there, as after a recovery
-            // whose log is still the shorter one: all of it.
-            let joins = held.as_ref().is_none_or(|(_, said)| {
+            // The place of the first message in the registrar's order: where the query asked
+            // from, if the event there is the one it was.
+            let mut place = last.as_ref().map_or(0, |(seen, _)| *seen);
+            let joins = last.as_ref().is_none_or(|(_, said)| {
                 messages
                     .first()
                     .is_some_and(|first| first.event.said() == said)
             });
             if !joins {
-                match client
-                    .send(&source.url, &http::log_query(issuer, None))
-                    .await
+                // The registrar's order is another now, as when it was set up again, or it gives
+                // logs whole: the whole log.
+                if !messages
+                    .first()
+                    .is_some_and(|m| m.event.sn().is_ok_and(|sn| sn == 0))
                 {
-                    Ok(whole) => response = whole,
-                    Err(_) => continue,
+                    let whole = http::log_query(issuer, None);
+                    match client.send(&source.url, &whole).await {
+                        Ok(whole) => response = whole,
+                        Err(_) => continue,
+                    }
+                    messages = http::messages(&response).unwrap_or_default();
                 }
-                messages = http::messages(&response).unwrap_or_default();
+                place = 0;
             }
             if response.status != 200 {
                 continue;
             }
-            let after = held.as_ref().map(|h| h.0);
-            for message in &messages {
-                let sn = message.event.sn().unwrap_or(0);
-                if after.is_some_and(|held| sn <= held) && joins {
-                    continue;
-                }
+            hand(handler, &response.body, "/");
+            // The next round asks from the last event before the first one the observer did not
+            // take in: one that waits, for receipts for example, is fetched again.
+            let taken = host.with(|observer, _| {
+                let Some(kel) = observer.log.kel(issuer) else {
+                    return 0;
+                };
+                let holds = |event: &Event| {
+                    let sn = event.sn().unwrap_or(u128::MAX);
+                    kel.event_at(sn).is_some_and(|e| e.said() == event.said())
+                        || kel
+                            .superseded()
+                            .iter()
+                            .any(|m| m.event.said() == event.said())
+                };
+                messages.iter().take_while(|m| holds(&m.event)).count()
+            });
+            if let Some(end) = taken.checked_sub(1) {
+                let said = messages[end].event.said().to_string();
+                following.logs.insert(key, (place + end as u128, said));
+            }
+            // The event asked from was looked at in the round that took it in.
+            let looked = usize::from(joins && last.is_some());
+            for message in messages.iter().take(taken).skip(looked) {
                 for seal in message.event.anchors() {
                     let (Some(i), Some(s)) = (seal["i"].as_str(), seal["s"].as_str()) else {
                         continue;
@@ -455,7 +479,6 @@ async fn follow_round(
                     }
                 }
             }
-            hand(handler, &response.body, "/");
         }
         for registry in &source.registries {
             let key = (source.url.clone(), registry.clone());

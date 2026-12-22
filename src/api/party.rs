@@ -373,7 +373,7 @@ fn open(args: &Args) -> Result<Value> {
         "registrar" => {
             let own = text(args, "pre")?;
             let mut registrar = Registrar::new(&own)?;
-            registrar.log = Log::open(&logs)?;
+            registrar.log = Log::open_owning(&logs, &[&own])?;
             registrar.log.own(&own);
             pre = Some(own);
             Kind::Registrar(Box::new(registrar))

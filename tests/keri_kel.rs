@@ -1450,6 +1450,7 @@ const EXPLAINED: &[Explained] = &[
     ("exchanger-keripy/handler_refuses", "first_signature", "C7", "Refused", &["saved: [\"EKhUZ56Ksb1AuKpUJ-2yRdRUT4aQQneQZgbhcpXQQLPL\"] here, [] in keripy", "waiting: [] here, [\"ED_q0M2dWOOX0k0voi29V-HgHRkizcQOHrpzt58TyBAq\"] in keripy"]), // keripy: Waits
     ("exchanger-keripy/handler_refuses", "second_signature", "C7", "Refused", &["saved: [\"EKhUZ56Ksb1AuKpUJ-2yRdRUT4aQQneQZgbhcpXQQLPL\"] here, [] in keripy", "waiting: [] here, [\"ED_q0M2dWOOX0k0voi29V-HgHRkizcQOHrpzt58TyBAq\"] in keripy"]), // keripy: Waits
     ("exchanger-keripy/handler_refuses", "both_held", "C7", "-", &["saved: [\"EKhUZ56Ksb1AuKpUJ-2yRdRUT4aQQneQZgbhcpXQQLPL\"] here, [] in keripy"]), // keripy: -
+    ("exchanger-keripy/single_signer", "message_again", "B22", "Refused", &[]), // keripy: Saved
     ("exchanger-keripy/essr_payloads", "one_payload", "C8", "Refused", &["saved: [] here, [\"EGwDV9l6Ju9WNyi0HVPn36I6RPPln4U9Y6Xdo4qw7Wfh\"] in keripy"]), // keripy: Saved
     ("exchanger-keripy/essr_payloads", "two_payloads", "C8", "Refused", &["saved: [] here, [\"EByR30cIcjU1iW1I5f1gGMH668IciDoQ5FcjiFgPrT5q\", \"EGwDV9l6Ju9WNyi0HVPn36I6RPPln4U9Y6Xdo4qw7Wfh\"] in keripy"]), // keripy: Saved
     ("exchanger-keripy/essr_payloads", "other_payloads", "C8", "Refused", &["saved: [] here, [\"EByR30cIcjU1iW1I5f1gGMH668IciDoQ5FcjiFgPrT5q\", \"EGwDV9l6Ju9WNyi0HVPn36I6RPPln4U9Y6Xdo4qw7Wfh\"] in keripy"]), // keripy: Refused

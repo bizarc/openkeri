@@ -50,6 +50,8 @@ rules, each with a change of its own.
 | **Local and remote.** A validator takes an event of an identifier it controls from a local source only | `rules::rule_local_an_identifier_the_validator_controls` | The same inception from a remote source |
 | **Local and remote.** ... that it witnesses ... | `rules::rule_local_an_identifier_the_validator_witnesses` | The same inception from a remote source, at its witness |
 | **Local and remote.** ... or that it delegates ... | `rules::rule_local_an_identifier_the_validator_delegates` | The same delegated inception from a remote source, at its delegator |
+| **Local and remote.** A witness or a registrar that opens from its store again counts its own identifier from the start, so what it took on the controller's signatures holds again | `attacks_kel::duplicity_a_witness_that_discarded_a_version_opens_again_from_its_store`, `openkeri-serve` `attacks_kel::duplicity_a_registrar_that_took_events_before_its_ledger_opens_again_from_its_store` | The witness or registrar is stopped and opened from its store, which does not record its own identifier |
+| **Exchanges.** A version 1 message with no prior opens its chain once | `attacks_kel::replay_an_exchange_message_is_not_taken_twice` | The message that opened the chain comes again |
 
 ## The escrow
 

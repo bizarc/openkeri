@@ -2241,7 +2241,18 @@ fn owned(store: &dyn Store) -> Result<Vec<(u64, String)>> {
 impl Log {
     /// A log from what a store holds. See [`Log::load`].
     pub fn open(store: &dyn Store) -> Result<Self> {
+        Self::open_owning(store, &[])
+    }
+
+    /// The same, for a validator with a part of its own in each of `own` from the start, as a
+    /// witness has in its own identifier ([`Log::own`]). The store is replayed with them known,
+    /// as the log took its events: an event a witness took on its controller's signatures,
+    /// before its receipts came, holds again. They need not be in the store.
+    pub fn open_owning(store: &dyn Store, own: &[&str]) -> Result<Self> {
         let mut log = Self::new();
+        for pre in own {
+            log.own(pre);
+        }
         log.load(store)?;
         Ok(log)
     }
@@ -2265,6 +2276,15 @@ impl Log {
     where
         S: Store + Clone + Send + Sync + 'static,
     {
+        Self::open_through_owning(store, limit, &[])
+    }
+
+    /// The same, for a validator with a part of its own in each of `own` from the start, as
+    /// [`Log::open_owning`] is.
+    pub fn open_through_owning<S>(store: &S, limit: usize, own: &[&str]) -> Result<Self>
+    where
+        S: Store + Clone + Send + Sync + 'static,
+    {
         let mut log = Self::new();
         log.kels.through = Some(Through {
             store: Arc::new(store.clone()),
@@ -2283,6 +2303,9 @@ impl Log {
         for (from, pre) in owned(store)? {
             log.own_from.insert(pre.clone(), from);
             log.own.insert(pre);
+        }
+        for pre in own {
+            log.own(pre);
         }
         // Each identifier the store holds a log of, a page at a time: its log is read back,
         // which verifies it, and kept in memory while there is room.

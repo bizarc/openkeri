@@ -111,7 +111,8 @@ impl Witness {
     /// The witness a store holds: its logs and the registries taken in again against them, and
     /// its key, which a store does not hold.
     pub fn open(signer: Signer, store: &dyn Store) -> Result<Self> {
-        Self::opened(signer, store, Log::open(store)?)
+        let pre = signer.public_key();
+        Self::opened(signer, store, Log::open_owning(store, &[&pre])?)
     }
 
     /// The same, read through the store: at most `limit` key event logs in memory, and at most
@@ -122,7 +123,7 @@ impl Witness {
         S: Store + Clone + Send + Sync + 'static,
     {
         let mut witness = Self::new(signer)?;
-        witness.log = Log::open_through(store, limit)?;
+        witness.log = Log::open_through_owning(store, limit, &[&witness.pre])?;
         witness.log.own(&witness.pre);
         witness.tel = tel::Registries::open_through(store, &witness.log, limit)?;
         #[cfg(feature = "codes")]

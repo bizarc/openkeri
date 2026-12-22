@@ -95,6 +95,7 @@ proptest! {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
         let mut log = Log::new();
         for (n, s) in std::iter::once(&steps).chain(&others).enumerate() {
             for m in kel(s, base.wrapping_add(n as u8 * 50)) {
@@ -107,6 +108,7 @@ proptest! {
         let got = states(&reopened);
         drop(reopened);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
         prop_assert_eq!(got, want);
     }
 }

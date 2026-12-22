@@ -110,6 +110,7 @@ fn main() -> openkeri::Result<()> {
 
     let path = std::env::temp_dir().join(format!("openkeri-ch14-{}.redb", std::process::id()));
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
     {
         let mut log = Stored::new(Log::new(), File::open(&path)?)?;
         log.update(|l| l.process(signed(&icp, &signer(1))))??;
@@ -128,5 +129,6 @@ fn main() -> openkeri::Result<()> {
     println!("the next event: {taken:?}    {}", records(log.store())?);
     drop(log);
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(openkeri_store::seal_path(&path));
     Ok(())
 }

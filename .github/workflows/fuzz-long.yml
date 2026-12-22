@@ -9,7 +9,8 @@ name: fuzz-long
 #
 # Beside the fuzzing, two jobs look for undefined behaviour and overflow in the paths of our
 # dependencies that the tests reach (test plan 2.6): the whole test suite under `cargo careful`,
-# and Miri on the unit tests and on openkeri-store's tests, the path into redb.
+# and Miri on the unit tests and on openkeri-store's tests, the path into redb. A third runs the
+# services' crash and damage tests at length (test plan 5.2 and 5.3).
 #
 # It runs on the schedule and when started by hand, never on a pull request. How to reproduce
 # what it finds: fuzz/README.md.
@@ -130,6 +131,22 @@ jobs:
       last: true
       targets: ${{ needs.build.outputs.targets }}
       seconds: ${{ fromJSON(needs.build.outputs.seconds) }}
+
+  # Test plan 5.2 and 5.3 at length (openkeri-serve/tests/crash.rs): each service killed at
+  # random points while it writes, 300 times, and started again on its store; a witness started
+  # on about 2,000 damaged copies of its store. `check` runs the same tests short on every push.
+  # The seed is the run's id, and the test prints it, so a failure can be run again.
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Kill the services, and damage their stores
+        env:
+          OPENKERI_CRASH_ROUNDS: "300"
+          OPENKERI_CRASH_SEED: ${{ github.run_id }}
+        run: cargo test --locked --release -p openkeri-serve --test crash -- --nocapture
 
   # The test suite with the standard library built with its debug checks on: overflow, and the
   # preconditions of unsafe functions. About 5 minutes.

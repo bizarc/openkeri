@@ -73,7 +73,7 @@ fn every_regressions_folder_names_a_target() {
 fn the_world_passes_its_own_oracles() {
     let world = targets::the_world();
     oracle::log_holds_only_the_world(&world.log, world);
-    oracle::registries_hold_only_the_world(&world.registries, &world.log, world);
+    oracle::registries_hold_only_the_world(&world.registries, world);
     let mut log = Log::new();
     log.receive_bytes(&world.kel_stream(), Source::Remote)
         .unwrap();

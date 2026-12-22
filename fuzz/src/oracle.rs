@@ -53,6 +53,7 @@ pub fn log_holds_only_the_world(log: &Log, world: &World) {
     for pre in log.identifiers() {
         let kel = log.kel(pre).expect("a listed identifier has a log");
         for (accepted, message) in (0u128..).zip(kel.messages()) {
+            let message = message.expect("a log in memory reads back");
             let event = &message.event;
             let sn = event.sn().expect("an accepted event has a sequence number");
             assert_eq!(sn, accepted, "the log of {pre} skips to {sn}");
@@ -69,14 +70,16 @@ pub fn log_holds_only_the_world(log: &Log, world: &World) {
                 "accepted {pre} at {sn} with {signed} valid signatures where {} are needed",
                 expected.threshold
             );
-            let receipted = valid_witnesses(expected, message);
+            let receipted = valid_witnesses(expected, &message);
             assert!(
                 receipted >= expected.witness_threshold,
                 "accepted {pre} at {sn} with {receipted} valid witness receipts where {} are needed",
                 expected.witness_threshold
             );
         }
-        for message in kel.forks().iter().chain(kel.superseded()) {
+        let forks = kel.forks().expect("a log in memory reads back");
+        let superseded = kel.superseded().expect("a log in memory reads back");
+        for message in forks.iter().chain(superseded.iter()) {
             let event = &message.event;
             let sn = event.sn().expect("sn");
             let known = world
@@ -95,6 +98,7 @@ pub fn log_holds_only_the_world(log: &Log, world: &World) {
                 .expect("a delegated event is accepted only with its delegator's log");
             let anchoring = delegator
                 .event_at(3)
+                .expect("a log in memory reads back")
                 .expect("the delegator's log reaches the anchoring event");
             assert_eq!(
                 anchoring.raw,
@@ -107,13 +111,19 @@ pub fn log_holds_only_the_world(log: &Log, world: &World) {
 
 /// Every registry event the registries hold for the world's credentials must be one of the
 /// world's, byte for byte.
-pub fn registries_hold_only_the_world(registries: &Registries, log: &Log, world: &World) {
+pub fn registries_hold_only_the_world(registries: &Registries, world: &World) {
     let registry = world.tel[0].pre();
-    let Some(held) = registries.registry(registry, log) else {
+    let Some(held) = registries
+        .registry(registry)
+        .expect("a registry in memory reads back")
+    else {
         return;
     };
     for credential in &world.credentials {
-        for (event, _) in held.history(credential.said()) {
+        let history = held
+            .history(credential.said())
+            .expect("a registry in memory reads back");
+        for (event, _) in history {
             assert!(
                 world.tel.iter().any(|e| e.raw == event.raw),
                 "the registry holds an event the world never made"

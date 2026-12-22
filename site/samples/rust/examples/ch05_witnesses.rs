@@ -95,7 +95,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "tally                                {:?}",
-        witness::tally(&validator, &pre, 0).expect("the log holds the event")
+        witness::tally(&validator, &pre, 0)?.expect("the log holds the event")
     );
 
     // The controller's own round: every witness ends with every receipt.
@@ -175,7 +175,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "ledger entries it waits on           {}",
-        reader.wanted().len()
+        reader.wanted()?.len()
     );
 
     // The registrar owes its ledger the entry. This ledger confirms what it takes later, so

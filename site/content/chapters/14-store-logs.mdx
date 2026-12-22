@@ -60,7 +60,7 @@ openkeri-store = "0.7"
 
 Registries, endpoint records, exchanges, a juror's evidence, a witness and a keeper are stored in the same way. Each writes what a change touched, and each opens again from a store. The keeper is one record, and under protection every secret in it is a cipher, as in chapter 13.
 
-A log opened with `Log::open` holds every log in memory while the program runs, and the store is its record. A log opened with `Log::open_through(&store, limit)` keeps at most `limit` logs in memory. Any other log is read back from the store when it is asked for, and verified again. The registries and a mailbox read through their store in the same way. The services of `openkeri-serve` read through their store, with 10,000 logs in memory unless the setting `cache` says otherwise.
+A log opened with `Log::open` holds every log in memory while the program runs, and the store is its record. A log opened with `Log::open_through(&store, limit)` keeps the latest event of at most `limit` logs in memory. Every other event is read from the store when it is asked for, and checked against a digest of what the log verified and wrote, so a record that was changed is an error. The registries, signed replies and a mailbox read through their store in the same way. The services of `openkeri-serve` read through their store, with 10,000 logs in memory unless the setting `cache` says otherwise.
 
 ## In the browser
 

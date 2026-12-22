@@ -70,7 +70,7 @@ an error.
 | `peers` | watcher | the URLs of the other watchers it compares what it holds with, on each round |
 | `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
 | `limits` | all | `{"connections", "head", "body", "send", "idle"}`: how many connections each server takes at once, and the seconds a request's head, a request's body, a write to a peer that takes nothing, and a direct connection with nothing on it may take. 1,024 connections, 30, 60, 30 and 300 seconds unless set. `openkeri_net::Limits` says what each does when it is reached |
-| `cache` | all | how many key event logs, and how many registries of each kind, the service keeps in memory. The rest stay in its store, and each is read back and verified again when it is asked for. A mailbox's messages stay in the store too. 10,000 unless set; 0 keeps everything in memory |
+| `cache` | all | how many key event logs, and how many registries of each kind, have their latest event in memory. Everything else stays in the store and is read, and checked, when it is asked for: earlier events, receipts, credentials, signed replies, evidence and a mailbox's messages. The memory a log takes does not grow with its length. 10,000 unless set; 0 keeps everything in memory |
 | `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
 
 ## What a service answers
@@ -146,8 +146,22 @@ In short:
   version it sees, fetches its peers' copies of the logs it follows, and
   holds each fork as evidence. It tells no one by itself: a validator
   asks `/duplicity` and judges the evidence against logs of its own.
-- **State is in memory.** The file is the record. A service holds
-  everything it serves in memory.
+- **A service holds in memory what its settings allow.** That is the latest
+  event of `cache` logs and registries, about 5 KB for each log; about 100
+  bytes for the name of each identifier; the messages in escrow; up to 8
+  MiB of the pages of its store; and the answers being sent. At the default
+  of 10,000 that is up to about 50 MB for the logs, and a smaller `cache`
+  costs a read of under a millisecond for a log that is not in memory. The
+  rest is read from the store. A
+  record that no longer is what the service wrote is an error: the request
+  is answered with `500` and the reason, and never with a log or a status
+  that leaves it out. A witness tells its peers of its latest 1,024 events
+  only: a witness out of reach for longer gets the rest when a controller
+  or a watcher sends it.
+- **The ledger file is read whole for each entry.** The `ledger` service runs
+  a reference ledger, one file. It holds none of it in memory, and reads and
+  checks the whole chain before it writes an entry: about 3 milliseconds
+  for every 1,000 entries the file holds.
 - **An older copy of the store with its seal is served.** A service
   refuses a store that was damaged, with bits flipped or cut short, and one
   older than the seal beside it (`<store>.seal`, see `openkeri-store`): a

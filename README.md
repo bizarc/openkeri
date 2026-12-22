@@ -154,17 +154,25 @@ Limits of what is built:
   every secret a cipher once it is under protection. Keeping the seed that
   opens it on another device is the caller's.
 - **A store that is read through.** `Log::open_through` reads a store
-  through: at most a set number of key event logs stay in memory, the
-  least recently changed leaving first, and each of the others is read
-  back from the store and verified again when it is asked for. A log that
-  no longer verifies is not given, and an event of it is refused. The
-  registries of both kinds read through their store the same way, and a
-  mailbox keeps its messages in the store and holds their places, lengths
-  and times in memory. `openkeri-serve` reads through its store, with
+  through: at most a set number of key event logs have their latest event
+  in memory, the least recently changed leaving first, and every other
+  event, receipt and fork stays in the store and is read when it is asked
+  for. What a log takes in memory does not grow with its length. The
+  registries of both kinds, signed replies, a mailbox and a juror's
+  evidence read through their store the same way. For each identifier
+  about 100 bytes stay in memory: its name, in the log's list of what it
+  knows. A record read back is held to a digest, in memory, of every
+  record the state verified and wrote, so one that was altered, removed
+  or put back as it was earlier is an error, and never a shorter log or a
+  missing revocation. `openkeri-serve` reads through its store, with
   10,000 logs in memory unless its configuration says otherwise. Opening
-  reads the whole store once and verifies it, one identifier at a time.
-  The log of one identifier, or one registry, is held whole while it is in
-  use. A party behind the JSON interface holds its state in memory, and
+  reads the whole store once and verifies each event, one at a time.
+  Three things still take memory for as long as they run: a recovery
+  holds the events it supersedes, a whole log or registry sent as one
+  answer is put together in memory, and messages in escrow stay there, up
+  to `Log::escrow_limit`. A state opened without a store behind it, with
+  `Log::new` or `Log::open`, holds everything in memory. A party behind
+  the JSON interface does too, and
   the host decides where its records go (`party.changes`,
   `party.export`) and how much it opens at once: that is the host's
   choice, not the crate's.

@@ -248,10 +248,14 @@ impl Juror {
         added
     }
 
-    /// Records a witness's receipt of a version other than the one first seen. The receipt is
-    /// kept only where the juror holds that version as evidence and the signature verifies
-    /// against a witness of the event: an unverified receipt proves nothing. Gives how many
-    /// signatures were new.
+    /// Records a receipt of a version other than the one first seen. The receipt is kept only
+    /// where the juror holds that version as evidence and each of its signatures verifies: an
+    /// unverified receipt proves nothing. A signature indexed to a witness verifies against the
+    /// witness at that place in the list that version names (a rotation may name other
+    /// witnesses than the version first seen). A couple verifies against the key it names,
+    /// whether or not that key is a witness's: a watcher's receipt is kept too, and [`judge`]
+    /// counts only the witnesses' receipts toward the threshold. Gives how many signatures were
+    /// new.
     pub fn receipt(&mut self, receipt: &Message, log: &Log) -> Result<usize> {
         let event = &receipt.event;
         if event.ilk() != "rct" {
@@ -262,10 +266,11 @@ impl Juror {
         let Some(evidence) = self.found.get_mut(&key) else {
             return err("the juror holds no duplicitous event that this receipt names");
         };
+        // The witnesses the other version names, from the state before it: for a rotation, its
+        // own cuts and additions, not those of the version the log holds.
         let witnesses = log
-            .kel(&pre)
-            .and_then(|kel| kel.state_at(sn).cloned())
-            .map(|s| s.witnesses.clone())
+            .state_after(&evidence.other)
+            .map(|s| s.witnesses)
             .unwrap_or_default();
         let raw = evidence.other.event.raw.clone();
         let mut added = 0;

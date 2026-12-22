@@ -62,12 +62,11 @@ fn derived(args: &Args, stem: &str) -> Result<keep::Derived> {
     )
 }
 
-/// The exit rotation a recovery code signs, over the log given.
-#[cfg(feature = "hkdf")]
-fn recovery_rotate(args: &Args) -> Result<Value> {
+/// The log handed to a recovery, read as a validator reads it, and the identifier it recovers:
+/// the one named in `pre`, or the log's only one.
+fn recovery_log(args: &Args) -> Result<(crate::kel::Log, String)> {
     use crate::event::Message;
-    use crate::kel::Log;
-    let mut log = Log::new();
+    let mut log = crate::kel::Log::new();
     for message in Message::parse_bytes(&bytes(args, "kel")?)? {
         log.process(message)?;
     }
@@ -85,13 +84,93 @@ fn recovery_rotate(args: &Args) -> Result<Value> {
             }
         }
     };
-    let Some(kel) = log.kel(&pre) else {
+    if log.kel(&pre).and_then(|k| k.state().cloned()).is_none() {
         return crate::error::err(format!("the log holds no events of {pre}"));
+    }
+    Ok((log, pre))
+}
+
+/// The events of the log from `from` on: those a recovery rotation at `from` supersedes.
+fn events_from(kel: &crate::kel::Kel, from: u128) -> Vec<Value> {
+    kel.messages()
+        .skip(usize::try_from(from).unwrap_or(usize::MAX))
+        .map(|m| {
+            json!({
+                "sn": super::count(m.event.sn().unwrap_or(0)),
+                "type": m.event.ilk(),
+                "said": m.event.said(),
+                "seals": m
+                    .event
+                    .anchors()
+                    .iter()
+                    .filter(|a| crate::seal::Seal::of(a).is_some())
+                    .count(),
+            })
+        })
+        .collect()
+}
+
+/// Where a recovery rotation over the log given can be, and the events after the last
+/// establishment event, which a rotation at an earlier place supersedes.
+fn recovery_places(args: &Args) -> Result<Value> {
+    let (log, pre) = recovery_log(args)?;
+    let kel = log.kel(&pre).expect("checked to hold events");
+    let state = kel.state().expect("checked to hold events");
+    let places = keep::recovery_places(&kel)?;
+    let fork = kel.forks().iter().filter_map(|m| m.event.sn().ok()).min();
+    Ok(json!({
+        "pre": pre,
+        "from": super::count(*places.start()),
+        "to": super::count(*places.end()),
+        "end": super::count(state.sn + 1),
+        "fork": fork.map(super::count),
+        "events": events_from(&kel, *places.start()),
+    }))
+}
+
+/// The exit rotation a recovery code signs, over the log given: at the end of the log, or at
+/// the sequence number `sn`, where it supersedes the interactions from there on.
+#[cfg(feature = "hkdf")]
+fn recovery_rotate(args: &Args) -> Result<Value> {
+    let (mut log, pre) = recovery_log(args)?;
+    let kel = log.kel(&pre).expect("checked to hold events");
+    let state = kel.state().cloned().expect("checked to hold events");
+    let places = keep::recovery_places(&kel)?;
+    let end = state.sn + 1;
+    let sn = match args.contains_key("sn") {
+        true => u128::from(number(args, "sn", None)?),
+        false => end,
     };
-    let (Some(state), Some(last)) = (kel.state().cloned(), kel.messages().last()) else {
-        return crate::error::err(format!("the log holds no events of {pre}"));
-    };
-    let format = last.event.format();
+    if sn < *places.start() {
+        return crate::error::err(format!(
+            "a recovery rotation supersedes only interactions that no rotation follows (KERI rule A0): the log's last establishment event is at sequence number {}, so the rotation is at {} or later, not {sn}",
+            state.last_establishment,
+            places.start()
+        ));
+    }
+    if sn > end {
+        return crate::error::err(format!(
+            "the log ends at sequence number {}: the rotation is at {end} or earlier, not {sn}",
+            state.sn
+        ));
+    }
+    if sn > *places.end() {
+        let at = places.end();
+        return crate::error::err(format!(
+            "the log holds two versions of the event at sequence number {at}: a rotation at {sn} would build on one of them, and a validator that holds the other would not take it. Recover from sequence number {at} or earlier: a rotation there supersedes both"
+        ));
+    }
+    let prior = kel
+        .state_at(sn - 1)
+        .cloned()
+        .expect("a place follows an event the log holds");
+    let superseded = events_from(&kel, sn);
+    let format = kel
+        .messages()
+        .last()
+        .expect("checked to hold events")
+        .event
+        .format();
     drop(kel);
     let next = texts(args, "next")?;
     if next.is_empty() {
@@ -102,7 +181,7 @@ fn recovery_rotate(args: &Args) -> Result<Value> {
     let made = derived(args, keep::RECOVERY_STEM)?.key(0, 0, true)?;
     let message = keep::exit_rotation(
         &made,
-        &state,
+        &prior,
         next.clone(),
         super::threshold(args, "next_threshold", next.len())?,
         format,
@@ -115,10 +194,11 @@ fn recovery_rotate(args: &Args) -> Result<Value> {
         "message": super::encoded(&message)?,
         "event": given(&message.event.raw),
         "said": message.event.said(),
-        "sn": state.sn + 1,
+        "sn": super::count(sn),
         "key": made.signer.public_key(),
         "place": place,
         "outcome": super::outcome(&outcome),
+        "superseded": superseded,
         "delegated": state.delegator.is_some(),
         "witnesses": state.witnesses,
     }))
@@ -303,6 +383,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         })(),
         #[cfg(feature = "hkdf")]
         "recovery.rotate" => recovery_rotate(args),
+        "recovery.places" => recovery_places(args),
         #[cfg(feature = "codes")]
         "codes.authorization" => (|| {
             let header = crate::codes::authorization(&text(args, "secret")?, &text(args, "dt")?)?;

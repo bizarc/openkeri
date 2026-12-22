@@ -359,6 +359,39 @@ pub fn exit_rotation(
     Ok(Message::new(rotation, vec![signature]))
 }
 
+/// The sequence numbers a recovery rotation of the identifier whose log is `kel` can have: from
+/// just after its last establishment event to the end of its log. A rotation at the end
+/// supersedes nothing. A rotation at an earlier one supersedes the interactions from there on
+/// (KERI, rule A0: "Any rotation event may supersede an interaction event at the same `sn` where
+/// that interaction event is not before any other rotation event"). Its prior digest is that of
+/// the event before it: build it on [`Kel::state_at`](crate::kel::Kel::state_at) of the sequence
+/// number before.
+///
+/// Where the log holds two versions of an event after its last establishment event, the places
+/// end at that event's sequence number. A rotation there or earlier supersedes both versions, so
+/// every validator takes it, whichever version it saw first. A rotation later would build on the
+/// version this log took first, and a validator that took the other would not take it. Refuses
+/// a log where no place is left: one with two versions at or before its last establishment
+/// event, or one that can no longer rotate.
+pub fn recovery_places(kel: &crate::kel::Kel) -> Result<std::ops::RangeInclusive<u128>> {
+    let Some(state) = kel.state() else {
+        return err("the log holds no events");
+    };
+    if !state.transferable() {
+        return err("the identifier can no longer rotate");
+    }
+    let from = state.last_establishment + 1;
+    let fork = kel.forks().iter().filter_map(|m| m.event.sn().ok()).min();
+    match fork {
+        Some(at) if at < from => err(format!(
+            "the log holds two versions of the event at sequence number {at}, at or before its last establishment event at {}: no rotation can supersede both",
+            state.last_establishment
+        )),
+        Some(at) => Ok(from..=at.min(state.sn + 1)),
+        None => Ok(from..=state.sn + 1),
+    }
+}
+
 /// How the keys of an identifier are made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Algo {

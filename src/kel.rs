@@ -388,6 +388,14 @@ impl Kel {
         self.seals().find(|(_, s)| s == seal).map(|(sn, _)| sn)
     }
 
+    /// Whether an event a recovery superseded holds an anchor `picks` takes.
+    pub(crate) fn superseded_anchor(&self, picks: impl Fn(&Seal) -> bool) -> bool {
+        self.superseded
+            .iter()
+            .flat_map(|m| m.event.anchors())
+            .any(|a| Seal::of(a).is_some_and(|seal| picks(&seal)))
+    }
+
     /// The first-seen number of the event with this digest, accepted or since superseded.
     pub fn first_seen(&self, said: &str) -> Option<u128> {
         self.replay()

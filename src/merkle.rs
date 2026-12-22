@@ -213,14 +213,20 @@ pub fn typed_seal(root: &str) -> Result<Seal> {
     Seal::typed(TYPE, root)
 }
 
+/// Whether the seal is of the root, as a Merkle tree root seal or a typed seal of this
+/// construction.
+pub(crate) fn names(seal: &Seal, root: &str) -> bool {
+    match seal {
+        Seal::Root { rd } => rd == root,
+        Seal::Typed { t, d } => t == TYPE && d == root,
+        _ => false,
+    }
+}
+
 /// The sequence number of the first event of a log that anchors the root, in a Merkle tree root
 /// seal or in a typed seal of this construction.
 pub fn anchored(kel: &Kel, root: &str) -> Option<u128> {
     kel.seals()
-        .find(|(_, seal)| match seal {
-            Seal::Root { rd } => rd == root,
-            Seal::Typed { t, d } => t == TYPE && d == root,
-            _ => false,
-        })
+        .find(|(_, seal)| names(seal, root))
         .map(|(sn, _)| sn)
 }

@@ -518,6 +518,19 @@ fn anchored(log: &Log, issuer: &str, message: &Message) -> Taken<u128> {
     Ok(*at)
 }
 
+/// Whether the issuer's log superseded the key event that anchored this registry event.
+fn superseded(log: &Log, issuer: &str, message: &Message) -> bool {
+    let event = &message.event;
+    let Ok(sn) = event.sn() else { return false };
+    let names = Seal::Event {
+        i: event.pre().to_string(),
+        s: sn,
+        d: event.said().to_string(),
+    };
+    log.kel(issuer)
+        .is_some_and(|kel| kel.superseded_anchor(|seal| *seal == names))
+}
+
 /// The backers' signatures on an event that verify, against this list. Short of the threshold
 /// the event waits.
 fn backed(message: &Message, backers: &[String], threshold: u64) -> Taken<Vec<IndexedSignature>> {
@@ -1120,14 +1133,25 @@ fn stored(store: &dyn Store, prefix: &[u8]) -> Result<Vec<(u64, Message)>> {
 /// The registry `id` as the store holds it, taken in again against `log`. Nothing where the
 /// store holds no event of it.
 fn read_back(store: &dyn Store, id: &str, log: &Log) -> Result<Option<Registry>> {
-    Ok(read_back_with_order(store, id, log)?.map(|(registry, _)| registry))
+    Ok(read_back_with_order(store, id, log)?.and_then(|(registry, _)| registry))
 }
 
-/// The same, with the place of its last event among all those accepted.
-fn read_back_with_order(store: &dyn Store, id: &str, log: &Log) -> Result<Option<(Registry, u64)>> {
+/// The same, with the place of its last event among all those accepted. The place comes without
+/// a registry where a recovery of the issuer undid the registry's inception.
+fn read_back_with_order(
+    store: &dyn Store,
+    id: &str,
+    log: &Log,
+) -> Result<Option<(Option<Registry>, u64)>> {
     let mut prefix = store::key(&[id]);
     prefix.push(0);
     let events = stored(store, &prefix)?;
+    let undone = events
+        .iter()
+        .find(|(_, m)| m.event.ilk() == "vcp" && m.event.pre() == id)
+        .is_some_and(|(_, m)| {
+            said::text(&m.event.ked, "ii").is_ok_and(|issuer| superseded(log, issuer, m))
+        });
     let Some(last) = events.last().map(|(order, _)| *order) else {
         return Ok(None);
     };
@@ -1138,9 +1162,10 @@ fn read_back_with_order(store: &dyn Store, id: &str, log: &Log) -> Result<Option
             "the store holds events of another registry under {id}"
         ));
     }
-    let Some(registry) = alone.registries.get_mut(id).map(|r| r.clone()) else {
+    let registry = alone.registries.get_mut(id).map(|r| r.clone());
+    if registry.is_none() && !undone {
         return err(format!("the store holds no inception of the registry {id}"));
-    };
+    }
     Ok(Some((registry, last)))
 }
 
@@ -1148,7 +1173,7 @@ impl Registries {
     /// The registries a store holds. Every stored event is taken in again in the order it was
     /// accepted, as when it arrived: the issuer's key event log in `log` must anchor it, and
     /// its backers' signatures must reach the threshold. A stored event that does not hold is
-    /// an error. The events held waiting are offered again last.
+    /// an error, except one whose anchor a recovery of the issuer superseded: it is left out. The events held waiting are offered again last.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
         let mut held = Self::new();
         held.take_stored(stored(store, &[])?, log)?;
@@ -1175,23 +1200,52 @@ impl Registries {
                 return err(format!("a stored registry event is under its registry and its place, and the one of {id} is not"));
             };
             last = last.max(Some(order));
-            held.registries.insert(&id, registry);
-            held.registries.trim(|_| false);
+            if let Some(registry) = registry {
+                held.registries.insert(&id, registry);
+                held.registries.trim(|_| false);
+            }
         }
         held.order = last.map_or(0, |last| last + 1);
         held.offer_stored(store, log)?;
         Ok(held)
     }
 
-    /// Takes in stored events, each at the place the store gives it.
+    /// Takes in stored events, each at the place the store gives it. An event whose anchor the
+    /// issuer's log has since superseded is left out, and so are those that follow from it: it
+    /// held when it was stored, and a recovery undid it.
     fn take_stored(&mut self, events: Vec<(u64, Message)>, log: &Log) -> Result<()> {
+        // The registries and credentials with an event left out.
+        let mut undone = BTreeSet::new();
+        // The issuer of each registry seen, held or left out.
+        let mut issuers = BTreeMap::new();
         for (order, message) in events {
+            let id = registry_of(&message.event)?;
+            if message.event.ilk() == "vcp" {
+                issuers.insert(
+                    id.clone(),
+                    said::text(&message.event.ked, "ii")?.to_string(),
+                );
+            }
             self.order = order;
             let said = message.event.said().to_string();
             let taken = self.take(&message, log).map_err(|f| f.error);
             match taken {
                 Ok(()) if self.grew => {}
+                // Anchored again after a recovery superseded its first anchor, it was stored again.
+                Ok(())
+                    if issuers
+                        .get(&id)
+                        .is_some_and(|issuer| superseded(log, issuer, &message)) => {}
                 Ok(()) => return err(format!("the store holds the registry event {said} twice")),
+                Err(_)
+                    if undone.contains(&id)
+                        || undone.contains(message.event.pre())
+                        || issuers
+                            .get(&id)
+                            .is_some_and(|issuer| superseded(log, issuer, &message)) =>
+                {
+                    undone.insert(message.event.pre().to_string());
+                }
                 Err(e) => {
                     return err(format!(
                         "the store holds the registry event {said}, which does not hold: {}",

@@ -134,6 +134,24 @@ pub fn open_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Seals the store file as it is ([`File::seal`]), and says at how many commits.
+pub fn seal(global: &crate::Global) -> Result<()> {
+    let commits = File::seal(&global.store)?;
+    let seal = openkeri_store::seal_path(&global.store);
+    let mut answer = Map::new();
+    answer.insert("store".into(), json!(global.store.display().to_string()));
+    answer.insert("seal".into(), json!(seal.display().to_string()));
+    answer.insert("commits".into(), json!(commits));
+    crate::out::print(global.json, answer, |_| {
+        format!(
+            "sealed {} at {commits} commits: {}",
+            global.store.display(),
+            seal.display()
+        )
+    });
+    Ok(())
+}
+
 /// The keeper's stored form, where the file holds a keeper.
 pub fn stored_keeper(file: &File) -> Result<Option<Value>> {
     match file.get(KEEPER, b"keeper")? {

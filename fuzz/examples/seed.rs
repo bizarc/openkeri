@@ -235,6 +235,7 @@ fn main() {
     // A real redb file holding the world.
     let file = std::env::temp_dir().join("openkeri-fuzz-seed.redb");
     let _ = fs::remove_file(&file);
+    let _ = fs::remove_file(openkeri_store::seal_path(&file));
     {
         let mut db = openkeri_store::File::open(&file).expect("a redb file");
         let changes: Vec<_> = records
@@ -245,6 +246,7 @@ fn main() {
     }
     corpus.put("redb_file", fs::read(&file).ok());
     let _ = fs::remove_file(&file);
+    let _ = fs::remove_file(openkeri_store::seal_path(&file));
     corpus.put("never_accepts_kel", [kel.clone()]);
     corpus.put(
         "never_accepts_acdc",

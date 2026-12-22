@@ -11,8 +11,14 @@ openkeri-serve: runnable KERI services
       Makes a signing seed in <file>, readable by its owner alone, and prints
       the identifier of the service that signs with it.
 
+  openkeri-serve seal <configuration.json>
+      Seals the store the configuration names, as it is: once for a store
+      made before stores were sealed, or after putting back a copy on
+      purpose. Seal only the latest copy, with no service running on it.
+
   openkeri-serve <service> <configuration.json>
-      Runs a service until it is interrupted. <service> is one of:
+      Runs a service until it is interrupted or terminated (SIGINT or
+      SIGTERM), when it stops and closes its store. <service> is one of:
         witness    signs the events of the identifiers that name it, and
                    keeps a mailbox for them
         watcher    follows identifiers and keeps the first version of each log
@@ -29,6 +35,7 @@ async fn main() -> ExitCode {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let outcome = match arguments.as_slice() {
         ["key", path] => new_key(path).map(|identifier| println!("{identifier}")),
+        ["seal", path] => seal(path),
         [service, path] => match Kind::named(service) {
             Some(kind) => serve(kind, path).await,
             None => {
@@ -54,6 +61,18 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Seals the store a configuration names.
+fn seal(path: &str) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    let commits = openkeri_store::File::seal(&config.store)?;
+    println!(
+        "sealed {} at {commits} commits: {}",
+        config.store.display(),
+        openkeri_store::seal_path(&config.store).display()
+    );
+    Ok(())
+}
+
 async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
     let config = Config::read(path)?;
     // Caught from before the service starts: an interrupt that comes as soon as it listens
@@ -74,14 +93,24 @@ async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
     Ok(())
 }
 
-/// What ends when the process is interrupted. The handler is in place when this returns.
+/// What ends when the process is interrupted (SIGINT) or told to terminate (SIGTERM, as a
+/// service manager or a container's stop sends it). The handlers are in place when this
+/// returns.
 #[cfg(unix)]
 fn interrupted() -> openkeri::Result<impl std::future::Future<Output = ()>> {
     use tokio::signal::unix::{signal, SignalKind};
-    let mut interrupt = signal(SignalKind::interrupt())
-        .map_err(|e| openkeri::Error(format!("the interrupt could not be caught: {e}")))?;
+    let caught = |kind: SignalKind| {
+        signal(kind).map_err(|e| openkeri::Error(format!("the interrupt could not be caught: {e}")))
+    };
+    let (mut interrupt, mut terminate) = (
+        caught(SignalKind::interrupt())?,
+        caught(SignalKind::terminate())?,
+    );
     Ok(async move {
-        interrupt.recv().await;
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
     })
 }
 

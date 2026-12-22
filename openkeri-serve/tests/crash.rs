@@ -101,6 +101,13 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Removes a test's directories once it passed: a failed test leaves them to look at.
+fn tidy(dirs: &[&Path]) {
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
@@ -123,10 +130,15 @@ fn mean_answer() -> Duration {
 }
 
 /// How long a service runs before it is killed: at random, up to 400 milliseconds or the time
-/// of eight answers to writes, whichever is longer. Where the disk is slow to sync, as macOS's
-/// full sync is, a write takes long, and the service is let to make several.
+/// of eight answers to writes, whichever is longer, and up to 3 seconds until a write has been
+/// answered. Where the disk is slow to sync, as macOS's full sync is, a write takes long, and
+/// the service is let to make several.
 fn window(rng: &mut Rng) -> Duration {
-    let most = Duration::from_millis(400).max(mean_answer() * 8);
+    let floor = match ANSWERS.0.load(Ordering::Relaxed) {
+        0 => Duration::from_secs(3),
+        _ => Duration::from_millis(400),
+    };
+    let most = floor.max(mean_answer() * 8);
     Duration::from_micros(rng.below(most.as_micros() as u64))
 }
 
@@ -478,6 +490,30 @@ async fn an_interrupt_as_soon_as_it_listens_stops_it_cleanly() {
         service.listening(&mut child).await.unwrap();
         interrupt(&mut child);
     }
+    tidy(&[&dir]);
+}
+
+/// SIGTERM, as a service manager or a container's stop sends it, stops a service as an
+/// interrupt does, and closes its store: before, it ended the process by the signal's default,
+/// and the store was left as after a kill.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminate_signal_stops_it_cleanly() {
+    let dir = scratch("terminated");
+    let service = Service::new("registrar", &dir, json!({}));
+    for _ in 0..3 {
+        let mut child = service.spawn(None);
+        service.listening(&mut child).await.unwrap();
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let status = child.wait().unwrap();
+        assert!(status.success(), "a terminated service ends well: {status}");
+    }
+    assert!(service.stderr().contains("interrupted: stopping"));
+    tidy(&[&dir]);
 }
 
 // ---- 5.2: a witness ----
@@ -625,6 +661,11 @@ async fn a_witness_killed_while_it_writes_keeps_every_event_it_answered_for() {
          {events} served at the end; an answer took {:?} on average",
         mean_answer()
     );
+    assert!(
+        answered > 0,
+        "seed {seed}: no write was answered, so none was tested"
+    );
+    tidy(&[&dir]);
 }
 
 // ---- 5.2: a registrar ----
@@ -828,6 +869,11 @@ async fn a_registrar_killed_while_it_writes_keeps_every_event_it_answered_for() 
          answered, {held} served at the end; an answer took {:?} on average",
         mean_answer()
     );
+    assert!(
+        answered > 0,
+        "seed {seed}: no write was answered, so none was tested"
+    );
+    tidy(&[&dir]);
 }
 
 // ---- 5.2: a watcher and an observer, killed while they fetch ----
@@ -970,6 +1016,7 @@ async fn a_watcher_killed_while_it_fetches_keeps_what_it_served() {
         reading.await.unwrap();
     }
     running.stop().await;
+    tidy(&[&source, &dir]);
     let made: usize = shared.lock().unwrap().0.iter().map(|c| c.built.len()).sum();
     let served: usize = seen.lock().unwrap().values().sum();
     eprintln!("watcher: {rounds} kills; {made} events made, {served} seen served");
@@ -1076,6 +1123,7 @@ async fn an_observer_killed_while_it_fetches_keeps_what_it_served() {
         reading.await.unwrap();
     }
     running.stop().await;
+    tidy(&[&source, &dir]);
     let (kel, tel) = seen.lock().unwrap().clone();
     let made = shared.lock().unwrap().0.sends.len();
     eprintln!(
@@ -1139,13 +1187,20 @@ fn older(part: &Served, whole: &Served) -> bool {
 /// Starts the service on a copy of the store, and sees what it serves.
 async fn on_copy(
     service: &Service,
-    bytes: &[u8],
+    (bytes, seal): (&[u8], Option<&[u8]>),
     asks: &[String],
     whole: &Served,
     outcomes: &mut Outcomes,
     what: &str,
 ) {
     std::fs::write(service.dir.join("state.redb"), bytes).unwrap();
+    let sealed = service.dir.join("state.redb.seal");
+    match seal {
+        Some(seal) => std::fs::write(&sealed, seal).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(&sealed);
+        }
+    }
     let mut child = service.spawn(None);
     if service.listening(&mut child).await.is_err() {
         outcomes.refused += 1;
@@ -1163,21 +1218,30 @@ async fn on_copy(
     kill(&mut child);
 }
 
+/// A store and its seal, as files.
+type Files = (Vec<u8>, Vec<u8>);
+
 /// A witness's store, made by the binary: two controllers' events, with an older copy taken
-/// on the way. Gives the store as the binary left it, stopped or killed, the older copy, the
-/// requests to ask, and their answers from the whole store.
+/// on the way. Gives the store and its seal as the binary left them, stopped or killed, the
+/// older copy of both, the requests to ask, and their answers from the whole store.
 async fn witness_store(
     service: &Service,
     witness: &str,
     killed: bool,
-) -> (Vec<u8>, Vec<u8>, Vec<String>, Served) {
+) -> (Files, Files, Vec<String>, Served) {
+    let read = || {
+        (
+            std::fs::read(service.dir.join("state.redb")).unwrap(),
+            std::fs::read(service.dir.join("state.redb.seal")).unwrap(),
+        )
+    };
     let client = client();
     let at = service.url();
     let mut controllers: Vec<Controller> = (1..=2)
         .map(|id| Controller::new(id, Some(witness)))
         .collect();
     let mut rng = Rng(seed("damaged witness"));
-    let mut older = Vec::new();
+    let mut older = (Vec::new(), Vec::new());
     for part in 0..2 {
         let mut child = service.spawn(None);
         service.listening(&mut child).await.unwrap();
@@ -1198,10 +1262,10 @@ async fn witness_store(
             interrupt(&mut child);
         }
         if part == 0 {
-            older = std::fs::read(service.dir.join("state.redb")).unwrap();
+            older = read();
         }
     }
-    let whole = std::fs::read(service.dir.join("state.redb")).unwrap();
+    let whole = read();
     let asks: Vec<String> = controllers
         .iter()
         .map(|c| format!("/query?typ=kel&pre={}", c.pre))
@@ -1215,6 +1279,9 @@ async fn witness_store(
     }
     (whole, older, asks, served)
 }
+
+/// One damaged copy: which kind of damage, what was done, the file, and the seal beside it.
+type Case = (usize, String, Vec<u8>, Option<Vec<u8>>);
 
 /// How many copies are tried at once, each by a service of its own.
 const WORKERS: usize = 4;
@@ -1231,12 +1298,14 @@ async fn damage(killed: bool) {
         service.settings["urls"] = json!([service.url()]);
         service
     };
-    let (whole, older_copy, asks, served) = witness_store(&service(&dir), &witness, killed).await;
+    let ((whole, seal), (older_copy, older_seal), asks, served) =
+        witness_store(&service(&dir), &witness, killed).await;
     let len = whole.len();
     eprintln!("damage ({name}): a store of {len} bytes; seed {seed}; scale {scale}");
 
-    // Each case: which kind of damage, what was done, and the damaged file.
-    let mut cases: Vec<(usize, String, Vec<u8>)> = Vec::new();
+    // Each case: which kind of damage, what was done, the damaged file, and the seal beside it.
+    let mut cases: Vec<Case> = Vec::new();
+    let sealed = Some(seal.clone());
     let (flipped, cut, swapped) = (0, 1, 2);
 
     // (a) Flipped bits. redb's header is 320 bytes: the magic number, the god byte at 9 (which
@@ -1247,13 +1316,19 @@ async fn damage(killed: bool) {
     for bit in 0..8 {
         let mut bytes = whole.clone();
         bytes[9] ^= 1 << bit;
-        cases.push((flipped, format!("bit {bit} of the god byte flipped"), bytes));
+        let what = format!("bit {bit} of the god byte flipped");
+        cases.push((flipped, what, bytes, sealed.clone()));
     }
     let step = if scale >= 32 { 1 } else { 4 };
     for at in (0..64).chain((64..320).step_by(step)).filter(|at| *at != 9) {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << rng.below(8);
-        cases.push((flipped, format!("a bit flipped at {at}"), bytes));
+        cases.push((
+            flipped,
+            format!("a bit flipped at {at}"),
+            bytes,
+            sealed.clone(),
+        ));
     }
     for case in 0..scale * 4 {
         let mut bytes = whole.clone();
@@ -1264,7 +1339,8 @@ async fn damage(killed: bool) {
             bytes[at] ^= 1 << rng.below(8);
             places.push(at);
         }
-        cases.push((flipped, format!("bits flipped at {places:?}"), bytes));
+        let what = format!("bits flipped at {places:?}");
+        cases.push((flipped, what, bytes, sealed.clone()));
     }
 
     // (b) Cut short: at the edges of the header and of pages, and at random.
@@ -1286,28 +1362,44 @@ async fn damage(killed: bool) {
         lengths.insert(rng.below(len as u64) as usize);
     }
     for at in lengths {
-        cases.push((cut, format!("cut to {at} bytes"), whole[..at].to_vec()));
+        let what = format!("cut to {at} bytes");
+        cases.push((cut, what, whole[..at].to_vec(), sealed.clone()));
     }
 
-    // (c) An older copy of the file in its place.
-    cases.push((swapped, "an older copy".into(), older_copy));
+    // (c) Older copies: of the store, beside the latest seal; of both; the latest store beside
+    // the older seal, or with none.
+    let swaps = [
+        ("an older copy", &older_copy, Some(&seal)),
+        (
+            "an older copy with its seal",
+            &older_copy,
+            Some(&older_seal),
+        ),
+        ("an older seal", &whole, Some(&older_seal)),
+        ("the seal removed", &whole, None),
+    ];
+    for (what, store, seal) in swaps {
+        cases.push((swapped, what.into(), store.clone(), seal.cloned()));
+    }
 
     let count = cases.len();
     let (asks, served) = (Arc::new(asks), Arc::new(served));
-    let mut shares: Vec<Vec<(usize, String, Vec<u8>)>> = vec![Vec::new(); WORKERS];
+    let mut shares: Vec<Vec<_>> = vec![Vec::new(); WORKERS];
     for (n, case) in cases.into_iter().enumerate() {
         shares[n % WORKERS].push(case);
     }
-    let mut workers = Vec::new();
+    let (mut workers, mut dirs) = (Vec::new(), vec![dir.clone()]);
     for share in shares {
         let worker = scratch(&format!("damaged-{name}-worker"));
+        dirs.push(worker.clone());
         std::fs::copy(dir.join("witness.key"), worker.join("witness.key")).unwrap();
         let service = service(&worker);
         let (asks, served) = (asks.clone(), served.clone());
         workers.push(tokio::spawn(async move {
             let mut outcomes: [Outcomes; 3] = Default::default();
-            for (kind, what, bytes) in share {
-                on_copy(&service, &bytes, &asks, &served, &mut outcomes[kind], &what).await;
+            for (kind, what, bytes, seal) in share {
+                let copy = (&bytes[..], seal.as_deref());
+                on_copy(&service, copy, &asks, &served, &mut outcomes[kind], &what).await;
             }
             outcomes
         }));
@@ -1326,15 +1418,12 @@ async fn damage(killed: bool) {
     eprintln!("damage ({name}): bits flipped: {flips:?}");
     eprintln!("damage ({name}): cut short: {cuts:?}");
     eprintln!("damage ({name}): an older copy: {swapped:?}");
-    // Nothing it never held is served: `on_copy` fails on that. Nor is an older state, for
-    // damage within the file, with one exception. The lowest bit of the god byte names the
-    // latest commit slot, and the last step of a commit is to flip it. With it flipped back, a
-    // file its writer did not close is as a crash just before that step leaves it: the commit
-    // in the other slot was never answered, and opening the one before it is right. Nothing in
-    // the file tells the two apart. See the README's limits.
-    let primary = "bit 0 of the god byte flipped";
+    // Nothing it never held is served: `on_copy` fails on that. Nor is an older state, for any
+    // damage: a store older than its seal is refused, the god byte's lowest bit flipped back
+    // after a kill included, which leaves the file as a crash just before a commit's last step
+    // would, and which the file alone cannot tell.
     assert!(
-        flips.older.iter().all(|what| killed && what == primary),
+        flips.older.is_empty(),
         "seed {seed}: a flipped bit rolled the store back: {:?}",
         flips.older
     );
@@ -1343,9 +1432,17 @@ async fn damage(killed: bool) {
         "seed {seed}: a cut rolled the store back: {:?}",
         cuts.older
     );
-    // A whole older copy is a store of its own, and is served as it is: nothing in the file
-    // tells it from the latest. See the README's limits.
-    assert_eq!(swapped.older.len(), 1, "{swapped:?}");
+    // An older copy of the store, a seal put back from an older copy, and a missing seal are
+    // refused. An older copy of both, put back together, is a sound store and seal of an
+    // earlier state, and nothing on the host tells it from the latest: it is served. See the
+    // README's limits.
+    assert_eq!(
+        swapped.older,
+        vec!["an older copy with its seal".to_string()],
+        "{swapped:?}"
+    );
+    assert_eq!(swapped.refused, 3, "{swapped:?}");
+    tidy(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>());
 }
 
 #[tokio::test(flavor = "multi_thread")]

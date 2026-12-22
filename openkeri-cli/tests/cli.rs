@@ -674,3 +674,24 @@ fn the_alias_is_the_stem_of_the_key_path_as_in_keripy() {
     ));
     assert_eq!(named["pre"], made["pre"]);
 }
+
+/// A store file put back from an older copy is refused, as rolled back, and `openkeri seal`
+/// takes a copy put back on purpose. Test plan 5.3.
+#[test]
+fn an_older_copy_of_the_store_is_refused_until_it_is_sealed() {
+    let dir = dir();
+    let store = dir.join("controller.redb");
+    json(&openkeri(
+        &store,
+        &["keeper", "new", "--tier", "test", "--json"],
+    ));
+    let older = std::fs::read(&store).unwrap();
+    ok(&openkeri(&store, &["id", "new", "alice"]));
+    std::fs::write(&store, &older).unwrap();
+    let rolled = refused(&run(&store, None, &["keeper", "show"], None));
+    assert!(rolled.contains("rolled back"), "{rolled}");
+    let sealed = json(&run(&store, None, &["seal", "--json"], None));
+    assert!(sealed["commits"].as_u64().unwrap() > 0, "{sealed}");
+    let shown = json(&run(&store, None, &["keeper", "show", "--json"], None));
+    assert_eq!(shown["sealed"], true);
+}

@@ -259,9 +259,26 @@ Decided by the owner on 7 December 2026.
   refused; each commit costs one more sync. The same tests found that a
   store cut to nothing opened as a new, empty one, since redb makes a
   database in an empty file: a new store is now made under another name
-  and moved into place whole, and an empty file is refused. A whole older
-  copy of a store is not told from the latest, which `openkeri-serve`'s
-  README states among its limits.
+  and moved into place whole, and an empty file is refused.
+- **A store is sealed beside its file.** An older state of a store file is
+  a sound file, and test plan 5.3 found two that were served: a whole
+  older copy put in its place, and, after a kill, the header bit naming
+  the latest commit flipped back. The file now counts its commits in the
+  transaction of each, and after each commit, before the write is
+  answered, the count goes to a seal beside it (`<store>.seal`), written
+  to a new file, synced, renamed and the directory synced. The seal is
+  synced as well as renamed, because a seal lost to a power cut would
+  leave it behind a store that is whole, which refuses the store. A store
+  behind its seal is refused as rolled back; one ahead by one is a crash
+  between commit and seal, and opens; further ahead means the seal was put
+  back, and is refused, since a seal is never more than one commit behind.
+  A missing seal is refused rather than made again, which would take any
+  copy as the latest. Stores made before seals open once sealed with
+  `openkeri-serve seal` or `openkeri seal`, an explicit operator step. The
+  seal holds the count and the store's identifier, not a digest: the count
+  sits in redb's checksummed commit, and the identifier ties the seal to
+  its store. An older copy of both the store and its seal is not told from
+  the latest on one host; that takes a record kept elsewhere.
 - **A log read through its store is verified again when it is read
   back.** keripy reads key state back from its database without checking
   it. Here a log read back is replayed and verified, so a store changed

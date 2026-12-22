@@ -5,9 +5,9 @@ use openkeri::event::{incept, interact, Event, Inception, Message};
 use openkeri::kel::{Log, Outcome};
 use openkeri::keys::{key_digest, Signer};
 use openkeri::store::{Change, Memory, Scoped, Store, Stored};
-use openkeri_store::File;
+use openkeri_store::{seal_path, File};
 
-/// A path for one test's file, removed when the test ends.
+/// A path for one test's file, removed with its seal when the test ends.
 struct Temp(std::path::PathBuf);
 
 impl Temp {
@@ -15,13 +15,27 @@ impl Temp {
         let path =
             std::env::temp_dir().join(format!("openkeri-store-{name}-{}.redb", std::process::id()));
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(seal_path(&path));
         Self(path)
+    }
+
+    fn seal(&self) -> std::path::PathBuf {
+        seal_path(&self.0)
+    }
+
+    /// Puts a store's bytes and a seal's bytes here.
+    fn holding(name: &str, store: &[u8], seal: &[u8]) -> Self {
+        let temp = Self::new(name);
+        std::fs::write(&temp.0, store).unwrap();
+        std::fs::write(temp.seal(), seal).unwrap();
+        temp
     }
 }
 
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.seal());
     }
 }
 
@@ -173,11 +187,11 @@ fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
         .unwrap();
     // As a killed process leaves it: never closed, so still marked to be repaired.
     let left = std::fs::read(&temp.0).unwrap();
+    let seal = std::fs::read(temp.seal()).unwrap();
     std::mem::forget(file);
 
     // A copy as left opens whole.
-    let whole = Temp::new("rollback-whole");
-    std::fs::write(&whole.0, &left).unwrap();
+    let whole = Temp::holding("rollback-whole", &left, &seal);
     let opened = File::open(&whole.0).unwrap();
     assert_eq!(opened.get("t", b"b").unwrap(), Some(b"second".to_vec()));
     drop(opened);
@@ -189,8 +203,7 @@ fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
     for at in [latest + 8, latest + 64, latest + 127] {
         let mut damaged = left.clone();
         damaged[at] ^= 0x10;
-        let copy = Temp::new("rollback-damaged");
-        std::fs::write(&copy.0, &damaged).unwrap();
+        let copy = Temp::holding("rollback-damaged", &damaged, &seal);
         match File::open(&copy.0) {
             Err(refused) => assert!(refused.0.contains("open its file"), "{refused}"),
             Ok(opened) => panic!(
@@ -220,4 +233,150 @@ fn a_store_cut_to_nothing_is_refused_and_not_made_again() {
     let made = Temp::new("made");
     let file = File::open(&made.0).unwrap();
     assert!(file.tables().unwrap().is_empty());
+}
+
+/// Two commits, and copies of the store and its seal after each. The second store is left as a
+/// killed process leaves it: never closed.
+fn two_commits(name: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let temp = Temp::new(name);
+    let mut file = File::open(&temp.0).unwrap();
+    file.apply(&[Change::put("t", b"a".to_vec(), b"first".to_vec())])
+        .unwrap();
+    let (first, first_seal) = (
+        std::fs::read(&temp.0).unwrap(),
+        std::fs::read(temp.seal()).unwrap(),
+    );
+    file.apply(&[Change::put("t", b"b".to_vec(), b"second".to_vec())])
+        .unwrap();
+    let (second, second_seal) = (
+        std::fs::read(&temp.0).unwrap(),
+        std::fs::read(temp.seal()).unwrap(),
+    );
+    std::mem::forget(file);
+    (first, first_seal, second, second_seal)
+}
+
+/// Test plan 5.3 (21 December 2026): an older copy of the store, put in its place, opened and
+/// was served, without what was written after it. A seal beside the store now counts its
+/// commits, and a store with fewer than its seal is refused. An older copy of both the store
+/// and its seal, put back together, still opens: that is out of reach of the files alone.
+#[test]
+fn an_older_copy_of_the_store_is_refused_as_rolled_back() {
+    let (first, first_seal, _, second_seal) = two_commits("older");
+    let copy = Temp::holding("older-copy", &first, &second_seal);
+    let refused = File::open(&copy.0).expect_err("an older copy");
+    assert!(refused.0.contains("rolled back"), "{refused}");
+    // Both put back: a sound store and seal of the earlier state.
+    let both = Temp::holding("older-both", &first, &first_seal);
+    let opened = File::open(&both.0).unwrap();
+    assert_eq!(opened.get("t", b"b").unwrap(), None);
+}
+
+/// Test plan 5.3 (21 December 2026): in a store a killed process left, the god byte's lowest
+/// bit, which names the latest commit slot, flipped back, opened the commit before: the state a
+/// crash just before the last step of a commit leaves, which the file alone cannot tell apart.
+/// The seal can: that commit was answered, and sealed.
+#[test]
+fn the_latest_commit_slot_flipped_back_is_refused_as_rolled_back() {
+    let (_, _, second, second_seal) = two_commits("slot");
+    let mut flipped = second.clone();
+    flipped[9] ^= 1;
+    let copy = Temp::holding("slot-flipped", &flipped, &second_seal);
+    let refused = File::open(&copy.0).expect_err("the commit before");
+    assert!(refused.0.contains("rolled back"), "{refused}");
+    // Unflipped, it opens whole.
+    let whole = Temp::holding("slot-whole", &second, &second_seal);
+    let opened = File::open(&whole.0).unwrap();
+    assert_eq!(opened.get("t", b"b").unwrap(), Some(b"second".to_vec()));
+}
+
+/// The seal itself: one commit behind is a crash between a commit and its seal, and is brought
+/// up; further behind, missing, another store's or not a seal at all, the store is refused.
+#[test]
+fn a_store_opens_only_with_its_own_seal() {
+    let (first, first_seal, second, second_seal) = two_commits("seal");
+
+    // One behind: opens, and the seal is brought up.
+    let behind = Temp::holding("seal-behind", &second, &first_seal);
+    drop(File::open(&behind.0).unwrap());
+    assert_eq!(std::fs::read(behind.seal()).unwrap(), second_seal);
+
+    // Two behind: the seal of the store's first state.
+    let made = Temp::new("seal-made");
+    drop(File::open(&made.0).unwrap());
+    let empty_seal = std::fs::read(made.seal()).unwrap();
+    let further = Temp::holding("seal-further", &second, &first_seal);
+    let mut file = File::open(&further.0).unwrap();
+    file.apply(&[Change::put("t", b"c".to_vec(), b"third".to_vec())])
+        .unwrap();
+    drop(file);
+    std::fs::write(further.seal(), &first_seal).unwrap();
+    let refused = File::open(&further.0).expect_err("a seal put back");
+    assert!(refused.0.contains("older than its store"), "{refused}");
+
+    // No seal: refused, until the store is sealed again.
+    let missing = Temp::holding("seal-missing", &first, b"");
+    std::fs::remove_file(missing.seal()).unwrap();
+    let refused = File::open(&missing.0).expect_err("no seal");
+    assert!(refused.0.contains("no seal"), "{refused}");
+    assert_eq!(File::seal(&missing.0).unwrap(), 1);
+    let opened = File::open(&missing.0).unwrap();
+    assert_eq!(opened.get("t", b"a").unwrap(), Some(b"first".to_vec()));
+    drop(opened);
+
+    // Another store's seal, and what is not a seal.
+    let other = Temp::holding("seal-other", &first, &empty_seal);
+    let refused = File::open(&other.0).expect_err("another store's seal");
+    assert!(refused.0.contains("another store's"), "{refused}");
+    for bad in [
+        &b"commits 1\n"[..],
+        b"",
+        &first_seal[..first_seal.len() - 2],
+    ] {
+        let malformed = Temp::holding("seal-malformed", &first, bad);
+        let refused = File::open(&malformed.0).expect_err("not a seal");
+        assert!(refused.0.contains("not one this crate wrote"), "{refused}");
+    }
+}
+
+/// A store removed while its seal stays is not made again, empty: that would forget it all.
+#[test]
+fn a_removed_store_is_not_made_again() {
+    let (_, _, second, second_seal) = two_commits("removed");
+    let temp = Temp::holding("removed-store", &second, &second_seal);
+    std::fs::remove_file(&temp.0).unwrap();
+    let refused = File::open(&temp.0).expect_err("a removed store");
+    assert!(refused.0.contains("was removed"), "{refused}");
+    // With the seal removed too, a new store is made.
+    std::fs::remove_file(temp.seal()).unwrap();
+    let made = File::open(&temp.0).unwrap();
+    assert!(made.tables().unwrap().is_empty());
+}
+
+/// A store made before stores were sealed (openkeri-store 0.8 and before) is refused until it
+/// is sealed once, and then opens with all it held.
+#[test]
+fn a_store_made_before_seals_opens_once_it_is_sealed() {
+    let temp = Temp::new("before-seals");
+    {
+        let database = redb::Database::create(&temp.0).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let definition: redb::TableDefinition<&[u8], &[u8]> = redb::TableDefinition::new("t");
+            let mut table = write.open_table(definition).unwrap();
+            table.insert(b"a".as_slice(), b"old".as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+    }
+    let refused = File::open(&temp.0).expect_err("not sealed");
+    assert!(
+        refused.0.contains("made before stores were sealed"),
+        "{refused}"
+    );
+    assert_eq!(File::seal(&temp.0).unwrap(), 0);
+    let mut file = File::open(&temp.0).unwrap();
+    assert_eq!(file.get("t", b"a").unwrap(), Some(b"old".to_vec()));
+    assert_eq!(file.tables().unwrap(), vec!["t".to_string()]);
+    file.apply(&[Change::put("t", b"b".to_vec(), b"new".to_vec())])
+        .unwrap();
 }

@@ -980,9 +980,25 @@ impl Persist for Registries {
     }
 }
 
+/// Whether the issuer's log superseded the key event that anchored this registry event, by its
+/// own seal or by the root of the tree `proof` places it in.
+fn superseded(log: &Log, issuer: &str, event: &Transaction, proof: Option<&merkle::Proof>) -> bool {
+    let seal = event.seal().ok();
+    let root = proof.and_then(|p| p.root_of(event.said()).ok());
+    log.kel(issuer).is_some_and(|kel| {
+        kel.superseded_anchor(|held| {
+            seal.as_ref() == Some(held) || root.as_ref().is_some_and(|r| merkle::names(held, r))
+        })
+    })
+}
+
 /// The stored events whose keys start with `prefix`, each with its key and its proof, and the
-/// disclosed blocks under the same prefix.
+/// disclosed blocks under the same prefix. An event whose anchor the issuer's log has since
+/// superseded is left out, with the events and blocks that follow from it.
 fn take_stored(held: &mut Registries, store: &dyn Store, prefix: &[u8], log: &Log) -> Result<()> {
+    // The registries with an event left out, and the issuer of each registry seen.
+    let mut undone = BTreeSet::new();
+    let mut issuers = BTreeMap::new();
     for (key, value) in store.range(EVENTS, prefix)? {
         let (fields, body) = store::unpack(&value)?;
         let kind = match body.first() {
@@ -1000,12 +1016,24 @@ fn take_stored(held: &mut Registries, store: &dyn Store, prefix: &[u8], log: &Lo
             [rd, sn] => (rd.clone(), store::number_of(sn)?),
             _ => return err("a registry event of the store has a key of two parts"),
         };
-        held.take(event, log, proof.as_ref()).map_err(|e| {
-            crate::Error(format!(
-                "the store holds the registry event {said}, which does not hold: {}",
-                e.0
-            ))
-        })?;
+        let rd = event.registry().to_string();
+        if event.ilk() == "rip" {
+            issuers.insert(rd.clone(), event.field("i").to_string());
+        }
+        if let Err(e) = held.take(event.clone(), log, proof.as_ref()) {
+            let gone = undone.contains(&rd)
+                || issuers
+                    .get(&rd)
+                    .is_some_and(|issuer| superseded(log, issuer, &event, proof.as_ref()));
+            if !gone {
+                return err(format!(
+                    "the store holds the registry event {said}, which does not hold: {}",
+                    e.0
+                ));
+            }
+            undone.insert(rd);
+            continue;
+        }
         if !held.touched.contains(&place) {
             return err(format!(
                 "the store holds the registry event {said} under a key that is not its place"
@@ -1017,12 +1045,41 @@ fn take_stored(held: &mut Registries, store: &dyn Store, prefix: &[u8], log: &Lo
         let text = String::from_utf8(value)
             .map_err(|_| crate::Error("a stored blinded block is not text".into()))?;
         for block in Blinded::read(&text)? {
-            held.disclose(&rd, block, log)?;
+            // A block of an event left out has no event. Its record stays when a later event
+            // takes that event's place, so any recovery of the issuer accounts for it.
+            let holds = block.holds();
+            if let Err(e) = held.disclose(&rd, block, log) {
+                let recovered = issuers
+                    .get(&rd)
+                    .and_then(|issuer| log.kel(issuer))
+                    .is_some_and(|kel| !kel.superseded().is_empty());
+                if !(holds && recovered) {
+                    return Err(e);
+                }
+            }
         }
     }
     held.touched.clear();
     held.touched_blocks.clear();
     Ok(())
+}
+
+/// Whether a recovery of the issuer undid the stored inception of the registry `rd`.
+fn undone(store: &dyn Store, rd: &str, log: &Log) -> Result<bool> {
+    let Some(value) = store.get(EVENTS, &store::key(&[rd, &store::number(0)]))? else {
+        return Ok(false);
+    };
+    let (fields, body) = store::unpack(&value)?;
+    let kind = match body.first() {
+        Some(b'-') => Kind::Cesr,
+        _ => Kind::Json,
+    };
+    let event = Transaction::from_bytes(kind, body)?;
+    let proof = match &fields["proof"] {
+        Value::Null => None,
+        proof => Some(merkle::Proof::read(proof)?),
+    };
+    Ok(superseded(log, event.field("i"), &event, proof.as_ref()))
 }
 
 /// The registry `rd` as the store holds it, taken in again against `log`. Nothing where the
@@ -1043,7 +1100,8 @@ fn read_back(store: &dyn Store, rd: &str, log: &Log) -> Result<Option<Registry>>
 impl Registries {
     /// The registries a store holds. Every stored event is taken in again as when it arrived,
     /// so the issuer's key event log in `log` must anchor each, and every disclosed block is
-    /// held to its digest and its event again. A stored event that does not hold is an error.
+    /// held to its digest and its event again. A stored event that does not hold is an error,
+    /// except one whose anchor a recovery of the issuer superseded: it is left out.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
         let mut held = Self::new();
         take_stored(&mut held, store, &[], log)?;
@@ -1064,6 +1122,9 @@ impl Registries {
         };
         for rd in store::names(store, EVENTS)? {
             let Some(registry) = read_back(store, &rd, log)? else {
+                if undone(store, &rd, log)? {
+                    continue;
+                }
                 // A key whose first part names no record beneath it is not in its form: the store
                 // was altered, as `open` finds.
                 return err(format!("a registry event of the store has a key of two parts, and the one of {rd} is not"));

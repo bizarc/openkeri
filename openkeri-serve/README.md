@@ -24,7 +24,7 @@ of its store that were damaged; `OPENKERI_CRASH_ROUNDS` runs them longer.
 ```sh
 openkeri-serve key witness.key          # makes a signing seed, prints the identifier
 openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then closes its store
-openkeri-serve seal witness.json        # once, for a store made by 0.8.0 or before
+openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
 `witness.json`:
@@ -161,7 +161,7 @@ In short:
   record kept off it, which is not built. Put back a copy of a witness's
   store only with its controllers told, and seal it then with
   `openkeri-serve seal`.
-- **A store made by 0.8.0 or before is refused until it is sealed.** Stop the
+- **A store made by 0.9.0 or before is refused until it is sealed.** Stop the
   service, run `openkeri-serve seal <configuration.json>` once on the
   latest copy, and start it again.
 - **A mailbox forgets.** A message older than the limit, or beyond a

@@ -249,29 +249,23 @@ Decided by the owner on 7 December 2026.
   store. A store is verified again when it is opened. The database crate
   uses `redb`. Reading through the store, for state larger than memory,
   was left for later and built in row K20 on the same trait.
-- **A commit is written in two phases.** redb commits in one phase unless
-  told. Its repair of a file that a killed process left took a latest
-  commit that failed its checks for one a crash had torn before it was
-  answered, and opened the commit before: a store damaged after a kill
-  came back without the events of its last commit, which the service had
-  answered for. Found by test plan 5.3 on 21 December 2026. In two phases
-  the latest commit is known to have been whole, so a damaged one is
-  refused; each commit costs one more sync. The same tests found that a
+- **A new store is moved into place whole.** Test plan 5.3 found that a
   store cut to nothing opened as a new, empty one, since redb makes a
-  database in an empty file: a new store is now made under another name
-  and moved into place whole, and an empty file is refused.
+  database in an empty file. A new store is made under another name and
+  moved into place, and an empty file is refused.
 - **A store is sealed beside its file.** An older state of a store file is
   a sound file, and test plan 5.3 found two that were served: a whole
-  older copy put in its place, and, after a kill, the header bit naming
-  the latest commit flipped back. The file now counts its commits in the
-  transaction of each, and after each commit, before the write is
-  answered, the count goes to a seal beside it (`<store>.seal`), written
-  to a new file, synced, renamed and the directory synced. The seal is
-  synced as well as renamed, because a seal lost to a power cut would
-  leave it behind a store that is whole, which refuses the store. A store
-  behind its seal is refused as rolled back; one ahead by one is a crash
-  between commit and seal, and opens; further ahead means the seal was put
-  back, and is refused, since a seal is never more than one commit behind.
+  older copy put in its place, and, after a kill, a store whose latest
+  commit was damaged, which redb's repair takes for one a crash tore and
+  drops. The file now counts
+  its commits in the transaction of each, and after each commit, before
+  the write is answered, the count is written over the last one in a seal
+  beside it (`<store>.seal`). A store behind its seal is refused as rolled
+  back; one ahead met a crash or a power cut, and opens. The seal is not
+  synced at each commit, and commits stay in one phase: syncing it and
+  committing in two phases, as first built, took four times as long a
+  write (79 ms against 20 ms on a Mac, on 22 December 2026) and saw
+  only one thing more, a rollback of the last commits before a power cut.
   A missing seal is refused rather than made again, which would take any
   copy as the latest. Stores made before seals open once sealed with
   `openkeri-serve seal` or `openkeri seal`, an explicit operator step. The

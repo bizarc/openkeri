@@ -151,9 +151,8 @@ In short:
 - **An older copy of the store with its seal is served.** A service
   refuses a store that was damaged, with bits flipped or cut short, and one
   older than the seal beside it (`<store>.seal`, see `openkeri-store`): a
-  whole older copy of the file put in its place, or the header bit naming
-  the latest commit flipped back after a kill. A missing seal, or one from
-  an older copy, is refused too. An older copy of both the store and its
+  whole older copy of the file put in its place, or a latest commit damaged
+  after a kill. A missing seal is refused too. An older copy of both the store and its
   seal, put back together, is a sound store and seal of an earlier state:
   the service opens it and serves that state, without what it took since,
   and a witness so started may receipt another version of an event it had

@@ -615,3 +615,76 @@ fn a_new_member_joins_a_group_whose_log_it_imported_before() {
     let finished = told(&a, &["group", "finish", &said, "--wait", "5"]);
     assert_eq!(finished["outcome"], "accepted", "{finished}");
 }
+
+#[test]
+fn a_group_that_would_be_an_identifier_held_already_is_refused() {
+    use openkeri::store::{Change, Store};
+
+    let dir = dir();
+    let store = keeper(&dir);
+    let alice = text(&json(&openkeri(&store, &["id", "new", "alice", "--json"]))["pre"]);
+    ok(&openkeri(&store, &["id", "new", "carol"]));
+    let alone = [
+        "--member",
+        "alice",
+        "--participant",
+        "alice",
+        "--threshold",
+        "1",
+    ];
+    let of = |alias: &str, rest: &[&str]| {
+        let mut args = vec!["group", "new", alias];
+        args.extend(rest);
+        openkeri(&store, &args)
+    };
+
+    // Alice alone, with the settings she began with, is alice.
+    let why = refused(&of("team", &alone));
+    assert!(why.contains("own identifier 'alice' again"), "{why}");
+    let why = refused(&openkeri(&store, &["group", "show", "team"]));
+    assert!(why.contains("team"), "{why}");
+
+    // The same members with the same settings are the group made before.
+    let both = [
+        "--member",
+        "alice",
+        "--participant",
+        "alice",
+        "--participant",
+        "carol",
+    ];
+    ok(&of("pair", &both));
+    let why = refused(&of("again", &both));
+    assert!(
+        why.contains("the group 'pair' is this group already"),
+        "{why}"
+    );
+
+    // A proposal that names alice's own inception as a group's is not joined.
+    let log = openkeri(&store, &["log", "export", "alice"]);
+    let inception = openkeri::event::Message::parse_bytes(&log.stdout)
+        .unwrap()
+        .remove(0);
+    let said = inception.event.said().to_string();
+    let record = json!({
+        "said": said, "gid": alice, "route": "/multisig/icp",
+        "event": String::from_utf8(inception.event.raw.clone()).unwrap(),
+        "smids": [alice], "rmids": [alice], "signed": [],
+    });
+    openkeri_store::File::open(&store)
+        .unwrap()
+        .apply(&[Change::put(
+            "cli/proposals",
+            said.as_bytes().to_vec(),
+            record.to_string().into_bytes(),
+        )])
+        .unwrap();
+    let args = [
+        "group", "join", &said, "--member", "alice", "--alias", "team",
+    ];
+    let why = refused(&openkeri(&store, &args));
+    assert!(why.contains("own identifier 'alice' again"), "{why}");
+
+    // The store still opens, and alice is still an identifier that rotates by herself.
+    ok(&openkeri(&store, &["id", "rotate", "alice"]));
+}

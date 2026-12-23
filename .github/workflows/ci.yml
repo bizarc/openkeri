@@ -70,6 +70,21 @@ jobs:
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
 
+  # The command line and the store it keeps, on Windows: the same tests as `check` runs.
+  windows:
+    runs-on: windows-latest
+    steps:
+      # The test data is signed or digested byte for byte, so its line endings stay as they are.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test the store and the command line
+        run: cargo test --locked --no-fail-fast -p openkeri-store -p openkeri-cli
+
   # The ACDC version 2 vectors in tests/data/acdc-v2-keripy/ are what the pinned keripy makes:
   # the script makes them again and fails on any difference. tests/acdc_v2_keripy.rs, run by
   # `check`, holds this crate to them.
@@ -654,6 +669,86 @@ jobs:
           done
           cat "$home/applies"
           grep -q "$apply" "$home/applies"
+
+      # The other direction of a group's exchange: keripy's member starts it. kim issues vic a
+      # credential of its own and grants it as the group, which `kli ipex grant` proposes to
+      # carol's mailbox (`/multisig/exn`). carol reads it, joins with her signature, and sends
+      # the grant, since her key signs first; keripy's grant ends once it holds her signature.
+      # vic takes the grant with both signatures, admits it, and the group's mailbox gives
+      # carol the admit. Run here, before carol's next rotation, while the group's keys are its
+      # members' current ones. keripy 1.3.6 has no `kli ipex apply`, so the group's part starts
+      # with a grant.
+      - name: This crate's command line joins a grant a keripy member proposes for their group
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/cli-witness"
+          wan=BBilc4-L3tFUnfM_wJr4S4OJanAv_VmF_dJNN6vkf2Ha
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          export OPENKERI_STORE="$home/controller.redb"
+          schema="$GITHUB_WORKSPACE/openkeri-net/tests/data/schema.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          kim="$(kli aid --name cli-member --alias kim)"
+          vic="$(kli aid --name cli-verifier --alias vic)"
+          team="$("$cli" group show team --json | jq -r .pre)"
+          test -n "$kim" && test -n "$vic" && test -n "$team"
+          timeout 60 kli oobi resolve --name cli-member --oobi-alias vic \
+            --oobi "http://127.0.0.1:5642/oobi/$vic/witness/$wan"
+          timeout 60 kli oobi resolve --name cli-verifier --oobi-alias kim \
+            --oobi "http://127.0.0.1:5642/oobi/$kim/witness/$wan"
+          kli vc schema import --name cli-member --schema "$schema"
+          kli vc schema import --name cli-verifier --schema "$schema"
+          timeout 120 kli vc registry incept --name cli-member --alias kim --registry-name kims
+          timeout 120 kli vc create --name cli-member --alias kim --registry-name kims \
+            --schema "$schema_said" --recipient "$vic" --data '{"LEI": "5493001KJTIIGC8Y1R17"}' \
+            | tee "$home/kims"
+          said="$(sed -n 's/^\(E[A-Za-z0-9_-]\{43\}\) has been created\.$/\1/p' "$home/kims")"
+          test -n "$said"
+          timeout 180 kli ipex grant --name cli-member --alias team --said "$said" \
+            --recipient "$vic" > "$home/group-grant" 2>&1 &
+          granter=$!
+          grant=""
+          for _ in $(seq 1 30); do
+            "$cli" mailbox read carol --json > /dev/null
+            "$cli" pending --json > "$home/group-pending"
+            grant="$(jq -r --arg team "$team" '[.pending[]
+              | select(.kind == "group exchange" and .pre == $team and (.type | startswith("grant ")))
+              | .said][0] // empty' "$home/group-pending")"
+            if [ -n "$grant" ]; then break; fi
+            sleep 2
+          done
+          if [ -z "$grant" ]; then
+            kill "$granter" 2>/dev/null || true
+            cat "$home/group-pending" "$home/group-grant"
+            exit 1
+          fi
+          joined="$("$cli" exchange join team "$grant" --json)"
+          echo "$joined"
+          echo "$joined" | jq -e --arg vic "$vic" \
+            '.joined and .step == "grant" and .to == $vic and .waiting == false and .lead and (.hosts | length == 1)'
+          if ! wait "$granter"; then
+            cat "$home/group-grant"
+            exit 1
+          fi
+          cat "$home/group-grant"
+          for _ in $(seq 1 10); do
+            timeout 60 kli ipex list --name cli-verifier --alias vic --poll --said --type grant \
+              > "$home/group-grants" 2>&1 || true
+            if grep -q "$grant" "$home/group-grants"; then break; fi
+            sleep 2
+          done
+          cat "$home/group-grants"
+          grep -q "$grant" "$home/group-grants"
+          timeout 120 kli ipex admit --name cli-verifier --alias vic --said "$grant"
+          kli vc list --name cli-verifier --alias vic --said | tee "$home/group-held"
+          grep -q "$said" "$home/group-held"
+          for _ in $(seq 1 10); do
+            "$cli" mailbox read team --wait 2 > /dev/null
+            if "$cli" exchange show "$grant" --json | jq -e '.message.turn == "answered"'; then
+              break
+            fi
+          done
+          "$cli" exchange show "$grant"
+          "$cli" exchange show "$grant" --json | jq -e '.message.turn == "answered"'
 
       # A partial rotation: a group of kim and carol, where either member's next key is enough
       # to rotate, rotates with carol's key alone. Her key comes into use at place 0 from place
@@ -1582,6 +1677,36 @@ jobs:
           timeout 60 kli vc import --name holder --file "$home/cli-private.cesr" || true
           kli vc list --name holder --alias holder --said | tee "$home/cli-private-held"
           grep -q "$said" "$home/cli-private-held"
+
+      # The reverse: `kli vc create --private` writes a nonce at the top and another in the
+      # attributes, and the command line takes the credential's stream and verifies it.
+      - name: This crate's command line verifies a private credential keripy issues
+        if: ${{ !cancelled() }}
+        run: |
+          home="$RUNNER_TEMP/credentials"
+          cli="$GITHUB_WORKSPACE/target/debug/openkeri"
+          schema="$GITHUB_WORKSPACE/openkeri-cli/tests/data/private.json"
+          schema_said="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$id"])' "$schema")"
+          kli vc schema import --name issuer --schema "$schema"
+          issuer="$(kli aid --name issuer --alias issuer)"
+          test -n "$issuer"
+          timeout 120 kli vc create --name issuer --alias issuer --registry-name checks \
+            --schema "$schema_said" --recipient "$issuer" --private \
+            --data '{"LEI": "5493001KJTIIGC8Y1R17"}' | tee "$home/private-issued"
+          said="$(sed -n 's/^\(E[A-Za-z0-9_-]\{43\}\) has been created\.$/\1/p' "$home/private-issued")"
+          test -n "$said"
+          kli vc export --name issuer --alias issuer --said "$said" --full > "$home/keripy-private.out"
+          # `kli vc export` may print before the stream; the stream starts at its first message.
+          python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(b[b.index(b"{"):])' \
+            "$home/keripy-private.out" "$home/keripy-private.cesr"
+          # A store of its own that holds only the schema, so the stream alone verifies.
+          export OPENKERI_STORE="$home/private-looker.redb"
+          "$cli" schema add "$schema"
+          "$cli" credential import "$home/keripy-private.cesr" --json \
+            | jq -e --arg s "$said" '.credentials | index($s) != null'
+          "$cli" credential verify "$said" --json | tee "$home/private-report" | jq -e '.ok'
+          "$cli" credential show "$said" --json \
+            | jq -e '(.credential.u | type) == "string" and (.credential.a.u | type) == "string" and .credential.u != .credential.a.u'
 
       # The credential exchange (IPEX) from this crate's command line, both ways, through
       # mailboxes at keripy's witness. carol grants keripy's holder a credential and

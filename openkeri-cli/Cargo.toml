@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-cli"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ name = "openkeri"
 path = "src/main.rs"
 
 [dependencies]
-openkeri = { path = "..", version = "0.11.0" }
+openkeri = { path = "..", version = "0.11.1" }
 openkeri-net = { path = "../openkeri-net", version = "0.9.1" }
 openkeri-store = { path = "../openkeri-store", version = "0.10.1" }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "derive", "env", "wrap_help"] }

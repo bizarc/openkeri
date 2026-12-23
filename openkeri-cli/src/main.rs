@@ -202,7 +202,7 @@ fn main() -> ExitCode {
 
 fn failed(error: &Error, json: bool) -> ExitCode {
     if json {
-        println!("{}", serde_json::json!({ "ok": false, "error": error.0 }));
+        out::line(&serde_json::json!({ "ok": false, "error": error.0 }).to_string());
     } else {
         eprintln!("openkeri: {}", error.0);
     }

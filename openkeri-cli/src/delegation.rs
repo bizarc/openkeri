@@ -15,7 +15,7 @@
 //! holds. The delegator's `mailbox read` keeps what came, `delegation list` shows it, and
 //! `delegation approve` takes it by its digest.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -138,9 +138,7 @@ pub fn write_out(path: Option<&PathBuf>, stream: &[u8], json: bool) -> Result<()
     match (path, json) {
         (Some(path), _) => std::fs::write(path, stream)
             .or_else(|e| fail(format!("could not write {}: {e}", path.display()))),
-        (None, false) => std::io::stdout()
-            .write_all(stream)
-            .or_else(|e| fail(format!("could not write the stream: {e}"))),
+        (None, false) => crate::out::bytes(stream),
         (None, true) => Ok(()),
     }
 }

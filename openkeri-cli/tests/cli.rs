@@ -697,3 +697,36 @@ fn an_older_copy_of_the_store_is_refused_until_it_is_sealed() {
     let shown = json(&run(&store, None, &["keeper", "show", "--json"], None));
     assert_eq!(shown["sealed"], true);
 }
+
+/// A reader that closes the pipe, as `head` does, ends no command in a crash: each does its
+/// work and gives its own exit code.
+#[test]
+fn a_closed_pipe_is_no_crash() {
+    let store = dir().join("store.redb");
+    ok(&openkeri(&store, &["keeper", "new", "--tier", "test"]));
+    ok(&openkeri(&store, &["id", "new", "alice"]));
+    let closed = |args: &[&str]| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_openkeri"))
+            .args(args)
+            .env("OPENKERI_STORE", &store)
+            .env("OPENKERI_PASSCODE", PASSCODE)
+            .env_remove("OPENKERI_PASSCODE_FILE")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let ended = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&ended.stderr).into_owned();
+        assert!(!said.contains("panicked"), "{args:?}: {said}");
+        ended.status.code()
+    };
+    assert_eq!(closed(&["id", "show", "alice"]), Some(0));
+    assert_eq!(closed(&["id", "rotate", "alice", "--json"]), Some(0));
+    assert_eq!(closed(&["log", "export", "alice"]), Some(0));
+    assert_eq!(closed(&["id", "show", "nobody", "--json"]), Some(1));
+    // The rotation was made, though nobody read its report.
+    let shown = json(&openkeri(&store, &["id", "show", "alice", "--json"]));
+    assert_eq!(shown["sn"], 1, "{shown}");
+}

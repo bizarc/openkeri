@@ -706,10 +706,15 @@ jobs:
           timeout 180 kli ipex grant --name cli-member --alias team --said "$said" \
             --recipient "$vic" > "$home/group-grant" 2>&1 &
           granter=$!
+          # Left running after a failure, it would read what the next steps send kim.
+          trap 'kill "$granter" 2>/dev/null || true' EXIT
           grant=""
           for _ in $(seq 1 30); do
-            "$cli" mailbox read carol --json > /dev/null
-            "$cli" pending --json > "$home/group-pending"
+            # With --json the reason a command fails is on standard output.
+            "$cli" mailbox read carol --json > "$home/group-read" \
+              || { cat "$home/group-read" "$home/group-grant"; exit 1; }
+            "$cli" pending --json > "$home/group-pending" \
+              || { cat "$home/group-pending" "$home/group-grant"; exit 1; }
             grant="$(jq -r --arg team "$team" '[.pending[]
               | select(.kind == "group exchange" and .pre == $team and (.type | startswith("grant ")))
               | .said][0] // empty' "$home/group-pending")"
@@ -717,11 +722,11 @@ jobs:
             sleep 2
           done
           if [ -z "$grant" ]; then
-            kill "$granter" 2>/dev/null || true
-            cat "$home/group-pending" "$home/group-grant"
+            cat "$home/group-read" "$home/group-pending" "$home/group-grant"
             exit 1
           fi
-          joined="$("$cli" exchange join team "$grant" --json)"
+          joined="$("$cli" exchange join team "$grant" --json)" \
+            || { echo "$joined"; cat "$home/group-pending" "$home/group-grant"; exit 1; }
           echo "$joined"
           echo "$joined" | jq -e --arg vic "$vic" \
             '.joined and .step == "grant" and .to == $vic and .waiting == false and .lead and (.hosts | length == 1)'

@@ -376,7 +376,7 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     let (acme, _, acme_oobi) = party(&dir, "acme", &services);
     let (alice, _, alice_oobi) = party(&dir, "alice", &services);
     let (bob, _, bob_oobi) = party(&dir, "bob", &services);
-    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    let (carol, carol_pre, carol_oobi) = party(&dir, "carol", &services);
     ok(&openkeri(
         &alice,
         &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
@@ -537,6 +537,60 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     let admitted = json(&openkeri(
         &carol,
         &["exchange", "admit", "carol", &onward, "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+
+    // bob starts one: he grants carol, as the group, a credential of his own that alice does not
+    // hold. alice, whose key signs first, sends it as she joins, with what verifies it.
+    ok(&openkeri(
+        &bob,
+        &["registry", "new", "bob", "bobs", "--wait", "5"],
+    ));
+    let made = json(&openkeri(
+        &bob,
+        &[
+            "credential",
+            "issue",
+            "bob",
+            "--registry",
+            "bobs",
+            "--schema",
+            SCHEMA_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &carol_pre,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let bobs = text(&made["credential"]);
+    let started = json(&openkeri(
+        &bob,
+        &[
+            "exchange", "grant", "team", &bobs, "--to", "carol", "--json",
+        ],
+    ));
+    assert_eq!(started["waiting"], true, "{started}");
+    let started = text(&started["said"]);
+    read(&alice, "alice");
+    assert!(pending(&alice).to_string().contains(&started));
+    let joined = json(&openkeri(
+        &alice,
+        &["exchange", "join", "team", &started, "--json"],
+    ));
+    assert_eq!(joined["waiting"], false, "{joined}");
+    assert_eq!(joined["lead"], true, "{joined}");
+    assert_eq!(
+        joined["hosts"].as_array().map(Vec::len),
+        Some(1),
+        "{joined}"
+    );
+    read(&carol, "carol");
+    let admitted = json(&openkeri(
+        &carol,
+        &["exchange", "admit", "carol", &started, "--json"],
     ));
     assert_eq!(admitted["verified"], true, "{admitted}");
 

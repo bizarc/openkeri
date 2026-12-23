@@ -287,17 +287,20 @@ names it.
 
 A group's keys are one current key of each member, and its next keys are
 the next key digests each member committed to; the threshold is every
-member unless `--threshold` says otherwise. The coordination is keripy's:
-a member proposes an event in an exchange message (`/multisig/icp`,
-`/multisig/rot` or `/multisig/ixn`) that carries its own signature on the
-event, signed under the member's latest establishment event, and sends it
-to each other member's mailbox under the topic `multisig`, wrapped in a
-forwarding message as for a delegation request. `mailbox read` keeps the
-proposal for `group list` and gives the signatures it carries to the log,
-which gathers them. Each member that agrees joins, which sends its own
-signature on the same event. Once the signatures meet the threshold, the
-member that holds them finishes: the event goes into the log and to the
-group's witnesses.
+member unless `--threshold` says otherwise. A group that would have the
+identifier of one the controller holds already is refused: a group of
+one member with that member's own witnesses and thresholds is the member
+itself, and the same members with the same settings are the same group.
+The coordination is keripy's: a member proposes an event in an exchange
+message (`/multisig/icp`, `/multisig/rot` or `/multisig/ixn`) that
+carries its own signature on the event, signed under the member's latest
+establishment event, and sends it to each other member's mailbox under
+the topic `multisig`, wrapped in a forwarding message as for a
+delegation request. `mailbox read` keeps the proposal for `group list`
+and gives the signatures it carries to the log, which gathers them. Each
+member that agrees joins, which sends its own signature on the same
+event. Once the signatures meet the threshold, the member that holds
+them finishes: the event goes into the log and to the group's witnesses.
 
 Before a group rotates, each member rotates its own identifier, and each
 holds the others' logs since (an introduction, or `log import`): the

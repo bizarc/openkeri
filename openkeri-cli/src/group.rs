@@ -614,6 +614,31 @@ fn holds_its_next(session: &Session, member: &str) -> Result<()> {
     }
 }
 
+/// Refuses a group whose identifier the controller holds already, as an identifier of its own
+/// or as another group: an inception with the same keys, next keys, witnesses and thresholds
+/// has the same identifier. A group of one member that takes its member's settings is the
+/// member itself.
+fn own_already(session: &Session, gid: &str) -> Result<()> {
+    if let Some((alias, _)) = party::aliases(session.file())?
+        .into_iter()
+        .find(|(_, pre)| pre == gid)
+    {
+        return fail(format!(
+            "this group would be the controller's own identifier '{alias}' again: a group needs \
+             another participant, or witnesses or a threshold that '{alias}' did not begin with"
+        ));
+    }
+    if let Some((alias, _)) = party::groups(session.file())?
+        .into_iter()
+        .find(|(_, group)| group["pre"] == gid)
+    {
+        return fail(format!(
+            "the group '{alias}' is this group already: the same members with the same settings"
+        ));
+    }
+    Ok(())
+}
+
 fn new(c: New, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     alias_free(&session, &c.alias)?;
@@ -654,6 +679,7 @@ fn new(c: New, global: &Global) -> Result<()> {
         }),
     )?;
     let gid = plain(&made["pre"]);
+    own_already(&session, &gid)?;
     session.call("party.own", json!({ "pre": gid }))?;
     let record = json!({ "pre": gid, "member": member, "smids": members, "rmids": members });
     session.put(GROUP, &c.alias, &record.to_string());
@@ -761,6 +787,7 @@ fn join(c: Join, global: &Global) -> Result<()> {
             let Some(alias) = c.alias.clone() else {
                 return fail("a group's inception needs a local name: give --alias");
             };
+            own_already(&session, &proposed.gid)?;
             alias_free(&session, &alias)?;
             session.put(GROUP, &alias, &group.to_string());
             session.call("party.own", json!({ "pre": proposed.gid }))?;

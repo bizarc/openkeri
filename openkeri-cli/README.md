@@ -451,6 +451,11 @@ at once if its own signature made enough, or else at its next `mailbox
 read`. Messages to the group arrive when a member runs `mailbox read`
 with the group's alias.
 
+A keripy member's grant comes without the credential's registry. `exchange
+join` signs it all the same, as keripy does, and says that the credential
+could not be verified here. To verify it first, import the credential's
+stream (`credential import`) before you join.
+
 ### Streams
 
 | command | does |

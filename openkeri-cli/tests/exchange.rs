@@ -582,6 +582,7 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     ));
     assert_eq!(joined["waiting"], false, "{joined}");
     assert_eq!(joined["lead"], true, "{joined}");
+    assert_eq!(joined["registry_held"], true, "{joined}");
     assert_eq!(
         joined["hosts"].as_array().map(Vec::len),
         Some(1),

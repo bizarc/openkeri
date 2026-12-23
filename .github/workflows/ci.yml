@@ -729,7 +729,7 @@ jobs:
             || { echo "$joined"; cat "$home/group-pending" "$home/group-grant"; exit 1; }
           echo "$joined"
           echo "$joined" | jq -e --arg vic "$vic" \
-            '.joined and .step == "grant" and .to == $vic and .waiting == false and .lead and (.hosts | length == 1)'
+            '.joined and .step == "grant" and .to == $vic and .waiting == false and .lead and .registry_held == false and (.hosts | length == 1)'
           if ! wait "$granter"; then
             cat "$home/group-grant"
             exit 1

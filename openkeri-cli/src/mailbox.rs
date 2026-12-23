@@ -144,6 +144,12 @@ fn read(c: Read, global: &Global) -> Result<()> {
         let mut topics: BTreeMap<String, u64> = BTreeMap::new();
         for delivery in &deliveries {
             *topics.entry(delivery.topic.clone()).or_default() += 1;
+            // Anyone may send to a mailbox: what is no message at all is refused, and the read
+            // goes on past it, or it would stop every read after this one.
+            if let Err(e) = Message::parse_bytes(&delivery.message) {
+                refused.push(json!(e.0));
+                continue;
+            }
             // A request for approval waits for the delegator's operator, who approves it with
             // 'openkeri delegation approve': it is kept, not taken into the log.
             if delivery.topic == "/delegate"

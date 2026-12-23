@@ -600,3 +600,72 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     let no = openkeri(&bob, &["exchange", "join", "team", &said]);
     assert!(refused(&no).contains("no message"), "{}", refused(&no));
 }
+
+/// Two members of a group sign a message of the exchange and tell a third, who never joined the
+/// group and does not hold its log. Its mailbox read notes the message, and goes on past it.
+#[test]
+fn a_mailbox_is_read_past_a_message_of_a_group_not_joined() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (alice, _, alice_oobi) = party(&dir, "alice", &services);
+    let (bob, _, bob_oobi) = party(&dir, "bob", &services);
+    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    for (store, others) in [
+        (&alice, [("bob", &bob_oobi), ("carol", &carol_oobi)]),
+        (&bob, [("alice", &alice_oobi), ("carol", &carol_oobi)]),
+        (&carol, [("alice", &alice_oobi), ("bob", &bob_oobi)]),
+    ] {
+        for (name, oobi) in others {
+            ok(&openkeri(
+                store,
+                &["oobi", "resolve", oobi, "--alias", name],
+            ));
+        }
+    }
+    let mut group = vec!["group", "new", "team", "--member", "alice"];
+    for name in ["alice", "bob", "carol"] {
+        group.extend(["--participant", name]);
+    }
+    group.extend([
+        "--threshold",
+        "2",
+        "--witness",
+        "w0",
+        "--wait",
+        "5",
+        "--json",
+    ]);
+    let icp = text(&json(&openkeri(&alice, &group))["said"]);
+    read(&bob, "bob");
+    let args = [
+        "group", "join", &icp, "--member", "bob", "--alias", "team", "--wait", "5",
+    ];
+    ok(&openkeri(&bob, &args));
+    read(&alice, "alice");
+    ok(&openkeri(&alice, &["group", "finish", &icp, "--wait", "5"]));
+
+    // The group asks carol for a credential. alice proposes the message and bob signs it, and
+    // each tells carol, whose store holds no log of the group.
+    let args = [
+        "exchange",
+        "apply",
+        "team",
+        "--to",
+        "carol",
+        "--schema",
+        SCHEMA_SAID,
+        "--json",
+    ];
+    let apply = text(&json(&openkeri(&alice, &args))["said"]);
+    read(&bob, "bob");
+    ok(&openkeri(&bob, &["exchange", "join", "team", &apply]));
+    let mailbox = ["mailbox", "read", "carol", "--wait", "1", "--json"];
+    let first = json(&openkeri(&carol, &mailbox));
+    assert!(
+        first["hosts"][0]["messages"].as_u64().unwrap() >= 3,
+        "{first}"
+    );
+    // The place moved on: nothing is left to read, and the store still takes what comes next.
+    let next = json(&openkeri(&carol, &mailbox));
+    assert_eq!(next["hosts"][0]["messages"], 0, "{next}");
+}

@@ -263,6 +263,10 @@ fn note_proposal(session: &mut Session, message: &Message) -> Result<()> {
         return Ok(());
     }
     if let Some(mut kept) = record(session, GROUP_EXCHANGE, &said)? {
+        // A group the controller has not joined: there is nothing to gather or send for it.
+        if group_of(session, event.pre())?.is_none() {
+            return Ok(());
+        }
         // Another member's signature: where it makes enough, the message goes out.
         send_when_complete(session, &mut kept)?;
         session.put(GROUP_EXCHANGE, &said, &kept.to_string());

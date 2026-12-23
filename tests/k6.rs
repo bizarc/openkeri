@@ -390,10 +390,10 @@ impl World {
             again.identifiers().collect::<Vec<_>>(),
             self.v1.identifiers().collect::<Vec<_>>()
         );
-        for id in self.v1.identifiers() {
+        for id in self.v1.identifiers().map(Result::unwrap) {
             assert_eq!(
-                format!("{:?}", again.registry(id, &log)),
-                format!("{:?}", self.v1.registry(id, &log))
+                format!("{:?}", again.registry(&id).unwrap()),
+                format!("{:?}", self.v1.registry(&id).unwrap())
             );
         }
         let again = registry::Registries::open(&states, &log).unwrap();
@@ -401,10 +401,10 @@ impl World {
             again.identifiers().collect::<Vec<_>>(),
             self.states.identifiers().collect::<Vec<_>>()
         );
-        for rd in self.states.identifiers() {
+        for rd in self.states.identifiers().map(Result::unwrap) {
             assert_eq!(
-                format!("{:?}", again.registry(rd, &log)),
-                format!("{:?}", self.states.registry(rd, &log))
+                format!("{:?}", again.registry(&rd).unwrap()),
+                format!("{:?}", self.states.registry(&rd).unwrap())
             );
         }
     }
@@ -434,7 +434,7 @@ fn a_registry_states_a_credential_issued_and_revoked_in_the_open() {
     w.states.process(rip.clone(), &w.log).unwrap();
     w.states.process(rip.clone(), &w.log).unwrap();
     let rd = rip.said().to_string();
-    assert_eq!(w.states.registry(&rd, &w.log).unwrap().issuer, issuer.pre);
+    assert_eq!(w.states.registry(&rd).unwrap().unwrap().issuer, issuer.pre);
 
     let made = credential_as(&issuer.terms(Some(&rd), None), format).unwrap();
     assert!(w.problems(&made)[0].contains("does not show the credential as issued"));
@@ -541,7 +541,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
         &mut w,
     );
     assert_eq!(
-        w.states.state(&rd, made.said(), &w.log),
+        w.states.state(&rd, made.said()).unwrap(),
         State::Hidden(None)
     );
     assert!(w.problems(&made)[0].contains("blinded event of the registry is not disclosed"));
@@ -554,15 +554,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
     // With the salt, every event opens, and the credential is issued. Another salt opens none.
     let opened = |w: &mut World, salt: &[u8]| {
         w.states
-            .disclose_with_salt(
-                &rd,
-                salt,
-                Tier::Test,
-                &[made.said()],
-                &states,
-                Some(bound),
-                &w.log,
-            )
+            .disclose_with_salt(&rd, salt, Tier::Test, &[made.said()], &states, Some(bound))
             .unwrap()
     };
     assert_eq!(opened(&mut w, b"anothersalt12345"), 0);
@@ -575,7 +567,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
     let revoked = Blinded::bound(&blind(3), made.said(), "revoked", bound.0, bound.1).unwrap();
     let revoked_at = publish(3, &revoked, &mut issuer, &mut w);
     assert!(matches!(
-        w.states.state(&rd, made.said(), &w.log),
+        w.states.state(&rd, made.said()).unwrap(),
         State::Hidden(Some(_))
     ));
     assert!(!w.report(&made, false).ok);
@@ -583,7 +575,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
     let attached = revoked.attachment().unwrap();
     assert!(attached.starts_with("-b"));
     w.states
-        .disclose(&rd, Blinded::read(&attached).unwrap().remove(0), &w.log)
+        .disclose(&rd, Blinded::read(&attached).unwrap().remove(0))
         .unwrap();
     let report = w.report(&made, false);
     assert_eq!(
@@ -596,7 +588,7 @@ fn a_blinded_registry_tells_the_state_only_to_whoever_holds_the_salt() {
 
     // A block that no event of the registry published is not taken in.
     let stray = Blinded::new(&blind(9), made.said(), "issued").unwrap();
-    assert!(w.states.disclose(&rd, stray, &w.log).is_err());
+    assert!(w.states.disclose(&rd, stray).is_err());
 
     // A registry may mix open and blinded events.
     let open = registry::update(&rd, 4, &prior, DT, made.said(), "issued", format).unwrap();
@@ -628,7 +620,7 @@ fn a_bound_update_names_a_key_event_the_recipient_log_holds() {
     let bup = registry::blind_update(rip.said(), 1, rip.said(), DT, &block.d, format).unwrap();
     issuer.anchor(vec![bup.anchor().unwrap()], &mut w.log);
     w.states.process(bup, &w.log).unwrap();
-    w.states.disclose(rip.said(), block, &w.log).unwrap();
+    w.states.disclose(rip.said(), block).unwrap();
     assert!(w.problems(&made)[0].contains("bound to a key event"));
     w.reopens();
 }
@@ -1782,7 +1774,6 @@ fn a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies() {
             &[&set.aggregate],
             &["issued", "revoked"],
             None,
-            &w.log,
         )
         .unwrap();
     let bulk::Anchor::Registry(standing) = check(

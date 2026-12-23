@@ -772,8 +772,8 @@ fn a_mailbox_holds_up_to_its_limit_of_waiting_queries() {
         mailbox.wait(&format!("asker {n}"), &a.pre, &one);
     }
     assert_eq!(mailbox.answer(&log, &a.pre, T0).unwrap(), mailbox::WAITING);
-    assert_eq!(mailbox.count("asker 0", "/replay"), 0);
-    assert!(mailbox.count("asker 1", "/replay") > 0);
+    assert_eq!(mailbox.count("asker 0", "/replay").unwrap(), 0);
+    assert!(mailbox.count("asker 1", "/replay").unwrap() > 0);
 }
 
 /// Each query that waits keeps a place of its own in the store, and a mailbox opened again
@@ -801,7 +801,7 @@ fn each_waiting_query_keeps_a_place_of_its_own_in_the_store() {
     let mut reopened = Mailbox::open(&store).unwrap();
     assert_eq!(reopened.answer(&log, &a.pre, T0).unwrap(), 3);
     for asker in ["x", "y", "z"] {
-        assert!(reopened.count(asker, "/replay") > 0, "{asker}");
+        assert!(reopened.count(asker, "/replay").unwrap() > 0, "{asker}");
     }
 }
 
@@ -812,15 +812,18 @@ fn the_time_a_trim_gives_a_message_is_kept_under_its_place() {
     let mut stored = Stored::new(Mailbox::new(), Memory::new()).unwrap();
     stored
         .update(|m| {
-            m.put("a", "/receipt", b"first");
-            m.put("a", "/receipt", b"second");
+            m.put("a", "/receipt", b"first").unwrap();
+            m.put("a", "/receipt", b"second").unwrap();
         })
         .unwrap();
-    assert_eq!(stored.update(|m| m.trim(T1, None, None)).unwrap(), 0);
+    assert_eq!(
+        stored.update(|m| m.trim(T1, None, None).unwrap()).unwrap(),
+        0
+    );
     let (_, store) = stored.into_parts();
     let mut again = Mailbox::open(&store).unwrap();
-    assert_eq!(again.trim(T3, Some(T2), None), 2);
-    assert_eq!(again.count("a", "/receipt"), 0);
+    assert_eq!(again.trim(T3, Some(T2), None).unwrap(), 2);
+    assert_eq!(again.count("a", "/receipt").unwrap(), 0);
 }
 
 /// A forwarding message is an exchange message on the route `/fwd`: one on another route is

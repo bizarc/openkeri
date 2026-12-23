@@ -170,10 +170,10 @@ impl Gathering {
         if label(&event)? == "exn" {
             // An exchange message is signed with the group's keys as the log holds them.
             let group = routed::sender(&event).to_string();
-            let Some(kel) = log.kel(&group) else {
+            let Some(kel) = log.read(&group)? else {
                 return err(format!("the log of the group {group} is not held"));
             };
-            let (Some(state), Some(established)) = (kel.state(), kel.last_establishment()) else {
+            let (Some(state), Some(established)) = (kel.state(), kel.last_establishment()?) else {
                 return err(format!("the log of the group {group} holds no events"));
             };
             return Ok(Self {
@@ -187,11 +187,9 @@ impl Gathering {
         }
         let state = log.state_after(&Message::new(event.clone(), vec![]))?;
         let prior_next = match event.ilk() {
-            "rot" | "drt" => event.sn()?.checked_sub(1).and_then(|at| {
-                let kel = log.kel(event.pre())?;
-                let prior = kel.state_at(at)?;
-                Some((prior.next.clone(), prior.next_threshold.clone()))
-            }),
+            "rot" | "drt" => log
+                .prior(event.pre(), event.sn()?)?
+                .map(|prior| (prior.next, prior.next_threshold)),
             _ => None,
         };
         Ok(Self {
@@ -305,9 +303,8 @@ impl Gathering {
         // key is among the group's keys.
         let member = match self.endorsed_at.is_some() && listed("smids").is_empty() {
             true => log
-                .kel(sender)
-                .and_then(|kel| kel.state().map(|state| state.keys.clone()))
-                .is_some_and(|keys| keys.iter().any(|k| self.keys.contains(k))),
+                .latest(sender)?
+                .is_some_and(|state| state.keys.iter().any(|k| self.keys.contains(k))),
             false => listed("smids")
                 .iter()
                 .chain(&listed("rmids"))

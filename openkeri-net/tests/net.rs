@@ -126,6 +126,7 @@ impl Served {
     fn receipts(&self, pre: &str, sn: u128) -> u64 {
         self.host.with(|witness, _| {
             witness::tally(&witness.log, pre, sn)
+                .unwrap()
                 .map(|tally| tally.receipts)
                 .unwrap_or(0)
         })
@@ -197,7 +198,7 @@ async fn a_controller_finds_its_witnesses_and_gathers_their_receipts() {
         .unwrap();
     assert_eq!(made, 5);
     assert!(round.witnessed());
-    assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 3);
+    assert_eq!(witness::tally(&log, &pre, 0).unwrap().unwrap().receipts, 3);
     for served in &witnesses {
         assert_eq!(served.receipts(&pre, 0), 3);
     }
@@ -209,7 +210,13 @@ async fn a_controller_finds_its_witnesses_and_gathers_their_receipts() {
     for message in client.log(url, &pre, None).await.unwrap() {
         validator.receive(message, Source::Remote).unwrap();
     }
-    assert_eq!(witness::tally(&validator, &pre, 0).unwrap().receipts, 3);
+    assert_eq!(
+        witness::tally(&validator, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        3
+    );
     let receipts = client.receipts(url, &pre, 0).await.unwrap().unwrap();
     assert_eq!(receipts.witness_signatures.len(), 3);
     assert_eq!(client.receipts(url, &pre, 7).await.unwrap(), None);
@@ -218,7 +225,7 @@ async fn a_controller_finds_its_witnesses_and_gathers_their_receipts() {
         .await
         .unwrap();
     assert_eq!(state.sn, 0);
-    assert_eq!(notice::compare(&state, &validator), Standing::Same);
+    assert_eq!(notice::compare(&state, &validator).unwrap(), Standing::Same);
     assert!(client
         .key_state(url, &pre, &witnesses[0].pre, &validator, asker)
         .await
@@ -285,7 +292,7 @@ async fn a_witness_that_is_down_is_silent_and_the_others_still_agree() {
         .await
         .unwrap();
     assert!(round.witnessed());
-    assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 2);
+    assert_eq!(witness::tally(&log, &pre, 0).unwrap().unwrap().receipts, 2);
     for served in &witnesses {
         assert_eq!(served.receipts(&pre, 0), 2);
     }
@@ -338,7 +345,7 @@ async fn gossiped(over: Over, scheme: &str, client: Client) {
             .all(|w| !w.host.with(|w, _| w.gossip_due()))
     })
     .await;
-    assert_eq!(witnesses[0].host.gossip().await, 0);
+    assert_eq!(witnesses[0].host.gossip().await.unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -437,7 +444,7 @@ async fn an_introduction_that_points_elsewhere_is_followed_and_not_forever() {
         .unwrap_err();
     assert!(refused.0.contains("more introductions"), "{refused}");
     assert_eq!(circle.asked.load(Ordering::SeqCst), 4);
-    assert!(endpoints.locations(&witness.pre).is_empty());
+    assert!(endpoints.locations(&witness.pre).unwrap().is_empty());
 
     // A witness whose URL is not known is not visited: it is silent.
     let visit = Visit {
@@ -625,7 +632,10 @@ async fn a_controller_hands_its_log_to_a_watcher_which_answers_for_it() {
     let stream = round.message().encode_bytes().unwrap();
     client.publish(&url, &stream).await.unwrap();
     assert_eq!(
-        host.with(|watcher, _| witness::tally(&watcher.log, &pre, 0).unwrap().receipts),
+        host.with(|watcher, _| witness::tally(&watcher.log, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts),
         1
     );
     let state = client

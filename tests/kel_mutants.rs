@@ -308,9 +308,10 @@ fn a_sweep_leaves_in_memory_the_log_of_an_event_that_still_waits() {
     assert!(Arc::ptr_eq(&before, &stored.kel(y.pre()).unwrap()));
 }
 
-/// The sweep tries in full an event whose log is out of memory, which reads that log back.
+/// The sweep looks at the latest event of a log out of memory, and leaves the log there where
+/// the waiting event does not follow it.
 #[test]
-fn a_sweep_reads_back_the_log_of_a_waiting_event_out_of_memory() {
+fn a_sweep_leaves_in_the_store_the_log_of_an_event_that_still_waits() {
     let mut stored = through(1);
     let a = incept(&terms()).unwrap();
     let b = sealer(vec![]);
@@ -321,11 +322,11 @@ fn a_sweep_reads_back_the_log_of_a_waiting_event_out_of_memory() {
         .update(|log| log.receive(signed(a2, &signer(1)), Source::Remote))
         .unwrap()
         .unwrap();
-    // The event of the second drops the first from memory; the sweep then reads it back.
+    // The event of the second drops the first from memory, and the sweep does not bring it back.
     let b1 = interact(b.pre(), 1, b.said(), vec![]).unwrap();
     take(&mut stored, signed(b1, &signer(11)));
     assert_eq!(stored.escrowed().len(), 1);
-    assert_eq!(stored.in_memory(), 2);
+    assert_eq!(stored.in_memory(), 1);
 }
 
 // Logs in memory.
@@ -409,7 +410,7 @@ fn a_fork_that_comes_twice_is_recorded_once() {
             Outcome::Duplicitous
         );
     }
-    assert_eq!(log.kel(icp.pre()).unwrap().forks().len(), 1);
+    assert_eq!(log.kel(icp.pre()).unwrap().forks().unwrap().len(), 1);
 }
 
 // Receipts.
@@ -465,12 +466,18 @@ fn a_receipt_that_adds_to_an_event_is_stored() {
     let (_, store) = stored.into_parts();
     let log = Log::open(&store).unwrap();
     let kel = log.kel(icp.pre()).unwrap();
-    assert_eq!(kel.message_at(0).unwrap().receipts.len(), 1);
+    assert_eq!(kel.message_at(0).unwrap().unwrap().receipts.len(), 1);
 }
 
 /// How many receipts by key the log holds for the event at 0 of `pre`.
 fn receipts_held(log: &Log, pre: &str) -> usize {
-    log.kel(pre).unwrap().message_at(0).unwrap().receipts.len()
+    log.kel(pre)
+        .unwrap()
+        .message_at(0)
+        .unwrap()
+        .unwrap()
+        .receipts
+        .len()
 }
 
 /// A receipt part of which waits keeps what verified; one part of which is refused keeps
@@ -685,7 +692,7 @@ fn a_log_backed_by_registrars_is_read_back_through_its_store() {
     let mut stored = Stored::new(Log::new(), Memory::new()).unwrap();
     let outcome = stored
         .update(|log| {
-            log.anchored_on_ledger(icp.pre(), icp.said(), &r0);
+            log.anchored_on_ledger(icp.pre(), icp.said(), &r0).unwrap();
             log.receive(signed(icp.clone(), &signer(1)), Source::Remote)
         })
         .unwrap()
@@ -709,7 +716,15 @@ fn self_endorsed_store() -> (Memory, [Event; 2]) {
             vec![by.sign_indexed(&event.raw, 0)],
         );
         stored.update(|log| log.process(message)).unwrap().unwrap();
-        assert_eq!(stored.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
+        assert_eq!(
+            stored
+                .kel(event.pre())
+                .unwrap()
+                .endorsements_at(0)
+                .unwrap()
+                .len(),
+            1
+        );
     }
     let (_, store) = stored.into_parts();
     (store, events)
@@ -725,7 +740,14 @@ fn a_log_read_back_from_its_store_keeps_its_endorsements_whatever_the_escrow_lim
     log.escrow_limit = 0;
     // One log is in memory, as it was read when the log opened; the other is read back now.
     for event in &events {
-        assert_eq!(log.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
+        assert_eq!(
+            log.kel(event.pre())
+                .unwrap()
+                .endorsements_at(0)
+                .unwrap()
+                .len(),
+            1
+        );
     }
     assert_eq!(log.escrow_limit, 0);
 }
@@ -738,7 +760,14 @@ fn a_log_loaded_from_its_store_keeps_its_endorsements_whatever_the_escrow_limit(
     log.escrow_limit = 0;
     log.load(&store).unwrap();
     for event in &events {
-        assert_eq!(log.kel(event.pre()).unwrap().endorsements_at(0).len(), 1);
+        assert_eq!(
+            log.kel(event.pre())
+                .unwrap()
+                .endorsements_at(0)
+                .unwrap()
+                .len(),
+            1
+        );
     }
     // The limit holds again once the store is taken in.
     assert_eq!(log.escrow_limit, 0);

@@ -164,7 +164,10 @@ fn a_witness_receipts_the_first_version_it_sees_and_discards_another() {
     assert_eq!(first.event.said(), icp.said());
     assert_eq!(first.witness_signatures.len(), 1);
     assert_eq!(first.witness_signatures[0].index, 0);
-    assert_eq!(witness::tally(&w0.log, &pre, 0).unwrap().receipts, 1);
+    assert_eq!(
+        witness::tally(&w0.log, &pre, 0).unwrap().unwrap().receipts,
+        1
+    );
     // The same event again gets the same receipt.
     let again = receipt_of(
         w0.witness(signed(icp.clone(), &signer(1)), Source::Local)
@@ -185,7 +188,13 @@ fn a_witness_receipts_the_first_version_it_sees_and_discards_another() {
         Witnessed::Discarded
     );
     assert_eq!(
-        w0.log.kel(&pre).unwrap().event_at(1).unwrap().said(),
+        w0.log
+            .kel(&pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         a.said()
     );
 
@@ -217,6 +226,39 @@ fn a_witness_receipts_the_first_version_it_sees_and_discards_another() {
 }
 
 #[test]
+fn a_receipt_that_arrives_before_its_event_is_joined_to_it() {
+    // An inception that names one witness under a threshold of one.
+    let icp = incept(&terms(1, &[0], 1)).unwrap();
+    let pre = icp.pre().to_string();
+    let mut w0 = Witness::new(witness_key(0)).unwrap();
+    let r0 = receipt_of(
+        w0.witness(signed(icp.clone(), &signer(1)), Source::Local)
+            .unwrap(),
+    );
+
+    let mut validator = Log::new();
+    // The witness receipt reaches the validator before the event it receipts: it waits.
+    assert_eq!(
+        validator.receive(r0, Source::Remote).unwrap(),
+        Outcome::Escrowed(Escrow::Receipt)
+    );
+    assert!(validator.kel(&pre).is_none());
+
+    // The event arrives carrying no receipt of its own. It must gather the receipt that waited
+    // for it and, meeting the threshold of one, be taken in — the receipt not left stranded,
+    // which before this fix left both waiting until a restart.
+    assert_eq!(
+        validator
+            .receive(signed(icp.clone(), &signer(1)), Source::Remote)
+            .unwrap(),
+        Outcome::Accepted
+    );
+    assert!(validator.kel(&pre).is_some());
+    // Nothing is left waiting.
+    assert!(validator.escrowed().is_empty());
+}
+
+#[test]
 fn a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts() {
     let mut w0 = Witness::new(witness_key(0)).unwrap();
     let mut w1 = Witness::new(witness_key(1)).unwrap();
@@ -242,13 +284,26 @@ fn a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts() {
     );
     assert_eq!(w0.receipt(from_w1.clone()).unwrap(), 1);
     assert_eq!(w0.receipt(from_w1).unwrap(), 0);
-    assert_eq!(witness::tally(&w0.log, &pre, 1).unwrap().receipts, 2);
+    assert_eq!(
+        witness::tally(&w0.log, &pre, 1).unwrap().unwrap().receipts,
+        2
+    );
     let variant = interact(&pre, 1, icp.said(), vec![json!({ "d": icp.said() })]).unwrap();
     let mut of_variant = Message::new(receipt(&pre, 1, variant.said()).unwrap(), vec![]);
     of_variant.witness_signatures = vec![witness_key(1).sign_indexed(&variant.raw, 1)];
     refused(w0.receipt(of_variant), "another version");
-    assert_eq!(witness::tally(&w0.log, &pre, 1).unwrap().receipts, 2);
-    assert_eq!(w0.receipts(&pre, 1).unwrap().witness_signatures.len(), 2);
+    assert_eq!(
+        witness::tally(&w0.log, &pre, 1).unwrap().unwrap().receipts,
+        2
+    );
+    assert_eq!(
+        w0.receipts(&pre, 1)
+            .unwrap()
+            .unwrap()
+            .witness_signatures
+            .len(),
+        2
+    );
 
     // The exception to first seen: a rotation at the place of an interaction supersedes it.
     let rot = rotate(&rotation(&pre, 1, icp.said(), 1, 1, 1)).unwrap();
@@ -258,7 +313,13 @@ fn a_witness_takes_a_rotation_that_supersedes_and_other_witnesses_receipts() {
     );
     assert_eq!(recovered.event.said(), rot.said());
     assert_eq!(
-        w0.log.kel(&pre).unwrap().event_at(1).unwrap().said(),
+        w0.log
+            .kel(&pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         rot.said()
     );
     // The superseded interaction does not come back.
@@ -315,10 +376,19 @@ fn the_controller_spreads_receipts_round_robin_in_two_passes() {
     assert!(visits <= 2 * witnesses.len());
     assert!(round.witnessed());
     for w in &witnesses {
-        assert_eq!(witness::tally(&w.log, &pre, 0).unwrap().receipts, 3);
+        assert_eq!(
+            witness::tally(&w.log, &pre, 0).unwrap().unwrap().receipts,
+            3
+        );
     }
     // The controller's own log took the event once its receipts met the tally.
-    assert_eq!(witness::tally(&controller, &pre, 0).unwrap().receipts, 3);
+    assert_eq!(
+        witness::tally(&controller, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        3
+    );
     assert_eq!(round.message().witness_signatures.len(), 3);
     refused(
         round.visited(&mut controller, Answer::Silent),
@@ -354,19 +424,34 @@ fn the_controller_spreads_receipts_round_robin_in_two_passes() {
     }
     assert_eq!(visits, 2 * witnesses.len());
     assert_eq!(
-        witness::tally(&witnesses[1].log, &pre, 0).unwrap().receipts,
+        witness::tally(&witnesses[1].log, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
         3
     );
     assert_eq!(
-        witness::tally(&witnesses[2].log, &pre, 0).unwrap().receipts,
+        witness::tally(&witnesses[2].log, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
         3
     );
     // The last to answer gave its receipt after the others' second turn: two passes are the most.
     assert_eq!(
-        witness::tally(&witnesses[0].log, &pre, 0).unwrap().receipts,
+        witness::tally(&witnesses[0].log, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
         2
     );
-    assert_eq!(witness::tally(&controller, &pre, 0).unwrap().receipts, 3);
+    assert_eq!(
+        witness::tally(&controller, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        3
+    );
 
     // A forged answer is refused.
     let mut controller = Log::new();
@@ -417,21 +502,16 @@ fn a_tally_can_make_agreement_immune_and_a_validator_may_ask_for_more() {
     shown.witness_signatures = vec![witness_key(0).sign_indexed(&icp.raw, 0)];
     let mut validator = Log::new();
     assert_eq!(validator.process(shown).unwrap(), Outcome::Accepted);
-    assert!(witness::agreed(&validator, &pre, 0, None));
-    assert!(!witness::agreed(
-        &validator,
-        &pre,
-        0,
-        Some(witness::ample(3))
-    ));
+    assert!(witness::agreed(&validator, &pre, 0, None).unwrap());
+    assert!(!witness::agreed(&validator, &pre, 0, Some(witness::ample(3))).unwrap());
     let mut more = Message::new(receipt(&pre, 0, icp.said()).unwrap(), vec![]);
     more.witness_signatures = vec![
         witness_key(1).sign_indexed(&icp.raw, 1),
         witness_key(2).sign_indexed(&icp.raw, 2),
     ];
     assert_eq!(validator.process(more).unwrap(), Outcome::Receipted(2));
-    assert!(witness::agreed(&validator, &pre, 0, Some(3)));
-    assert!(!witness::agreed(&validator, &pre, 1, None));
+    assert!(witness::agreed(&validator, &pre, 0, Some(3)).unwrap());
+    assert!(!witness::agreed(&validator, &pre, 1, None).unwrap());
 }
 
 // ---- the delegator ----
@@ -504,11 +584,15 @@ fn a_delegator_approves_a_local_delegated_event_it_has_verified() {
     );
     let seal = delegation::approve(&log, &sent, Source::Local, Policy::default()).unwrap();
     assert_eq!(seal, json!({ "i": pre, "s": "0", "d": dip.said() }));
-    assert!(delegation::approval(&log, &delegator.pre, &dip).is_none());
+    assert!(delegation::approval(&log, &delegator.pre, &dip)
+        .unwrap()
+        .is_none());
 
     // Approval is the seal in the delegator's log. Its receipt tells the others where.
     let at = delegator.anchor(vec![seal], &mut log);
-    let told = delegation::approval(&log, &delegator.pre, &dip).unwrap();
+    let told = delegation::approval(&log, &delegator.pre, &dip)
+        .unwrap()
+        .unwrap();
     assert_eq!(told.seal_source, Some((at, delegator.prior.clone())));
     assert_eq!(log.process_local(sent.clone()).unwrap(), Outcome::Accepted);
 
@@ -1162,7 +1246,8 @@ fn an_exchange_holds_each_message_to_its_place() {
         .unwrap()
         .event_at(1)
         .unwrap()
-        .clone();
+        .unwrap()
+        .into_owned();
     let direct = ipex::grant(
         &to_verifier,
         &x.credential,
@@ -1353,11 +1438,14 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
     let b = version(vec![json!({ "d": icp.said() })], 1);
 
     let mut watchers = [Watcher::new(), Watcher::new(), Watcher::new()];
-    assert_eq!(watch::poll(&[&watchers[0]], &pre, 1), Agreement::Unknown);
+    assert_eq!(
+        watch::poll(&[&watchers[0]], &pre, 1).unwrap(),
+        Agreement::Unknown
+    );
     for w in &mut watchers {
         assert_eq!(w.see(inception.clone()).unwrap(), Outcome::Accepted);
     }
-    let pool = |w: &[Watcher; 3]| watch::poll(&[&w[0], &w[1], &w[2]], &pre, 2);
+    let pool = |w: &[Watcher; 3]| watch::poll(&[&w[0], &w[1], &w[2]], &pre, 2).unwrap();
     assert_eq!(
         pool(&watchers),
         Agreement::Agreed {
@@ -1366,11 +1454,16 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
         }
     );
     assert_eq!(
-        watch::poll(&[&watchers[0]], &pre, 2),
+        watch::poll(&[&watchers[0]], &pre, 2).unwrap(),
         Agreement::Short { have: 1, need: 2 }
     );
     assert_eq!(
-        watchers[0].state(&pre, T0).unwrap().to_sad().unwrap()["s"],
+        watchers[0]
+            .state(&pre, T0)
+            .unwrap()
+            .unwrap()
+            .to_sad()
+            .unwrap()["s"],
         "0"
     );
     // One watcher is ahead: no contradiction.
@@ -1383,11 +1476,11 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
 
     // A juror beside a watcher that then sees both keeps the pair as evidence.
     let mut juror = Juror::new();
-    assert_eq!(juror.examine(&watchers[0].log), 0);
+    assert_eq!(juror.examine(&watchers[0].log).unwrap(), 0);
     assert_eq!(watchers[0].see(b.clone()).unwrap(), Outcome::Duplicitous);
-    assert_eq!(juror.examine(&watchers[0].log), 1);
-    assert_eq!(juror.examine(&watchers[0].log), 0);
-    let evidence = juror.evidence(&pre)[0].clone();
+    assert_eq!(juror.examine(&watchers[0].log).unwrap(), 1);
+    assert_eq!(juror.examine(&watchers[0].log).unwrap(), 0);
+    let evidence = juror.evidence(&pre).unwrap()[0].clone();
     assert_eq!(evidence.sn, 1);
     assert_eq!(evidence.held.event.said(), a.event.said());
     assert_eq!(evidence.other.event.said(), b.event.said());
@@ -1405,18 +1498,30 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
         juror.receipt(&unknown, &watchers[0].log),
         "holds no duplicitous event",
     );
-    assert_eq!(juror.evidence(&pre)[0].other.witness_signatures.len(), 2);
+    assert_eq!(
+        juror.evidence(&pre).unwrap()[0]
+            .other
+            .witness_signatures
+            .len(),
+        2
+    );
 
     // A judge that holds only the inception checks the evidence for itself.
     let mut second = Juror::new();
-    second.take(evidence.clone());
-    let given = second.evidence(&pre)[0].clone();
+    second.take(evidence.clone()).unwrap();
+    let given = second.evidence(&pre).unwrap()[0].clone();
     assert_eq!(
         watch::judge(&watchers[2].log, &given),
         Verdict::Duplicitous { sn: 1 }
     );
     // The judge's own logs are not changed by weighing.
-    assert!(watchers[2].log.kel(&pre).unwrap().event_at(1).is_none());
+    assert!(watchers[2]
+        .log
+        .kel(&pre)
+        .unwrap()
+        .event_at(1)
+        .unwrap()
+        .is_none());
     // Evidence that does not prove itself is not taken on the juror's word.
     let mut unsigned = given.clone();
     unsigned.other.signatures.clear();
@@ -1452,7 +1557,7 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
         .iter_mut()
         .map(|w| w.receipt(&pre, 1).unwrap())
         .collect();
-    assert_eq!(watch::tally(&signing[0].log, &pre, 1, &pool), 1);
+    assert_eq!(watch::tally(&signing[0].log, &pre, 1, &pool).unwrap(), 1);
     assert_eq!(
         signing[0].see(receipts[1].clone()).unwrap(),
         Outcome::Receipted(1)
@@ -1462,8 +1567,11 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
         signing[0].see(receipts[2].clone()).unwrap(),
         Outcome::Escrowed(Escrow::Receipt)
     );
-    assert_eq!(watch::tally(&signing[0].log, &pre, 1, &pool), 2);
-    assert_eq!(watch::tally(&signing[0].log, &pre, 1, &pool[2..]), 0);
+    assert_eq!(watch::tally(&signing[0].log, &pre, 1, &pool).unwrap(), 2);
+    assert_eq!(
+        watch::tally(&signing[0].log, &pre, 1, &pool[2..]).unwrap(),
+        0
+    );
     assert!(witness::immune(3, 0).unwrap().contains(&2));
 
     // A rotation that supersedes is recovery, not duplicity: a juror finds nothing in it.
@@ -1477,23 +1585,16 @@ fn watchers_compare_what_they_were_shown_and_a_judge_weighs_a_jurors_evidence() 
         log.process(signed(rot, &signer(62))).unwrap(),
         Outcome::Recovered(1)
     );
-    assert_eq!(Juror::new().examine(&log), 0);
-    assert_eq!(log.kel(plain.pre()).unwrap().superseded().len(), 1);
+    assert_eq!(Juror::new().examine(&log).unwrap(), 0);
+    assert_eq!(log.kel(plain.pre()).unwrap().superseded().unwrap().len(), 1);
 
     // A juror's evidence, stored and opened again, is the same evidence.
     use openkeri::store::{Memory, Stored};
-    let found: Vec<_> = juror.evidence(&pre).into_iter().cloned().collect();
+    let found: Vec<_> = juror.evidence(&pre).unwrap();
     assert!(!found.is_empty());
     let (_, store) = Stored::new(juror, Memory::new()).unwrap().into_parts();
     let again = Juror::open(&store).unwrap();
-    assert_eq!(
-        again
-            .evidence(&pre)
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        found
-    );
+    assert_eq!(again.evidence(&pre).unwrap(), found);
 }
 
 // keep the unused-import lint honest about what the row's surface is

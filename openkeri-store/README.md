@@ -45,9 +45,10 @@ let outcome = log.update(|log| log.process(message))??;
 - **One process at a time.** A second open of a file fails while the first
   is held. Clones of a `File` share it inside one process, and
   `openkeri::store::Scoped` gives each holder tables of its own.
-- **The state is in memory.** The file is the record; reads come from
-  memory. A log larger than memory needs a store that is read through,
-  which this is not yet.
+- **What is read from it is the state's to say.** A state opened with
+  `open` holds everything in memory, and the file is its record. One opened
+  with `open_through` reads the file for what it does not hold. The store
+  keeps up to 8 MiB of the file's pages in memory.
 
 The file is a [redb](https://docs.rs/redb) database: pure Rust, with no C
 library to build.

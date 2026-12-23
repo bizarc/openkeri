@@ -11,8 +11,9 @@ is not published (`publish = false`; the `openkeri` crate excludes `tools/`).
 binary on this host, each with its own store and a configuration that sets
 only what a test needs (addresses, keys, what the watcher and the observer
 follow, and how often they fetch). Every other setting is the service's
-default: `cache` (10,000 logs), `mailbox` (30 days, 10 MB), `hold` (30
-seconds). `--setting cache=100` adds a setting to every configuration.
+default: `cache` (the latest event of 10,000 logs), `mailbox` (30 days, 10
+MB), `hold` (30 seconds). `--setting cache=100` adds a setting to every
+configuration.
 
 It then drives traffic through `openkeri-net`'s client at a fixed rate, one
 operation every 1/rate seconds, chosen by weight:
@@ -74,10 +75,11 @@ hold.
   events for the witnesses and the watcher, registry events and the
   interactions that anchor them for the registrar and the observer. At most
   8,192 bytes a key event for a witness and the watcher, and 4,096 bytes an
-  event for the registrar and the observer (`*_bytes_per_event`). A healthy
-  run on macOS stored about 1,100 bytes a key event at the witness, 1,800 at
-  the watcher, and 1,500 to 1,600 at the registrar and observer; the bound is
-  room for redb's pages, not for a store that keeps what it should not.
+  event for the registrar and the observer (`*_bytes_per_event`). Healthy
+  runs of 20 minutes on macOS stored 1,800 to 3,200 bytes a key event at the
+  witness and the watcher, and 1,900 to 3,300 bytes an event at the registrar
+  and the observer: the events, the index they are read back by, and redb's
+  pages. The file grows in steps, so a short run can come out at either end.
 
 The process exits 0 on a pass and 1 on a fail. `openkeri-stress judge DIR`
 judges a run again from what it wrote, with other bounds, or a soak while it

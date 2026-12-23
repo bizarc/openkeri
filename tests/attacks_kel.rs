@@ -143,11 +143,18 @@ fn snapshot(log: &Log, pre: &str) -> (Option<KeyState>, Vec<String>, Vec<String>
         return (None, vec![], vec![]);
     };
     let replay = kel
-        .replay_messages()
+        .replay_messages(0)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
         .iter()
         .map(|m| m.encode().unwrap())
         .collect();
-    let forks = kel.forks().iter().map(|m| m.encode().unwrap()).collect();
+    let forks = kel
+        .forks()
+        .unwrap()
+        .iter()
+        .map(|m| m.encode().unwrap())
+        .collect();
     (kel.state().cloned(), replay, forks)
 }
 
@@ -214,8 +221,20 @@ fn duplicity_an_immune_tally_lets_only_the_first_version_gather_its_receipts() {
     // discarded, and the tally of the version held stays at one.
     refused(pool[0].receipt(b_by_1.clone()), "another version");
     refused(pool[1].receipt(a_by_0.clone()), "another version");
-    assert_eq!(witness::tally(&pool[0].log, &pre, 1).unwrap().receipts, 1);
-    assert_eq!(witness::tally(&pool[1].log, &pre, 1).unwrap().receipts, 1);
+    assert_eq!(
+        witness::tally(&pool[0].log, &pre, 1)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        1
+    );
+    assert_eq!(
+        witness::tally(&pool[1].log, &pre, 1)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        1
+    );
 
     // Step 4: the third witness is shown `a` first, then `b`.
     let a_by_2 = receipt_of(
@@ -234,10 +253,13 @@ fn duplicity_an_immune_tally_lets_only_the_first_version_gather_its_receipts() {
     // Each witness holds and gives only the version it saw first.
     for (w, first, other) in [(0, &a, &b), (1, &b, &a), (2, &a, &b)] {
         let kel = pool[w].log.kel(&pre).unwrap();
-        assert_eq!(kel.event_at(1).unwrap().said(), first.said());
-        assert!(kel.messages().all(|m| m.event.said() != other.said()));
+        assert_eq!(kel.event_at(1).unwrap().unwrap().said(), first.said());
+        assert!(kel
+            .messages()
+            .map(Result::unwrap)
+            .all(|m| m.event.said() != other.said()));
         assert_eq!(
-            pool[w].receipts(&pre, 1).unwrap().event.said(),
+            pool[w].receipts(&pre, 1).unwrap().unwrap().event.said(),
             first.said()
         );
     }
@@ -313,19 +335,21 @@ fn duplicity_with_a_tally_of_one_both_versions_are_valid_and_kept_as_evidence() 
         );
         let kel = validator.kel(&pre).unwrap();
         assert!(kel.is_duplicitous());
-        assert_eq!(kel.forks().len(), 1);
-        assert_eq!(kel.forks()[0].event.said(), second.event.said());
+        assert_eq!(kel.forks().unwrap().len(), 1);
+        assert_eq!(kel.forks().unwrap()[0].event.said(), second.event.said());
         assert_eq!(kel.state().cloned(), state);
-        assert_eq!(kel.event_at(1).unwrap().said(), first.event.said());
+        assert_eq!(kel.event_at(1).unwrap().unwrap().said(), first.event.said());
         let replayed: Vec<String> = kel
-            .replay_messages()
+            .replay_messages(0)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
             .iter()
             .map(|m| m.event.said().to_string())
             .collect();
         assert_eq!(replayed, [icp.said(), first.event.said()]);
         // A witness's receipt of the fork does not join the version held.
         refused(validator.process(late.clone()), "does not hold");
-        assert_eq!(validator.kel(&pre).unwrap().forks().len(), 1);
+        assert_eq!(validator.kel(&pre).unwrap().forks().unwrap().len(), 1);
     }
 
     // A watcher that sees both keeps the pair as evidence. A judge that holds only the
@@ -334,7 +358,7 @@ fn duplicity_with_a_tally_of_one_both_versions_are_valid_and_kept_as_evidence() 
     watcher.see(inception.clone()).unwrap();
     watcher.see(shown_a.clone()).unwrap();
     assert_eq!(watcher.see(shown_b.clone()).unwrap(), Outcome::Duplicitous);
-    let evidence = watcher.juror.evidence(&pre)[0].clone();
+    let evidence = watcher.juror.evidence(&pre).unwrap()[0].clone();
     assert_eq!(evidence.held.event.said(), a.said());
     assert_eq!(evidence.other.event.said(), b.said());
     let mut judge = Log::new();
@@ -348,7 +372,7 @@ fn duplicity_with_a_tally_of_one_both_versions_are_valid_and_kept_as_evidence() 
     // witness's: it records who saw it. A receipt by a key that is not a witness makes nothing
     // valid: the other version with only such a receipt proves nothing to a judge.
     let mut juror = Juror::new();
-    juror.examine(&watcher.log);
+    juror.examine(&watcher.log).unwrap();
     let unreceipted = Message::new(receipt(&pre, 1, b.said()).unwrap(), vec![]);
     let stranger = (wit(9), witness_key(9).sign(&b.raw));
     let forged = Message {
@@ -401,8 +425,8 @@ fn duplicity_a_witness_that_discarded_a_version_opens_again_from_its_store() {
     let (_, store) = stored.into_parts();
     let mut stored = open(store).unwrap();
     let kel = stored.log.kel(&pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), a.said());
-    assert_eq!(kel.forks()[0].event.said(), b.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), a.said());
+    assert_eq!(kel.forks().unwrap()[0].event.said(), b.said());
     assert_eq!(
         stored
             .update(|w| w.witness(signed(b.clone(), 1), Source::Local))
@@ -421,7 +445,7 @@ fn duplicity_a_witness_that_discarded_a_version_opens_again_from_its_store() {
     );
     let (_, store) = stored.into_parts();
     let through = Witness::open_through(witness_key(0), &store, 1).unwrap();
-    assert_eq!(through.log.kel(&pre).unwrap().forks().len(), 1);
+    assert_eq!(through.log.kel(&pre).unwrap().forks().unwrap().len(), 1);
 }
 
 // ---- 4.2 replay ----
@@ -478,7 +502,11 @@ fn replay_old_events_and_receipts_in_order_and_out_of_order_change_nothing() {
     // Step 3: each receipt again, as a receipt message, in both orders. Nothing is added.
     let receipts: Vec<Message> = sent
         .iter()
-        .map(|m| witness::receipts(&log, &pre, m.event.sn().unwrap()).unwrap())
+        .map(|m| {
+            witness::receipts(&log, &pre, m.event.sn().unwrap())
+                .unwrap()
+                .unwrap()
+        })
         .collect();
     for receipt in receipts.iter().chain(receipts.iter().rev()) {
         assert_eq!(log.process(receipt.clone()).unwrap(), Outcome::Receipted(0));
@@ -495,7 +523,13 @@ fn replay_old_events_and_receipts_in_order_and_out_of_order_change_nothing() {
     assert!(log.escrowed().is_empty());
     // The first-seen numbers are those of the first acceptance.
     let kel = log.kel(&pre).unwrap();
-    let numbers: Vec<u128> = kel.replay().iter().map(|(n, _)| *n).collect();
+    let numbers: Vec<u128> = kel
+        .replay()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .iter()
+        .map(|(n, _)| *n)
+        .collect();
     assert_eq!(numbers, [0, 1, 2, 3]);
 }
 
@@ -526,6 +560,7 @@ fn replay_an_older_or_repeated_reply_is_stale_in_any_order() {
     };
     let urls = |held: &Endpoints| -> Vec<String> {
         held.locations(eid.pre())
+            .unwrap()
             .into_iter()
             .map(|e| e.url)
             .collect()
@@ -550,7 +585,10 @@ fn replay_an_older_or_repeated_reply_is_stale_in_any_order() {
         Took::Accepted
     );
     stale(held.process(&role(T0, true), &log));
-    assert!(held.authorized(cid.pre(), "mailbox", &log).is_empty());
+    assert!(held
+        .authorized(cid.pre(), "mailbox", &log)
+        .unwrap()
+        .is_empty());
 
     // Out of order: the newest first. The older ones that follow change nothing.
     let mut held = Endpoints::new();
@@ -567,7 +605,10 @@ fn replay_an_older_or_repeated_reply_is_stale_in_any_order() {
         Took::Accepted
     );
     stale(held.process(&role(T0, true), &log));
-    assert!(held.authorized(cid.pre(), "mailbox", &log).is_empty());
+    assert!(held
+        .authorized(cid.pre(), "mailbox", &log)
+        .unwrap()
+        .is_empty());
     // Another value under the same date and key state is not later either.
     stale(held.process(&location(T2, "http://d.example/"), &log));
     assert_eq!(urls(&held), ["http://c.example/"]);
@@ -697,15 +738,15 @@ fn stale_keys_sign_nothing_new_in_the_log_and_an_old_version_is_evidence() {
         Outcome::Duplicitous
     );
     let kel = &*log.kel(&pre).unwrap();
-    assert_eq!(kel.forks()[0].event.said(), other.said());
-    assert_eq!(kel.event_at(1).unwrap().said(), ixn.said());
+    assert_eq!(kel.forks().unwrap()[0].event.said(), other.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), ixn.said());
     assert_eq!(kel.state().cloned(), before.0);
 
     // The original, signed by key 1 before the rotation, still holds at its own place.
     assert_eq!(log.process(signed(ixn, 1)).unwrap(), Outcome::Duplicate);
     let old = [signer(1).sign_indexed(b"a statement", 0)];
-    assert!(verify::signed_at(kel, 1, b"a statement", &old));
-    assert!(!verify::signed_at(kel, 3, b"a statement", &old));
+    assert!(verify::signed_at(kel, 1, b"a statement", &old).unwrap());
+    assert!(!verify::signed_at(kel, 3, b"a statement", &old).unwrap());
 }
 
 #[test]
@@ -752,6 +793,7 @@ fn stale_keys_cannot_make_a_reply_later_than_the_current_keys_made() {
         assert!(endpoints.process(&misplaced, &log).is_err());
         let urls: Vec<String> = endpoints
             .locations(&pre)
+            .unwrap()
             .into_iter()
             .map(|e| e.url)
             .collect();
@@ -833,7 +875,13 @@ fn stale_keys_neither_issue_nor_revoke_a_credential() {
     let iss_a = tel::issue(a.said(), &registry, T0).unwrap();
     issuer.anchor(&iss_a, 1, &mut log).unwrap();
     registries.process(iss_a.clone(), &log).unwrap();
-    let sealed_a = log.kel(&by).unwrap().event_at(2).unwrap().clone();
+    let sealed_a = log
+        .kel(&by)
+        .unwrap()
+        .event_at(2)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     issuer.rotate(&mut log);
     assert_eq!(
         verify::credential(&a, &log, &registries, &none).status,
@@ -1311,5 +1359,5 @@ fn witnesses_receipts_that_come_later_count_only_from_the_pool_in_force() {
         log.receive(receipt_by(1, Some(1)), Source::Remote).unwrap(),
         Outcome::Accepted
     );
-    assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 2);
+    assert_eq!(witness::tally(&log, &pre, 0).unwrap().unwrap().receipts, 2);
 }

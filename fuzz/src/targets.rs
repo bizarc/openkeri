@@ -302,7 +302,7 @@ fn replay_reaches_the_same_state(log: &Log) {
     let mut messages = Vec::new();
     for pre in log.identifiers() {
         let kel = log.kel(pre).expect("listed");
-        messages.extend(kel.messages().cloned());
+        messages.extend(kel.messages().map(|m| m.expect("in memory").into_owned()));
     }
     let mut replayed = Log::new();
     // Twice over: a delegated event may come before its delegator's log.
@@ -361,18 +361,22 @@ pub fn tel(data: &[u8]) {
         if let Ok(blocks) = Blinded::read(t) {
             for b in blocks {
                 let _ = (b.holds(), b.text());
-                for rd in states.identifiers().cloned().collect::<Vec<_>>() {
-                    let _ = states.disclose(&rd, b.clone(), &log);
+                for rd in states
+                    .identifiers()
+                    .filter_map(Result::ok)
+                    .collect::<Vec<_>>()
+                {
+                    let _ = states.disclose(&rd, b.clone());
                 }
             }
         }
     }
     let registry = world.tel[0].pre();
     for c in &world.credentials {
-        let _ = registries.status(registry, c.said(), &log);
+        let _ = registries.status(registry, c.said());
         let _ = registries.replay(registry, Some(c.said()), &log);
     }
-    oracle::registries_hold_only_the_world(&registries, &log, world);
+    oracle::registries_hold_only_the_world(&registries, world);
 }
 
 // ---- F7 ----
@@ -836,7 +840,7 @@ fn open_everything(store: &dyn Store) {
     };
     oracle::log_holds_only_the_world(&log, world);
     if let Ok(registries) = Registries::open(store, &log) {
-        oracle::registries_hold_only_the_world(&registries, &log, world);
+        oracle::registries_hold_only_the_world(&registries, world);
     }
     let _ = registry::Registries::open(store, &log);
     let _ = Endpoints::open(store, &log);
@@ -924,7 +928,7 @@ pub fn never_accepts_acdc(data: &[u8]) {
     let rest = &data[2 + size..];
     let (log, registries, states) = build(rest);
     oracle::log_holds_only_the_world(&log, world);
-    oracle::registries_hold_only_the_world(&registries, &log, world);
+    oracle::registries_hold_only_the_world(&registries, world);
     let Ok(c) = Credential::from_bytes(credential) else {
         return;
     };
@@ -1078,7 +1082,8 @@ pub fn never_accepts_reply(data: &[u8]) {
             _ => {}
         }
     }
-    for (by, _, record) in endpoints.records().all() {
+    for held in endpoints.records().all() {
+        let (by, _, record) = held.expect("records in memory read back");
         assert_eq!(
             by, world.b,
             "a record held under another identifier than its author"
@@ -1094,6 +1099,7 @@ pub fn never_accepts_reply(data: &[u8]) {
         let want = ["http://old.example/", "http://new.example/"][latest];
         let urls: Vec<String> = endpoints
             .locations(&world.b)
+            .expect("records in memory read back")
             .into_iter()
             .map(|e| e.url)
             .collect();

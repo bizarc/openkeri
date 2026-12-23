@@ -103,14 +103,15 @@ fn after_a_rotation_the_old_key_signs_nothing() {
     // A signature is judged by the keys current at a point in the log.
     let kel = &*log.kel(icp.pre()).unwrap();
     let old = [signer(1).sign_indexed(b"a statement", 0)];
-    assert!(verify::signed_at(kel, 0, b"a statement", &old));
-    assert!(!verify::signed_at(kel, 1, b"a statement", &old));
+    assert!(verify::signed_at(kel, 0, b"a statement", &old).unwrap());
+    assert!(!verify::signed_at(kel, 1, b"a statement", &old).unwrap());
     assert!(verify::signed_at(
         kel,
         2,
         b"a statement",
         &[signer(2).sign_indexed(b"a statement", 0)]
-    ));
+    )
+    .unwrap());
 }
 
 #[test]
@@ -282,8 +283,8 @@ fn two_valid_events_at_one_sequence_number_are_a_fork() {
     let kel = log.kel(icp.pre()).unwrap();
     assert!(kel.is_duplicitous());
     // The log keeps the event it saw first, and holds the other as evidence.
-    assert_eq!(kel.event_at(1).unwrap().said(), first.said());
-    assert_eq!(kel.forks[0].event.said(), second.said());
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), first.said());
+    assert_eq!(kel.forks().unwrap()[0].event.said(), second.said());
 }
 
 #[test]
@@ -312,7 +313,7 @@ fn a_rotation_supersedes_interactions_and_recovers_the_log() {
         (kel.state().unwrap().sn, kel.state().unwrap().said.as_str()),
         (1, recovery.said())
     );
-    assert_eq!(kel.superseded.len(), 2);
+    assert_eq!(kel.superseded().unwrap().len(), 2);
     assert!(!kel.is_duplicitous());
 
     // A second rotation at the same place is a fork: a rotation does not supersede a rotation.
@@ -327,7 +328,7 @@ fn a_rotation_supersedes_interactions_and_recovers_the_log() {
         .unwrap_err()
         .0
         .contains("supersedes"));
-    assert_eq!(log.kel(icp.pre()).unwrap().forks.len(), 1);
+    assert_eq!(log.kel(icp.pre()).unwrap().forks().unwrap().len(), 1);
 }
 
 #[test]
@@ -581,6 +582,7 @@ fn a_credential_of_an_issuer_whose_log_forks_does_not_verify() {
         .kel(&issuer.pre)
         .unwrap()
         .event_at(0)
+        .unwrap()
         .unwrap()
         .said()
         .to_string();
@@ -923,7 +925,14 @@ fn rule_witnesses_a_receipt_message_adds_its_receipts_to_the_event_it_names() {
         Outcome::Receipted(1)
     );
     let held = log.kel(icp.pre()).unwrap();
-    assert_eq!(held.message_at(0).unwrap().witness_signatures.len(), 2);
+    assert_eq!(
+        held.message_at(0)
+            .unwrap()
+            .unwrap()
+            .witness_signatures
+            .len(),
+        2
+    );
 }
 
 // Endorsements.
@@ -936,7 +945,13 @@ fn endorsement(
     at: Option<(u128, String)>,
     key: u8,
 ) -> Message {
-    let icp = log.kel(&party.pre).unwrap().event_at(0).unwrap().clone();
+    let icp = log
+        .kel(&party.pre)
+        .unwrap()
+        .event_at(0)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     let mut message = Message::new(receipt(&party.pre, 0, icp.said()).unwrap(), vec![]);
     message.endorse(
         endorser.into(),
@@ -963,7 +978,7 @@ fn rule_endorsements_name_their_signer() {
         40,
     );
     assert_eq!(log.process(named).unwrap(), Outcome::Receipted(1));
-    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre));
+    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre).unwrap());
 }
 
 #[test]
@@ -1010,7 +1025,7 @@ fn rule_endorsements_that_name_no_event_are_checked_against_the_latest() {
         Outcome::Receipted(1)
     );
     assert_eq!(
-        log.kel(&party.pre).unwrap().endorsements_at(0)[0].at,
+        log.kel(&party.pre).unwrap().endorsements_at(0).unwrap()[0].at,
         Some((1, rot.said().to_string()))
     );
 }
@@ -1281,7 +1296,12 @@ fn rule_recovery_only_where_no_rotation_is_accepted_there_or_later() {
         Outcome::Duplicitous
     );
     assert_eq!(
-        log.kel(&party.pre).unwrap().event_at(1).unwrap().said(),
+        log.kel(&party.pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         ixn.said()
     );
 
@@ -1295,7 +1315,12 @@ fn rule_recovery_only_where_no_rotation_is_accepted_there_or_later() {
         Outcome::Duplicitous
     );
     assert_eq!(
-        log.kel(&party.pre).unwrap().event_at(1).unwrap().said(),
+        log.kel(&party.pre)
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         first.said()
     );
 }
@@ -1327,36 +1352,39 @@ fn rule_first_seen_each_accepted_event_gets_a_number() {
     let ixn = party.ixn(vec![]);
     // Refused, the interaction gets none.
     assert!(log.process(signed(ixn.clone(), &signer(9))).is_err());
-    assert_eq!(log.kel(&party.pre).unwrap().first_seen(ixn.said()), None);
+    assert_eq!(
+        log.kel(&party.pre).unwrap().first_seen(ixn.said()).unwrap(),
+        None
+    );
     party.accept(&ixn, &mut log);
     let kel = log.kel(&party.pre).unwrap();
-    assert_eq!(kel.first_seen(icp.said()), Some(0));
-    assert_eq!(kel.first_seen(ixn.said()), Some(1));
+    assert_eq!(kel.first_seen(icp.said()).unwrap(), Some(0));
+    assert_eq!(kel.first_seen(ixn.said()).unwrap(), Some(1));
 }
 
 #[test]
 fn rule_first_seen_superseded_events_stay() {
     let (log, party, [_, ixn, rot]) = recovered();
     let kel = log.kel(&party.pre).unwrap();
-    assert_eq!(kel.event_at(1).unwrap().said(), rot.said());
-    assert_eq!(kel.superseded().len(), 1);
-    assert_eq!(kel.superseded()[0].event.said(), ixn.said());
-    assert_eq!(kel.first_seen(ixn.said()), Some(1));
+    assert_eq!(kel.event_at(1).unwrap().unwrap().said(), rot.said());
+    assert_eq!(kel.superseded().unwrap().len(), 1);
+    assert_eq!(kel.superseded().unwrap()[0].event.said(), ixn.said());
+    assert_eq!(kel.first_seen(ixn.said()).unwrap(), Some(1));
 }
 
 #[test]
 fn rule_first_seen_the_log_replays_every_event_in_the_order_it_saw_them() {
     let (log, party, [icp, ixn, rot]) = recovered();
     let kel = log.kel(&party.pre).unwrap();
-    let replayed: Vec<(u128, &str)> = kel
+    let replayed: Vec<(u128, String)> = kel
         .replay()
-        .into_iter()
-        .map(|(number, m)| (number, m.event.said()))
+        .map(Result::unwrap)
+        .map(|(number, m)| (number, m.event.said().to_string()))
         .collect();
     // Not the order of sequence numbers: the interaction and the rotation are both at 1.
     assert_eq!(
         replayed,
-        [(0, icp.said()), (1, ixn.said()), (2, rot.said())]
+        [(0, icp.said()), (1, ixn.said()), (2, rot.said())].map(|(n, said)| (n, said.to_string()))
     );
 }
 
@@ -1521,7 +1549,10 @@ fn rule_escrow_a_receipt_for_an_event_not_yet_held() {
     );
     assert!(log.escrowed().is_empty());
     let kel = log.kel(icp.pre()).unwrap();
-    assert_eq!(kel.message_at(0).unwrap().witness_signatures.len(), 2);
+    assert_eq!(
+        kel.message_at(0).unwrap().unwrap().witness_signatures.len(),
+        2
+    );
 }
 
 #[test]
@@ -1543,7 +1574,7 @@ fn rule_escrow_an_endorsement_whose_signers_log_is_not_yet_held() {
     );
     endorser.accept(&icp, &mut log);
     assert!(log.escrowed().is_empty());
-    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre));
+    assert!(log.endorsed_by(&party.pre, 0, &endorser.pre).unwrap());
 }
 
 #[test]

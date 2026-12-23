@@ -134,13 +134,10 @@ fn a_reader_shows_its_name_and_nothing_of_its_store() {
 #[test]
 fn a_cache_shows_what_it_holds_and_its_limit() {
     let fresh = format!("{:?}", Registries::new());
-    assert!(
-        fresh.contains("Cache { held: {}, known: 0, limit: None }"),
-        "{fresh}"
-    );
+    assert!(fresh.contains("Cache { held: {}, limit: None }"), "{fresh}");
     let through = Registries::open_through(&Shared::new(Memory::new()), &Log::new(), 3).unwrap();
     assert!(
-        format!("{through:?}").contains("Cache { held: {}, known: 0, limit: Some(3) }"),
+        format!("{through:?}").contains("Cache { held: {}, limit: Some(3) }"),
         "{through:?}"
     );
 }
@@ -266,10 +263,15 @@ fn issuer_with_registries(count: u8) -> (Log, Issuer, Vec<Transaction>) {
     (log, issuer, rips)
 }
 
-/// Takes what the registries owe their store, and drops it: the store is never written, so a
-/// registry is given only while it is in memory.
-fn forgive(registries: &mut Registries) {
-    registries.changes(&mut Saved::default()).unwrap();
+/// Writes what the registries owe their store.
+fn write(registries: &mut Registries, store: &mut Shared<Memory>) {
+    let changes = registries.changes(&mut Saved::default()).unwrap();
+    store.apply(&changes).unwrap();
+}
+
+/// Whether a registry is in memory, which its form shows.
+fn resident(registries: &Registries, rd: &str) -> bool {
+    format!("{registries:?}").contains(&format!("{rd:?}: Registry"))
 }
 
 #[test]
@@ -284,51 +286,54 @@ fn a_registry_in_memory_is_changed_there_and_not_read_back() {
     issuer.anchor(vec![upd.anchor().unwrap()], &mut log);
     // The store holds nothing of the registry: it is in memory, and changed there.
     registries.process(upd, &log).unwrap();
-    assert_eq!(registries.registry(rd, &log).unwrap().events().count(), 2);
+    assert_eq!(
+        registries.registry(rd).unwrap().unwrap().events().count(),
+        2
+    );
 }
 
 #[test]
 fn the_registry_taken_in_last_stays_in_memory() {
     let (log, _, rips) = issuer_with_registries(2);
     let (lower, higher) = (&rips[0], &rips[1]);
-    let store = Shared::new(Memory::new());
+    let mut store = Shared::new(Memory::new());
     let mut registries = Registries::open_through(&store, &log, 1).unwrap();
     // The registry with the higher digest is taken in first, so it is the older.
     registries.process(higher.clone(), &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     registries.process(lower.clone(), &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     // Taking in an event held already trims the registries to the limit.
     registries.process(lower.clone(), &log).unwrap();
     assert_eq!(registries.in_memory(), 1);
-    assert!(registries.registry(lower.said(), &log).is_some());
-    assert!(registries.registry(higher.said(), &log).is_none());
+    assert!(resident(&registries, lower.said()));
+    assert!(!resident(&registries, higher.said()));
 }
 
 #[test]
 fn the_registry_changed_last_stays_in_memory() {
     let (mut log, mut issuer, rips) = issuer_with_registries(3);
     let (a, b, c) = (&rips[0], &rips[1], &rips[2]);
-    let store = Shared::new(Memory::new());
+    let mut store = Shared::new(Memory::new());
     let mut registries = Registries::open_through(&store, &log, 2).unwrap();
     registries.process(a.clone(), &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     registries.process(b.clone(), &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     // `a`, the lower digest, is changed after `b` was taken in, so `b` is the older.
     let rd = a.said();
     let upd =
         registry::update(rd, 1, rd, DT, CREDENTIAL, "issued", Format::v2(Kind::Json)).unwrap();
     issuer.anchor(vec![upd.anchor().unwrap()], &mut log);
     registries.process(upd, &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     registries.process(c.clone(), &log).unwrap();
-    forgive(&mut registries);
+    write(&mut registries, &mut store);
     registries.process(c.clone(), &log).unwrap();
     assert_eq!(registries.in_memory(), 2);
-    assert!(registries.registry(a.said(), &log).is_some());
-    assert!(registries.registry(b.said(), &log).is_none());
-    assert!(registries.registry(c.said(), &log).is_some());
+    assert!(resident(&registries, a.said()));
+    assert!(!resident(&registries, b.said()));
+    assert!(resident(&registries, c.said()));
 }
 
 // Mutants of src/store.rs that no test can catch, and why (cargo-mutants 27.1.0, 20 December 2026; line numbers at main 0790646).

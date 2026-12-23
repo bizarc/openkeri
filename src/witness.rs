@@ -22,7 +22,7 @@
 //! ([`ample`]), and a validator's own count of an event's receipts
 //! ([`tally`], [`agreed`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
 
 use crate::cesr::IndexedSignature;
@@ -60,11 +60,15 @@ pub struct Witness {
     pub log: Log,
     /// The credential registries of keripy's kind it holds for the issuers that send them.
     pub tel: tel::Registries,
-    /// The events that gained a receipt since the last gossip, by identifier and sequence number.
-    news: BTreeSet<(String, u128)>,
+    /// The events that gained a receipt since the last gossip, by identifier and sequence
+    /// number, the oldest first: at most [`GOSSIPED`].
+    news: VecDeque<(String, u128)>,
     /// What each other witness was told or is known to hold: by the event's digest, then by the
-    /// witness, the places in the witness list of the receipts.
+    /// witness, the places in the witness list of the receipts. Kept for at most [`GOSSIPED`]
+    /// events.
     told: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
+    /// The events of `told`, the oldest first.
+    told_order: VecDeque<String>,
     /// The rounds of gossip made, which turn the order the other witnesses are taken in.
     rounds: usize,
     /// The identifiers whose events the witness signs, where its operator lists them.
@@ -79,7 +83,16 @@ pub struct Witness {
     /// The identifiers whose signed admissions it takes ([`Witness::take_admissions_from`]).
     #[cfg(feature = "codes")]
     operators: Vec<String>,
+    /// The revision of the endpoint records whose admissions it acted on last.
+    #[cfg(feature = "codes")]
+    acted: u64,
 }
+
+/// How many events a witness keeps gossip about: those that wait to be told, and those it knows
+/// the other witnesses were told of. The oldest goes first. A witness out of reach for longer
+/// than this many events is not told their receipts by gossip, and one whose telling is
+/// forgotten may be told a receipt twice, which is harmless.
+const GOSSIPED: usize = 1024;
 
 impl Witness {
     /// A witness with this key, which must be one that cannot rotate.
@@ -95,8 +108,9 @@ impl Witness {
             pre,
             log,
             tel: tel::Registries::new(),
-            news: BTreeSet::new(),
+            news: VecDeque::new(),
             told: BTreeMap::new(),
+            told_order: VecDeque::new(),
             rounds: 0,
             served: None,
             #[cfg(feature = "codes")]
@@ -105,6 +119,8 @@ impl Witness {
             presented: None,
             #[cfg(feature = "codes")]
             operators: Vec::new(),
+            #[cfg(feature = "codes")]
+            acted: 0,
         })
     }
 
@@ -115,8 +131,8 @@ impl Witness {
         Self::opened(signer, store, Log::open_owning(store, &[&pre])?)
     }
 
-    /// The same, read through the store: at most `limit` key event logs in memory, and at most
-    /// `limit` registries, and each of the rest read back and verified again when it is asked
+    /// The same, read through the store: the latest events of at most `limit` key event logs and
+    /// of at most `limit` registries in memory. The rest is read from the store when it is asked
     /// for ([`Log::open_through`]).
     pub fn open_through<S>(signer: Signer, store: &S, limit: usize) -> Result<Self>
     where
@@ -173,7 +189,7 @@ impl Witness {
         ) {
             return Ok((outcome, None));
         }
-        let Some((issuer, backers)) = self.tel.backers_of(&event, &self.log) else {
+        let Some((issuer, backers)) = self.tel.backers_of(&event)? else {
             return Ok((outcome, None));
         };
         let Some(index) = backers.iter().position(|b| *b == self.pre) else {
@@ -206,7 +222,7 @@ impl Witness {
     /// credential's, or every credential's where none is named.
     pub fn registry_replay(&self, registry: &str, credential: Option<&str>) -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        for message in self.tel.replay(registry, credential, &self.log) {
+        for message in self.tel.replay(registry, credential, &self.log)? {
             out.extend(message.encode_bytes()?);
         }
         Ok(out)
@@ -229,21 +245,30 @@ impl Witness {
     #[cfg(feature = "codes")]
     pub fn take_admissions_from(&mut self, operators: Vec<String>) {
         self.operators = operators;
+        self.acted = 0;
     }
 
     /// Acts on the operators' signed admissions in `endpoints` that it has not acted on yet,
     /// admitting or withdrawing each controller named, at `now`. Gives how many it acted on.
     /// [`crate::http::witness`] calls it after each request.
     #[cfg(feature = "codes")]
-    pub fn admissions(&mut self, endpoints: &crate::endpoint::Endpoints, now: &str) -> usize {
-        if self.operators.is_empty() {
-            return 0;
+    pub fn admissions(
+        &mut self,
+        endpoints: &crate::endpoint::Endpoints,
+        now: &str,
+    ) -> Result<usize> {
+        // The same records hold nothing it has not acted on.
+        let revision = endpoints.records().revision();
+        if self.operators.is_empty() || self.acted == revision {
+            return Ok(0);
         }
-        endpoints
-            .admissions(&self.pre, &self.operators)
+        let acted = endpoints
+            .admissions(&self.pre, &self.operators)?
             .iter()
             .filter(|a| self.codes.apply(&a.oid, &a.said, a.admit, now))
-            .count()
+            .count();
+        self.acted = revision;
+        Ok(acted)
     }
 
     /// Whether the witness signs events of this identifier.
@@ -314,11 +339,13 @@ impl Witness {
             Outcome::Escrowed(reason) => Ok(Witnessed::Waits(reason)),
             Outcome::Duplicitous => Ok(Witnessed::Discarded),
             _ => {
-                let kel = self.log.kel(&pre).expect("the event was just taken");
-                let (Some(state), Some(held)) = (kel.state_at(sn), kel.event_at(sn)) else {
+                let Some(kel) = self.log.read(&pre)? else {
                     return err("the log does not hold the event");
                 };
-                let (held, witnesses) = (held.clone(), state.witnesses.clone());
+                let (Some(state), Some(held)) = (kel.state_at(sn)?, kel.event_at(sn)?) else {
+                    return err("the log does not hold the event");
+                };
+                let (held, witnesses) = (held.into_owned(), state.into_owned().witnesses);
                 self.sign_event(&held, &witnesses)
             }
         }
@@ -335,7 +362,7 @@ impl Witness {
         );
         receipt.witness_signatures.push(signature);
         self.log.receive(receipt.clone(), Source::Remote)?;
-        self.news.insert((event.pre().to_string(), event.sn()?));
+        self.gained(event.pre(), event.sn()?);
         Ok(Witnessed::Receipt(Box::new(receipt)))
     }
 
@@ -347,10 +374,7 @@ impl Witness {
         if event.ilk() != "rct" {
             return err("a receipt is a 'rct' message");
         }
-        let held = self
-            .log
-            .kel(event.pre())
-            .and_then(|kel| kel.event_at(event.sn().ok()?).cloned());
+        let held = self.log.event(event.pre(), event.sn()?)?;
         if held.is_some_and(|held| held.said() != event.said()) {
             return err(
                 "the receipt is for another version of the event than the one first seen, and is discarded",
@@ -360,7 +384,7 @@ impl Witness {
         match self.log.receive(receipt, Source::Remote)? {
             Outcome::Receipted(added) => {
                 if added > 0 {
-                    self.news.insert(place);
+                    self.gained(&place.0, place.1);
                 }
                 Ok(added)
             }
@@ -377,12 +401,37 @@ impl Witness {
     /// This is a plan as data, like [`Promulgation`]: the caller's transport makes each visit,
     /// and a visit that fails is given back with [`Witness::untold`]. What was told is kept in
     /// memory only. A witness that restarts tells again, and a receipt told twice is harmless.
-    pub fn gossip(&mut self, fanout: usize) -> Vec<Visit> {
-        let mut out = Vec::new();
+    ///
+    /// An event whose log does not read back from its store stays due, and is the error.
+    pub fn gossip(&mut self, fanout: usize) -> Result<Vec<Visit>> {
+        let (mut out, mut unread) = (Vec::new(), None);
         for (pre, sn) in std::mem::take(&mut self.news) {
-            out.extend(self.gossip_of(&pre, sn, fanout));
+            match self.gossip_of(&pre, sn, fanout) {
+                Ok(visits) => out.extend(visits),
+                Err(e) => {
+                    self.gained(&pre, sn);
+                    unread = Some(e);
+                }
+            }
         }
-        out
+        match unread {
+            // What is planned is made at the next call.
+            Some(e) => {
+                out.iter().for_each(|visit| self.untold(visit));
+                Err(e)
+            }
+            None => Ok(out),
+        }
+    }
+
+    /// Notes an event with receipts to tell of.
+    fn gained(&mut self, pre: &str, sn: u128) {
+        if !self.news.iter().any(|(p, s)| p == pre && *s == sn) {
+            self.news.push_back((pre.to_string(), sn));
+        }
+        while self.news.len() > GOSSIPED {
+            self.news.pop_front();
+        }
     }
 
     /// Whether any event gained a receipt that [`Witness::gossip`] has not yet planned for.
@@ -390,21 +439,27 @@ impl Witness {
         !self.news.is_empty()
     }
 
-    fn gossip_of(&mut self, pre: &str, sn: u128, fanout: usize) -> Vec<Visit> {
-        let Some(kel) = self.log.kel(pre) else {
-            return vec![];
+    fn gossip_of(&mut self, pre: &str, sn: u128, fanout: usize) -> Result<Vec<Visit>> {
+        let Some(kel) = self.log.read(pre)? else {
+            return Ok(vec![]);
         };
-        let (Some(held), Some(state)) = (kel.message_at(sn), kel.state_at(sn)) else {
-            return vec![];
+        let (Some(held), Some(state)) = (kel.message_at(sn)?, kel.state_at(sn)?) else {
+            return Ok(vec![]);
         };
         let Some(own) = state.witnesses.iter().position(|w| *w == self.pre) else {
-            return vec![];
+            return Ok(vec![]);
         };
-        let Ok(receipt) = event::receipt_as(pre, sn, held.event.said(), held.event.format()) else {
-            return vec![];
-        };
+        let receipt = event::receipt_as(pre, sn, held.event.said(), held.event.format())?;
         let n = state.witnesses.len();
-        let told = self.told.entry(held.event.said().to_string()).or_default();
+        let said = held.event.said();
+        if !self.told.contains_key(said) {
+            self.told_order.push_back(said.to_string());
+            if self.told_order.len() > GOSSIPED {
+                let oldest = self.told_order.pop_front();
+                oldest.and_then(|oldest| self.told.remove(&oldest));
+            }
+        }
+        let told = self.told.entry(said.to_string()).or_default();
         let (mut out, mut more) = (Vec::new(), false);
         for step in 0..n.saturating_sub(1) {
             // The others in turn, starting one further along each round.
@@ -434,9 +489,9 @@ impl Witness {
         }
         self.rounds += 1;
         if more {
-            self.news.insert((pre.to_string(), sn));
+            self.gained(pre, sn);
         }
-        out
+        Ok(out)
     }
 
     /// Gives back a gossip visit that was not made: its receipts are due to that witness again.
@@ -450,28 +505,30 @@ impl Witness {
             for signature in &visit.message.witness_signatures {
                 has.remove(&signature.index);
             }
-            self.news.insert((event.pre().to_string(), sn));
+            self.gained(event.pre(), sn);
         }
     }
 
     /// Every witness receipt held for an event, as one `rct` message to pass on.
-    pub fn receipts(&self, pre: &str, sn: u128) -> Option<Message> {
+    pub fn receipts(&self, pre: &str, sn: u128) -> Result<Option<Message>> {
         receipts(&self.log, pre, sn)
     }
 }
 
 /// Every witness receipt a log holds for an event, as one `rct` message.
-pub fn receipts(log: &Log, pre: &str, sn: u128) -> Option<Message> {
-    let kel = log.kel(pre)?;
-    let held = kel.message_at(sn)?;
+pub fn receipts(log: &Log, pre: &str, sn: u128) -> Result<Option<Message>> {
+    let Some(kel) = log.read(pre)? else {
+        return Ok(None);
+    };
+    let Some(held) = kel.message_at(sn)? else {
+        return Ok(None);
+    };
     let event = &held.event;
-    let mut out = Message::new(
-        event::receipt_as(pre, sn, event.said(), event.format()).ok()?,
-        vec![],
-    );
+    let receipt = event::receipt_as(pre, sn, event.said(), event.format())?;
+    let mut out = Message::new(receipt, vec![]);
     out.witness_signatures = held.witness_signatures.clone();
     out.receipts = held.receipts.clone();
-    Some(out)
+    Ok(Some(out))
 }
 
 /// How an event stands with its witnesses.
@@ -487,9 +544,13 @@ pub struct Tally {
 
 /// The tally of the event of `pre` at `sn`, where the log holds it. For a log backed by ledger
 /// registrars, a registrar that anchored the event on its ledger counts as a receipt.
-pub fn tally(log: &Log, pre: &str, sn: u128) -> Option<Tally> {
-    let kel = log.kel(pre)?;
-    let (state, held) = (kel.state_at(sn)?, kel.message_at(sn)?);
+pub fn tally(log: &Log, pre: &str, sn: u128) -> Result<Option<Tally>> {
+    let Some(kel) = log.read(pre)? else {
+        return Ok(None);
+    };
+    let (Some(state), Some(held)) = (kel.state_at(sn)?, kel.message_at(sn)?) else {
+        return Ok(None);
+    };
     let mut by: BTreeSet<usize> = held
         .witness_signatures
         .iter()
@@ -501,27 +562,24 @@ pub fn tally(log: &Log, pre: &str, sn: u128) -> Option<Tally> {
             .filter_map(|(key, _)| state.witnesses.iter().position(|w| w == key)),
     );
     if state.registrar_backers {
-        by.extend(
-            state
-                .witnesses
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| log.on_ledger(pre, held.event.said(), r))
-                .map(|(index, _)| index),
-        );
+        for (index, registrar) in state.witnesses.iter().enumerate() {
+            if log.on_ledger(pre, held.event.said(), registrar)? {
+                by.insert(index);
+            }
+        }
     }
-    Some(Tally {
+    Ok(Some(Tally {
         receipts: by.len() as u64,
         threshold: state.witness_threshold,
         witnesses: state.witnesses.len() as u64,
-    })
+    }))
 }
 
 /// Whether the event has receipts enough: the controller's tally, and the validator's own where
 /// it sets one. A validator that asks for more than the controller did protects itself from a
 /// controller whose tally allows two agreements.
-pub fn agreed(log: &Log, pre: &str, sn: u128, own: Option<u64>) -> bool {
-    tally(log, pre, sn).is_some_and(|t| t.receipts >= t.threshold.max(own.unwrap_or(0)))
+pub fn agreed(log: &Log, pre: &str, sn: u128, own: Option<u64>) -> Result<bool> {
+    Ok(tally(log, pre, sn)?.is_some_and(|t| t.receipts >= t.threshold.max(own.unwrap_or(0))))
 }
 
 /// The tallies M that make agreement immune for `n` witnesses of which at most `f` are faulty:
@@ -771,8 +829,7 @@ impl Promulgation {
         }
         let sn = event.sn()?;
         let accepted = log
-            .kel(pre)
-            .and_then(|kel| kel.event_at(sn).cloned())
+            .event(pre, sn)?
             .is_some_and(|held| held.said() == event.said());
         let waiting = log
             .escrowed()

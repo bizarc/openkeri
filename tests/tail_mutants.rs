@@ -147,7 +147,7 @@ fn witnessed_fork() -> (Watcher, Evidence) {
     watcher.see(inception).unwrap();
     watcher.see(a).unwrap();
     assert_eq!(watcher.see(b).unwrap(), Outcome::Duplicitous);
-    let evidence = watcher.juror.evidence(&pre)[0].clone();
+    let evidence = watcher.juror.evidence(&pre).unwrap()[0].clone();
     (watcher, evidence)
 }
 
@@ -168,7 +168,10 @@ fn receipt_by(evidence: &Evidence, keys: &[u8]) -> Message {
 fn a_juror_keeps_each_watchers_receipt_of_the_other_version_once() {
     let (watcher, _) = witnessed_fork();
     let mut juror = watcher.juror.clone();
-    let evidence = juror.evidence(watcher.log.identifiers().next().unwrap())[0].clone();
+    let evidence = juror
+        .evidence(watcher.log.identifiers().next().unwrap())
+        .unwrap()[0]
+        .clone();
     let pre = evidence.pre.clone();
     assert_eq!(
         juror
@@ -189,7 +192,7 @@ fn a_juror_keeps_each_watchers_receipt_of_the_other_version_once() {
             .unwrap(),
         2
     );
-    let kept: Vec<String> = juror.evidence(&pre)[0]
+    let kept: Vec<String> = juror.evidence(&pre).unwrap()[0]
         .other
         .receipts
         .iter()
@@ -224,7 +227,8 @@ fn evidence_whose_events_are_not_at_its_place_proves_nothing() {
         .unwrap()
         .message_at(1)
         .unwrap()
-        .clone();
+        .unwrap()
+        .into_owned();
     let place = "not at the place the evidence names";
 
     let held_elsewhere = Evidence {
@@ -244,7 +248,8 @@ fn evidence_whose_events_are_not_at_its_place_proves_nothing() {
         .unwrap()
         .message_at(0)
         .unwrap()
-        .clone();
+        .unwrap()
+        .into_owned();
     let held_earlier = Evidence {
         held: inception,
         ..evidence.clone()
@@ -286,7 +291,7 @@ fn a_watcher_opened_through_its_store_is_the_watcher_stored() {
     let again = Watcher::open_through(Some(backer(20)), &store, 4).unwrap();
     assert_eq!(again.pre(), Some(backer(20).public_key()));
     assert_eq!(again.log.kel(&pre).unwrap().state().unwrap().sn, 1);
-    assert_eq!(again.juror.evidence(&pre).len(), 1);
+    assert_eq!(again.juror.evidence(&pre).unwrap().len(), 1);
 }
 
 // ---- ciphers ----
@@ -374,14 +379,14 @@ fn the_one_registrar_of_a_log_is_designated() {
     let icp = incept(&registered(&[0], 1, &block)).unwrap();
     let r0 = backer(0).public_key();
     let mut log = Log::new();
-    log.anchored_on_ledger(icp.pre(), icp.said(), &r0);
+    log.anchored_on_ledger(icp.pre(), icp.said(), &r0).unwrap();
     assert_eq!(
         log.receive(signed(icp.clone(), &signer(1)), Source::Remote)
             .unwrap(),
         Outcome::Accepted
     );
     assert_eq!(
-        registrar::designation(&log, icp.pre(), &r0),
+        registrar::designation(&log, icp.pre(), &r0).unwrap(),
         Some((0, block))
     );
 }
@@ -405,7 +410,7 @@ fn a_witness_with_a_backer_seal_is_not_a_registrar() {
         log.receive(message, Source::Remote).unwrap(),
         Outcome::Accepted
     );
-    assert_eq!(registrar::designation(&log, icp.pre(), &w0), None);
+    assert_eq!(registrar::designation(&log, icp.pre(), &w0).unwrap(), None);
 }
 
 /// A second version of an event the registrar holds is discarded, not anchored.
@@ -473,7 +478,12 @@ fn a_registrar_stores_its_logs() {
     let (_, store) = Stored::new(registrar, Memory::new()).unwrap().into_parts();
     let log = Log::open(&store).unwrap();
     assert_eq!(
-        log.kel(icp.pre()).unwrap().event_at(0).unwrap().said(),
+        log.kel(icp.pre())
+            .unwrap()
+            .event_at(0)
+            .unwrap()
+            .unwrap()
+            .said(),
         icp.said()
     );
 }
@@ -562,12 +572,12 @@ fn a_notice_travels_only_in_a_ksn_reply() {
 fn a_notice_is_compared_without_its_first_seen_number() {
     let (log, pre) = rewitnessed();
     let made = Notice::of(&log.kel(&pre).unwrap(), T0).unwrap();
-    assert_eq!(notice::compare(&made, &log), Standing::Same);
+    assert_eq!(notice::compare(&made, &log).unwrap(), Standing::Same);
     let elsewhere = Notice {
         first_seen: made.first_seen + 7,
         ..made
     };
-    assert_eq!(notice::compare(&elsewhere, &log), Standing::Same);
+    assert_eq!(notice::compare(&elsewhere, &log).unwrap(), Standing::Same);
 }
 
 // ---- bulk issuance, registries, Merkle proofs and ledgers ----
@@ -649,12 +659,12 @@ fn an_observer_counts_the_registry_events_it_takes_from_a_stream() {
     issuer.anchor(vec![upd.anchor().unwrap()], &mut first.log);
     first.registries.process(rip, &first.log).unwrap();
     first.registries.process(upd, &first.log).unwrap();
-    let stream = first.stream(&rd).unwrap();
+    let stream = first.stream(&rd).unwrap().unwrap();
 
     let mut second = Observer::new();
     second.log = first.log.clone();
     assert_eq!(second.take_stream(&stream).unwrap(), 2);
-    assert!(second.registries.registry(&rd, &second.log).is_some());
+    assert!(second.registries.registry(&rd).unwrap().is_some());
 }
 
 /// A proof gives no root for a leaf that is not a digest, where the proof's path names no

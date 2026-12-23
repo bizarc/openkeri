@@ -43,6 +43,10 @@ fn table(name: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> {
 /// The table where the file keeps its own record: its identifier and its count of commits.
 const OWN: &str = "openkeri-store";
 
+/// How many bytes of its file a store keeps in memory: the pages read or written last. The
+/// operating system keeps the file's pages too, so a page not here is seldom read from the disk.
+const PAGES: usize = 8 * 1024 * 1024;
+
 /// A store in one file. A clone is the same file.
 #[derive(Clone)]
 pub struct File {
@@ -274,6 +278,7 @@ fn make(path: &Path) -> Result<()> {
     let id = new_id();
     {
         let database = Builder::new()
+            .set_cache_size(PAGES)
             .create(&new)
             .map_err(|e| failed("make its file", e))?;
         write_own_record(&database, &id, 0)?;
@@ -290,6 +295,7 @@ fn make(path: &Path) -> Result<()> {
 
 fn open_database(path: &Path) -> Result<Database> {
     Builder::new()
+        .set_cache_size(PAGES)
         .set_check_integrity_on_open(true)
         .open(path)
         .map_err(|e| failed("open its file", e))

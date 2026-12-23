@@ -56,7 +56,7 @@ impl Issuer {
 
     fn said_at(&self, sn: u128) -> String {
         let kel = self.log.kel(&self.pre).unwrap();
-        kel.event_at(sn).unwrap().said().into()
+        kel.event_at(sn).unwrap().unwrap().said().into()
     }
 
     fn sn(&self) -> u128 {
@@ -141,11 +141,11 @@ fn version_1(name_the_anchor: bool) {
     refused(tel::Registries::open_through(&store, &stranger.log, 4));
 
     issuer.recover(stolen_at);
-    let check = |held: &tel::Registries, log: &Log| {
-        let status = |c: &str| held.status(vcp.pre(), c, log);
+    let check = |held: &tel::Registries, _log: &Log| {
+        let status = |c: &str| held.status(vcp.pre(), c).unwrap();
         assert!(matches!(status(GOOD), Status::Issued { .. }));
         assert!(matches!(status(BAD), Status::NotIssued));
-        assert!(held.registry(theirs.pre(), log).is_none());
+        assert!(held.registry(theirs.pre()).unwrap().is_none());
     };
     check(
         &tel::Registries::open(&store, &issuer.log).unwrap(),
@@ -163,7 +163,7 @@ fn version_1(name_the_anchor: bool) {
     let whole = tel::Registries::open(&store, &issuer.log).unwrap();
     let through = tel::Registries::open_through(&store, &issuer.log, 1).unwrap();
     for held in [whole, through] {
-        let status = held.status(vcp.pre(), BAD, &issuer.log);
+        let status = held.status(vcp.pre(), BAD).unwrap();
         assert!(matches!(status, Status::Issued { .. }), "{status:?}");
     }
 }
@@ -195,14 +195,14 @@ fn a_blinded_registry_store_opens_after_a_recovery_without_the_events_it_undid()
     };
     let first = blinded(1, rip.said(), "issued");
     take(&mut issuer, &mut held, &first);
-    held.update(|r| r.disclose(rip.registry(), block("issued"), &issuer.log))
+    held.update(|r| r.disclose(rip.registry(), block("issued")))
         .unwrap()
         .unwrap();
     // The thief's: two updates, the first one's block, and a registry.
     let stolen_at = issuer.sn() + 1;
     let second = blinded(2, first.said(), "revoked");
     take(&mut issuer, &mut held, &second);
-    held.update(|r| r.disclose(rip.registry(), block("revoked"), &issuer.log))
+    held.update(|r| r.disclose(rip.registry(), block("revoked")))
         .unwrap()
         .unwrap();
     let third = blinded(3, second.said(), "issued");
@@ -225,11 +225,11 @@ fn a_blinded_registry_store_opens_after_a_recovery_without_the_events_it_undid()
         all
     };
     for held in open(&issuer) {
-        let kept = held.registry(rip.registry(), &issuer.log).unwrap();
+        let kept = held.registry(rip.registry()).unwrap().unwrap();
         assert_eq!(kept.events().count(), 2);
-        assert!(kept.disclosed(&block("issued").d).is_some());
-        assert!(kept.disclosed(&block("revoked").d).is_none());
-        assert!(held.registry(theirs.registry(), &issuer.log).is_none());
+        assert!(kept.disclosed(&block("issued").d).unwrap().is_some());
+        assert!(kept.disclosed(&block("revoked").d).unwrap().is_none());
+        assert!(held.registry(theirs.registry()).unwrap().is_none());
     }
 
     // The owner's next update takes the place of the thief's first; the thief's second, and
@@ -242,8 +242,8 @@ fn a_blinded_registry_store_opens_after_a_recovery_without_the_events_it_undid()
     take(&mut issuer, &mut held, &after);
     drop(held);
     for held in open(&issuer) {
-        let kept = held.registry(rip.registry(), &issuer.log).unwrap();
-        assert_eq!(kept.events().last().unwrap().said(), after.said());
+        let kept = held.registry(rip.registry()).unwrap().unwrap();
+        assert_eq!(kept.events().last().unwrap().unwrap().said(), after.said());
         assert_eq!(kept.events().count(), 3);
     }
 }

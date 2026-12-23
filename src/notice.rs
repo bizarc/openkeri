@@ -67,12 +67,9 @@ impl Notice {
         let Some(state) = kel.state() else {
             return err("the log is empty");
         };
-        let latest = kel
-            .event_at(state.sn)
-            .expect("the log holds its latest event");
-        let est = kel
-            .event_at(state.last_establishment)
-            .expect("the log holds its establishment event");
+        let (Some(latest), Some(est)) = (kel.event_at(state.sn)?, kel.last_establishment()?) else {
+            return err("the log does not hold its latest events");
+        };
         let field = |event: &Event, label: &str| {
             event
                 .ked
@@ -84,9 +81,9 @@ impl Notice {
         Ok(Self {
             pre: state.pre.clone(),
             sn: state.sn,
-            prior: field(latest, "p"),
+            prior: field(&latest, "p"),
             said: state.said.clone(),
-            first_seen: kel.first_seen(&state.said).unwrap_or(state.sn),
+            first_seen: kel.first_seen(&state.said)?.unwrap_or(state.sn),
             dt: dt.into(),
             ilk: latest.ilk().into(),
             threshold: state.threshold.to_json(),
@@ -226,35 +223,32 @@ pub enum Standing {
 }
 
 /// Compares a notice with the log held for its identifier.
-pub fn compare(notice: &Notice, log: &Log) -> Standing {
-    let Some(kel) = log.kel(&notice.pre) else {
-        return Standing::Ahead;
+pub fn compare(notice: &Notice, log: &Log) -> Result<Standing> {
+    let Some(kel) = log.read(&notice.pre)? else {
+        return Ok(Standing::Ahead);
     };
     let Some(state) = kel.state() else {
-        return Standing::Ahead;
+        return Ok(Standing::Ahead);
     };
     if notice.sn > state.sn {
-        return Standing::Ahead;
+        return Ok(Standing::Ahead);
     }
-    match kel.event_at(notice.sn) {
+    match kel.event_at(notice.sn)? {
         Some(event) if event.said() == notice.said => {}
-        _ => return Standing::Conflicts,
+        _ => return Ok(Standing::Conflicts),
     }
     if notice.sn < state.sn {
-        return Standing::Behind;
+        return Ok(Standing::Behind);
     }
-    match Notice::of(&kel, &notice.dt) {
-        Ok(own) => {
-            let same = Notice {
-                first_seen: notice.first_seen,
-                ..own
-            } == *notice;
-            if same {
-                Standing::Same
-            } else {
-                Standing::Conflicts
-            }
-        }
-        Err(_) => Standing::Conflicts,
+    if crate::cesr::datetime(&notice.dt).is_err() {
+        return Ok(Standing::Conflicts);
     }
+    let own = Notice {
+        first_seen: notice.first_seen,
+        ..Notice::of(&kel, &notice.dt)?
+    };
+    Ok(match own == *notice {
+        true => Standing::Same,
+        false => Standing::Conflicts,
+    })
 }

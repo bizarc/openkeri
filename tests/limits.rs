@@ -282,7 +282,12 @@ fn a_long_stream_is_read_once_per_signature(size: usize, within: Duration) {
     let mut log = Log::new();
     assert_eq!(log.process_bytes(&bytes).expect("accepts").len(), 1);
     let pre = parsed[0].event.pre();
-    let held = log.kel(pre).expect("holds the log").replay_messages();
+    let held = log
+        .kel(pre)
+        .expect("holds the log")
+        .replay_messages(0)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
     assert_eq!(held[0].signatures.len(), 1);
     assert!(
         started.elapsed() < within,
@@ -330,7 +335,12 @@ fn an_escrow_fills_refuses_and_drains(limit: usize) -> (Duration, Duration) {
     assert!(log.escrowed().is_empty());
     let pre = messages[0].event.pre();
     assert_eq!(
-        log.kel(pre).expect("holds").replay_messages().len(),
+        log.kel(pre)
+            .expect("holds")
+            .replay_messages(0)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .len(),
         limit + 1
     );
     (filled, drained)

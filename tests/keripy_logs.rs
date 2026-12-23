@@ -53,8 +53,14 @@ fn a_single_key_log_of_inception_rotation_and_interaction_is_accepted() {
     assert_eq!(kel.state().unwrap().sn, 2);
     assert_eq!(kel.state().unwrap().last_establishment, 1);
     // The keys at the inception are not the keys after the rotation.
-    assert_ne!(kel.state_at(0).unwrap().keys, kel.state_at(1).unwrap().keys);
-    assert_eq!(kel.state_at(1).unwrap().keys, kel.state_at(2).unwrap().keys);
+    assert_ne!(
+        kel.state_at(0).unwrap().unwrap().keys,
+        kel.state_at(1).unwrap().unwrap().keys
+    );
+    assert_eq!(
+        kel.state_at(1).unwrap().unwrap().keys,
+        kel.state_at(2).unwrap().unwrap().keys
+    );
     // The same stream again changes nothing.
     assert_eq!(
         log.process_stream(&messages("direct_mode").concat())
@@ -112,7 +118,8 @@ fn a_delegated_identifier_is_accepted_only_after_its_delegator_anchors_it() {
     assert_eq!(
         log.kel(&delegator)
             .unwrap()
-            .anchor_of(&delegate, 0, one(&texts[2]).event.said()),
+            .anchor_of(&delegate, 0, one(&texts[2]).event.said())
+            .unwrap(),
         Some(1)
     );
 }

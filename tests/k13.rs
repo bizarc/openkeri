@@ -269,11 +269,20 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
     assert!(round.witnessed());
     for host in &hosts {
         assert_eq!(
-            witness::tally(&host.witness.log, &pre, 0).unwrap().receipts,
+            witness::tally(&host.witness.log, &pre, 0)
+                .unwrap()
+                .unwrap()
+                .receipts,
             3
         );
     }
-    assert_eq!(witness::tally(&controller, &pre, 0).unwrap().receipts, 3);
+    assert_eq!(
+        witness::tally(&controller, &pre, 0)
+            .unwrap()
+            .unwrap()
+            .receipts,
+        3
+    );
 
     // A witness gives every receipt it holds for an event, by sequence number or by digest.
     let response = hosts[0].answer(&http::receipt_query(&pre, 0));
@@ -351,10 +360,13 @@ fn a_controller_gathers_receipts_from_its_witnesses_over_requests() {
     let state = http::key_state(&response, &from, &controller).unwrap();
     assert_eq!((state.pre.as_str(), state.sn), (pre.as_str(), 1));
     assert_eq!(
-        notice::compare(&state, &hosts[0].witness.log),
+        notice::compare(&state, &hosts[0].witness.log).unwrap(),
         Standing::Same
     );
-    assert_eq!(notice::compare(&state, &controller), Standing::Ahead);
+    assert_eq!(
+        notice::compare(&state, &controller).unwrap(),
+        Standing::Ahead
+    );
     let another = hosts[1].witness.pre().to_string();
     assert!(http::key_state(&response, &another, &controller)
         .unwrap_err()
@@ -491,7 +503,7 @@ fn an_introduction_is_answered_with_logs_and_proofs_and_taken_in_verified() {
     assert_eq!(found.len(), 2);
     assert!(found.iter().all(|e| urls.contains(&e.url.as_str())));
     // The log came with it and was verified, receipts and all.
-    assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 2);
+    assert_eq!(witness::tally(&log, &pre, 0).unwrap().unwrap().receipts, 2);
 
     // The same for one witness by name, by the well-known paths, and blind.
     let one = format!("/oobi/{pre}/witness/{}", hosts[1].witness.pre());
@@ -536,7 +548,10 @@ fn an_introduction_is_answered_with_logs_and_proofs_and_taken_in_verified() {
     let stream = Response::stream(forged.encode_bytes().unwrap());
     let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
     assert!(http::introduced(&blind, &stream, &mut log, &mut endpoints).is_err());
-    assert!(endpoints.locations(hosts[1].witness.pre()).is_empty());
+    assert!(endpoints
+        .locations(hosts[1].witness.pre())
+        .unwrap()
+        .is_empty());
 
     // Data named by its digest is believed once the digest is computed again.
     let schema = serde_json::json!({
@@ -734,7 +749,7 @@ fn gossip(hosts: &mut [Host], fanout: usize) -> usize {
     loop {
         let mut visits = Vec::new();
         for host in hosts.iter_mut() {
-            visits.extend(host.witness.gossip(fanout));
+            visits.extend(host.witness.gossip(fanout).unwrap());
         }
         if visits.is_empty() {
             return made;
@@ -766,7 +781,10 @@ fn witnesses_gossip_their_receipts_to_each_other() {
             let request = http::post(&message, None, "/receipts").unwrap();
             assert_eq!(host.answer(&request).status, 200);
             assert_eq!(
-                witness::tally(&host.witness.log, &pre, 0).unwrap().receipts,
+                witness::tally(&host.witness.log, &pre, 0)
+                    .unwrap()
+                    .unwrap()
+                    .receipts,
                 1
             );
         }
@@ -774,7 +792,10 @@ fn witnesses_gossip_their_receipts_to_each_other() {
         let made = gossip(&mut hosts, fanout);
         for host in &hosts {
             assert_eq!(
-                witness::tally(&host.witness.log, &pre, 0).unwrap().receipts,
+                witness::tally(&host.witness.log, &pre, 0)
+                    .unwrap()
+                    .unwrap()
+                    .receipts,
                 5,
                 "fanout {fanout}"
             );
@@ -785,7 +806,7 @@ fn witnesses_gossip_their_receipts_to_each_other() {
         // With nothing new, nothing is due.
         assert!(hosts
             .iter_mut()
-            .all(|h| h.witness.gossip(fanout).is_empty()));
+            .all(|h| h.witness.gossip(fanout).unwrap().is_empty()));
     }
 
     // A visit that was not made is due again.
@@ -796,13 +817,13 @@ fn witnesses_gossip_their_receipts_to_each_other() {
     for host in hosts.iter_mut() {
         host.answer(&request);
     }
-    let lost = hosts[0].witness.gossip(4);
+    let lost = hosts[0].witness.gossip(4).unwrap();
     assert_eq!(lost.len(), 2);
-    assert!(hosts[0].witness.gossip(4).is_empty());
+    assert!(hosts[0].witness.gossip(4).unwrap().is_empty());
     for visit in &lost {
         hosts[0].witness.untold(visit);
     }
-    let mut again = hosts[0].witness.gossip(4);
+    let mut again = hosts[0].witness.gossip(4).unwrap();
     again.sort_by(|a, b| a.witness.cmp(&b.witness));
     let mut lost = lost;
     lost.sort_by(|a, b| a.witness.cmp(&b.witness));
@@ -817,6 +838,7 @@ fn witnesses_gossip_their_receipts_to_each_other() {
     gossip(&mut hosts, 4);
     assert_eq!(
         witness::tally(&hosts[1].witness.log, &pre, 0)
+            .unwrap()
             .unwrap()
             .receipts,
         3

@@ -111,10 +111,10 @@ impl RegistryState {
     /// The state of a held registry, dated `dt` by the sender's clock.
     pub fn of(registry: &Registry, dt: &str) -> Result<Self> {
         crate::cesr::datetime(dt)?;
-        let latest = registry
-            .management()
-            .last()
-            .expect("a registry has its inception");
+        let management = registry.management()?;
+        let Some(latest) = management.last() else {
+            return err("the registry has no events");
+        };
         Ok(Self {
             registry: registry.inception.pre().to_string(),
             sn: hex_of(&latest.event)?,
@@ -183,9 +183,11 @@ impl RegistryState {
 impl CredentialState {
     /// The state of a credential in a held registry, or nothing where the registry does not
     /// hold it as issued. `log` gives the digest of the issuer's key event that anchors it.
-    pub fn of(registry: &Registry, credential: &str, log: &Log) -> Option<Result<Self>> {
-        let (event, anchored_at) = registry.history(credential).last().copied()?;
-        Some(Self::from_event(event, anchored_at, registry, log))
+    pub fn of(registry: &Registry, credential: &str, log: &Log) -> Result<Option<Self>> {
+        match registry.history(credential)?.pop() {
+            Some((event, at)) => Self::from_event(&event, at, registry, log).map(Some),
+            None => Ok(None),
+        }
     }
 
     fn from_event(
@@ -194,10 +196,7 @@ impl CredentialState {
         registry: &Registry,
         log: &Log,
     ) -> Result<Self> {
-        let Some(anchor) = log
-            .kel(&registry.issuer)
-            .and_then(|kel| kel.event_at(anchored_at).map(|e| e.said().to_string()))
-        else {
+        let Some(anchor) = log.event(&registry.issuer, anchored_at)? else {
             return err(format!(
                 "the log of {} is not held to sequence number {anchored_at}",
                 registry.issuer
@@ -213,7 +212,7 @@ impl CredentialState {
             said: event.said().to_string(),
             registry: registry.inception.pre().to_string(),
             management,
-            anchor: (anchored_at, anchor),
+            anchor: (anchored_at, anchor.said().to_string()),
             dt: said::text(&event.ked, "dt").unwrap_or("").to_string(),
             ilk: event.ilk().into(),
         })
@@ -310,7 +309,7 @@ impl State {
 }
 
 /// Where a place stands against the events held: the same, past it, short of it, or apart.
-fn standing(held: &[(&Event, u128)], sn: u128, said: &str) -> Standing {
+fn standing(held: &[(Event, u128)], sn: u128, said: &str) -> Standing {
     let at = held
         .iter()
         .find(|(event, _)| hex_of(event).ok() == Some(sn));
@@ -333,40 +332,40 @@ fn standing(held: &[(&Event, u128)], sn: u128, said: &str) -> Standing {
 /// Compares a notice with the registries held. A registry or credential not held, or held to
 /// an earlier event, is `Ahead`; a notice whose event differs from the one held at its place,
 /// or whose issuer, registry or anchor differs, `Conflicts`.
-pub fn compare(state: &State, registries: &Registries, log: &Log) -> Standing {
+pub fn compare(state: &State, registries: &Registries, log: &Log) -> Result<Standing> {
     match state {
         State::Registry(notice) => {
-            let Some(held) = registries.registry(&notice.registry, log) else {
-                return Standing::Ahead;
+            let Some(held) = registries.registry(&notice.registry)? else {
+                return Ok(Standing::Ahead);
             };
             if held.issuer != notice.issuer {
-                return Standing::Conflicts;
+                return Ok(Standing::Conflicts);
             }
-            let events: Vec<(&Event, u128)> = held
-                .management()
+            let events: Vec<(Event, u128)> = held
+                .management()?
                 .iter()
-                .map(|m| (&m.event, m.anchored_at))
+                .map(|m| (m.event.clone(), m.anchored_at))
                 .collect();
-            standing(&events, notice.sn, &notice.said)
+            Ok(standing(&events, notice.sn, &notice.said))
         }
         State::Credential(notice) => {
-            let Some(held) = registries.registry(&notice.registry, log) else {
-                return Standing::Ahead;
+            let Some(held) = registries.registry(&notice.registry)? else {
+                return Ok(Standing::Ahead);
             };
-            let events = held.history(&notice.credential);
+            let events = held.history(&notice.credential)?;
             let result = standing(&events, notice.sn, &notice.said);
-            let anchored_apart = events.iter().any(|(event, at)| {
-                event.said() == notice.said
-                    && (*at != notice.anchor.0
-                        || log
-                            .kel(&held.issuer)
-                            .and_then(|kel| kel.event_at(*at).map(|e| e.said() != notice.anchor.1))
-                            .unwrap_or(false))
-            });
-            match anchored_apart {
+            let mut anchored_apart = false;
+            for (event, at) in &events {
+                if event.said() == notice.said {
+                    let anchor = log.event(&held.issuer, *at)?;
+                    anchored_apart |= *at != notice.anchor.0
+                        || anchor.is_some_and(|e| e.said() != notice.anchor.1);
+                }
+            }
+            Ok(match anchored_apart {
                 true => Standing::Conflicts,
                 false => result,
-            }
+            })
         }
     }
 }

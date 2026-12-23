@@ -4,7 +4,9 @@
 //! listed with the reason at the end of the file.
 
 use openkeri::acdc::{self, credential_as, Credential, Edge, EdgeGroup, EdgeNode, Terms};
-use openkeri::event::{incept, interact, seal, Event, Format, Inception, Message};
+use openkeri::event::{
+    incept, interact, rotate_as, seal, Event, Format, Inception, Message, Rotation,
+};
 use openkeri::kel::Log;
 use openkeri::keys::{key_digest, Signer};
 use openkeri::merkle;
@@ -14,6 +16,7 @@ use openkeri::said::{self, Kind, Sad};
 use openkeri::salt::Tier;
 use openkeri::store::{Memory, Shared, Stored};
 use openkeri::tel::{self, Outcome, Status, Wait};
+use openkeri::threshold::Threshold;
 use serde_json::{json, Value};
 
 const DT: &str = "2021-01-01T00:00:00.000000+00:00";
@@ -372,8 +375,11 @@ fn an_event_for_a_credential_whose_identifier_is_not_its_digest_is_written_in_js
 
 #[test]
 fn a_registry_gives_the_backer_threshold_in_force() {
-    let (_, log, registries, vcp) = plain();
-    assert_eq!(registries.registry(vcp.pre(), &log).unwrap().threshold(), 0);
+    let (_, _, registries, vcp) = plain();
+    assert_eq!(
+        registries.registry(vcp.pre()).unwrap().unwrap().threshold(),
+        0
+    );
 
     let (mut issuer, mut log) = Issuer::with_log();
     let backers = [backer(0).public_key(), backer(1).public_key()];
@@ -386,7 +392,10 @@ fn a_registry_gives_the_backer_threshold_in_force() {
     ];
     let mut registries = tel::Registries::new();
     registries.process_message(&message, &log).unwrap();
-    assert_eq!(registries.registry(vcp.pre(), &log).unwrap().threshold(), 2);
+    assert_eq!(
+        registries.registry(vcp.pre()).unwrap().unwrap().threshold(),
+        2
+    );
 }
 
 #[test]
@@ -444,7 +453,7 @@ fn a_registry_anchor_may_write_its_sequence_number_in_hex_text() {
     let at = issuer.seal(&bis, &mut log);
     registries.process_message(&by_backer(&bis), &log).unwrap();
     assert_eq!(
-        registries.status(vcp.pre(), CREDENTIAL, &log),
+        registries.status(vcp.pre(), CREDENTIAL).unwrap(),
         Status::Issued { anchored_at: at }
     );
 }
@@ -474,7 +483,7 @@ fn a_copy_of_a_held_event_adds_the_receipts_it_brings() {
         registries.receive(receipted(1), &log).unwrap(),
         Outcome::Accepted
     );
-    assert!(registries.registry(vcp.pre(), &log).is_some());
+    assert!(registries.registry(vcp.pre()).unwrap().is_some());
 }
 
 #[test]
@@ -554,12 +563,12 @@ fn an_event_taken_in_after_reading_through_the_store_is_stored_after_the_others(
     // Both the inception and the issuance are in the store, each under its own place.
     let again = Observer::open(&shared).unwrap();
     assert!(matches!(
-        again.tel.status(&ids[0], CREDENTIAL, &again.log),
+        again.tel.status(&ids[0], CREDENTIAL).unwrap(),
         Status::Issued { .. }
     ));
     let through = Observer::open_through(&shared, 4).unwrap();
     assert!(matches!(
-        through.tel.status(&ids[0], CREDENTIAL, &through.log),
+        through.tel.status(&ids[0], CREDENTIAL).unwrap(),
         Status::Issued { .. }
     ));
 }
@@ -576,6 +585,57 @@ fn specified(format: Format) -> (Issuer, Log, registry::Registries, Transaction)
     (issuer, log, registries, rip)
 }
 
+/// A recovery that supersedes the key event anchoring a registry leaves the registry orphaned.
+/// The store still opens: the registry is rolled back with the event that anchored it, rather
+/// than the whole store being refused as damaged.
+#[test]
+fn a_registry_orphaned_by_a_recovery_opens_and_rolls_back() {
+    let format = Format::v2(Kind::Json);
+    let (mut issuer, mut log) = Issuer::with_log();
+    let at_inception = issuer.prior.clone();
+    let rip = registry::incept(&issuer.pre, RIP_NONCE, DT, format).unwrap();
+    issuer.anchor(vec![rip.anchor().unwrap()], &mut log);
+    let mut registries = registry::Registries::new();
+    registries.process(rip.clone(), &log).unwrap();
+    assert!(registries.registry(rip.said()).unwrap().is_some());
+
+    // A superseding recovery at sequence number 1 replaces the interaction event that
+    // anchored the registry inception, so nothing in the issuer's log anchors it any more.
+    let recovery = rotate_as(
+        &Rotation {
+            pre: issuer.pre.clone(),
+            sn: 1,
+            prior: at_inception,
+            keys: vec![signer(2).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&signer(3).public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: false,
+            config: vec![],
+        },
+        Format::V1,
+    )
+    .unwrap();
+    let signature = signer(2).sign_indexed(&recovery.raw, 0);
+    assert!(matches!(
+        log.process(Message::new(recovery, vec![signature]))
+            .unwrap(),
+        openkeri::kel::Outcome::Recovered(1)
+    ));
+
+    // The store opens, and the orphaned registry is gone rather than refused.
+    let (_, store) = Stored::new(registries.clone(), Memory::new())
+        .unwrap()
+        .into_parts();
+    let again = registry::Registries::open(&store, &log).unwrap();
+    assert!(again.registry(rip.said()).unwrap().is_none());
+    assert!(again.identifiers().next().is_none());
+}
+
 #[test]
 fn a_registry_gives_the_blocks_disclosed_to_it() {
     let format = Format::v2(Kind::Json);
@@ -587,13 +647,18 @@ fn a_registry_gives_the_blocks_disclosed_to_it() {
     issuer.anchor(vec![bup.anchor().unwrap()], &mut log);
     registries.process(bup, &log).unwrap();
     assert_eq!(
-        registries.registry(rd, &log).unwrap().disclosed(&block.d),
+        registries
+            .registry(rd)
+            .unwrap()
+            .unwrap()
+            .disclosed(&block.d)
+            .unwrap(),
         None
     );
-    registries.disclose(rd, block.clone(), &log).unwrap();
-    let held = registries.registry(rd, &log).unwrap();
-    assert_eq!(held.disclosed(&block.d), Some(&block));
-    assert_eq!(held.disclosed(rd), None);
+    registries.disclose(rd, block.clone()).unwrap();
+    let held = registries.registry(rd).unwrap().unwrap();
+    assert_eq!(held.disclosed(&block.d).unwrap().as_deref(), Some(&block));
+    assert_eq!(held.disclosed(rd).unwrap(), None);
 }
 
 #[test]
@@ -608,9 +673,9 @@ fn a_registry_gives_the_proof_an_event_was_taken_in_under() {
     issuer.anchor(vec![merkle::seal(&root).unwrap().to_json()], &mut log);
     let proof = merkle::proof("E", &leaves, 1).unwrap();
     registries.process_in_tree(upd, &proof, &log).unwrap();
-    let held = registries.registry(rd, &log).unwrap();
-    assert_eq!(held.proof(1), Some(&proof));
-    assert_eq!(held.proof(0), None);
+    let held = registries.registry(rd).unwrap().unwrap();
+    assert_eq!(held.proof(1).unwrap().as_deref(), Some(&proof));
+    assert_eq!(held.proof(0).unwrap(), None);
 }
 
 #[test]
@@ -684,7 +749,7 @@ fn a_registry_written_in_the_native_form_is_read_back_from_the_store() {
         .unwrap()
         .unwrap();
     let again = Observer::open(&shared).unwrap();
-    match again.registries.state(&rd, CREDENTIAL, &again.log) {
+    match again.registries.state(&rd, CREDENTIAL).unwrap() {
         registry::State::Stated(standing) => assert_eq!(standing.state, "issued"),
         other => panic!("expected the credential stated, got {other:?}"),
     }

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::acdc::{Credential, Edge, EdgeGroup, EdgeNode};
 use crate::cesr::IndexedSignature;
+use crate::error::Result;
 use crate::kel::{Kel, Log};
 use crate::keys;
 use crate::registry::{self, State};
@@ -133,13 +134,14 @@ fn status_of(
     held: &Held,
     problems: &mut Vec<String>,
     notes: &mut Vec<String>,
-) -> (Status, Option<String>) {
+) -> Result<(Status, Option<String>)> {
     let unissued = "The registry does not show the credential as issued.";
     let Some(id) = credential.registry() else {
-        let sealed = Seal::digest(credential.said())
-            .ok()
-            .and_then(|seal| held.log.kel(issuer)?.find_seal(&seal));
-        return match sealed {
+        let sealed = match (Seal::digest(credential.said()), held.log.read(issuer)?) {
+            (Ok(seal), Some(kel)) => kel.find_seal(&seal)?,
+            _ => None,
+        };
+        return Ok(match sealed {
             Some(anchored_at) => (Status::Issued { anchored_at }, None),
             None => {
                 problems.push(
@@ -148,49 +150,53 @@ fn status_of(
                 );
                 (Status::NotIssued, None)
             }
-        };
+        });
     };
-    if let Some(found) = held.registries.registry(id, held.log) {
+    if let Some(found) = held.registries.registry(id)? {
         if found.issuer != issuer {
             problems.push("The registry belongs to another issuer.".to_string());
         }
-        let status = held.registries.status(id, credential.said(), held.log);
+        let status = held.registries.status(id, credential.said())?;
         match &status {
             Status::NotIssued => problems.push(unissued.to_string()),
             Status::Revoked { .. } => problems.push("The credential is revoked.".to_string()),
             Status::Issued { .. } => {}
         }
-        return (status, None);
+        return Ok((status, None));
     }
-    let Some(found) = held.states.registry(id, held.log) else {
+    let Some(found) = held.states.registry(id)? else {
         problems.push(format!("The registry {id} is not held."));
         problems.push(unissued.to_string());
-        return (Status::NotIssued, None);
+        return Ok((Status::NotIssued, None));
     };
     if found.issuer != issuer {
         problems.push("The registry belongs to another issuer.".to_string());
     }
-    let standing = match held.states.state(id, credential.said(), held.log) {
+    let standing = match held.states.state(id, credential.said())? {
         State::Stated(standing) => standing,
         State::Unstated => {
             problems.push(unissued.to_string());
-            return (Status::NotIssued, None);
+            return Ok((Status::NotIssued, None));
         }
         State::Hidden(_) => {
             problems.push(
                 "A blinded event of the registry is not disclosed, so the state of the credential is not known."
                     .to_string(),
             );
-            return (Status::NotIssued, None);
+            return Ok((Status::NotIssued, None));
         }
     };
     if let Some((bn, bd)) = standing.bound.as_ref().filter(|(_, bd)| !bd.is_empty()) {
-        match credential.recipient().and_then(|r| held.log.kel(r)) {
+        let recipient = match credential.recipient() {
+            Some(recipient) => held.log.read(recipient)?,
+            None => None,
+        };
+        match recipient {
             None => notes.push(
                 "The registry update is bound to a key event of the recipient, whose log is not held."
                     .to_string(),
             ),
-            Some(kel) if kel.event_at(*bn).is_some_and(|e| e.said() == bd) => {}
+            Some(kel) if kel.event_at(*bn)?.is_some_and(|e| e.said() == bd) => {}
             Some(_) => problems.push(
                 "The registry update is bound to a key event that the recipient's log does not hold at that number."
                     .to_string(),
@@ -215,7 +221,7 @@ fn status_of(
             Status::NotIssued
         }
     };
-    (status, Some(standing.state))
+    Ok((status, Some(standing.state)))
 }
 
 /// The failures of a credential against the schema with this digest, in words.
@@ -255,15 +261,15 @@ fn against_schema(credential: &Credential, said: &str, held: &Held) -> Vec<Strin
 
 /// The delegators of `pre`, from its own to the root, whose logs hold a fork. The walk ends at
 /// an identifier that is not delegated, or whose log is not held, and visits each once.
-fn duplicitous_delegators(log: &Log, pre: &str) -> Vec<String> {
+fn duplicitous_delegators(log: &Log, pre: &str) -> Result<Vec<String>> {
     let mut found = Vec::new();
     let mut seen = vec![pre.to_string()];
-    let mut at = log.kel(pre).and_then(|k| k.state()?.delegator.clone());
+    let mut at = log.latest(pre)?.and_then(|s| s.delegator);
     while let Some(delegator) = at.take() {
         if seen.contains(&delegator) {
             break;
         }
-        let Some(kel) = log.kel(&delegator) else {
+        let Some(kel) = log.read(&delegator)? else {
             break;
         };
         if kel.is_duplicitous() {
@@ -272,14 +278,23 @@ fn duplicitous_delegators(log: &Log, pre: &str) -> Vec<String> {
         at = kel.state().and_then(|s| s.delegator.clone());
         seen.push(delegator);
     }
-    found
+    Ok(found)
+}
+
+/// What a report says where a store does not give what it holds. The credential is then not
+/// valid, whatever else is found: nothing here can be told from what is missing.
+fn unread(error: crate::Error) -> String {
+    format!("What is held could not be read, so the credential is not verified: {error}.")
 }
 
 fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
     let issuer = credential.issuer().to_string();
     let mut problems = Vec::new();
     let mut notes = Vec::new();
-    let kel = held.log.kel(&issuer);
+    let kel = held.log.read(&issuer).unwrap_or_else(|e| {
+        problems.push(unread(e));
+        None
+    });
     if kel.is_none() {
         problems.push(format!(
             "The key event log of the issuer {issuer} is not held."
@@ -295,24 +310,35 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
     // A delegate's authority holds only as far as its delegator's: "Control authority for the
     // delegated identifier ... requires verification of a given delegated establishment event,
     // which in turn requires verification of the delegating identifier's establishment event."
-    let duplicitous_delegators = duplicitous_delegators(held.log, &issuer);
+    let duplicitous_delegators = duplicitous_delegators(held.log, &issuer).unwrap_or_else(|e| {
+        problems.push(unread(e));
+        Vec::new()
+    });
     for delegator in &duplicitous_delegators {
         problems.push(format!(
             "The key event log of {delegator}, a delegator in the issuer's chain, holds two different events at one sequence number."
         ));
     }
-    let (status, state) = status_of(credential, &issuer, held, &mut problems, &mut notes);
+    let (status, state) = status_of(credential, &issuer, held, &mut problems, &mut notes)
+        .unwrap_or_else(|e| {
+            problems.push(unread(e));
+            (Status::NotIssued, None)
+        });
     let issued_at = match &status {
         Status::NotIssued => None,
         Status::Issued { anchored_at } => Some(*anchored_at),
         Status::Revoked { issued_at, .. } => Some(*issued_at),
     };
-    let keys_of = |sn: Option<u128>| {
-        sn.and_then(|sn| kel.as_ref()?.state_at(sn).cloned())
-            .map(|s| s.keys.clone())
-            .unwrap_or_default()
+    let keys_at_issuance = match (&kel, issued_at) {
+        (Some(kel), Some(sn)) => match kel.state_at(sn) {
+            Ok(state) => state.map(|s| s.keys.clone()).unwrap_or_default(),
+            Err(e) => {
+                problems.push(unread(e));
+                Vec::new()
+            }
+        },
+        _ => Vec::new(),
     };
-    let keys_at_issuance = keys_of(issued_at);
     let keys_now = kel
         .as_ref()
         .and_then(|k| k.state().cloned())
@@ -548,10 +574,10 @@ fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option
             break;
         }
         depth += 1;
-        holder = log
-            .kel(&id)
-            .and_then(|k| k.state().cloned())
-            .and_then(|s| s.delegator.clone());
+        holder = match log.latest(&id) {
+            Ok(state) => state.and_then(|state| state.delegator),
+            Err(e) => return Some(unread(e)),
+        };
     }
     Some(format!(
         "The credential that the edge '{}' names was issued to another identifier, not to the issuer of this one.",
@@ -561,9 +587,14 @@ fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option
 
 /// Whether `signatures` over `message` meet the signing threshold of the identifier's keys as of the
 /// event at `sn`: the keys current at that point, whatever the keys are now.
-pub fn signed_at(kel: &Kel, sn: u128, message: &[u8], signatures: &[IndexedSignature]) -> bool {
-    let Some(state) = kel.state_at(sn) else {
-        return false;
+pub fn signed_at(
+    kel: &Kel,
+    sn: u128,
+    message: &[u8],
+    signatures: &[IndexedSignature],
+) -> Result<bool> {
+    let Some(state) = kel.state_at(sn)? else {
+        return Ok(false);
     };
     let mut signed = Vec::new();
     for signature in signatures {
@@ -573,8 +604,8 @@ pub fn signed_at(kel: &Kel, sn: u128, message: &[u8], signatures: &[IndexedSigna
             .map(|key| keys::verify(key, message, &signature.raw))
         {
             Some(Ok(true)) => signed.push(signature.index),
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    state.threshold.satisfied_by(&signed)
+    Ok(state.threshold.satisfied_by(&signed))
 }

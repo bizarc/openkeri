@@ -50,10 +50,8 @@ pub fn approve(log: &Log, message: &Message, source: Source, policy: Policy) -> 
     log.check_delegated(message)?;
     if event.ilk() == "drt" && !policy.any_witness_change {
         let prior = log
-            .kel(event.pre())
-            .and_then(|kel| kel.state_at(state.sn - 1).cloned())
-            .map(|s| s.witness_threshold)
-            .unwrap_or(0);
+            .prior(event.pre(), state.sn)?
+            .map_or(0, |s| s.witness_threshold);
         let change = said::texts(&event.ked, "br")?.len() + said::texts(&event.ked, "ba")?.len();
         if change > 0 && change as u64 >= prior {
             return err(format!(
@@ -67,14 +65,18 @@ pub fn approve(log: &Log, message: &Message, source: Source, policy: Policy) -> 
 /// The receipt a delegator passes to the delegate and its witnesses once its log anchors the
 /// event: a `rct` of the delegated event that carries the place of the anchoring event. Nothing
 /// where the delegator's log does not anchor it.
-pub fn approval(log: &Log, delegator: &str, delegated: &Event) -> Option<Message> {
-    let sn = delegated.sn().ok()?;
-    let kel = log.kel(delegator)?;
-    let at = kel.anchor_of(delegated.pre(), sn, delegated.said())?;
+pub fn approval(log: &Log, delegator: &str, delegated: &Event) -> Result<Option<Message>> {
+    let sn = delegated.sn()?;
+    let Some(kel) = log.read(delegator)? else {
+        return Ok(None);
+    };
+    let Some(at) = kel.anchor_of(delegated.pre(), sn, delegated.said())? else {
+        return Ok(None);
+    };
     let mut receipt = Message::new(
-        event::receipt_as(delegated.pre(), sn, delegated.said(), delegated.format()).ok()?,
+        event::receipt_as(delegated.pre(), sn, delegated.said(), delegated.format())?,
         vec![],
     );
-    receipt.seal_source = Some((at, kel.event_at(at)?.said().to_string()));
-    Some(receipt)
+    receipt.seal_source = kel.event_at(at)?.map(|e| (at, e.said().to_string()));
+    Ok(Some(receipt))
 }

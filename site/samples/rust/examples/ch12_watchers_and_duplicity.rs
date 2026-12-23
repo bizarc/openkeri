@@ -52,7 +52,7 @@ fn main() -> openkeri::Result<()> {
     let mut watchers = [Watcher::new(), Watcher::new(), Watcher::new()];
     println!(
         "before any watcher has the log    {:?}",
-        watch::poll(&[&watchers[0]], &pre, 2)
+        watch::poll(&[&watchers[0]], &pre, 2)?
     );
     for watcher in &mut watchers {
         watcher.see(inception.clone())?;
@@ -66,11 +66,11 @@ fn main() -> openkeri::Result<()> {
     };
     println!(
         "three watchers, the inception     {}",
-        short(poll(&watchers))
+        short(poll(&watchers)?)
     );
     println!(
         "one watcher, where two are asked  {:?}",
-        watch::poll(&[&watchers[0]], &pre, 2)
+        watch::poll(&[&watchers[0]], &pre, 2)?
     );
 
     // Watcher 0 is shown version A. It is ahead of the others, and no watcher contradicts it.
@@ -80,7 +80,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "three watchers                    {}",
-        short(poll(&watchers))
+        short(poll(&watchers)?)
     );
 
     // Watcher 1 is shown version B. Each watcher holds a log with no fault in it.
@@ -90,7 +90,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "three watchers                    {}",
-        short(poll(&watchers))
+        short(poll(&watchers)?)
     );
     println!(
         "watcher 0 alone finds duplicity   {}",
@@ -105,7 +105,7 @@ fn main() -> openkeri::Result<()> {
     let mut juror = Juror::new();
     println!(
         "the juror finds, before           {}",
-        juror.examine(&watchers[0].log)
+        juror.examine(&watchers[0].log)?
     );
     println!(
         "watcher 0 sees version B          {:?}",
@@ -113,13 +113,13 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "the juror finds, after            {}",
-        juror.examine(&watchers[0].log)
+        juror.examine(&watchers[0].log)?
     );
     println!(
         "watcher 0's own juror holds       {}",
-        watchers[0].juror.evidence(&pre).len()
+        watchers[0].juror.evidence(&pre)?.len()
     );
-    let evidence = juror.evidence(&pre)[0].clone();
+    let evidence = juror.evidence(&pre)?[0].clone();
     println!(
         "the evidence                      sequence number {}, held {}…, other {}…",
         evidence.sn,
@@ -136,7 +136,10 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "the judge's own log holds event 1 {}",
-        judge.kel(&pre).is_some_and(|k| k.event_at(1).is_some())
+        match judge.kel(&pre) {
+            Some(kel) => kel.event_at(1)?.is_some(),
+            None => false,
+        }
     );
     // Evidence whose second version has no signature proves nothing.
     let mut unsigned = evidence.clone();
@@ -184,7 +187,7 @@ fn main() -> openkeri::Result<()> {
     );
     println!(
         "a juror finds in that log         {}",
-        Juror::new().examine(&log)
+        Juror::new().examine(&log)?
     );
     Ok(())
 }

@@ -164,15 +164,15 @@ impl<T: Service> Host<T> {
     }
 
     /// The same, read through the store: `load` reads the party from `store`, as
-    /// [`openkeri::witness::Witness::open_through`] does, and the mailbox keeps its messages
-    /// in the store and reads each back when it is sent. A clone of `store` must be the same
+    /// [`openkeri::witness::Witness::open_through`] does, and the endpoint records and the
+    /// messages of the mailbox stay in the store, and each is read back when it is asked for. A clone of `store` must be the same
     /// store, as a clone of a file is.
     pub fn open_through<S>(store: S, load: impl FnOnce(&S) -> Result<T>) -> Result<Self>
     where
         S: Store + Clone + Send + Sync + 'static,
     {
         let party = load(&store)?;
-        let endpoints = Endpoints::open(&store, party.log())?;
+        let endpoints = Endpoints::open_through(&store, party.log())?;
         let mailbox = Mailbox::open_through(&store)?;
         let shelf: Shelf = Box::new(store);
         Ok(Self::holding(Stored::open(shelf, |_| {
@@ -220,8 +220,9 @@ impl<T: Service> Host<T> {
 
     /// Removes from the mailbox what the host no longer keeps ([`Mailbox::trim`]): messages
     /// that came longer ago than `age`, and the oldest messages of a recipient that holds more
-    /// than `bytes`. Gives how many went. What was removed is removed from the store too.
-    pub fn trim(&self, age: Option<Duration>, bytes: Option<usize>) -> usize {
+    /// than `bytes`. Gives how many went. What was removed is removed from the store too. An
+    /// error where the store does not give back what the mailbox holds.
+    pub fn trim(&self, age: Option<Duration>, bytes: Option<usize>) -> Result<usize> {
         let now = crate::now();
         let before = age.map(crate::clock::ago);
         self.change(|_, _, mailbox| mailbox.trim(&now, before.as_deref(), bytes))
@@ -368,31 +369,41 @@ impl WitnessHost {
     /// Makes one round of gossip now, and gives the count of visits that were answered. The
     /// host does this by itself after a request; this is for a caller that wants it done at a
     /// time of its own, such as on a timer, since a visit that failed is due again.
-    pub async fn gossip(&self) -> usize {
+    ///
+    /// An error where the store does not give back what is to be told. It stays due.
+    pub async fn gossip(&self) -> Result<usize> {
         told(self.clone()).await
     }
 
     fn after(&self) {
         let due = self.with(|witness, _| witness.gossip_due());
         if due {
+            // Where the store does not give back what is to be told, it stays due, and each
+            // request for it is answered with the error.
             tokio::spawn(told(self.clone()));
         }
     }
 }
 
 /// One round: every visit due, each to the URL its witness signed for.
-async fn told(host: WitnessHost) -> usize {
+async fn told(host: WitnessHost) -> Result<usize> {
     // The URLs are read under the lock, and the visits made with it released.
-    let visits: Vec<(Visit, Option<String>)> = host.with(|witness, endpoints| {
-        let visits = witness.gossip(host.fanout);
-        visits
-            .into_iter()
-            .map(|visit| {
-                let url = Client::place(endpoints, &visit.witness);
-                (visit, url)
-            })
-            .collect()
-    });
+    let visits = host.with(
+        |witness, endpoints| -> Result<Vec<(Visit, Option<String>)>> {
+            let visits = witness.gossip(host.fanout)?;
+            let urls: Result<Vec<_>> = visits
+                .iter()
+                .map(|visit| Client::place(endpoints, &visit.witness))
+                .collect();
+            match urls {
+                Ok(urls) => Ok(visits.into_iter().zip(urls).collect()),
+                Err(e) => {
+                    visits.iter().for_each(|visit| witness.untold(visit));
+                    Err(e)
+                }
+            }
+        },
+    )?;
     let mut made = 0;
     for (visit, url) in &visits {
         let answer = match url {
@@ -404,7 +415,7 @@ async fn told(host: WitnessHost) -> usize {
             _ => made += 1,
         }
     }
-    made
+    Ok(made)
 }
 
 impl Handler for WitnessHost {
@@ -527,8 +538,10 @@ impl RegistrarHost {
             // is written outside the host's lock, since a ledger may take its time.
             let anchored = locked(&self.ledger).anchor(&entry);
             if anchored.is_ok_and(|found| found.is_final()) {
-                self.host.with(|registrar, _| registrar.anchored(&entry));
-                written += 1;
+                // An entry whose record cannot be read back stays owed, and is found on the
+                // ledger the next time.
+                let recorded = self.host.with(|registrar, _| registrar.anchored(&entry));
+                written += usize::from(recorded.is_ok());
             }
         }
         written

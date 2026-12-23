@@ -226,7 +226,7 @@ impl Handler for Held {
         let parts = self.parts.clone();
         Some(Follow {
             hold: self.hold,
-            more: Box::new(move || parts.lock().unwrap().pop_front().unwrap_or_default()),
+            more: Box::new(move || Ok(parts.lock().unwrap().pop_front().unwrap_or_default())),
         })
     }
 }
@@ -282,9 +282,15 @@ fn the_limit_on_a_body_is_sixteen_mebibytes() {
 fn host_with_mail() -> WatcherHost {
     let host = WatcherHost::new(Watcher::new(), Endpoints::new());
     host.change(|_, _, mailbox| {
-        mailbox.put_at("p", "/reply", b"one", "2020-01-01T00:00:00.000000+00:00");
-        mailbox.put_at("p", "/reply", b"two", "2020-01-02T00:00:00.000000+00:00");
-        mailbox.put_at("p", "/reply", b"three", &openkeri_net::now());
+        mailbox
+            .put_at("p", "/reply", b"one", "2020-01-01T00:00:00.000000+00:00")
+            .unwrap();
+        mailbox
+            .put_at("p", "/reply", b"two", "2020-01-02T00:00:00.000000+00:00")
+            .unwrap();
+        mailbox
+            .put_at("p", "/reply", b"three", &openkeri_net::now())
+            .unwrap();
     });
     host
 }
@@ -294,11 +300,14 @@ fn a_trim_by_age_counts_back_from_now_and_gives_how_many_went() {
     let host = host_with_mail();
     // A day before now is after both messages of 2020 and before the third.
     let day = Duration::from_secs(86_400);
-    assert_eq!(host.trim(Some(day), None), 2);
-    assert_eq!(host.change(|_, _, mailbox| mailbox.count("p", "/reply")), 1);
-    assert_eq!(host.trim(Some(day), None), 0);
+    assert_eq!(host.trim(Some(day), None).unwrap(), 2);
+    assert_eq!(
+        host.change(|_, _, mailbox| mailbox.count("p", "/reply").unwrap()),
+        1
+    );
+    assert_eq!(host.trim(Some(day), None).unwrap(), 0);
     // By size: the one left is five bytes.
-    assert_eq!(host.trim(None, Some(4)), 1);
+    assert_eq!(host.trim(None, Some(4)).unwrap(), 1);
 }
 
 #[test]
@@ -307,13 +316,17 @@ fn a_time_on_the_first_of_march_is_written_as_that_day() {
     // count of whole years there decides whether it is read as 1 March or as 29 February.
     let host = WatcherHost::new(Watcher::new(), Endpoints::new());
     host.change(|_, _, mailbox| {
-        mailbox.put_at("p", "/reply", b"one", "1970-03-01T00:00:00.000000+00:00");
-        mailbox.put_at("p", "/reply", b"two", "1970-03-02T00:00:00.000000+00:00");
+        mailbox
+            .put_at("p", "/reply", b"one", "1970-03-01T00:00:00.000000+00:00")
+            .unwrap();
+        mailbox
+            .put_at("p", "/reply", b"two", "1970-03-02T00:00:00.000000+00:00")
+            .unwrap();
     });
     // The span back from now to 1970-03-01T12:00:00Z, 5,140,800 seconds after 1970 began.
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let span = since - Duration::from_secs(5_140_800);
-    assert_eq!(host.trim(Some(span), None), 1);
+    assert_eq!(host.trim(Some(span), None).unwrap(), 1);
 }
 
 // ---- host.rs ----
@@ -348,7 +361,7 @@ fn a_registrar_opened_from_a_store_reads_its_endpoints_against_its_own_logs() {
 
     let opened = Host::<Registrar>::open(Box::new(store), |store| open_registrar(&own, store));
     let opened = opened.unwrap();
-    let roles = opened.with(|registrar, endpoints| endpoints.roles(&cid, &registrar.log));
+    let roles = opened.with(|registrar, endpoints| endpoints.roles(&cid, &registrar.log).unwrap());
     assert_eq!(roles, ["controller"]);
 }
 
@@ -393,7 +406,8 @@ fn a_host_whose_store_refused_a_write_says_why_and_serves_nothing() {
     assert_eq!(host.request(Request::get("/nothing")).status, 404);
 
     fail.store(true, Ordering::SeqCst);
-    host.change(|_, _, mailbox| mailbox.put("p", "/reply", b"one"));
+    host.change(|_, _, mailbox| mailbox.put("p", "/reply", b"one"))
+        .unwrap();
     let why = host.stopped().expect("the host stopped");
     assert!(why.contains("the disk is full"), "{why}");
     let refused = host.request(Request::get("/nothing"));
@@ -442,14 +456,15 @@ fn a_mailbox_answer_is_followed_with_what_arrives_later() {
         .follow(&request, &first)
         .expect("the answer is followed");
     assert_eq!(follow.hold, Duration::from_millis(1500));
-    assert_eq!((follow.more)(), Vec::<u8>::new());
+    assert_eq!((follow.more)().unwrap(), Vec::<u8>::new());
     host.host()
-        .change(|_, _, mailbox| mailbox.put(&pre, "/reply", b"later"));
+        .change(|_, _, mailbox| mailbox.put(&pre, "/reply", b"later"))
+        .unwrap();
     assert_eq!(
-        (follow.more)(),
+        (follow.more)().unwrap(),
         b"id: 0\nevent: /reply\nretry: 5000\ndata: later\n\n"
     );
-    assert_eq!((follow.more)(), Vec::<u8>::new());
+    assert_eq!((follow.more)().unwrap(), Vec::<u8>::new());
 }
 
 #[test]
@@ -487,8 +502,8 @@ async fn a_round_of_gossip_counts_the_visits_answered_and_keeps_the_rest_due() {
     assert_eq!(b_pre, witnesses[1]);
     b.with(|witness, _| witness.witness(icp, Source::Local).unwrap());
 
-    assert_eq!(a.gossip().await, 1);
-    let receipts = b.with(|w, _| witness::tally(&w.log, &pre, 0).unwrap().receipts);
+    assert_eq!(a.gossip().await.unwrap(), 1);
+    let receipts = b.with(|w, _| witness::tally(&w.log, &pre, 0).unwrap().unwrap().receipts);
     assert_eq!(receipts, 2);
     // The visit to `c` was not made, so it is due again.
     assert!(a.with(|witness, _| witness.gossip_due()));
@@ -1051,7 +1066,8 @@ async fn a_watcher_gives_the_evidence_it_holds() {
             held,
             other,
         })
-    });
+    })
+    .unwrap();
     let evidence = client().duplicity(&url, &pre).await.unwrap();
     let found: Vec<(u128, &str, &str)> = evidence
         .iter()
@@ -1153,7 +1169,7 @@ async fn an_introduction_followed_elsewhere_gives_what_the_first_one_names() {
     let urls: Vec<&str> = found.iter().map(|e| e.url.as_str()).collect();
     assert_eq!(urls, ["http://x.example/"]);
     // What was followed in is held all the same.
-    assert_eq!(endpoints.locations(&w)[0].url, w_url);
+    assert_eq!(endpoints.locations(&w).unwrap()[0].url, w_url);
 }
 
 #[test]
@@ -1170,7 +1186,9 @@ fn an_endpoint_is_reached_over_https_before_http() {
             .unwrap();
     }
     assert_eq!(
-        Client::place(&endpoints, &by.public_key()).as_deref(),
+        Client::place(&endpoints, &by.public_key())
+            .unwrap()
+            .as_deref(),
         Some("https://h.example/")
     );
 }

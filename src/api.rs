@@ -522,19 +522,27 @@ pub(crate) fn outcome(o: &Outcome) -> &'static str {
 }
 
 /// What a log holds of one identifier.
-pub(crate) fn identifier(log: &Log, pre: &str) -> Value {
-    let Some(kel) = log.kel(pre) else {
-        return Value::Null;
+pub(crate) fn identifier(log: &Log, pre: &str) -> Result<Value> {
+    let Some(kel) = log.read(pre)? else {
+        return Ok(Value::Null);
     };
     let Some(state) = kel.state() else {
-        return Value::Null;
+        return Ok(Value::Null);
     };
-    let history: Vec<Value> = kel.messages().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "type": m.event.ilk(), "said": m.event.said() })).collect();
-    let keys: Vec<Value> = (0..=state.sn)
-        .filter_map(|sn| kel.state_at(sn))
-        .map(|s| json!(s.keys))
+    let (mut history, mut keys) = (Vec::new(), Vec::new());
+    for sn in 0..=state.sn {
+        let (Some(event), Some(at)) = (kel.event_at(sn)?, kel.state_at(sn)?) else {
+            break;
+        };
+        history.push(json!({ "sn": count(sn), "type": event.ilk(), "said": event.said() }));
+        keys.push(json!(at.keys));
+    }
+    let forks: Vec<Value> = kel
+        .forks()?
+        .iter()
+        .map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() }))
         .collect();
-    json!({
+    Ok(json!({
         "pre": pre,
         "sn": count(state.sn),
         "keys": state.keys,
@@ -543,10 +551,10 @@ pub(crate) fn identifier(log: &Log, pre: &str) -> Value {
         "witness_threshold": state.witness_threshold,
         "delegator": state.delegator,
         "duplicitous": kel.is_duplicitous(),
-        "forks": kel.forks.iter().map(|m| json!({ "sn": count(m.event.sn().unwrap_or(0)), "said": m.event.said() })).collect::<Vec<_>>(),
-        "superseded": kel.superseded.len(),
+        "forks": forks,
+        "superseded": count(kel.superseded_count()),
         "events": history,
-    })
+    }))
 }
 
 /// The threshold of a registry's backers, where the caller gives one.
@@ -601,7 +609,10 @@ fn verify_all(args: &Args) -> Result<Value> {
         .filter(|c| asked.is_empty() || asked.iter().any(|a| a == c.said()))
         .map(|c| report(&verify::credential(c, &log, &registries, &resolve)))
         .collect();
-    let identifiers: Vec<Value> = log.identifiers().map(|pre| identifier(&log, pre)).collect();
+    let identifiers: Vec<Value> = log
+        .identifiers()
+        .map(|pre| identifier(&log, pre))
+        .collect::<Result<_>>()?;
     Ok(
         json!({ "identifiers": identifiers, "outcomes": outcomes, "refused": refused, "reports": reports }),
     )

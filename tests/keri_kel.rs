@@ -219,7 +219,11 @@ fn differences(after: &Value, log: &Log) -> Vec<String> {
         }
         for e in events {
             let sn = u128::from(e["sequence_number"].as_u64().unwrap());
-            let Some(m) = kel.message_at(sn).filter(|m| m.event.said() == e["said"]) else {
+            let Some(m) = kel
+                .message_at(sn)
+                .unwrap()
+                .filter(|m| m.event.said() == e["said"])
+            else {
                 out.push(format!("{short}@{sn}: another event here"));
                 continue;
             };
@@ -277,7 +281,7 @@ fn differences(after: &Value, log: &Log) -> Vec<String> {
                 ));
             }
             if let Some(full) = e["fully_witnessed"].as_bool() {
-                if openkeri::witness::agreed(log, pre, sn, None) != full {
+                if openkeri::witness::agreed(log, pre, sn, None).unwrap() != full {
                     out.push(format!("{short}@{sn}: fully witnessed differs"));
                 }
             }
@@ -285,6 +289,7 @@ fn differences(after: &Value, log: &Log) -> Vec<String> {
         if let Some(theirs) = st.get("superseded") {
             let mut here: Vec<String> = kel
                 .superseded()
+                .unwrap()
                 .iter()
                 .map(|m| m.event.said().to_string())
                 .collect();
@@ -312,7 +317,7 @@ fn differences(after: &Value, log: &Log) -> Vec<String> {
     ]);
     let forks: usize = log
         .identifiers()
-        .map(|p| log.kel(p).unwrap().forks().len())
+        .map(|p| log.kel(p).unwrap().forks().unwrap().len())
         .sum();
     // keripy counts its likely-duplicitous escrow among the escrowed events, and its delegables
     // apart from them.
@@ -339,6 +344,7 @@ fn differences(after: &Value, log: &Log) -> Vec<String> {
                 let sn = u128::from(m["sequence_number"].as_u64().unwrap());
                 !log.kel(m["identifier"].as_str().unwrap()).is_some_and(|k| {
                     k.message_at(sn)
+                        .unwrap()
                         .is_some_and(|held| held.event.said() == m["said"])
                 })
             })
@@ -562,7 +568,7 @@ impl Replies {
                 return "Refused".into();
             };
             if matches!(
-                notice::compare(&notice, &self.log),
+                notice::compare(&notice, &self.log).unwrap(),
                 Standing::Behind | Standing::Conflicts
             ) {
                 return "Refused".into();
@@ -613,6 +619,7 @@ impl Replies {
         let held = |prefix: &str| {
             records
                 .all()
+                .map(Result::unwrap)
                 .filter(|(_, name, _)| name.starts_with(prefix))
                 .count()
         };
@@ -626,6 +633,7 @@ impl Replies {
             );
             let here = records
                 .record(r["controller"].as_str().unwrap(), &name)
+                .unwrap()
                 .map(|record| record.value.is_some());
             if here != r["allowed"].as_bool() {
                 out.push(format!("{name}: {here:?} here, {} in keripy", r["allowed"]));
@@ -641,13 +649,16 @@ impl Replies {
         let locations = list("locations");
         for l in &locations {
             let name = format!("loc/{}", l["scheme"].as_str().unwrap());
-            let here = records.value(l["endpoint"].as_str().unwrap(), &name);
-            if here != Some(&l["url"]) {
+            let here = records
+                .value(l["endpoint"].as_str().unwrap(), &name)
+                .unwrap();
+            if here.as_ref() != Some(&l["url"]) {
                 out.push(format!("{name}: {here:?} here, {} in keripy", l["url"]));
             }
         }
         let kept = records
             .all()
+            .map(Result::unwrap)
             .filter(|(_, name, r)| name.starts_with("loc/") && r.value.is_some())
             .count();
         if kept != locations.len() {
@@ -665,6 +676,7 @@ impl Replies {
             );
             let here = records
                 .record(o["controller"].as_str().unwrap(), &name)
+                .unwrap()
                 .map(|record| record.value.is_some());
             if here != o["enabled"].as_bool() {
                 out.push(format!("{name}: {here:?} here, {} in keripy", o["enabled"]));
@@ -681,8 +693,11 @@ impl Replies {
         for n in &notices {
             let theirs: Value = serde_json::from_str(n["state_json"].as_str().unwrap()).unwrap();
             let name = format!("ksn/{}", n["identifier"].as_str().unwrap());
-            let here = self.notices.value(n["source"].as_str().unwrap(), &name);
-            if here != Some(&theirs) {
+            let here = self
+                .notices
+                .value(n["source"].as_str().unwrap(), &name)
+                .unwrap();
+            if here.as_ref() != Some(&theirs) {
                 out.push(format!("{name} from {}: another notice here", n["source"]));
             }
         }
@@ -808,7 +823,7 @@ fn run_adjudication() -> Vec<Row> {
             )
             .unwrap();
             let notice = Notice::from_sad(state.as_object().unwrap()).unwrap();
-            let ours_now = match notice::compare(&notice, &log) {
+            let ours_now = match notice::compare(&notice, &log).unwrap() {
                 Standing::Same => "even",
                 Standing::Behind => "behind",
                 Standing::Ahead => "ahead",
@@ -1086,16 +1101,15 @@ fn tel_differences(
     step: &Value,
     labels: &BTreeMap<String, String>,
     registries: &Registries,
-    log: &Log,
 ) -> Vec<String> {
     let mut out = vec![];
     for (label, theirs) in step["registries"].as_object().into_iter().flatten() {
         let id = labels.get(label).cloned().unwrap_or_else(|| label.clone());
-        let Some(held) = registries.registry(&id, log) else {
+        let Some(held) = registries.registry(&id).unwrap() else {
             out.push(format!("registry {label}: not held here"));
             continue;
         };
-        let latest = &held.management().last().unwrap().event;
+        let latest = held.management().unwrap().last().unwrap().event.clone();
         let here = (
             hex(latest.ked["s"].as_str().unwrap()),
             latest.said().to_string(),
@@ -1117,9 +1131,10 @@ fn tel_differences(
     for (credential, theirs) in step["credentials"].as_object().into_iter().flatten() {
         let here = registries
             .identifiers()
-            .filter_map(|r| registries.registry(r, log))
+            .filter_map(|r| registries.registry(&r.unwrap()).unwrap())
             .find_map(|r| {
                 r.history(credential)
+                    .unwrap()
                     .last()
                     .map(|(e, at)| (e.said().to_string(), *at))
             });
@@ -1138,9 +1153,11 @@ fn tel_differences(
     }
     for (id, theirs) in step["logged"].as_object().into_iter().flatten() {
         let mut here: Vec<String> = registries
-            .registry(id, log)
+            .registry(id)
+            .unwrap()
             .map(|r| {
                 r.management()
+                    .unwrap()
                     .iter()
                     .map(|m| m.event.said().to_string())
                     .collect()
@@ -1148,9 +1165,14 @@ fn tel_differences(
             .unwrap_or_default();
         for r in registries
             .identifiers()
-            .filter_map(|r| registries.registry(r, log))
+            .filter_map(|r| registries.registry(&r.unwrap()).unwrap())
         {
-            here.extend(r.history(id).iter().map(|(e, _)| e.said().to_string()));
+            here.extend(
+                r.history(id)
+                    .unwrap()
+                    .iter()
+                    .map(|(e, _)| e.said().to_string()),
+            );
         }
         here.sort();
         let mut there = texts(theirs);
@@ -1249,9 +1271,13 @@ fn run_tel(name: &str) -> Vec<Row> {
                     // refused: `Tevery` keeps no escrow of likely duplicitous events.
                     let said = message.event.said().to_string();
                     let held = registries.identifiers().any(|r| {
-                        registries.registry(r, &log).is_some_and(|r| {
-                            r.management().iter().any(|m| m.event.said() == said)
+                        registries.registry(&r.unwrap()).unwrap().is_some_and(|r| {
+                            r.management()
+                                .unwrap()
+                                .iter()
+                                .any(|m| m.event.said() == said)
                                 || r.history(message.event.pre())
+                                    .unwrap()
                                     .iter()
                                     .any(|(e, _)| e.said() == said)
                         })
@@ -1298,7 +1324,7 @@ fn run_tel(name: &str) -> Vec<Row> {
                     {
                         theirs_now = "Nothing".into();
                     }
-                    let mut ours_now = tel_query(raw, step, &registries, &log);
+                    let mut ours_now = tel_query(raw, step, &registries);
                     if ours_now == "Refused(404)" {
                         ours_now = "Nothing".into();
                     }
@@ -1309,7 +1335,7 @@ fn run_tel(name: &str) -> Vec<Row> {
                     ("-".to_string(), "-".to_string())
                 }
             };
-            let mut differences = tel_differences(step, &labels, &registries, &log);
+            let mut differences = tel_differences(step, &labels, &registries);
             if step["kind"] == "query" {
                 differences.extend(tel_answer_differences(raw, step, &registries, &log));
             }
@@ -1338,7 +1364,7 @@ fn step_logged(step: &Value, said: &str) -> bool {
 
 /// A registry query answered as the crate's observer answers it: `tels` with the replay of the
 /// registry's events, `tsn` with the states of the registry and the credential.
-fn tel_query(raw: &str, _step: &Value, registries: &Registries, log: &Log) -> String {
+fn tel_query(raw: &str, _step: &Value, registries: &Registries) -> String {
     let message = one(raw);
     let q = &message.event.ked["q"];
     let registry = q["ri"].as_str().unwrap_or("");
@@ -1347,7 +1373,7 @@ fn tel_query(raw: &str, _step: &Value, registries: &Registries, log: &Log) -> St
         .unwrap_or("")
         .trim_start_matches('/')
     {
-        "tels" | "tsn" if registries.registry(registry, log).is_none() => "Refused(404)".into(),
+        "tels" | "tsn" if registries.registry(registry).unwrap().is_none() => "Refused(404)".into(),
         "tels" | "tsn" => "Accepted".into(),
         _ => "Refused".into(),
     }
@@ -1375,6 +1401,7 @@ fn tel_answer_differences(
                     .collect();
                 let here: Vec<String> = registries
                     .replay(registry, credential, log)
+                    .unwrap()
                     .iter()
                     .map(|m| m.event.said().to_string())
                     .collect();
@@ -1384,7 +1411,7 @@ fn tel_answer_differences(
             }
             "reply" => {
                 let data = &cue["data"];
-                let held = registries.registry(registry, log);
+                let held = registries.registry(registry).unwrap();
                 let here = match cue["route"].as_str().unwrap() {
                     "/tsn/registry" => held
                         .and_then(|r| {
@@ -1392,8 +1419,9 @@ fn tel_answer_differences(
                         })
                         .map(|s| (s.sn, s.said)),
                     _ => held
-                        .and_then(|r| CredentialState::of(&r, data["i"].as_str().unwrap(), log))
-                        .and_then(|s| s.ok())
+                        .and_then(|r| {
+                            CredentialState::of(&r, data["i"].as_str().unwrap(), log).unwrap()
+                        })
                         .map(|s| (s.sn, s.said)),
                 };
                 let there = Some((

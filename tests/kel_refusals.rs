@@ -414,7 +414,9 @@ fn an_endorsement_that_names_an_event_its_log_does_not_hold_there_is_refused() {
 #[test]
 fn endorsed_by_says_no_for_an_identifier_the_log_does_not_hold() {
     let (log, icp) = started();
-    assert!(!log.endorsed_by("EUnknownUnknownUnknownUnknownUnknownUnknown_", 0, icp.pre()));
+    assert!(!log
+        .endorsed_by("EUnknownUnknownUnknownUnknownUnknownUnknown_", 0, icp.pre())
+        .unwrap());
 }
 
 // The store.
@@ -664,16 +666,18 @@ fn the_waiting_list_skips_events_that_wait_for_something_else() {
     let ixn = interact(icp.pre(), 1, icp.said(), vec![]).unwrap();
     log.receive(signed(ixn, &signer(1)), Source::Remote)
         .unwrap();
-    assert!(log.wanted().is_empty());
+    assert!(log.wanted().unwrap().is_empty());
 }
 
 #[test]
 fn a_ledger_record_given_twice_is_held_once() {
     let mut log = Log::new();
     let icp = incept(&terms()).unwrap();
-    log.anchored_on_ledger(icp.pre(), icp.said(), "BRegistrar");
-    log.anchored_on_ledger(icp.pre(), icp.said(), "BRegistrar");
-    assert!(log.on_ledger(icp.pre(), icp.said(), "BRegistrar"));
+    log.anchored_on_ledger(icp.pre(), icp.said(), "BRegistrar")
+        .unwrap();
+    log.anchored_on_ledger(icp.pre(), icp.said(), "BRegistrar")
+        .unwrap();
+    assert!(log.on_ledger(icp.pre(), icp.said(), "BRegistrar").unwrap());
 }
 
 // More of the identifier, endorsements and seals.
@@ -772,7 +776,8 @@ fn a_rotation_that_adds_a_registrar_backer_without_its_seal_is_refused() {
     let outcome = log.receive(message, Source::Remote).unwrap();
     // A registrar-backed event waits for its ledger as well as its receipts.
     if outcome != Outcome::Accepted {
-        log.anchored_on_ledger(icp.pre(), icp.said(), &witness(1).public_key());
+        log.anchored_on_ledger(icp.pre(), icp.said(), &witness(1).public_key())
+            .unwrap();
     }
     assert!(log.kel(icp.pre()).is_some());
     let mut rotation = rotation_terms(&icp);
@@ -970,7 +975,12 @@ fn a_delegated_rotation_recovers_over_an_interaction() {
         Outcome::Recovered(1)
     );
     assert_eq!(
-        log.kel(dip.pre()).unwrap().event_at(1).unwrap().said(),
+        log.kel(dip.pre())
+            .unwrap()
+            .event_at(1)
+            .unwrap()
+            .unwrap()
+            .said(),
         drt.said()
     );
 }
@@ -1021,7 +1031,13 @@ fn a_waiting_event_of_a_log_out_of_memory_is_tried_in_full() {
         log.receive(signed(a3, &signer(1)), Source::Remote).unwrap(),
         Outcome::Escrowed(Escrow::OutOfOrder)
     );
-    let b1 = log.kel(b.pre()).unwrap().event_at(1).unwrap().clone();
+    let b1 = log
+        .kel(b.pre())
+        .unwrap()
+        .event_at(1)
+        .unwrap()
+        .unwrap()
+        .into_owned();
     let b2 = interact(b.pre(), 2, b1.said(), vec![]).unwrap();
     assert_eq!(
         log.process(signed(b2, &signer(11))).unwrap(),
@@ -1074,7 +1090,7 @@ fn a_store_record_out_of_its_form_is_refused() {
         .apply(&[Change::put("kel.event", key, kept::pack(&json!({}), &body))])
         .unwrap();
     let refused = Log::open(&store).unwrap_err();
-    assert!(refused.0.contains("is not in its form"), "{refused}");
+    assert!(refused.0.contains("not in its form"), "{refused}");
 }
 
 #[test]
@@ -1157,7 +1173,15 @@ fn a_log_whose_delegators_go_deep_is_read_back_through_its_store() {
     let through = Log::open_through(&store, 1).unwrap();
     let held = whole.kel(deepest.pre()).unwrap();
     let read_back = through.kel(deepest.pre()).unwrap();
-    assert_eq!(read_back.replay_messages(), held.replay_messages());
+    assert_eq!(
+        read_back
+            .replay_messages(0)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>(),
+        held.replay_messages(0)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(through.identifiers().count(), 20);
 }
 

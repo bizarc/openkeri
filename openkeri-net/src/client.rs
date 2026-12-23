@@ -216,7 +216,7 @@ impl Client {
         message: &Message,
         sign: impl Fn(Message) -> Message,
     ) -> Result<Vec<String>> {
-        let (hosts, all) = match mailbox::reach(endpoints, log, recipient) {
+        let (hosts, all) = match mailbox::reach(endpoints, log, recipient)? {
             Reach::Each(each) => (each, true),
             Reach::OneOf(witnesses) => (
                 witnesses.into_iter().map(|w| (Way::Forward, w)).collect(),
@@ -232,9 +232,13 @@ impl Client {
         )?);
         let (mut took, mut last) = (Vec::new(), None);
         for (way, host) in hosts {
-            let Some(url) = Self::place(endpoints, &host).filter(|u| !u.starts_with("tcp://"))
-            else {
-                continue;
+            let url = match Self::place(endpoints, &host) {
+                Ok(Some(url)) if !url.starts_with("tcp://") => url,
+                Ok(_) => continue,
+                Err(e) => {
+                    last = Some(e.0);
+                    continue;
+                }
             };
             let sent = match way {
                 Way::Direct => message,
@@ -332,7 +336,7 @@ impl Client {
                 // What the first introduction names, with everything that was followed in.
                 return Ok(match last {
                     Introduced::Endpoints(_) if !oobi.is_blind() => {
-                        Introduced::Endpoints(oobi.proven(endpoints, log))
+                        Introduced::Endpoints(oobi.proven(endpoints, log)?)
                     }
                     other => other,
                 });
@@ -346,21 +350,22 @@ impl Client {
     }
 
     /// The URL to reach an endpoint provider at: the one its signed reply gives for `https`,
-    /// `http` or `tcp`, in that order.
-    pub fn place(endpoints: &Endpoints, eid: &str) -> Option<String> {
-        let locations = endpoints.locations(eid);
-        ["https", "http", "tcp"]
+    /// `http` or `tcp`, in that order. An error where the store behind `endpoints` does not
+    /// give the replies back.
+    pub fn place(endpoints: &Endpoints, eid: &str) -> Result<Option<String>> {
+        let locations = endpoints.locations(eid)?;
+        Ok(["https", "http", "tcp"]
             .iter()
             .find_map(|scheme| locations.iter().find(|l| l.scheme == *scheme))
-            .map(|location| location.url.clone())
+            .map(|location| location.url.clone()))
     }
 
     /// Makes one visit of a round-robin or of a witness's gossip, to the witness's URL
     /// ([`Client::place`]). A witness with no URL, or one that does not answer, is silent.
     pub async fn visit(&self, visit: &Visit, endpoints: &Endpoints) -> Answer {
         match Self::place(endpoints, &visit.witness) {
-            Some(url) => self.visit_at(visit, &url).await,
-            None => Answer::Silent,
+            Ok(Some(url)) => self.visit_at(visit, &url).await,
+            _ => Answer::Silent,
         }
     }
 

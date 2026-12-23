@@ -176,7 +176,11 @@ async fn a_witness_runs_from_its_configuration_keeps_a_mailbox_and_opens_again()
         panic!("the witness's introduction gives its endpoints");
     };
     assert!(found.iter().any(|e| e.scheme == "http" && e.url == at));
-    assert!(endpoints.locations(&own).iter().any(|e| e.scheme == "tcp"));
+    assert!(endpoints
+        .locations(&own)
+        .unwrap()
+        .iter()
+        .any(|e| e.scheme == "tcp"));
 
     // A controller posts its inception as keripy does, and reads the receipt from its mailbox.
     let mut controller = Controller::witnessed_by(1, &own);
@@ -271,7 +275,7 @@ async fn a_witness_runs_from_its_configuration_keeps_a_mailbox_and_opens_again()
     for message in held {
         log.process(message).unwrap();
     }
-    assert!(openkeri::witness::agreed(&log, &controller.pre, 2, None));
+    assert!(openkeri::witness::agreed(&log, &controller.pre, 2, None).unwrap());
     let all: BTreeMap<String, u64> = [("/receipt".to_string(), 0)].into();
     let again = client
         .mailbox(&at, &controller.reads(&own, &all), quiet)
@@ -356,7 +360,7 @@ async fn a_watcher_follows_an_identifier_through_its_witness() {
     for message in client.log(&watching, &controller.pre, None).await.unwrap() {
         log.process(message).unwrap();
     }
-    assert!(openkeri::witness::agreed(&log, &controller.pre, 1, None));
+    assert!(openkeri::witness::agreed(&log, &controller.pre, 1, None).unwrap());
 
     // It signs the key state it gives.
     let asker = Signer::from_seed(&[77; 32], false);
@@ -836,19 +840,24 @@ async fn a_ledger_registrar_writes_each_event_it_backs_on_its_ledger_file() {
             .unwrap(),
         Outcome::Escrowed(Escrow::PartlyWitnessed)
     );
-    assert_eq!(validator.wanted(), vec![(own.clone(), entry.clone())]);
-    for (registrar, wanted) in validator.wanted() {
+    assert_eq!(
+        validator.wanted().unwrap(),
+        vec![(own.clone(), entry.clone())]
+    );
+    for (registrar, wanted) in validator.wanted().unwrap() {
         if client
             .ledger(&at, &registrar, &wanted)
             .await
             .unwrap()
             .is_final()
         {
-            validator.anchored_on_ledger(&wanted.pre, &wanted.said, &registrar);
+            validator
+                .anchored_on_ledger(&wanted.pre, &wanted.said, &registrar)
+                .unwrap();
         }
     }
     assert!(validator.kel(&controller.pre).is_some());
-    assert!(validator.wanted().is_empty());
+    assert!(validator.wanted().unwrap().is_empty());
 
     // The same event again writes nothing more. After a restart the entry is still found.
     client

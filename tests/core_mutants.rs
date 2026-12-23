@@ -657,7 +657,7 @@ fn held() -> Held {
 #[test]
 fn a_credential_state_carries_the_management_event_its_event_names() {
     let held = held();
-    let registry = held.registries.registry(&held.registry, &held.log).unwrap();
+    let registry = held.registries.registry(&held.registry).unwrap().unwrap();
     let state = CredentialState::of(&registry, CREDENTIAL, &held.log)
         .unwrap()
         .unwrap();
@@ -673,16 +673,16 @@ fn a_credential_state_carries_the_management_event_its_event_names() {
 #[test]
 fn a_notice_past_every_event_held_is_ahead() {
     let held = held();
-    let registry = held.registries.registry(&held.registry, &held.log).unwrap();
+    let registry = held.registries.registry(&held.registry).unwrap().unwrap();
     let mut state = RegistryState::of(&registry, DT).unwrap();
     assert_eq!(
-        tsn::compare(&State::Registry(state.clone()), &held.registries, &held.log),
+        tsn::compare(&State::Registry(state.clone()), &held.registries, &held.log).unwrap(),
         Standing::Same
     );
     state.sn = 1;
     state.said = cesr::digest(b"a later event");
     assert_eq!(
-        tsn::compare(&State::Registry(state), &held.registries, &held.log),
+        tsn::compare(&State::Registry(state), &held.registries, &held.log).unwrap(),
         Standing::Ahead
     );
 }
@@ -692,7 +692,7 @@ fn a_notice_past_every_event_held_is_ahead() {
 #[test]
 fn a_credential_notice_anchored_at_another_place_conflicts() {
     let held = held();
-    let registry = held.registries.registry(&held.registry, &held.log).unwrap();
+    let registry = held.registries.registry(&held.registry).unwrap().unwrap();
     let mut state = CredentialState::of(&registry, CREDENTIAL, &held.log)
         .unwrap()
         .unwrap();
@@ -701,12 +701,13 @@ fn a_credential_notice_anchored_at_another_place_conflicts() {
             &State::Credential(state.clone()),
             &held.registries,
             &held.log
-        ),
+        )
+        .unwrap(),
         Standing::Same
     );
     state.anchor.0 -= 1;
     assert_eq!(
-        tsn::compare(&State::Credential(state), &held.registries, &held.log),
+        tsn::compare(&State::Credential(state), &held.registries, &held.log).unwrap(),
         Standing::Conflicts
     );
 }
@@ -716,7 +717,7 @@ fn a_credential_notice_anchored_at_another_place_conflicts() {
 #[test]
 fn a_reply_at_the_bare_credential_route_is_a_credential_state() {
     let held = held();
-    let registry = held.registries.registry(&held.registry, &held.log).unwrap();
+    let registry = held.registries.registry(&held.registry).unwrap().unwrap();
     let state = CredentialState::of(&registry, CREDENTIAL, &held.log)
         .unwrap()
         .unwrap();
@@ -746,7 +747,7 @@ fn a_reply_at_the_bare_credential_route_is_a_credential_state() {
 #[test]
 fn a_state_record_starts_with_a_version_of_two_numbers() {
     let held = held();
-    let registry = held.registries.registry(&held.registry, &held.log).unwrap();
+    let registry = held.registries.registry(&held.registry).unwrap().unwrap();
     let record = RegistryState::of(&registry, DT).unwrap().to_sad();
     assert!(RegistryState::from_sad(&record).is_ok());
     let mut without = record.clone();

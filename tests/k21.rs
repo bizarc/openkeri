@@ -199,7 +199,7 @@ fn a_witness_answers_the_transaction_state_query_with_signed_notices() {
     );
     assert_eq!(credential.said, iss.event.said());
     let mut places = [("/reply".to_string(), 0)].into_iter().collect();
-    let left = host.mailbox.stream(&issuer.pre, &mut places);
+    let left = host.mailbox.stream(&issuer.pre, &mut places).unwrap();
     assert_eq!(Message::parse_bytes(&left).unwrap().len(), 3);
 
     // Checked against the registries held: the same, then behind once the credential is
@@ -207,16 +207,16 @@ fn a_witness_answers_the_transaction_state_query_with_signed_notices() {
     let held = &host.witness.tel;
     let log = &host.witness.log;
     let before = states[1].clone();
-    assert_eq!(tsn::compare(&states[0], held, log), Standing::Same);
-    assert_eq!(tsn::compare(&before, held, log), Standing::Same);
+    assert_eq!(tsn::compare(&states[0], held, log).unwrap(), Standing::Same);
+    assert_eq!(tsn::compare(&before, held, log).unwrap(), Standing::Same);
     assert_eq!(
-        tsn::compare(&before, &tel::Registries::new(), log),
+        tsn::compare(&before, &tel::Registries::new(), log).unwrap(),
         Standing::Ahead
     );
     let mut forged = credential.clone();
     forged.said = "EForgedForgedForgedForgedForgedForgedForged0".into();
     assert_eq!(
-        tsn::compare(&State::Credential(forged), held, log),
+        tsn::compare(&State::Credential(forged), held, log).unwrap(),
         Standing::Conflicts
     );
     let (anchoring, rev) =
@@ -224,7 +224,7 @@ fn a_witness_answers_the_transaction_state_query_with_signed_notices() {
     assert!(host.post(&anchoring).status < 300);
     assert_eq!(host.post(&rev).status, 204);
     assert_eq!(
-        tsn::compare(&before, &host.witness.tel, &host.witness.log),
+        tsn::compare(&before, &host.witness.tel, &host.witness.log).unwrap(),
         Standing::Behind
     );
     let response = host.post(&ask(&issuer, &registry, Some(CREDENTIAL)));
@@ -345,7 +345,7 @@ fn a_query_that_waits_for_a_seal_is_kept_in_the_store() {
         .unwrap();
     assert_eq!(answered, 1);
     let mut places = [("/replay".to_string(), 0)].into_iter().collect();
-    let replay = opened.held_mut().stream("EAsker", &mut places);
+    let replay = opened.held_mut().stream("EAsker", &mut places).unwrap();
     assert_eq!(Message::parse_bytes(&replay).unwrap().len(), 2);
     let (_, kept) = opened.into_parts();
     let mut again = Mailbox::open(&kept).unwrap();

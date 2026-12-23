@@ -91,12 +91,13 @@ async fn a_keripy_witness_receipts_this_crates_events_over_http() {
     let wit = introduced(&client, &mut log, &mut endpoints).await;
     let urls: Vec<String> = endpoints
         .locations(&wit)
+        .unwrap()
         .into_iter()
         .map(|e| e.url)
         .collect();
     println!("witness {wit} at {urls:?}");
     assert_eq!(
-        Client::place(&endpoints, &wit).as_deref(),
+        Client::place(&endpoints, &wit).unwrap().as_deref(),
         Some(http_url.as_str())
     );
 
@@ -141,7 +142,13 @@ async fn a_keripy_witness_receipts_this_crates_events_over_http() {
         validator.receive(message, Source::Remote).unwrap();
     }
     for sn in 0..3 {
-        assert_eq!(witness::tally(&validator, &pre, sn).unwrap().receipts, 1);
+        assert_eq!(
+            witness::tally(&validator, &pre, sn)
+                .unwrap()
+                .unwrap()
+                .receipts,
+            1
+        );
     }
     assert_eq!(client.log(&http_url, &pre, Some(2)).await.unwrap().len(), 1);
 
@@ -255,7 +262,7 @@ async fn a_keripy_witness_receipts_this_crates_events_over_tcp() {
     assert!(matches!(answer, Answer::Receipt(_)), "{answer:?}");
     round.visited(&mut log, answer).unwrap();
     assert!(round.witnessed());
-    assert_eq!(witness::tally(&log, &pre, 0).unwrap().receipts, 1);
+    assert_eq!(witness::tally(&log, &pre, 0).unwrap().unwrap().receipts, 1);
 }
 
 /// Sends an event to the witness and has it receipted.
@@ -293,7 +300,7 @@ async fn a_keripy_witness_keeps_what_this_crate_forwards() {
     // The recipient has named no endpoint of its own and no mailbox, so a message for it
     // goes to its witness.
     assert_eq!(
-        mailbox::reach(&endpoints, &log, &to),
+        mailbox::reach(&endpoints, &log, &to).unwrap(),
         Reach::OneOf(vec![wit.clone()])
     );
 
@@ -398,7 +405,7 @@ fn read_into(stream: &[u8], course: &Sad, log: &mut Log, registries: &mut Regist
     assert!(report.ok, "the credential verifies: {:?}", report.problems);
     let registry = signed.credential.registry().expect("it names a registry");
     assert!(matches!(
-        registries.status(registry, &said, log),
+        registries.status(registry, &said).unwrap(),
         openkeri::tel::Status::Issued { .. }
     ));
     signed
@@ -544,10 +551,15 @@ async fn issue_to_keripy(base: u8, backer: Option<u8>) {
     // the registry's events, the credential's, and the credential with the place of the
     // event that seals its issuance.
     let mut stream = Vec::new();
-    for message in log.kel(&pre).unwrap().replay_messages() {
+    for message in log
+        .kel(&pre)
+        .unwrap()
+        .replay_messages(0)
+        .map(Result::unwrap)
+    {
         stream.extend(message.encode_bytes().unwrap());
     }
-    for message in registries.replay(vcp.pre(), None, &log) {
+    for message in registries.replay(vcp.pre(), None, &log).unwrap() {
         stream.extend(message.encode_bytes().unwrap());
     }
     let mut signed = Signed::new(made.clone());
@@ -574,7 +586,14 @@ fn established(log: &Log, pre: &str) -> (u128, String) {
         .kel(pre)
         .unwrap_or_else(|| panic!("the log of {pre} is held"));
     let sn = kel.state().expect("a state").last_establishment;
-    (sn, kel.event_at(sn).expect("the event").said().to_string())
+    (
+        sn,
+        kel.event_at(sn)
+            .expect("the event")
+            .unwrap()
+            .said()
+            .to_string(),
+    )
 }
 
 /// A grant of a credential, as `kli ipex grant` makes one: the credential, the registry event
@@ -595,6 +614,7 @@ fn grant_as_keripy(
     let registry = credential.registry().expect("it names a registry");
     let iss = registries
         .replay(registry, Some(credential.said()), log)
+        .unwrap()
         .into_iter()
         .rev()
         .find(|m| matches!(m.event.ilk(), "iss" | "bis"))
@@ -606,8 +626,8 @@ fn grant_as_keripy(
     let anc = log
         .kel(from)
         .expect("the issuer's log is held")
-        .replay_messages()
-        .into_iter()
+        .replay_messages(0)
+        .map(Result::unwrap)
         .find(|m| m.event.sn().unwrap() == at)
         .expect("the anchoring event is held");
     let envelope = Envelope {
@@ -849,10 +869,15 @@ fn a_registry_with_a_backer_goes_out_with_the_backers_signatures() {
     );
     registries.process_message(&backed(&bis), &log).unwrap();
     let mut stream = Vec::new();
-    for message in log.kel(&issuer).unwrap().replay_messages() {
+    for message in log
+        .kel(&issuer)
+        .unwrap()
+        .replay_messages(0)
+        .map(Result::unwrap)
+    {
         stream.extend(message.encode_bytes().unwrap());
     }
-    for message in registries.replay(vcp.pre(), None, &log) {
+    for message in registries.replay(vcp.pre(), None, &log).unwrap() {
         assert_eq!(
             message.witness_signatures.len(),
             1,

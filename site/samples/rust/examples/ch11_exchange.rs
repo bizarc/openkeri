@@ -117,7 +117,7 @@ fn main() -> openkeri::Result<()> {
     println!("the introduction names  {:?}", intro.role.as_deref());
     println!(
         "proven, URL alone       {}",
-        intro.proven(&endpoints, &log).len()
+        intro.proven(&endpoints, &log)?.len()
     );
 
     // The holder signs: this identifier is my agent.
@@ -132,7 +132,7 @@ fn main() -> openkeri::Result<()> {
     endpoints.process(&holder.sign(&role), &log)?;
     println!(
         "proven, the role signed {}",
-        intro.proven(&endpoints, &log).len()
+        intro.proven(&endpoints, &log)?.len()
     );
 
     // The agent signs: I am at this address.
@@ -144,7 +144,7 @@ fn main() -> openkeri::Result<()> {
         format,
     )?;
     endpoints.process(&agent.sign(&location), &log)?;
-    let proven = intro.proven(&endpoints, &log);
+    let proven = intro.proven(&endpoints, &log)?;
     println!("proven, both signed     {}", proven.len());
     println!("the address proven      {}", proven[0].url);
 

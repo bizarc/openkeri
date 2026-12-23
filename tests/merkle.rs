@@ -234,7 +234,7 @@ fn a_root_is_anchored_in_a_root_seal_or_a_typed_seal() {
         json!({ "t": "YCTMTBAA", "d": other })
     );
     assert_eq!(
-        merkle::anchored(&log.kel(&issuer.pre).unwrap(), &root),
+        merkle::anchored(&log.kel(&issuer.pre).unwrap(), &root).unwrap(),
         None
     );
 
@@ -248,7 +248,7 @@ fn a_root_is_anchored_in_a_root_seal_or_a_typed_seal() {
         &mut log,
     );
     assert_eq!(
-        merkle::anchored(&log.kel(&issuer.pre).unwrap(), &root),
+        merkle::anchored(&log.kel(&issuer.pre).unwrap(), &root).unwrap(),
         None
     );
     let at = issuer.anchor(vec![merkle::seal(&root).unwrap().to_json()], &mut log);
@@ -257,8 +257,8 @@ fn a_root_is_anchored_in_a_root_seal_or_a_typed_seal() {
         &mut log,
     );
     let kel = log.kel(&issuer.pre).unwrap();
-    assert_eq!(merkle::anchored(&kel, &root), Some(at));
-    assert_eq!(merkle::anchored(&kel, &other), Some(typed_at));
+    assert_eq!(merkle::anchored(&kel, &root).unwrap(), Some(at));
+    assert_eq!(merkle::anchored(&kel, &other).unwrap(), Some(typed_at));
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn a_bulk_issued_set_under_a_root_is_proved_without_the_other_copies() {
         &states
     )
     .is_err());
-    states.disclose(rip.said(), block, &log).unwrap();
+    states.disclose(rip.said(), block).unwrap();
     let bulk::Anchor::Registry(standing) = check(
         &set.credentials[7],
         &set.tree_proof(7).unwrap(),
@@ -458,7 +458,7 @@ fn one_root_seal_anchors_the_events_of_many_registries() {
         .process_in_tree(rips[2].clone(), &proof(2), &log)
         .unwrap();
     assert_eq!(
-        states.registry(rips[2].said(), &log).unwrap().issuer,
+        states.registry(rips[2].said()).unwrap().unwrap().issuer,
         issuer.pre
     );
     // Another event's proof, and an event outside the tree, are refused.
@@ -510,7 +510,8 @@ fn one_root_seal_anchors_the_events_of_many_registries() {
             &log,
         )
         .unwrap();
-    let registry::State::Stated(standing) = states.state(rips[2].said(), &credential, &log) else {
+    let registry::State::Stated(standing) = states.state(rips[2].said(), &credential).unwrap()
+    else {
         panic!("the registry states the credential");
     };
     assert_eq!(standing.state, "issued");
@@ -521,10 +522,10 @@ fn one_root_seal_anchors_the_events_of_many_registries() {
         .unwrap()
         .into_parts();
     let again = registry::Registries::open(&store, &log).unwrap();
-    for rd in states.identifiers() {
+    for rd in states.identifiers().map(Result::unwrap) {
         assert_eq!(
-            format!("{:?}", again.registry(rd, &log)),
-            format!("{:?}", states.registry(rd, &log))
+            format!("{:?}", again.registry(&rd).unwrap()),
+            format!("{:?}", states.registry(&rd).unwrap())
         );
     }
     // Against a log that does not anchor the roots, the store does not open.

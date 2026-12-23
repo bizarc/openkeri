@@ -25,6 +25,7 @@
 //! A message is built here as an [`Event`] and carries its signatures as a
 //! [`Message`], so one stream reader serves every message type.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -301,23 +302,23 @@ fn at_establishment(
     pre: &str,
     at: &Option<(u128, String)>,
 ) -> Result<std::result::Result<KeyState, String>> {
-    let Some(kel) = log.kel(pre) else {
+    let Some(kel) = log.read(pre)? else {
         return Ok(Err(format!("the log of {pre} is not held")));
     };
     match at {
-        None => Ok(kel
-            .state()
-            .and_then(|s| kel.state_at(s.last_establishment))
-            .cloned()
-            .ok_or_else(|| format!("the log of {pre} is empty"))),
-        Some((sn, said)) => match kel.state_at(*sn) {
+        None => {
+            let latest = kel.state().map_or(0, |s| s.last_establishment);
+            let state = kel.state_at(latest)?.map(Cow::into_owned);
+            Ok(state.ok_or_else(|| format!("the log of {pre} is empty")))
+        }
+        Some((sn, said)) => match kel.state_at(*sn)? {
             None => Ok(Err(format!(
                 "the log of {pre} does not reach sequence number {sn}"
             ))),
             Some(state) if state.said != *said || state.last_establishment != *sn => err(format!(
                 "the signatures name an event of {pre} that is not the establishment event its log holds at sequence number {sn}"
             )),
-            Some(state) => Ok(Ok(state.clone())),
+            Some(state) => Ok(Ok(state.into_owned())),
         },
     }
 }
@@ -441,15 +442,26 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
     // With a registry, keripy's triple names the registry's record of the credential instead:
     // an event whose `i` is the message's digest. The place is then the event of the sender's
     // log that seals that record.
-    let triple = message.seals.iter().find_map(|seal| match seal {
-        Seal::Event { i, s, d } if !from.is_empty() && i == from => Some((*s, d.clone())),
-        Seal::Event { i, .. } if !from.is_empty() && i == event.said() => {
-            let kel = log.kel(from)?;
-            let sn = kel.find_seal(seal)?;
-            Some((sn, kel.event_at(sn)?.said().to_string()))
+    let mut triple = None;
+    for seal in &message.seals {
+        triple = match seal {
+            Seal::Event { i, s, d } if !from.is_empty() && i == from => Some((*s, d.clone())),
+            Seal::Event { i, .. } if !from.is_empty() && i == event.said() => {
+                let sn = match log.read(from)? {
+                    Some(kel) => kel.find_seal(seal)?,
+                    None => None,
+                };
+                match sn {
+                    Some(sn) => log.event(from, sn)?.map(|e| (sn, e.said().to_string())),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        if triple.is_some() {
+            break;
         }
-        _ => None,
-    });
+    }
     let names_record = |seal: &Seal| matches!(seal, Seal::Event { i, .. } if i == event.said());
     if triple.is_none() && message.seal_source.is_none() && !from.is_empty() {
         if let Some(Seal::Event { d, .. }) = message.seals.iter().find(|s| names_record(s)) {
@@ -465,7 +477,7 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
                 "a seal names an event of the sender's log, and this message names no sender",
             );
         }
-        let Some(sealing) = log.kel(from).and_then(|kel| kel.event_at(*sn).cloned()) else {
+        let Some(sealing) = log.event(from, *sn)? else {
             return Ok(Checked::Waits(format!(
                 "the log of {from} does not reach sequence number {sn}"
             )));
@@ -479,11 +491,14 @@ pub fn authenticate(message: &Message, log: &Log) -> Result<Checked> {
         });
         match place {
             Some(place) if sealing.said() == said => {
-                let state = log.kel(from).and_then(|kel| kel.state_at(*sn).cloned());
-                let est = state.map(|s| s.last_establishment).unwrap_or(0);
+                let kel = log.read(from)?;
+                let state = match &kel {
+                    Some(kel) => kel.state_at(*sn)?,
+                    None => None,
+                };
+                let est = state.map_or(0, |s| s.last_establishment);
                 let est_said = log
-                    .kel(from)
-                    .and_then(|kel| kel.event_at(est).cloned())
+                    .event(from, est)?
                     .map(|e| e.said().to_string())
                     .unwrap_or_default();
                 sealed = Some(Author {
@@ -550,7 +565,10 @@ pub fn sealed(data: &Sad, source: &str, log: &Log) -> Result<Option<u128>> {
         return err("the data does not hold its own digest in 'd'");
     }
     let seal = Seal::digest(said::text(data, "d")?)?;
-    Ok(log.kel(source).and_then(|kel| kel.find_seal(&seal)))
+    match log.read(source)? {
+        Some(kel) => kel.find_seal(&seal),
+        None => Ok(None),
+    }
 }
 
 /// A block with each nested block that holds its own digest replaced by that digest. The digest

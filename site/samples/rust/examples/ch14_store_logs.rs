@@ -25,6 +25,14 @@ fn records(store: &dyn Store) -> openkeri::Result<String> {
     ))
 }
 
+/// The events a log holds of one identifier, in the order it took them in.
+fn events(log: &Log, pre: &str) -> openkeri::Result<Vec<Message>> {
+    match log.read(pre)? {
+        Some(kel) => kel.replay_messages(0).collect(),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn main() -> openkeri::Result<()> {
     let icp = incept(&Inception::single(
         &signer(1).public_key(),
@@ -77,7 +85,7 @@ fn main() -> openkeri::Result<()> {
     let again = Log::open(&store)?;
     println!(
         "opened again, the same events    {}",
-        again.kel(&pre).map(|k| k.replay_messages()) == was.kel(&pre).map(|k| k.replay_messages())
+        events(&again, &pre)? == events(&was, &pre)?
     );
     println!(
         "opened again, the same key state {}",

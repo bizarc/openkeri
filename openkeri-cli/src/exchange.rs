@@ -263,6 +263,10 @@ fn note_proposal(session: &mut Session, message: &Message) -> Result<()> {
         return Ok(());
     }
     if let Some(mut kept) = record(session, GROUP_EXCHANGE, &said)? {
+        // A group the controller has not joined: there is nothing to gather or send for it.
+        if group_of(session, event.pre())?.is_none() {
+            return Ok(());
+        }
         // Another member's signature: where it makes enough, the message goes out.
         send_when_complete(session, &mut kept)?;
         session.put(GROUP_EXCHANGE, &said, &kept.to_string());
@@ -366,7 +370,11 @@ fn send_signed(
         "party.take",
         json!({ "stream": given(&bytes), "local": true }),
     )?;
-    if let Some(refused) = taken["refused"].as_array().and_then(|r| r.first()) {
+    // The message itself must be taken. A part it embeds may not be: a grant that a keripy
+    // member of a group started comes without the credential's registry, and the controller may
+    // not hold it. The party it goes to verifies the credential, as in every grant.
+    let refused = taken["refused"].as_array().into_iter().flatten();
+    if let Some(refused) = refused.into_iter().find(|r| r["part_of"].is_null()) {
         return fail(format!(
             "the message is not one of the exchange: {}",
             plain(&refused["reason"])
@@ -560,6 +568,12 @@ fn sent(
         }
         if let Some(ok) = a.get("verified") {
             rows.push(("verified", plain(ok)));
+        }
+        if a["registry_held"] == false {
+            rows.push((
+                "not verified",
+                "the credential's registry is not held here; the recipient verifies it".into(),
+            ));
         }
         for host in a["hosts"].as_array().into_iter().flatten() {
             rows.push(("given to", plain(host)));
@@ -975,7 +989,24 @@ fn join(c: Join, global: &Global) -> Result<()> {
     let step = step_of(&event).unwrap_or_default();
     let mut extra = propose(&mut session, &group, &event, parts, vec![])?;
     extra.insert("joined".into(), json!(true));
+    if step == "grant" {
+        extra.insert(
+            "registry_held".into(),
+            json!(registry_held(&session, &event)),
+        );
+    }
     sent(session, global, step, &event, &to, extra)
+}
+
+/// Whether the controller holds the registry of the credential a grant gives, and so could
+/// verify what its member signs. True for a credential that names no registry.
+fn registry_held(session: &Session, grant: &Event) -> bool {
+    match ipex::credential(grant) {
+        Ok((credential, _)) => credential.registry().is_none_or(|rd| {
+            messages(session, json!({ "registry": rd })).is_ok_and(|log| !log.is_empty())
+        }),
+        Err(_) => false,
+    }
 }
 
 /// What the other party needs to verify a credential that the controller holds: the issuer's

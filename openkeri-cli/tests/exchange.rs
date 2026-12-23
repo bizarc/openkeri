@@ -376,7 +376,7 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     let (acme, _, acme_oobi) = party(&dir, "acme", &services);
     let (alice, _, alice_oobi) = party(&dir, "alice", &services);
     let (bob, _, bob_oobi) = party(&dir, "bob", &services);
-    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    let (carol, carol_pre, carol_oobi) = party(&dir, "carol", &services);
     ok(&openkeri(
         &alice,
         &["oobi", "resolve", &bob_oobi, "--alias", "bob"],
@@ -540,9 +540,133 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
     ));
     assert_eq!(admitted["verified"], true, "{admitted}");
 
+    // bob starts one: he grants carol, as the group, a credential of his own that alice does not
+    // hold. alice, whose key signs first, sends it as she joins, with what verifies it.
+    ok(&openkeri(
+        &bob,
+        &["registry", "new", "bob", "bobs", "--wait", "5"],
+    ));
+    let made = json(&openkeri(
+        &bob,
+        &[
+            "credential",
+            "issue",
+            "bob",
+            "--registry",
+            "bobs",
+            "--schema",
+            SCHEMA_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &carol_pre,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let bobs = text(&made["credential"]);
+    let started = json(&openkeri(
+        &bob,
+        &[
+            "exchange", "grant", "team", &bobs, "--to", "carol", "--json",
+        ],
+    ));
+    assert_eq!(started["waiting"], true, "{started}");
+    let started = text(&started["said"]);
+    read(&alice, "alice");
+    assert!(pending(&alice).to_string().contains(&started));
+    let joined = json(&openkeri(
+        &alice,
+        &["exchange", "join", "team", &started, "--json"],
+    ));
+    assert_eq!(joined["waiting"], false, "{joined}");
+    assert_eq!(joined["lead"], true, "{joined}");
+    assert_eq!(joined["registry_held"], true, "{joined}");
+    assert_eq!(
+        joined["hosts"].as_array().map(Vec::len),
+        Some(1),
+        "{joined}"
+    );
+    read(&carol, "carol");
+    let admitted = json(&openkeri(
+        &carol,
+        &["exchange", "admit", "carol", &started, "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+
     // Not a group of this controller's, and nothing proposed.
     let no = openkeri(&carol, &["exchange", "join", "team", &onward]);
     assert!(refused(&no).contains("not a group"), "{}", refused(&no));
     let no = openkeri(&bob, &["exchange", "join", "team", &said]);
     assert!(refused(&no).contains("no message"), "{}", refused(&no));
+}
+
+/// Two members of a group sign a message of the exchange and tell a third, who never joined the
+/// group and does not hold its log. Its mailbox read notes the message, and goes on past it.
+#[test]
+fn a_mailbox_is_read_past_a_message_of_a_group_not_joined() {
+    let services = Services::witnesses(1);
+    let dir = dir();
+    let (alice, _, alice_oobi) = party(&dir, "alice", &services);
+    let (bob, _, bob_oobi) = party(&dir, "bob", &services);
+    let (carol, _, carol_oobi) = party(&dir, "carol", &services);
+    for (store, others) in [
+        (&alice, [("bob", &bob_oobi), ("carol", &carol_oobi)]),
+        (&bob, [("alice", &alice_oobi), ("carol", &carol_oobi)]),
+        (&carol, [("alice", &alice_oobi), ("bob", &bob_oobi)]),
+    ] {
+        for (name, oobi) in others {
+            ok(&openkeri(
+                store,
+                &["oobi", "resolve", oobi, "--alias", name],
+            ));
+        }
+    }
+    let mut group = vec!["group", "new", "team", "--member", "alice"];
+    for name in ["alice", "bob", "carol"] {
+        group.extend(["--participant", name]);
+    }
+    group.extend([
+        "--threshold",
+        "2",
+        "--witness",
+        "w0",
+        "--wait",
+        "5",
+        "--json",
+    ]);
+    let icp = text(&json(&openkeri(&alice, &group))["said"]);
+    read(&bob, "bob");
+    let args = [
+        "group", "join", &icp, "--member", "bob", "--alias", "team", "--wait", "5",
+    ];
+    ok(&openkeri(&bob, &args));
+    read(&alice, "alice");
+    ok(&openkeri(&alice, &["group", "finish", &icp, "--wait", "5"]));
+
+    // The group asks carol for a credential. alice proposes the message and bob signs it, and
+    // each tells carol, whose store holds no log of the group.
+    let args = [
+        "exchange",
+        "apply",
+        "team",
+        "--to",
+        "carol",
+        "--schema",
+        SCHEMA_SAID,
+        "--json",
+    ];
+    let apply = text(&json(&openkeri(&alice, &args))["said"]);
+    read(&bob, "bob");
+    ok(&openkeri(&bob, &["exchange", "join", "team", &apply]));
+    let mailbox = ["mailbox", "read", "carol", "--wait", "1", "--json"];
+    let first = json(&openkeri(&carol, &mailbox));
+    assert!(
+        first["hosts"][0]["messages"].as_u64().unwrap() >= 3,
+        "{first}"
+    );
+    // The place moved on: nothing is left to read, and the store still takes what comes next.
+    let next = json(&openkeri(&carol, &mailbox));
+    assert_eq!(next["hosts"][0]["messages"], 0, "{next}");
 }

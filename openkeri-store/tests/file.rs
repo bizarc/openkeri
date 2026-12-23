@@ -39,6 +39,58 @@ impl Drop for Temp {
     }
 }
 
+/// A store and its seal after each commit of one key, as a killed process leaves them: never
+/// closed. They are read while the store is open, but on Windows, which locks an open file, a
+/// process of its own makes each commit and stops without closing the store. That is not done
+/// everywhere because Miri, which runs these tests on Linux, starts no process.
+fn left_open<const N: usize>(name: &str, commits: [(&str, &str); N]) -> [(Vec<u8>, Vec<u8>); N] {
+    let temp = Temp::new(name);
+    let read = || {
+        (
+            std::fs::read(&temp.0).unwrap(),
+            std::fs::read(temp.seal()).unwrap(),
+        )
+    };
+    if cfg!(windows) {
+        return commits.map(|(key, value)| {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "one_commit_by_a_process_that_stops"])
+                .env("OPENKERI_STORE_LEFT", &temp.0)
+                .env("OPENKERI_STORE_COMMIT", format!("{key}={value}"))
+                .status()
+                .unwrap();
+            // The code it stops with once it has made the commit.
+            assert_eq!(status.code(), Some(7));
+            read()
+        });
+    }
+    let mut file = File::open(&temp.0).unwrap();
+    let left = commits.map(|(key, value)| {
+        file.apply(&[Change::put("t", key.into(), value.into())])
+            .unwrap();
+        read()
+    });
+    std::mem::forget(file);
+    left
+}
+
+#[test]
+#[ignore = "run by left_open on Windows, as a process of its own"]
+fn one_commit_by_a_process_that_stops() {
+    let (Some(path), Ok(commit)) = (
+        std::env::var_os("OPENKERI_STORE_LEFT"),
+        std::env::var("OPENKERI_STORE_COMMIT"),
+    ) else {
+        return;
+    };
+    let (key, value) = commit.split_once('=').unwrap();
+    let mut file = File::open(path).unwrap();
+    file.apply(&[Change::put("t", key.into(), value.into())])
+        .unwrap();
+    // Nothing is dropped, so the store is not closed.
+    std::process::exit(7);
+}
+
 fn signer(n: u8) -> Signer {
     Signer::from_seed(&[n; 32], true)
 }
@@ -181,16 +233,8 @@ fn a_damaged_file_is_refused_without_a_panic() {
 /// was answered. The seal beside the store has counted that commit, so the store is refused.
 #[test]
 fn a_damaged_latest_commit_is_refused_and_never_rolled_back() {
-    let temp = Temp::new("rollback");
-    let mut file = File::open(&temp.0).unwrap();
-    file.apply(&[Change::put("t", b"a".to_vec(), b"first".to_vec())])
-        .unwrap();
-    file.apply(&[Change::put("t", b"b".to_vec(), b"second".to_vec())])
-        .unwrap();
     // As a killed process leaves it: never closed, so still marked to be repaired.
-    let left = std::fs::read(&temp.0).unwrap();
-    let seal = std::fs::read(temp.seal()).unwrap();
-    std::mem::forget(file);
+    let (_, _, left, seal) = two_commits("rollback");
 
     // A copy as left opens whole.
     let whole = Temp::holding("rollback-whole", &left, &seal);
@@ -240,24 +284,10 @@ fn a_store_cut_to_nothing_is_refused_and_not_made_again() {
     assert!(file.tables().unwrap().is_empty());
 }
 
-/// Two commits, and copies of the store and its seal after each. The second store is left as a
-/// killed process leaves it: never closed.
+/// Two commits, and copies of the store and its seal after each, never closed.
 fn two_commits(name: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let temp = Temp::new(name);
-    let mut file = File::open(&temp.0).unwrap();
-    file.apply(&[Change::put("t", b"a".to_vec(), b"first".to_vec())])
-        .unwrap();
-    let (first, first_seal) = (
-        std::fs::read(&temp.0).unwrap(),
-        std::fs::read(temp.seal()).unwrap(),
-    );
-    file.apply(&[Change::put("t", b"b".to_vec(), b"second".to_vec())])
-        .unwrap();
-    let (second, second_seal) = (
-        std::fs::read(&temp.0).unwrap(),
-        std::fs::read(temp.seal()).unwrap(),
-    );
-    std::mem::forget(file);
+    let [(first, first_seal), (second, second_seal)] =
+        left_open(name, [("a", "first"), ("b", "second")]);
     (first, first_seal, second, second_seal)
 }
 

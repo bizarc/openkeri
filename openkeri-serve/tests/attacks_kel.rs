@@ -44,10 +44,18 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A port nothing listens on now.
+/// A port nothing listens on now, for a service to be started on. It is below the ports a system
+/// gives out by itself, so no connection another test makes takes it first, and it is given once.
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let start = std::process::id() % 120 * 100;
+    loop {
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + ((start + next) % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn client() -> Client {

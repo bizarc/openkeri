@@ -735,6 +735,12 @@ jobs:
             exit 1
           fi
           cat "$home/group-grant"
+          # carol's signature left kim's keystore a notice. `kli multisig join` waits only while
+          # there is none, so with this one left the next steps' joins would end at once, and
+          # join nothing.
+          printf 'y\n' | timeout 60 kli notifications rem --name cli-member --all \
+            | tee "$home/group-notices"
+          grep -q "^removing " "$home/group-notices" || grep -q "removing 0A" "$home/group-notices"
           for _ in $(seq 1 10); do
             timeout 60 kli ipex list --name cli-verifier --alias vic --poll --said --type grant \
               > "$home/group-grants" 2>&1 || true

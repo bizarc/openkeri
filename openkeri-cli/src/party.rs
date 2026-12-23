@@ -18,6 +18,8 @@ use crate::{fail, Result};
 
 /// The table the keeper's one record is in, as the party scopes it.
 const KEEPER: &str = "keeper/keep.keeper";
+/// The identifiers of the controller's own, as the party scopes the log's table of them.
+const OWN: &str = "log/kel.own";
 /// The command line's own tables. The interface never sees them.
 pub const ALIAS: &str = "cli/alias";
 pub const FORMAT: &str = "cli/format";
@@ -55,6 +57,13 @@ pub const REGISTRY: &str = "cli/registry";
 pub const CREDENTIAL: &str = "cli/credential";
 /// Registry events that wait for their anchoring event to hold, by digest.
 pub const TEL: &str = "cli/tel";
+/// The offline keys this store holds, by name: the keeper's record of the sequence, the key that
+/// signs next, the digest of the one after it, and the identifier it signs for.
+pub const OFFLINE: &str = "cli/offline";
+/// The rotation each offline key signed, by the key: the digest of the event.
+pub const OFFLINE_SIGNED: &str = "cli/offline-signed";
+/// Rotations asked of an offline key, by the identifier: the terms, and the new online key.
+pub const REQUESTED: &str = "cli/offline-request";
 /// Messages of the credential exchange sent and received, by digest: the step, who sent it to
 /// whom, what it answers, the credential it carries, and the message.
 pub const EXCHANGE: &str = "cli/exchange";
@@ -233,6 +242,10 @@ impl Session {
                 .into_iter()
                 .filter_map(|(_, g)| g["pre"].as_str().map(str::to_string)),
         );
+        // The log's own record says from where on an identifier is the controller's. One that
+        // was imported before it was taken over holds events from elsewhere up to there, so
+        // naming it here, from the start, would refuse them.
+        own.retain(|pre| !matches!(file.get(OWN, pre.as_bytes()), Ok(Some(_))));
         let mut args = json!({ "records": tables, "own": own, "changes": true });
         if let Keys::With(Some(seed)) = &keys {
             args["keeper_seed"] = json!(seed.as_str());

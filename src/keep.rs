@@ -804,6 +804,57 @@ impl Keeper {
         })
     }
 
+    /// Puts the keys in use of the record `with` in use for the identifier `pre`, whose rotation
+    /// names them as new signing keys: a rotation signed by next keys held elsewhere, as in the
+    /// specification's custodial rotation. The record `with`, made by [`Keeper::incept`] with
+    /// no next keys, is gone after. The keys retired are kept one rotation longer, as
+    /// [`Keeper::rotate`] keeps them, and the seeds of any next keys the keeper held for `pre`
+    /// are erased: call this only for an identifier that commits to keys held elsewhere.
+    pub fn replace(&mut self, pre: &str, with: &str) -> Result<Keys> {
+        if pre == with {
+            return err("an identifier's keys are not replaced with themselves");
+        }
+        let Some(record) = self.records.get(pre).cloned() else {
+            return err(format!("the keeper does not hold the identifier {pre}"));
+        };
+        let Some(fresh) = self.records.get(with).cloned() else {
+            return err(format!("the keeper does not hold the identifier {with}"));
+        };
+        if !fresh.next.keys.is_empty() {
+            return err(format!(
+                "{with} has next keys: the keys that replace others are made with none"
+            ));
+        }
+        self.records.remove(with);
+        for key in record.old.keys.iter().chain(&record.next.keys) {
+            self.secrets.remove(key);
+        }
+        let keys = fresh.new.keys.clone();
+        self.records.insert(
+            pre.to_string(),
+            Record {
+                old: record.new,
+                ..fresh
+            },
+        );
+        Ok(Keys { keys, next: vec![] })
+    }
+
+    /// Erases a record and every seed it names. Nothing makes keys made at random again.
+    pub fn forget(&mut self, pre: &str) -> Result<()> {
+        let Some(record) = self.records.remove(pre) else {
+            return err(format!("the keeper does not hold the identifier {pre}"));
+        };
+        for lot in [&record.old, &record.new, &record.next] {
+            for key in &lot.keys {
+                if let Some(mut held) = self.secrets.remove(key) {
+                    held.zeroize();
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The signer of a public key the keeper holds.
     pub fn signer(&self, key: &str) -> Result<Signer> {
         let Some(held) = self.secrets.get(key) else {
@@ -819,6 +870,33 @@ impl Keeper {
             return err(format!("the keeper does not hold the identifier {pre}"));
         };
         self.sign_with(&record.new.keys, message)
+    }
+
+    /// Signs with the keys in use of an identifier, each signature with the places given for its
+    /// key: its place in the event's key list, and its place in the prior next-key list, or none
+    /// for a key the prior event did not commit to.
+    pub fn sign_at(
+        &self,
+        pre: &str,
+        message: &[u8],
+        places: &[(u32, Option<u32>)],
+    ) -> Result<Vec<IndexedSignature>> {
+        let Some(record) = self.records.get(pre) else {
+            return err(format!("the keeper does not hold the identifier {pre}"));
+        };
+        if places.len() != record.new.keys.len() {
+            return err(format!(
+                "{} places are given for {} keys in use",
+                places.len(),
+                record.new.keys.len()
+            ));
+        }
+        let mut signatures = self.sign_with(&record.new.keys, message)?;
+        for (signature, (index, ondex)) in signatures.iter_mut().zip(places) {
+            signature.index = *index;
+            signature.ondex = *ondex;
+        }
+        Ok(signatures)
     }
 
     /// Opens a sealed box made to one of the keys in use of an identifier

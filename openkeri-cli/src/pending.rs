@@ -67,6 +67,18 @@ pub fn run(_: Pending, global: &Global) -> Result<()> {
             ),
         }));
     }
+    for (pre, name, sn) in crate::offline::open_requests(&session)? {
+        items.push(json!({
+            "kind": "offline",
+            "type": format!("sn {sn} of {name}"),
+            "pre": pre,
+            "sn": sn,
+            "waits_for": "its offline key's signature",
+            "next": format!(
+                "openkeri offline sign <the request>, on the offline machine; then openkeri offline finish {name} <the answer>"
+            ),
+        }));
+    }
     for p in crate::group::proposals(&session)? {
         let said = plain(&p["said"]);
         let next = match p["joined"] == true {

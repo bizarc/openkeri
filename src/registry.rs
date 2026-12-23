@@ -1397,7 +1397,8 @@ fn stored_blocks(value: Vec<u8>) -> Result<Vec<Blinded>> {
 impl Registries {
     /// The registries a store holds. Every stored event is taken in again as when it arrived,
     /// so the issuer's key event log in `log` must anchor each, and every disclosed block is
-    /// held to its digest and its event again. A stored event that does not hold is an error.
+    /// held to its digest and its event again. A stored event that does not hold is an error,
+    /// except one whose anchor a recovery of the issuer superseded: it is left out.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
         let mut held = Self::new();
         for found in paged(store, EVENTS) {
@@ -1493,7 +1494,15 @@ impl Registries {
                     block.d
                 ));
             }
-            self.disclose(&rd, block)?;
+            // A block of an event a recovery rolled back has no event to hold it. It is skipped,
+            // not an error: its record stays in the store until a later event takes the orphaned
+            // event's place, so any recovery of the issuer accounts for it.
+            if let Err(e) = self.disclose(&rd, block) {
+                if self.truncated.contains(&rd) {
+                    continue;
+                }
+                return Err(e);
+            }
         }
         Ok(())
     }

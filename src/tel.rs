@@ -1390,7 +1390,7 @@ impl Registries {
     /// The registries a store holds. Every stored event is taken in again in the order it was
     /// accepted, as when it arrived: the issuer's key event log in `log` must anchor it, and
     /// its backers' signatures must reach the threshold. A stored event that does not hold is
-    /// an error. The events held waiting are offered again last.
+    /// an error, except one whose anchor a recovery of the issuer superseded: it is left out. The events held waiting are offered again last.
     pub fn open(store: &dyn Store, log: &Log) -> Result<Self> {
         let mut held = Self::new();
         let mut events = store
@@ -1445,43 +1445,58 @@ impl Registries {
     /// Takes in a stored event at the place the store gives it.
     fn take_stored(&mut self, id: &str, order: u64, message: &Message, log: &Log) -> Result<()> {
         self.order = order;
-        let said = message.event.said();
-        // A recovery earlier in the opening rolled this registry back: the rest of its events
-        // the store holds are superseded with it, so they are skipped rather than taken in.
-        if self.truncated.contains(id) {
-            return Ok(());
-        }
-        if let Err(fail) = self.take(message, log) {
-            // A key event the issuer's log superseded may have been the only thing anchoring
-            // this event. Then the event is superseded too: the registry rolls back here, and
-            // the events the store holds after it are skipped, rather than the store refused.
-            let issuer = match self.registry(id)? {
-                Some(registry) => Some(registry.issuer.clone()),
-                None => said::text(&message.event.ked, "ii")
-                    .ok()
-                    .map(str::to_string),
-            };
-            if let Some(issuer) = issuer {
-                if anchor_superseded(message, log, &issuer)? {
-                    self.truncated.insert(id.to_string());
-                    return Ok(());
+        let said = message.event.said().to_string();
+        let pre = message.event.pre().to_string();
+        // The issuer whose log must anchor this event, to tell an anchor a recovery superseded
+        // from one the log never held. A management event names it; another event's registry
+        // holds it, where the registry is still held.
+        let issuer = match self.registry(id)? {
+            Some(registry) => Some(registry.issuer.clone()),
+            None => said::text(&message.event.ked, "ii")
+                .ok()
+                .map(str::to_string),
+        };
+        let superseded = || -> Result<bool> {
+            match &issuer {
+                Some(issuer) => anchor_superseded(message, log, issuer),
+                None => Ok(false),
+            }
+        };
+        match self.take(message, log) {
+            Ok(()) if self.grew => {
+                if registry_of(&message.event)? != id {
+                    return err(format!(
+                        "the store holds events of another registry under {id}"
+                    ));
+                }
+                self.fresh.clear();
+                Ok(())
+            }
+            // Taken, but nothing changed. A plain duplicate is an error; but the owner may have
+            // anchored the event again after a recovery superseded its first anchor, and then the
+            // store holds it beside the record it undid, which is not.
+            Ok(()) if superseded()? => {
+                self.fresh.clear();
+                Ok(())
+            }
+            Ok(()) => err(format!("the store holds the registry event {said} twice")),
+            // A recovery rolled this event's registry or credential back, or superseded the only
+            // key event that anchored it. Then it is itself superseded: it is skipped, with the
+            // events of the same registry or credential that follow it, rather than the store
+            // refused.
+            Err(fail) => {
+                if self.truncated.contains(id) || self.truncated.contains(&pre) || superseded()? {
+                    self.truncated.insert(pre);
+                    self.fresh.clear();
+                    Ok(())
+                } else {
+                    Err(Error(format!(
+                        "the store holds the registry event {said}, which does not hold: {}",
+                        fail.error.0
+                    )))
                 }
             }
-            return Err(Error(format!(
-                "the store holds the registry event {said}, which does not hold: {}",
-                fail.error.0
-            )));
         }
-        if !self.grew {
-            return err(format!("the store holds the registry event {said} twice"));
-        }
-        if registry_of(&message.event)? != id {
-            return err(format!(
-                "the store holds events of another registry under {id}"
-            ));
-        }
-        self.fresh.clear();
-        Ok(())
     }
 
     /// Offers the stored events held waiting again.

@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "openkeri",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-serve"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "openkeri",
  "openkeri-net",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-store"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "openkeri",
  "proptest",

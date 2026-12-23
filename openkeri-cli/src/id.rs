@@ -311,6 +311,18 @@ fn text(map: &Map<String, Value>, name: &str) -> String {
 /// The state an identifier of the controller's own is in, to make its next event: refused
 /// while its last event still waits for witness receipts.
 pub fn ready(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
+    if session.get(crate::party::REQUESTED, pre)?.is_some() {
+        return fail(format!(
+            "a rotation of '{name}' is asked of its offline key, and an event made now would be \
+             lost to it: run 'openkeri offline finish {name}' with the answer, or 'openkeri \
+             offline cancel {name}'"
+        ));
+    }
+    settled(session, pre, name)
+}
+
+/// The state of an identifier no event of which still waits for receipts or approval.
+pub fn settled(session: &Session, pre: &str, name: &str) -> Result<Map<String, Value>> {
     if let Some(waiting) = awaiting(session.file(), Some(pre))?.first() {
         return fail(format!(
             "the event at sequence number {} waits for its delegator's approval: give the \
@@ -720,8 +732,9 @@ fn rotate(c: Rotate, global: &Global) -> Result<()> {
             |e| match e.0.contains("has no next keys") && commits_to_next(&session, &pre) {
                 true => crate::Error(format!(
                 "this keeper holds no next keys of '{}': the identifier committed to keys held \
-                 elsewhere, which sign its rotation ('openkeri recovery rotate')",
-                c.name
+                 elsewhere, which sign its rotation ('openkeri offline request {}', or 'openkeri \
+                 recovery rotate' to move it to a wallet)",
+                c.name, c.name
             )),
                 false => e,
             },

@@ -516,17 +516,13 @@ impl Kel {
         Ok(self.place_of(seal)?.map(|a| a.sn))
     }
 
-    /// Whether a now-superseded event anchored this seal and no accepted event does: a recovery
-    /// rotation replaced the event that anchored it. This tells a registry event orphaned by a
-    /// recovery, which is itself superseded, from one the log never anchored, which is an error.
+    /// Whether an event a recovery rotation superseded anchored this seal. This tells a registry
+    /// event orphaned by a recovery, which is itself superseded, from one the log never anchored,
+    /// which is an error. A later event may anchor the same registry event afresh (the owner
+    /// stores it again), so an accepted anchor does not rule a superseded one out: the stored copy
+    /// anchored only by the superseded event is still rolled back.
     pub fn superseded_anchor(&self, seal: &Seal) -> Result<bool> {
-        if self.find_seal(seal)?.is_some() {
-            return Ok(false);
-        }
-        if let Some(past) = &self.past {
-            return Ok(past.sealed(&seal.to_json())?.is_some());
-        }
-        Ok(self.superseded.iter().any(|m| {
+        Ok(self.superseded()?.iter().any(|m| {
             m.event
                 .anchors()
                 .iter()

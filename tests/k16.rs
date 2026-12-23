@@ -1528,3 +1528,191 @@ fn a_keeper_is_sealed_again_under_a_new_seed() {
         before
     );
 }
+
+/// Next keys held elsewhere: the online keeper's new key is made apart, and comes into use with
+/// a rotation the offline keeper's key signs too, naming its place in the prior next keys.
+#[test]
+fn a_keeper_replaces_an_identifiers_keys_when_the_next_keys_are_held_elsewhere() {
+    let tier = json!("test");
+    let offline = open(json!({}));
+    ask(
+        "party.keeper",
+        json!({ "party": offline, "tier": tier, "keeper_seed": seed(3) }),
+    );
+    let first = ask("party.keeper.incept", json!({ "party": offline }));
+    let held = s(&first["keys"][0]);
+
+    let online = open(json!({}));
+    ask(
+        "party.keeper",
+        json!({ "party": online, "salt": SALT, "tier": tier, "keeper_seed": seed(1) }),
+    );
+    let keys = ask(
+        "party.keeper.incept",
+        json!({ "party": online, "next_count": 0 }),
+    );
+    let icp = ask(
+        "incept",
+        json!({
+            "keys": keys["keys"], "next": [openkeri::keys::key_digest(&held)],
+            "threshold": 1, "next_threshold": 1, "self_addressing": true,
+        }),
+    );
+    let pre = s(&icp["pre"]);
+    ask(
+        "party.keeper.rename",
+        json!({ "party": online, "old": keys["keys"][0], "new": pre }),
+    );
+    let take = |event: &Value, signatures: Vec<Value>| {
+        let message = ask(
+            "message",
+            json!({ "event": event, "signatures": signatures }),
+        );
+        let taken = ask(
+            "party.take",
+            json!({ "party": online, "stream": message["message"], "local": true }),
+        );
+        taken["taken"][0]["outcome"].clone()
+    };
+    let sign = |party: &u64, pre: &str, event: &Value, places: Value| {
+        let mut args = json!({ "party": party, "pre": pre, "text": event });
+        if !places.is_null() {
+            args["places"] = places;
+        }
+        ask("party.keeper.sign", args)["signatures"][0].clone()
+    };
+    assert_eq!(
+        take(
+            &icp["event"],
+            vec![sign(&online, &pre, &icp["event"], Value::Null)]
+        ),
+        "accepted"
+    );
+
+    let fresh = ask(
+        "party.keeper.incept",
+        json!({ "party": online, "next_count": 0, "random": true }),
+    );
+    let new = s(&fresh["keys"][0]);
+    let rot = ask(
+        "rotate",
+        json!({
+            "pre": pre, "sn": 1, "prior": icp["said"], "keys": [new, held],
+            "threshold": ["1", "0"], "next": first["next"], "next_threshold": 1,
+        }),
+    );
+    // Refusals leave the keeper as it was.
+    for (operation, args) in [
+        ("party.keeper.replace", json!({ "pre": pre, "with": pre })),
+        ("party.keeper.replace", json!({ "pre": pre, "with": "no" })),
+        ("party.keeper.replace", json!({ "pre": "no", "with": new })),
+        ("party.keeper.forget", json!({ "pre": "no" })),
+        (
+            "party.keeper.sign",
+            json!({ "pre": pre, "text": "x", "places": [] }),
+        ),
+        (
+            "party.keeper.sign",
+            json!({ "pre": pre, "text": "x", "places": [{ "ondex": 0 }] }),
+        ),
+        (
+            "party.keeper.sign",
+            json!({ "pre": pre, "text": "x", "places": [{ "index": 0, "ondex": "0" }] }),
+        ),
+    ] {
+        let mut args = args;
+        args["party"] = json!(online);
+        refused(operation, args);
+    }
+    let holder = ask("party.keeper.incept", json!({ "party": online }));
+    let why = refused(
+        "party.keeper.replace",
+        json!({ "party": online, "pre": pre, "with": holder["keys"][0] }),
+    );
+    assert!(why.contains("has next keys"), "{why}");
+
+    let by_offline = sign(
+        &offline,
+        &held,
+        &rot["event"],
+        json!([{ "index": 1, "ondex": 0 }]),
+    );
+    let replaced = ask(
+        "party.keeper.replace",
+        json!({ "party": online, "pre": pre, "with": new }),
+    );
+    assert_eq!(replaced["keys"], json!([new]));
+    let by_online = sign(
+        &online,
+        &pre,
+        &rot["event"],
+        json!([{ "index": 0, "ondex": null }]),
+    );
+    assert_eq!(take(&rot["event"], vec![by_online, by_offline]), "accepted");
+
+    // The new key signs alone from here on, and after the party is opened again.
+    let ixn = ask(
+        "interact",
+        json!({ "pre": pre, "sn": 2, "prior": rot["said"], "data": [] }),
+    );
+    let records = ask("party.export", json!({ "party": online }))["records"].clone();
+    let again = open(json!({ "records": records, "keeper_seed": seed(1) }));
+    let signed = sign(&again, &pre, &ixn["event"], Value::Null);
+    assert_eq!(take(&ixn["event"], vec![signed]), "accepted");
+
+    // The record the key was made under is gone, and a record is erased with its seeds.
+    let held = ask("party.keeper.identifiers", json!({ "party": online }));
+    assert!(!held["identifiers"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(new)));
+    let spare = ask(
+        "party.keeper.incept",
+        json!({ "party": online, "random": true }),
+    );
+    let key = s(&spare["keys"][0]);
+    ask(
+        "party.keeper.forget",
+        json!({ "party": online, "pre": key }),
+    );
+    refused(
+        "party.keeper.sign",
+        json!({ "party": online, "pre": key, "text": "x" }),
+    );
+    let records = ask("party.export", json!({ "party": online }))["records"].to_string();
+    let stored = |key: &str| {
+        let found = serde_json::from_str::<Value>(&records).unwrap()["keeper/keep.keeper"][0][1]
+            .as_str()
+            .map(|v| String::from_utf8(cesr::b64_decode(v).unwrap()).unwrap())
+            .unwrap();
+        found.contains(key)
+    };
+    assert!(stored(&new));
+    assert!(!stored(&key));
+}
+
+/// The seeds of the keys two replacements back are erased, and the last retired ones are kept.
+#[test]
+fn a_replaced_key_is_kept_one_rotation_longer() {
+    use openkeri::keep::{Algo, Keeper, Terms};
+    use openkeri::salt::Tier;
+    let mut keeper = Keeper::new(Some(SALT), Tier::Test).unwrap();
+    let first = keeper.incept(&Terms::default()).unwrap().keys[0].clone();
+    let next = keeper.record(&first).unwrap().next.keys[0].clone();
+    let mut alone = || {
+        let terms = Terms {
+            next_count: 0,
+            algo: Algo::Randy,
+            ..Default::default()
+        };
+        keeper.incept(&terms).unwrap().keys[0].clone()
+    };
+    let (second, third) = (alone(), alone());
+    keeper.replace(&first, &second).unwrap();
+    assert!(keeper.signer(&first).is_ok());
+    assert!(keeper.signer(&next).is_err());
+    keeper.replace(&first, &third).unwrap();
+    assert!(keeper.signer(&first).is_err());
+    assert!(keeper.signer(&second).is_ok());
+    assert_eq!(keeper.record(&first).unwrap().new.keys, [third]);
+}

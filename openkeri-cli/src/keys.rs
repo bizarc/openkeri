@@ -118,7 +118,7 @@ pub fn run_recovery(command: Recovery, global: &Global) -> Result<()> {
 }
 
 /// The secret a file holds: its text, which the library reads as Base64, white space left out.
-fn secret(path: &Path) -> Result<Zeroizing<String>> {
+pub fn secret(path: &Path) -> Result<Zeroizing<String>> {
     let text = Zeroizing::new(
         std::fs::read_to_string(path)
             .or_else(|e| fail(format!("could not read {}: {e}", path.display())))?,

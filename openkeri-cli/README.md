@@ -2,9 +2,8 @@
 
 A controller's command line for [`openkeri`](https://crates.io/crates/openkeri).
 The binary is `openkeri`. It makes and rotates identifiers, keeps their keys
-sealed under a passcode, and (as the commands below are built) works with
-witnesses, watchers, introductions, delegation, groups and credentials. It
-is not compatible with keripy's `kli`: the commands and flags are its own,
+sealed under a passcode, and works with witnesses, watchers, introductions,
+delegation, groups and credentials. It is not compatible with keripy's `kli`: the commands and flags are its own,
 and what it writes is KERI, so keripy and openkeri read each other's logs.
 
 ```sh
@@ -62,21 +61,18 @@ openkeri --store other.redb log import alice.cesr
 
 ## Commands
 
-The commands marked built are in this release. The others are the design
-for the releases that follow, in the order they will be built.
-
 ### Keys
 
-| command | does | status |
-|---|---|---|
-| `keeper new [--salt S] [--tier low\|med\|high] [--no-passcode]` | makes the keeper of a new store | built |
-| `keeper show` | whether it is sealed, its tier, its aeid, the identifiers it holds keys for | built |
-| `keeper passcode [--new-passcode-file F] [--no-passcode]` | seals the keeper under a new passcode | built |
-| `salt new` | a random salt, for `keeper new --salt` | built |
-| `key derive --secret-file F [--rotation N] [--place N] [--algorithm A] [--non-transferable] [--stem S]` | the key a passkey's secret gives, by HKDF: its key, digest and path | built |
-| `recovery key --code-file F` | the recovery key and the digest an identifier commits to | built |
-| `recovery rotate <id> --code-file F --next D... [--next-threshold T] [--wait S]` | the exit rotation a recovery code signs | built |
-| `id new --next-digest D...`, `id rotate --next-digest D...` | commit to next keys held in another keeper, such as one kept offline | built |
+| command | does |
+|---|---|
+| `keeper new [--salt S] [--tier low\|med\|high] [--no-passcode]` | makes the keeper of a new store |
+| `keeper show` | whether it is sealed, its tier, its aeid, the identifiers it holds keys for |
+| `keeper passcode [--new-passcode-file F] [--no-passcode]` | seals the keeper under a new passcode |
+| `salt new` | a random salt, for `keeper new --salt` |
+| `key derive --secret-file F [--rotation N] [--place N] [--algorithm A] [--non-transferable] [--stem S]` | the key a passkey's secret gives, by HKDF: its key, digest and path |
+| `recovery key --code-file F` | the recovery key and the digest an identifier commits to |
+| `recovery rotate <id> --code-file F --next D... [--next-threshold T] [--wait S]` | the exit rotation a recovery code signs |
+| `id new --next-digest D...`, `id rotate --next-digest D...` | commit to next keys held in another keeper, such as one kept offline |
 
 `keeper passcode` opens the keeper with its present passcode, as any
 command does. The new passcode comes from `--new-passcode-file`, the
@@ -92,35 +88,108 @@ elsewhere, such as those `key derive` gives. It needs no passcode, and
 the rotation goes to the identifier's witnesses as any rotation does.
 Once an identifier commits to keys held elsewhere, `id rotate` from this
 keeper is refused, because this keeper does not hold those keys.
+`recovery rotate` moves an identifier to a wallet: the code's key is its
+one signing key after, so the command line signs nothing more for it. To
+go on with it here, use the next section.
+
+### Offline next keys
+
+The next keys decide who controls an identifier. Kept on another machine,
+they are out of reach of whoever takes over the online one: a thief can
+sign until noticed, and cannot rotate. The offline machine runs the same
+binary on a store of its own and needs no network.
+
+| command | where | does |
+|---|---|---|
+| `offline new <name>` | offline | makes the first key of a sequence and prints its digest, for `--next-digest` |
+| `offline list` | offline | the offline keys held, and the identifiers they sign for |
+| `offline request <id> [--recover-from SN] [--add-witness W] [--cut-witness W] [--toad N] [--alias A] [--out F]` | online | makes a new online key and writes the request |
+| `offline sign F [--key NAME] [--code-file C] [--next-digest D] [--replace] [--yes] [--out G]` | offline | checks the request, shows it, and signs it once confirmed |
+| `offline finish <id> G [--wait S]` | online | checks the answer, adds the online signature, and sends the rotation |
+| `offline cancel <id>` | online | drops a request and erases the key made for it |
+
+```sh
+openkeri offline new vault                            # offline: prints E...
+openkeri id new issuer --next-digest E...             # online
+openkeri offline request issuer --out request.json    # online, to rotate
+openkeri offline sign request.json --out answer.json  # offline
+openkeri offline finish issuer answer.json            # online
+```
+
+An identifier whose next keys are in the online keeper moves them offline
+with `id rotate --next-digest`.
+
+Each rotation is the KERI specification's custodial rotation. Its signing
+keys are the new online key and the offline key it reveals, with the
+threshold `["1", "0"]`: the online key signs alone from then on, and the
+revealed key has no say. It commits to the following offline key, and
+carries both signatures.
+
+The online machine may be the stolen one, so the offline side takes
+nothing on its word. It reads the log as a validator does, refuses one
+that disagrees with the copy it kept, and builds the event itself. It
+shows the new online key, the change of witnesses and every event since
+the last rotation. Compare the key with the one `offline request` showed.
+Each offline key signs one rotation: two at one place would make the
+identifier duplicitous. `--replace` is for one whose first rotation was
+never sent, as after `offline cancel`.
+
+From the request until `finish` or `cancel`, the identifier makes no other
+event, because the rotation would undo it.
+
+**After a theft.** Move the store to a clean machine and change the
+passcode, then ask, sign and finish as for any rotation. A store takes the
+events of its own identifiers from itself alone, so what a thief signed
+elsewhere is not in its log, and the rotation takes the place of it for
+every witness and validator. Where the thief used the store itself, give
+`--recover-from SN`, the first event the owner did not make: the rotation
+supersedes the interactions from there on, as far back as the last
+rotation. A credential the thief issued then has no anchor in the
+identifier's log, and verifies as not issued; one the owner issued before
+still verifies. The new online key is made at random, not from the keeper's salt, since whoever
+copied the store can make every key the salt gives.
+
+**What to back up.** The offline store, or its salt and the name. An old
+copy will do: `offline sign` goes forward to the key the log names. If the
+offline store is lost for good, the identifier can still sign and never
+rotate. If the online one is lost, take the log into a new store and use
+`offline request <prefix> --alias A`; registries and credentials come from
+a copy of the store.
+
+`offline sign --code-file C --next-digest D` signs with a recovery code in
+place of a key of the store, and commits to the next one, `D`.
+
+The member that signs for a group cannot keep its next keys offline: the
+group's rotation needs the key that member committed to.
 
 ### Identifiers
 
-| command | does | status |
-|---|---|---|
-| `id new <alias> [--keys N] [--next N] [--threshold T] [--next-threshold T] [--config TRAIT] [--data JSON] [--random] [--non-transferable] [--stem S] [--version 1\|2] [--kind json\|cbor\|mgpk\|cesr]` | makes an identifier: keys, next keys, a signed inception in the controller's log | built |
-| `id rotate <id> [--next N] [--threshold T] [--next-threshold T] [--data JSON]` | rotates to the next keys, commits to new ones | built |
-| `id rotate <id> --recover` | a recovery rotation: put after the latest establishment event, it supersedes the interaction events since | built |
-| `id interact <id> --data JSON` | anchors seals or other data | built |
-| `id show <id>` | sequence number, keys, witnesses, delegator, duplicity, events | built |
-| `id list` | every identifier the log holds, with the aliases of the controller's own | built |
-| `log export <id> [--out F]` | the log as a stream, with signatures and receipts | built |
-| `log import <F\|->` | takes a stream in, every event verified | built |
-| `pending` | what waits on others, with the next command for each | built: events that lack receipts or a delegator's approval, group events that lack signatures, and messages that wait on a signer's log |
+| command | does |
+|---|---|
+| `id new <alias> [--keys N] [--next N] [--threshold T] [--next-threshold T] [--config TRAIT] [--data JSON] [--random] [--non-transferable] [--stem S] [--version 1\|2] [--kind json\|cbor\|mgpk\|cesr]` | makes an identifier: keys, next keys, a signed inception in the controller's log |
+| `id rotate <id> [--next N] [--threshold T] [--next-threshold T] [--data JSON]` | rotates to the next keys, commits to new ones |
+| `id rotate <id> --recover` | a recovery rotation: put after the latest establishment event, it supersedes the interaction events since |
+| `id interact <id> --data JSON` | anchors seals or other data |
+| `id show <id>` | sequence number, keys, witnesses, delegator, duplicity, events |
+| `id list` | every identifier the log holds, with the aliases of the controller's own |
+| `log export <id> [--out F]` | the log as a stream, with signatures and receipts |
+| `log import <F\|->` | takes a stream in, every event verified |
+| `pending` | what waits on others, with the next command for each: events that lack receipts, a delegator's approval or an offline key's signature, group events that lack signatures, and messages that wait on a signer's log |
 
 A threshold is a number, weights such as `1/2,1/2,1/2`, or JSON for nested
 weights. Without one it is a majority of the keys.
 
 ### Witnesses and watchers
 
-| command | does | status |
-|---|---|---|
-| `id new --witness W... [--toad N] [--wait S]`, `id rotate --add-witness W --cut-witness W [--toad N] [--wait S]` | names and changes witnesses; the event goes to them in the same command | built |
-| `receipts gather <id> [--wait S] [--code W=CODE...]` | sends the events of an identifier or a group that lack receipts to their witnesses again, and collects the receipts | built |
-| `receipts show <id> [--sn N]` | receipts held against the witness threshold | built |
-| `witness authenticate <id> --witness W [--secret-file F] [--authenticator]` | gets the secret of an identifier's codes from a witness that asks for codes | built |
-| `watcher add <id> --watcher W [--watch OID] [--remove]` | asks a watcher to watch an identifier (the signer's own by default), giving it the request and the signer's log | built |
-| `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one | built |
-| `duplicity show <id> [--watcher W...]` | evidence of duplicity, after taking in what the watchers hold as evidence | built |
+| command | does |
+|---|---|
+| `id new --witness W... [--toad N] [--wait S]`, `id rotate --add-witness W --cut-witness W [--toad N] [--wait S]` | names and changes witnesses; the event goes to them in the same command |
+| `receipts gather <id> [--wait S] [--code W=CODE...]` | sends the events of an identifier or a group that lack receipts to their witnesses again, and collects the receipts |
+| `receipts show <id> [--sn N]` | receipts held against the witness threshold |
+| `witness authenticate <id> --witness W [--secret-file F] [--authenticator]` | gets the secret of an identifier's codes from a witness that asks for codes |
+| `watcher add <id> --watcher W [--watch OID] [--remove]` | asks a watcher to watch an identifier (the signer's own by default), giving it the request and the signer's log |
+| `watcher ask <id> [--watcher W...] [--quorum N]` | what watchers hold of a log, compared with this one |
+| `duplicity show <id> [--watcher W...]` | evidence of duplicity, after taking in what the watchers hold as evidence |
 
 Some witnesses take events only from identifiers their operator admitted,
 and ask for a time-based code with each event: the KERI Foundation's
@@ -150,15 +219,15 @@ use.
 
 ### Introductions
 
-| command | does | status |
-|---|---|---|
-| `oobi make <id> [--role controller\|witness\|mailbox\|watcher]` | the introduction URLs of an identifier | built |
-| `oobi resolve <url> [--alias A]` | fetches an introduction and takes in what it gives, verified | built |
-| `endpoint add <id> --role R --eid E [--remove]` | a signed endpoint role record, given to the endpoint where its URL is known | built |
-| `location add <id> --url U` | a signed location record | built |
-| `endpoint show <id> [--role R]` | the endpoints and locations held | built |
-| `contact list`, `contact rename <old> <new>` | the identifiers of others, by alias | built |
-| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes, from where the last read left off; for a group, the controller's member reads the group's | built |
+| command | does |
+|---|---|
+| `oobi make <id> [--role controller\|witness\|mailbox\|watcher]` | the introduction URLs of an identifier |
+| `oobi resolve <url> [--alias A]` | fetches an introduction and takes in what it gives, verified |
+| `endpoint add <id> --role R --eid E [--remove]` | a signed endpoint role record, given to the endpoint where its URL is known |
+| `location add <id> --url U` | a signed location record |
+| `endpoint show <id> [--role R]` | the endpoints and locations held |
+| `contact list`, `contact rename <old> <new>` | the identifiers of others, by alias |
+| `mailbox read <id> [--wait S]` | takes in what waits in the identifier's mailboxes, from where the last read left off; for a group, the controller's member reads the group's |
 
 A watcher is asked to watch an identifier by a reply the controller's own
 identifier signs (keripy's `/watcher/{watcher}/add`), with the introduction
@@ -171,15 +240,15 @@ watcher is trusted for it.
 
 ### Delegation
 
-| command | does | status |
-|---|---|---|
-| `id new <alias> --delegator D` | a delegated inception; it waits for the delegator's approval | built |
-| `id rotate <id>` of a delegated identifier | a delegated rotation; it waits in the same way | built |
-| `delegation request <id> [--out FILE]` | the request for the delegator: the delegate's log and the event, with its witnesses' receipts | built |
-| `id new <alias> --delegator D --proxy P`, `delegation request <id> --proxy P` | sends the request to the delegator's mailbox, signed by a proxy identifier, as keripy does | built |
-| `delegation list [<delegator>]` | requests that reached the delegator's mailbox, kept by `mailbox read` | built |
-| `delegation approve <delegator> <said or FILE> [--any-witness-change] [--out FILE] [--wait S]` | checks the request, anchors the event's seal in an interaction event, and takes the delegate's events in | built |
-| `delegation finish <id> [--from FILE] [--wait S]` | takes in the delegator's log, from its introduction or a file, and gives it to the delegate's witnesses | built |
+| command | does |
+|---|---|
+| `id new <alias> --delegator D` | a delegated inception; it waits for the delegator's approval |
+| `id rotate <id>` of a delegated identifier | a delegated rotation; it waits in the same way |
+| `delegation request <id> [--out FILE]` | the request for the delegator: the delegate's log and the event, with its witnesses' receipts |
+| `id new <alias> --delegator D --proxy P`, `delegation request <id> --proxy P` | sends the request to the delegator's mailbox, signed by a proxy identifier, as keripy does |
+| `delegation list [<delegator>]` | requests that reached the delegator's mailbox, kept by `mailbox read` |
+| `delegation approve <delegator> <said or FILE> [--any-witness-change] [--out FILE] [--wait S]` | checks the request, anchors the event's seal in an interaction event, and takes the delegate's events in |
+| `delegation finish <id> [--from FILE] [--wait S]` | takes in the delegator's log, from its introduction or a file, and gives it to the delegate's witnesses |
 
 The delegate's witnesses receipt a delegated event while it waits. The
 delegator approves only an event its operator handed it: the request is a
@@ -206,15 +275,15 @@ names it.
 
 ### Groups
 
-| command | does | status |
-|---|---|---|
-| `group new <alias> --member M --participant P... [--threshold T] [--next-threshold T] [--witness W...] [--toad N] [--delegator D] [--wait S]` | makes a group's inception from each member's current key and next key digest, signs it as the controller's own member, and sends the proposal to each other member's mailbox | built |
-| `group list` | group events proposed to the controller's members, kept by `mailbox read`, and who has signed each | built |
-| `group join <said> --member M [--alias A] [--log FILE] [--wait S]` | signs a proposal that arrived, and sends the signature to the other members; `--log` takes in the group's log first, for a member whose log of it is behind | built |
-| `group interact <group> --data JSON [--wait S]` | proposes an interaction event of the group | built |
-| `group rotate <group> [--signing M...] [--rotating M...] [--threshold T] [--next-threshold T] [--add-witness W] [--cut-witness W] [--toad N] [--wait S]` | proposes a rotation: the group's keys become each signing member's current key, and its next keys the digests each rotating member now commits to; `--signing` and `--rotating` change the members | built |
-| `group finish <said> [--wait S]` | takes the group event into the log once the signatures gathered meet its threshold, and gives it to the group's witnesses | built |
-| `group show <group>` | the group's members and its state | built |
+| command | does |
+|---|---|
+| `group new <alias> --member M --participant P... [--threshold T] [--next-threshold T] [--witness W...] [--toad N] [--delegator D] [--wait S]` | makes a group's inception from each member's current key and next key digest, signs it as the controller's own member, and sends the proposal to each other member's mailbox |
+| `group list` | group events proposed to the controller's members, kept by `mailbox read`, and who has signed each |
+| `group join <said> --member M [--alias A] [--log FILE] [--wait S]` | signs a proposal that arrived, and sends the signature to the other members; `--log` takes in the group's log first, for a member whose log of it is behind |
+| `group interact <group> --data JSON [--wait S]` | proposes an interaction event of the group |
+| `group rotate <group> [--signing M...] [--rotating M...] [--threshold T] [--next-threshold T] [--add-witness W] [--cut-witness W] [--toad N] [--wait S]` | proposes a rotation: the group's keys become each signing member's current key, and its next keys the digests each rotating member now commits to; `--signing` and `--rotating` change the members |
+| `group finish <said> [--wait S]` | takes the group event into the log once the signatures gathered meet its threshold, and gives it to the group's witnesses |
+| `group show <group>` | the group's members and its state |
 
 A group's keys are one current key of each member, and its next keys are
 the next key digests each member committed to; the threshold is every
@@ -250,22 +319,22 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 
 ### Credentials
 
-| command | does | status |
-|---|---|---|
-| `schema add <F>`, `schema check <F>`, `schema list` | schemas held, and their digests | built |
-| `registry new <id> <name>` | a registry as keripy keeps it, with no backers (`vcp`, `iss`, `rev`) | built |
-| `registry list`, `registry show <name>` | the registries held, and the credentials each states | built |
-| `registry new <id> <name> --backer B... [--backer-threshold N]` | a registry as keripy keeps it, with backers that sign each event (`vcp` without `NB`, `bis`, `brv`) | built |
-| `registry rotate <name> [--add B...] [--cut B...] [--backer-threshold N]` | changes the backers of a registry with backers (`vrt`) | built |
-| `registry new <id> <name> --spec` | a registry of the ACDC specification (`rip`, `upd`), each credential's state in the open; its credentials are in version 2 | built |
-| `registry new <id> <name> --blindable` | a registry of the ACDC specification for one credential (`rip`, `bup`), its state hidden in blocks | built |
-| `registry refresh <name>` | publishes a blindable registry's state again under a new blind | built |
-| `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential | built |
-| `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes | built |
-| `credential issue <id> --copies N [--registry R] ...` | a set of N copies issued at once, each private and unlinkable to the others, anchored by one value | built |
-| `credential revoke <id> <said>` | revokes it | built |
-| `credential verify <said\|F>` | the credential, its chain, its schema and its state | built |
-| `credential list`, `show`, `export`, `import` | credentials held, as streams | built |
+| command | does |
+|---|---|
+| `schema add <F>`, `schema check <F>`, `schema list` | schemas held, and their digests |
+| `registry new <id> <name>` | a registry as keripy keeps it, with no backers (`vcp`, `iss`, `rev`) |
+| `registry list`, `registry show <name>` | the registries held, and the credentials each states |
+| `registry new <id> <name> --backer B... [--backer-threshold N]` | a registry as keripy keeps it, with backers that sign each event (`vcp` without `NB`, `bis`, `brv`) |
+| `registry rotate <name> [--add B...] [--cut B...] [--backer-threshold N]` | changes the backers of a registry with backers (`vrt`) |
+| `registry new <id> <name> --spec` | a registry of the ACDC specification (`rip`, `upd`), each credential's state in the open; its credentials are in version 2 |
+| `registry new <id> <name> --blindable` | a registry of the ACDC specification for one credential (`rip`, `bup`), its state hidden in blocks |
+| `registry refresh <name>` | publishes a blindable registry's state again under a new blind |
+| `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential |
+| `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes |
+| `credential issue <id> --copies N [--registry R] ...` | a set of N copies issued at once, each private and unlinkable to the others, anchored by one value |
+| `credential revoke <id> <said>` | revokes it |
+| `credential verify <said\|F>` | the credential, its chain, its schema and its state |
+| `credential list`, `show`, `export`, `import` | credentials held, as streams |
 
 Each registry event is anchored by a seal in an interaction event of its
 issuer and goes out with the place of that event. Where the issuer has
@@ -335,17 +404,17 @@ and keeps nothing.
 
 ### Exchange
 
-| command | does | status |
-|---|---|---|
-| `exchange apply <id> --to P --schema S [--attributes JSON]` | asks another party for a credential of a schema | built |
-| `exchange offer <id> <credential> [--to P] [--answers APPLY] [--metadata]` | offers a credential held; `--metadata` offers its metadata form, for a credential of version 2 | built |
-| `exchange agree <id> <offer>` | agrees to an offer, which commits the identifier to its rules | built |
-| `exchange grant <id> <credential> [--to P] [--answers AGREE]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry | built |
-| `exchange admit <id> <grant>` | admits a grant once the credential verifies, and holds the credential | built |
-| `exchange spurn <id> <said>` | refuses a message, which ends the exchange | built |
-| `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is | built |
-| `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers | built |
-| `exchange join <group> <said>` | the controller's member signs a step of the exchange that another member proposed for the group | built |
+| command | does |
+|---|---|
+| `exchange apply <id> --to P --schema S [--attributes JSON]` | asks another party for a credential of a schema |
+| `exchange offer <id> <credential> [--to P] [--answers APPLY] [--metadata]` | offers a credential held; `--metadata` offers its metadata form, for a credential of version 2 |
+| `exchange agree <id> <offer>` | agrees to an offer, which commits the identifier to its rules |
+| `exchange grant <id> <credential> [--to P] [--answers AGREE]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry |
+| `exchange admit <id> <grant>` | admits a grant once the credential verifies, and holds the credential |
+| `exchange spurn <id> <said>` | refuses a message, which ends the exchange |
+| `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is |
+| `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers |
+| `exchange join <group> <said>` | the controller's member signs a step of the exchange that another member proposed for the group |
 
 Each step is one message, signed by the identifier and sent to the other
 party's mailbox, as keripy sends it. What the other party sends back
@@ -381,10 +450,10 @@ with the group's alias.
 
 ### Streams
 
-| command | does | status |
-|---|---|---|
-| `stream annotate <F> [--out F]`, `stream deannotate <F> [--out F]` | a CESR stream with its codes named, one per line, and the stream again from that text | built |
-| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified | built |
+| command | does |
+|---|---|
+| `stream annotate <F> [--out F]`, `stream deannotate <F> [--out F]` | a CESR stream with its codes named, one per line, and the stream again from that text |
+| `stream verify <F> [--check SAID...]` | every log, registry and credential in a stream, verified |
 
 A stream is read from a file, or from standard input where the file is
 `-`. `stream verify` takes the stream in for the length of the command
@@ -396,9 +465,9 @@ does not verify. A copy of a set, exported with its proof, is read as
 
 ### The store file
 
-| command | does | status |
-|---|---|---|
-| `seal` | seals the store file as it is, beside it as `<store>.seal` | built |
+| command | does |
+|---|---|
+| `seal` | seals the store file as it is, beside it as `<store>.seal` |
 
 The store file is sealed after every write, and a file older than its
 seal is refused as rolled back (see `openkeri-store`). `seal` is for a
@@ -425,7 +494,9 @@ keripy's holder takes in a credential the command line issues, and the
 command line takes in and verifies one keripy's issuer made. A last step
 runs this crate's witness with codes: the command line's events are
 receipted with the secret it keeps and with codes that Python's standard
-library computes from the `otpauth` URL, and keripy takes the log.
+library computes from the `otpauth` URL, and keripy takes the log. Another
+gives keripy a log whose rotations an offline key signs, one of them a
+recovery.
 [`tests/KERIPY.md`](../tests/KERIPY.md) lists every flow the job runs against
 keripy, in each direction, and what is not run and why.
 

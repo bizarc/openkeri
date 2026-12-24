@@ -28,6 +28,7 @@ mod out;
 mod party;
 mod pending;
 mod stream;
+mod vlei;
 mod watcher;
 #[cfg(test)]
 mod wiped;
@@ -123,6 +124,9 @@ enum Command {
     /// Credentials (ACDCs): issue, revoke, verify, and pass them on as streams.
     #[command(subcommand)]
     Credential(credential::Cred),
+    /// vLEIs: whether a credential is a valid one, under the GLEIF root you name.
+    #[command(subcommand)]
+    Vlei(vlei::Vlei),
     /// The credential exchange (IPEX): apply, offer, agree, grant, admit and spurn, each sent
     /// to the other party's mailbox.
     #[command(subcommand)]
@@ -195,6 +199,7 @@ fn run(command: Command, global: &Global) -> Result<()> {
         Command::Schema(c) => credential::run_schema(c, global),
         Command::Registry(c) => credential::run_registry(c, global),
         Command::Credential(c) => credential::run(c, global),
+        Command::Vlei(c) => vlei::run(c, global),
         Command::Exchange(c) => exchange::run(c, global),
         Command::Pending(c) => pending::run(c, global),
         Command::Salt(c) => keys::run_salt(c, global),

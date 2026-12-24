@@ -85,6 +85,19 @@ streams `kli export` and `kli vc export --full` wrote:
 `check-chain.sh` checks the whole chain and the two revocations again, through
 the command line (`openkeri`).
 
+`openkeri-vlei/tests/vlei_chain.rs` holds the same chain to the rules of the
+vLEI (`openkeri-vlei`):
+
+- each link is a valid vLEI under the root and the GEDA, with the rules on how
+  issuers keep their keys reported. The identifiers here have two members and
+  one witness, so four of those rules do not hold, and the test names them;
+- with those rules enforced, each link is refused for them and nothing else;
+- under another root or GEDA, with a link revoked or withheld, or with the
+  digest of GLEIF's rules files, each is refused for that.
+
+`check-chain.sh` asks `openkeri vlei verify` the same, except for the link
+withheld and the digest.
+
 ## Decisions
 
 **A revocation reaches the verifier from the issuer.** The person's copy of
@@ -122,6 +135,7 @@ second run needs the first run's keystores removed.
 ```sh
 interop/vlei/make-chain.sh path/to/qvi-software path/to/vLEI target/vlei-chain
 VLEI_CHAIN="$PWD/target/vlei-chain" cargo test --test vlei_chain -- --ignored
+VLEI_CHAIN="$PWD/target/vlei-chain" cargo test -p openkeri-vlei --test vlei_chain -- --ignored
 cargo build -p openkeri-cli
 interop/vlei/check-chain.sh target/debug/openkeri target/vlei-chain
 ```

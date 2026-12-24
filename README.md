@@ -381,7 +381,7 @@ identifier, a credential that is not issued or is revoked, a credential
 that hangs from one that is, each escrow and what empties it, and a
 delegated identifier recovered by its delegator. [`tests/RULES.md`](tests/RULES.md)
 matches each of the rules a log enforces, listed above, to the test that
-breaks that rule alone.
+breaks that rule alone, and each rule `openkeri-vlei` holds a vLEI to.
 
 **The examples of the specifications**, copied into `tests/vectors/` as
 text: the version 2 events and credentials; for ACDC the registry
@@ -438,3 +438,17 @@ A controller works from the command line with the sibling crate
 `openkeri-cli`, whose binary is `openkeri`: it makes and rotates
 identifiers with keys sealed under a passcode, and gives out and takes in
 their logs. See [`openkeri-cli/README.md`](openkeri-cli/README.md).
+
+## vLEI
+
+This crate verifies a chain of credentials and does not know what the chain is
+for. The sibling crate `openkeri-vlei` decides whether a credential is a valid
+vLEI: the type, the chain that type must have, the LEI, the person and the role,
+the rules section, revocation, and how the issuers keep their keys, by GLEIF's
+governance framework. The caller names the root. The answer names each rule and
+the first that failed. `openkeri vlei verify` does the same from the command line.
+
+A chain issued with GLEIF's current scripts is refused, since the rules sections
+they write state a wrong digest.
+[`openkeri-vlei/README.md`](openkeri-vlei/README.md#what-a-production-vlei-must-have)
+says what a production vLEI must have to be valid.

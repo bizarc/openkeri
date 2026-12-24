@@ -1234,6 +1234,7 @@ dependencies = [
  "openkeri-net",
  "openkeri-serve",
  "openkeri-store",
+ "openkeri-vlei",
  "rpassword",
  "serde_json",
  "tokio",
@@ -1292,6 +1293,15 @@ name = "openkeri-timing"
 version = "0.0.0"
 dependencies = [
  "openkeri",
+]
+
+[[package]]
+name = "openkeri-vlei"
+version = "0.1.0"
+dependencies = [
+ "openkeri",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]

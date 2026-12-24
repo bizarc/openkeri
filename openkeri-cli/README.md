@@ -447,6 +447,29 @@ the answer says that no trusted root was checked. It lists, too, each
 schema that was not run, and each registry whose last word is of an
 unknown age, since a later revocation would not show.
 
+### vLEIs
+
+| command | does |
+|---|---|
+| `vlei verify <said\|F> --root ID --external ID...` | whether a credential held, or the last one of the chain in a stream, is a valid vLEI |
+| `... --accept TYPE... --role ROLE... --lei LEI...` | only of these types (`qvi`, `le`, `oor-auth`, `oor`, `ecr-auth`, `ecr`), roles and LEIs |
+| `... --max-age SECONDS --asked TIME` | refuses where the registries were last asked for longer ago |
+| `... --report-key-rules` | reports a broken rule on how issuers keep their keys, and does not refuse for it |
+
+`credential verify` says that a chain holds. `vlei verify` says that it is a
+vLEI, by the rules of [`openkeri-vlei`](../openkeri-vlei/README.md). `--root` is
+GLEIF's root identifier and `--external` the GLEIF External Delegated AID that
+issues QVI credentials. The command knows neither, so take both from GLEIF. The
+root's log is taken in first, with `log import` or `oobi resolve`.
+
+The answer names each rule that failed, with its place in the governance
+framework, and what was not checked. With `--json` it has every rule. The
+command fails where the credential is not a valid vLEI. The store does not
+record when a registry was last asked for, so `--asked` states it.
+
+A chain issued with GLEIF's current scripts is refused, since its rules
+sections state a wrong digest.
+
 ### Exchange
 
 | command | does |

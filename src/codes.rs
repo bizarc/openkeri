@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::cesr;
 use crate::cipher;
@@ -48,8 +49,6 @@ pub const STEP: i128 = 30;
 pub const AGE: i128 = 600;
 /// How far the time a header names may be ahead of the witness's clock, in seconds.
 pub const AHEAD: i128 = 60;
-
-const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// What a witness keeps for its codes: whether it requires them, the identifiers its operator
 /// admitted, and their secrets.
@@ -227,20 +226,44 @@ impl Codes {
         };
         let key = zeroize::Zeroizing::new(key);
         let step = (at / 1_000_000).div_euclid(STEP);
-        Ok(u64::try_from(step).is_ok_and(|step| constant_eq(&password(&key, step), code.trim())))
+        Ok(u64::try_from(step).is_ok_and(|step| {
+            // How long the code is, is known to whoever sent it. Where it differs is not.
+            password(&key, step)
+                .as_bytes()
+                .ct_eq(code.trim().as_bytes())
+                .into()
+        }))
     }
 }
 
 /// The RFC 4226 password of `key` at counter `step`: six digits from HMAC-SHA-1, as RFC 6238
-/// takes it at each step of [`STEP`] seconds since 1970.
+/// takes it at each step of [`STEP`] seconds since 1970. Its time does not depend on the password.
 pub fn password(key: &[u8], step: u64) -> String {
     let mut mac =
         <Hmac<Sha1> as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(&step.to_be_bytes());
     let hash = mac.finalize().into_bytes();
-    let at = usize::from(hash[19] & 0x0f);
-    let bin = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);
-    format!("{:06}", bin % 1_000_000)
+    // The last four bits say where in the hash the number is: every place is read, and one kept.
+    let place = hash[19] & 0x0f;
+    let mut bin = 0u32;
+    for at in 0..16u8 {
+        let i = usize::from(at);
+        let here = u32::from_be_bytes([hash[i] & 0x7f, hash[i + 1], hash[i + 2], hash[i + 3]]);
+        bin.conditional_assign(&here, at.ct_eq(&place));
+    }
+    // Each digit is worked out, a leading zero as any other. The divisors are constants, so the
+    // compiler makes multiplications of the divisions.
+    let digit = |n: u32| char::from(b'0' + (n % 10) as u8);
+    [
+        digit(bin / 100_000),
+        digit(bin / 10_000),
+        digit(bin / 1_000),
+        digit(bin / 100),
+        digit(bin / 10),
+        digit(bin),
+    ]
+    .iter()
+    .collect()
 }
 
 /// The `Authorization` header a controller sends with an event at `now`: the code of `secret`
@@ -256,15 +279,30 @@ pub fn authorization(secret: &str, now: &str) -> Result<String> {
     Ok(format!("{}#{now}", password(&key, step)))
 }
 
-fn constant_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
+/// -1 where `v` is above `n`, 0 where it is not.
+fn above(v: i16, n: i16) -> i16 {
+    (n - v) >> 15
 }
 
-/// Bytes written in base32 (RFC 4648), without padding.
+/// The character of the low five bits of `n`, by arithmetic: a table would be read at a place
+/// that a secret picks.
+fn character(n: u32) -> u8 {
+    let v = (n & 31) as i16;
+    // From `A` on; then the step to `2`.
+    (v + 0x41 - (above(v, 25) & 41)) as u8
+}
+
+/// The value of a character of base32 in either case, or -1, with no branch and no table.
+fn quintet(c: u8) -> i16 {
+    let c = i16::from(c);
+    // Each is one more than the value, so that no match leaves -1.
+    let between =
+        |low: i16, high: i16, offset: i16| above(c, low - 1) & !above(c, high) & (c + offset);
+    between(0x41, 0x5a, 1 - 0x41) + between(0x61, 0x7a, 1 - 0x61) + between(0x32, 0x37, 27 - 0x32)
+        - 1
+}
+
+/// Bytes written in base32 (RFC 4648), without padding. Its time depends on their length alone.
 pub fn base32_encode(bytes: &[u8]) -> String {
     // Room for all of it, so that no part of a secret is left where the text was before.
     let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
@@ -274,29 +312,34 @@ pub fn base32_encode(bytes: &[u8]) -> String {
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(BASE32[((buffer >> bits) & 31) as usize] as char);
+            out.push(character(buffer >> bits) as char);
         }
     }
     if bits > 0 {
-        out.push(BASE32[((buffer << (5 - bits)) & 31) as usize] as char);
+        out.push(character(buffer << (5 - bits)) as char);
     }
     out
 }
 
-/// The bytes of base32 text (RFC 4648), upper or lower case, with or without padding.
+/// The bytes of base32 text (RFC 4648), upper or lower case, with or without padding. Its time
+/// depends on the length of the text alone.
 pub fn base32_decode(text: &str) -> Result<Vec<u8>> {
     let mut out = zeroize::Zeroizing::new(Vec::with_capacity(text.len() * 5 / 8));
     let (mut buffer, mut bits) = (0u32, 0u32);
+    // Negative once a character is not base32.
+    let mut foreign = 0i16;
     for c in text.trim_end_matches('=').bytes() {
-        let Some(value) = BASE32.iter().position(|&b| b == c.to_ascii_uppercase()) else {
-            return err("the text holds a character that is not base32");
-        };
-        buffer = (buffer << 5) | value as u32;
+        let value = quintet(c);
+        foreign |= value;
+        buffer = (buffer << 5) | (value & 31) as u32;
         bits += 5;
         if bits >= 8 {
             bits -= 8;
             out.push((buffer >> bits) as u8);
         }
+    }
+    if foreign < 0 {
+        return err("the text holds a character that is not base32");
     }
     Ok(std::mem::take(&mut *out))
 }
@@ -347,6 +390,39 @@ mod tests {
         ] {
             assert_eq!(password(key, time / 30), eight[2..]);
         }
+    }
+
+    /// The arithmetic gives what the table says, for every byte there is.
+    #[test]
+    fn a_character_has_the_value_the_alphabet_gives_it() {
+        const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        for c in 0..=255u8 {
+            let place = ALPHABET.iter().position(|&a| a == c.to_ascii_uppercase());
+            assert_eq!(quintet(c), place.map_or(-1, |i| i as i16), "{c:#x}");
+        }
+        for (value, &c) in ALPHABET.iter().enumerate() {
+            assert_eq!(character(value as u32), c);
+            assert_eq!(character(value as u32 | 0xffff_ffe0), c);
+        }
+    }
+
+    /// Passwords by the plain reading of RFC 4226, for every place the number can have and
+    /// with zeros in front.
+    #[test]
+    fn a_password_is_the_one_rfc_4226_gives() {
+        let (mut places, mut short) = (std::collections::BTreeSet::new(), 0);
+        for step in 0..2_000u64 {
+            let key = [step as u8; 20];
+            let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(&key).unwrap();
+            mac.update(&step.to_be_bytes());
+            let hash = mac.finalize().into_bytes();
+            let at = usize::from(hash[19] & 0x0f);
+            let number = u32::from_be_bytes(hash[at..at + 4].try_into().unwrap()) & 0x7fff_ffff;
+            assert_eq!(password(&key, step), format!("{:06}", number % 1_000_000));
+            places.insert(at);
+            short += usize::from(number % 1_000_000 < 100_000);
+        }
+        assert!(places.len() == 16 && short > 0);
     }
 
     #[test]

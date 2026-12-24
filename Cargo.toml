@@ -15,7 +15,7 @@ categories = ["cryptography", "authentication"]
 exclude = ["site/", ".github/", "tools/", "Dockerfile", ".dockerignore", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs"]
 
 [workspace]
-members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "tools/stress"]
+members = ["openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "tools/stress", "tools/timing"]
 # The fuzz targets are a crate of their own, never built with these or published.
 exclude = ["fuzz"]
 
@@ -75,6 +75,8 @@ rmp-serde = { version = "1.3", optional = true }
 serde = { version = "1", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# Comparisons whose time does not depend on what is compared. ed25519-dalek brings it in any case.
+subtle = { version = "2.6", default-features = false }
 sha1 = { version = "0.11", default-features = false, features = ["zeroize"], optional = true }
 
 [dev-dependencies]

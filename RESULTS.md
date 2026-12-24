@@ -7,7 +7,7 @@ crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESU
 [openkeri-store](openkeri-store/RESULTS.md), [openkeri-serve](openkeri-serve/RESULTS.md) and
 [openkeri-cli](openkeri-cli/RESULTS.md).
 
-**The fixes below came after release 0.14.0.** A user of 0.14.0 or earlier does not have them.
+**The fixes below are in release 0.14.1.** A user of 0.14.0 or earlier does not have them.
 
 These are the checks of the project itself. They are not an independent audit, and there was none.
 

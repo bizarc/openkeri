@@ -33,6 +33,7 @@ use openkeri::store::Store;
 use openkeri::wipe;
 use serde_json::{json, Map, Value};
 
+use crate::codes;
 use crate::delegation::{read_in, write_out};
 use crate::id::{alias_of, anchor, own_pre, resolve, state, Spreading};
 use crate::keeper::{open_to_read, open_with_keys};
@@ -347,8 +348,33 @@ pub(crate) fn record(session: &Session, table: &str, key: &str) -> Result<Option
         .and_then(|v| serde_json::from_slice(&v).ok()))
 }
 
-/// The registries kept, by name. Each is wiped when dropped, since a blindable registry's record
-/// holds its salt.
+/// Keeps a registry's record. The salt of a blindable registry goes into it sealed under the
+/// keeper: a new one, and one that an earlier version kept in the clear.
+fn keep_registry(session: &mut Session, name: &str, registry: &Value) -> Result<()> {
+    let mut kept = wipe::Json(Value::clone(registry));
+    if let Some(salt) = registry["salt"].as_str() {
+        wipe::value(&mut kept["salt"]);
+        kept["salt"] = json!({ "cipher": codes::seal(session, salt)? });
+    }
+    session.put(REGISTRY, name, &wipe::json(&kept));
+    Ok(())
+}
+
+/// The salt of a blindable registry the controller keeps, opened with the keeper. A record of
+/// an earlier version holds it in the clear, until a command writes the record again.
+pub(crate) fn salt_of(session: &Session, registry: &Value) -> Result<Zeroizing<String>> {
+    match (&registry["salt"], registry["salt"]["cipher"].as_str()) {
+        (Value::String(salt), _) => Ok(Zeroizing::new(salt.clone())),
+        (_, Some(cipher)) => codes::unseal(session, cipher),
+        _ => fail(format!(
+            "the registry {} is kept without its salt",
+            plain(&registry["pre"])
+        )),
+    }
+}
+
+/// The registries kept, by name. Each is wiped when dropped, since an earlier version kept the
+/// salt of a blindable registry in the clear.
 pub(crate) fn registries(session: &Session) -> Result<Vec<(String, wipe::Json)>> {
     Ok(session
         .file()
@@ -834,7 +860,7 @@ fn registry_new(mut c: RegistryNew, global: &Global) -> Result<()> {
         kept["threshold"] = json!(threshold);
         kept["management"] = json!({ "sn": 0, "said": made["said"] });
     }
-    session.put(REGISTRY, &c.name, &wipe::json(&kept));
+    keep_registry(&mut session, &c.name, &kept)?;
     session.commit()?;
     answer.insert("name".into(), json!(c.name));
     answer.insert("registry".into(), json!(pre));
@@ -948,7 +974,7 @@ fn registry_rotate(mut c: RegistryRotate, global: &Global) -> Result<()> {
     kept["backers"] = json!(backing.backers);
     kept["threshold"] = json!(backing.threshold);
     kept["management"] = json!({ "sn": sn, "said": made["said"] });
-    session.put(REGISTRY, &name, &wipe::json(&kept));
+    keep_registry(&mut session, &name, &kept)?;
     session.commit()?;
     answer.insert("name".into(), json!(name));
     answer.insert("registry".into(), json!(rd));
@@ -973,6 +999,7 @@ fn registry_rotate(mut c: RegistryRotate, global: &Global) -> Result<()> {
 /// recipient's key event where one is given. Gives the update made, its sequence number, and
 /// the block as an attachment.
 fn spec_update(
+    session: &Session,
     registry: &Value,
     td: &str,
     ts: &str,
@@ -988,7 +1015,7 @@ fn spec_update(
         true => {
             let nonce = party::call(
                 "registry.blind",
-                json!({ "salt": registry["salt"], "sn": sn }),
+                json!({ "salt": salt_of(session, registry)?.as_str(), "sn": sn }),
             )?["nonce"]
                 .clone();
             let mut block = json!({ "nonce": nonce, "credential": td, "state": ts });
@@ -1064,7 +1091,7 @@ fn spec_registry_new(
     let placeholder = match c.blindable {
         true => {
             kept["salt"] = party::call("salt.new", json!({}))?["salt"].clone();
-            Some(spec_update(&kept, "", "", None)?)
+            Some(spec_update(&session, &kept, "", "", None)?)
         }
         false => None,
     };
@@ -1080,7 +1107,7 @@ fn spec_registry_new(
     if let Some((made, sn, _)) = &placeholder {
         stated(&mut kept, made, *sn, "", "");
     }
-    session.put(REGISTRY, &c.name, &wipe::json(&kept));
+    keep_registry(&mut session, &c.name, &kept)?;
     session.commit()?;
     answer.insert("name".into(), json!(c.name));
     answer.insert("registry".into(), json!(pre));
@@ -1135,7 +1162,7 @@ fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
         Some(credential) => bound_to(&session, &credential["recipient"]),
         None => None,
     };
-    let (made, sn, blocks) = spec_update(&kept, &td, &ts, bound)?;
+    let (made, sn, blocks) = spec_update(&session, &kept, &td, &ts, bound)?;
     let alias = alias_of(session.file(), &issuer)?.unwrap_or(issuer.clone());
     let mut answer = anchored(
         &mut session,
@@ -1148,7 +1175,7 @@ fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
         c.spreading.wait,
     )?;
     stated(&mut kept, &made, sn, &td, &ts);
-    session.put(REGISTRY, &name, &wipe::json(&kept));
+    keep_registry(&mut session, &name, &kept)?;
     session.commit()?;
     answer.insert("name".into(), json!(name));
     answer.insert("registry".into(), json!(rd));
@@ -1393,8 +1420,13 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
         "recipient": recipient, "issued": true, "private": c.private,
     });
     if spec {
-        let (made, sn, blocks) =
-            spec_update(&registry, &said, "issued", bound_to(&session, &recipient))?;
+        let (made, sn, blocks) = spec_update(
+            &session,
+            &registry,
+            &said,
+            "issued",
+            bound_to(&session, &recipient),
+        )?;
         answer = anchored(
             &mut session,
             &issuer,
@@ -1409,7 +1441,7 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
         if registry["kind"] == "blindable" {
             registry["credential"] = json!(said);
         }
-        session.put(REGISTRY, &registry_name, &wipe::json(&registry));
+        keep_registry(&mut session, &registry_name, &registry)?;
         kept["kind"] = registry["kind"].clone();
         kept["signed"] = given(&Signed::new(credential.clone()).encode()?);
     } else {
@@ -1510,7 +1542,7 @@ fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
             let rd = plain(&r["pre"]);
             no_management_waits(&session, &rd)?;
             let bound = bound_to(&session, &terms["recipient"]);
-            let (update, sn, blocks) = spec_update(r, &aggregate, "issued", bound)?;
+            let (update, sn, blocks) = spec_update(&session, r, &aggregate, "issued", bound)?;
             let answer = anchored(
                 &mut session,
                 &issuer,
@@ -1525,7 +1557,7 @@ fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
             if r["kind"] == "blindable" {
                 r["credential"] = json!(aggregate);
             }
-            session.put(REGISTRY, name, &wipe::json(r));
+            keep_registry(&mut session, name, r)?;
             answer
         }
         None => {
@@ -1724,7 +1756,7 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             Some(aggregate) => aggregate.to_string(),
             None => c.said.clone(),
         };
-        let (made, sn, blocks) = spec_update(&registry, &td, "revoked", bound)?;
+        let (made, sn, blocks) = spec_update(&session, &registry, &td, "revoked", bound)?;
         let answer = anchored(
             &mut session,
             &issuer,
@@ -1736,7 +1768,7 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             c.spreading.wait,
         )?;
         stated(&mut registry, &made, sn, &td, "revoked");
-        session.put(REGISTRY, &registry_name, &wipe::json(&registry));
+        keep_registry(&mut session, &registry_name, &registry)?;
         kept["rev"] = made["said"].clone();
         return revoked(session, kept, answer, &c.said, &rd, global);
     }

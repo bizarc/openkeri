@@ -37,7 +37,7 @@ use openkeri::wipe;
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
-use crate::credential::{credentials_in, record, records, registries};
+use crate::credential::{credentials_in, record, records, registries, salt_of};
 use crate::deliver::deliver;
 use crate::id::{alias_of, endorse, own_pre, resolve};
 use crate::keeper::{open_to_read, open_with_keys};
@@ -874,9 +874,9 @@ fn admit(c: Answer, global: &Global) -> Result<()> {
 fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<Zeroizing<String>> {
     if let Some((_, registry)) = registries(session)?
         .into_iter()
-        .find(|(_, r)| r["pre"] == rd && r["salt"].is_string())
+        .find(|(_, r)| r["pre"] == rd && !r["salt"].is_null())
     {
-        return Ok(Zeroizing::new(plain(&registry["salt"])));
+        return salt_of(session, &registry);
     }
     match (
         credential["salt"]["cipher"].as_str(),

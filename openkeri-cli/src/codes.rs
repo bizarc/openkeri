@@ -67,7 +67,7 @@ fn place_of(pre: &str, witness: &str) -> String {
     format!("{pre} {witness}")
 }
 
-/// The secret kept for an identifier at a witness.
+/// The secret kept for an identifier at a witness: base32 text carried as a seed primitive.
 pub(crate) fn kept(
     session: &Session,
     pre: &str,
@@ -76,24 +76,58 @@ pub(crate) fn kept(
     let Some(cipher) = session.get(CODES, &place_of(pre, witness))? else {
         return Ok(None);
     };
-    let Some(key) = party::setting(session.file(), SEALED_TO)? else {
-        return fail("the store names no key that opens the secrets of its witness codes");
-    };
-    open(session, &key, &String::from_utf8_lossy(&cipher)).map(Some)
+    text_in(&unseal(session, &String::from_utf8_lossy(&cipher))?).map(Some)
 }
 
-/// Opens a secret sealed to a key in use of `pre`: base32 text carried as a seed primitive.
+/// Opens a secret a witness sealed to a key in use of `pre`.
 fn open(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<String>> {
-    let opened = session.call(
-        "party.keeper.decrypt",
-        json!({ "pre": pre, "cipher": cipher }),
-    )?;
-    let seed = Zeroizing::new(opened["plain"].as_str().unwrap_or_default().to_string());
-    let raw = Zeroizing::new(cesr::decode_as("A", &seed)?);
+    text_in(&decrypted(session, pre, cipher)?)
+}
+
+/// The base32 text a seed primitive carries.
+fn text_in(seed: &str) -> Result<Zeroizing<String>> {
+    let raw = Zeroizing::new(cesr::decode_as("A", seed)?);
     match std::str::from_utf8(&raw) {
         Ok(text) => Ok(Zeroizing::new(text.to_string())),
         Err(_) => fail("the secret is not text"),
     }
+}
+
+/// The seed or salt in a cipher sealed to a key in use of `pre`.
+fn decrypted(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<String>> {
+    let opened = session.call(
+        "party.keeper.decrypt",
+        json!({ "pre": pre, "cipher": cipher }),
+    )?;
+    Ok(Zeroizing::new(plain(&opened["plain"])))
+}
+
+/// Seals a seed or a salt to the key the keeper holds for the secrets of this store, which is
+/// made with the first one.
+pub(crate) fn seal(session: &mut Session, secret: &str) -> Result<String> {
+    let key = match session.get(SETTING, SEALED_TO)? {
+        Some(key) => String::from_utf8_lossy(&key).into_owned(),
+        None => {
+            // At random, so that it is no key an alias gives.
+            let made = session.call(
+                "party.keeper.incept",
+                json!({ "count": 1, "next_count": 0, "transferable": false, "random": true }),
+            )?;
+            let key = plain(&made["keys"][0]);
+            session.put(SETTING, SEALED_TO, &key);
+            key
+        }
+    };
+    let sealed = party::call("cipher.encrypt", json!({ "key": key, "secret": secret }))?;
+    Ok(plain(&sealed["cipher"]))
+}
+
+/// Opens what [`seal`] sealed.
+pub(crate) fn unseal(session: &Session, cipher: &str) -> Result<Zeroizing<String>> {
+    let Some(key) = session.get(SETTING, SEALED_TO)? else {
+        return fail("the store names no key that opens the secrets it keeps");
+    };
+    decrypted(session, &String::from_utf8_lossy(&key), cipher)
 }
 
 /// The `Authorization` header to send a witness with an event of `pre`: the code typed for this
@@ -251,27 +285,11 @@ fn request(fields: &[(&str, &[u8])], witness: &str) -> Result<Request> {
     })
 }
 
-/// Keeps a secret, sealed to the keeper's key for them, which is made with the first one.
+/// Keeps a secret, sealed.
 pub(crate) fn keep(session: &mut Session, pre: &str, witness: &str, secret: &str) -> Result<()> {
-    let key = match party::setting(session.file(), SEALED_TO)? {
-        Some(key) => key,
-        None => {
-            // At random, so that it is no key an alias gives.
-            let made = session.call(
-                "party.keeper.incept",
-                json!({ "count": 1, "next_count": 0, "transferable": false, "random": true }),
-            )?;
-            let key = plain(&made["keys"][0]);
-            session.put(SETTING, SEALED_TO, &key);
-            key
-        }
-    };
     let seed = Zeroizing::new(cesr::encode("A", secret.as_bytes())?);
-    let sealed = party::call(
-        "cipher.encrypt",
-        json!({ "key": key, "secret": seed.as_str() }),
-    )?;
-    session.put(CODES, &place_of(pre, witness), &plain(&sealed["cipher"]));
+    let cipher = seal(session, &seed)?;
+    session.put(CODES, &place_of(pre, witness), &cipher);
     Ok(())
 }
 

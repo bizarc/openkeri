@@ -25,7 +25,7 @@ release after 0.3.2 also has a binary for Linux (x86-64 and arm64, with
 glibc 2.35 or later) and macOS (Intel and Apple silicon, 11 or later):
 
 ```sh
-VERSION=0.4.0
+VERSION=0.4.1
 TARGET=aarch64-apple-darwin   # Apple silicon. See the list below
 FILE=openkeri-cli-$VERSION-$TARGET.tar.gz
 URL=https://github.com/bizarc/openkeri/releases/download/openkeri-cli-v$VERSION

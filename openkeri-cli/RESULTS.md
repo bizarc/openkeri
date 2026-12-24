@@ -8,7 +8,7 @@ independent audit.
 ## Secrets
 
 **Result: one fix.** A secret for witness codes was checked as UTF-8 through a table, at places that the
-secret chooses. It now goes through `openkeri::wipe::ascii`. The fix came after release 0.4.0.
+secret chooses. It now goes through `openkeri::wipe::ascii`. The fix is in release 0.4.1.
 
 One plain comparison on a secret stays: a passcode and its second entry. One person typed both, so there
 is no one to learn from the time.

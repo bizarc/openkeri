@@ -17,7 +17,7 @@
 //! | `revoke` | `credential`, `registry`, `prior`, `dt` | `event`, `said` |
 //! | `credential` | `issuer`, `schema`, `dt`, `data`, and optionally `registry`, `recipient`, `nonce`, `edges`, `rules` | `credential`, `said` |
 //! | `said` | `data` (a map), and optionally `label` (the field that holds the digest; `d` if absent) | `data`, `said` |
-//! | `verify` | `messages` (a stream), `registry_events`, `credentials`, and optionally `check` (digests) | `identifiers`, `refused`, `reports` |
+//! | `verify` | `messages` (a stream), `registry_events`, `credentials`, and optionally `check` (digests), `trusted`, `asked` | `identifiers`, `refused`, `reports` |
 //!
 //! Seeds are `A...` primitives. `verify` takes no seed: it is what a party
 //! with no keys runs.
@@ -213,13 +213,19 @@
 //! that holds more than `bytes`. A watcher answers the path
 //! `/duplicity?pre=` of `party.request` with the evidence its juror holds.
 //!
+//! A report says that a credential's chain holds. Whose chain it is, only the caller can
+//! say: `trusted` lists the identifiers of the issuers it trusts, and a credential that leads
+//! back to none of them is then not `ok`. `asked` says when each registry was last asked for: a
+//! map from its identifier to a date and time. What a report could not check for want of either,
+//! or of schemas, is in its `unchecked`.
+//!
 //! A controller has these besides:
 //!
 //! | operation | arguments | answer |
 //! |---|---|---|
 //! | `party.own` | `pre` | |
 //! | `party.hold` | `credentials`, `schemas` | how many of each are held |
-//! | `party.verify` | `credential` (a digest held, or the text), and optionally `schema` | `report` |
+//! | `party.verify` | `credential` (a digest held, or the text), and optionally `schema`, `trusted`, `asked` | `report` |
 //! | `party.registry` | `registry`, `credential` | `status`, `stated` |
 //! | `party.disclose` | `registry`, and `attachment`, or `salt` with `credentials` and optionally `states`, `tier`, `bound_sn`, `bound_said` | `disclosed` |
 //! | `party.bulk` | `credential`, `factor`, and `blinded` or `inclusion`, and optionally `registry` | `anchored_at`, and `state` |
@@ -233,7 +239,7 @@
 //! | `party.visited` | `said`, and the answer's `status`, `headers`, `body`, or none where the witness was silent | `said`, `visit`, `witnessed`, `message` |
 //! | `party.gather` | `event`, and optionally `seed` or `member`, `signatures`, `proposal` with `member_signature` | `said`, `signature`, `message`, `ready`, `complete` |
 //! | `party.ipex` | `said`, and optionally `owed_to` with `responsible`, `condition_met` | `step`, `answered`, `thread`, `contingent` |
-//! | `party.admit` | `grant` | `report` |
+//! | `party.admit` | `grant`, and optionally `trusted`, `asked` | `report` |
 //! | `party.examine` | optionally `pre` | `found`, `evidence` |
 //! | `party.judge` | `held`, `other` | `duplicitous`, and `sn` or `why` |
 //! | `party.waiting` | | `waiting` |
@@ -257,6 +263,8 @@
 //! send to the witness it names: its `method`, `path`, `headers` and `body`.
 //! Nothing here opens a connection.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
@@ -266,11 +274,12 @@ use crate::error::Result;
 use crate::event::{self, Event, Format, Inception, Message, Rotation};
 use crate::kel::{Log, Outcome};
 use crate::keys::{key_digest, Signer};
+use crate::registry;
 use crate::said::{Kind, Sad};
 use crate::salt::Tier;
 use crate::tel::{self, Registries, Status};
 use crate::threshold::Threshold;
-use crate::verify::{self, Report};
+use crate::verify::{self, Held, Policy, Report};
 use crate::wipe;
 
 pub(crate) type Args = Map<String, Value>;
@@ -513,8 +522,36 @@ pub(crate) fn report(r: &Report) -> Value {
         "duplicitous_delegators": r.duplicitous_delegators,
         "edges": edges,
         "problems": r.problems,
+        "registry": r.registry,
+        "asked_at": r.asked_at,
+        "state_as_of": r.state_as_of(),
+        "trusted": r.trusted,
+        "unchecked": r.unchecked,
         "ok": r.ok,
     })
+}
+
+/// The issuers a call trusts, where it names any: `trusted`, a list. An empty list trusts no one.
+pub(crate) fn trusted(args: &Args) -> Result<Option<Vec<String>>> {
+    match args.get("trusted") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => texts(args, "trusted").map(Some),
+    }
+}
+
+/// When each registry was last asked for: `asked`, a map from its identifier to a date and time.
+pub(crate) fn asked(args: &Args) -> Result<BTreeMap<String, String>> {
+    match args.get("asked") {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(id, at)| match at {
+                Value::String(at) => Ok((id.clone(), at.clone())),
+                _ => err("the argument 'asked' holds a time that is not text"),
+            })
+            .collect(),
+        _ => err("the argument 'asked' is not a map"),
+    }
 }
 
 /// A sequence number as JSON: a number, or decimal text where it is past 64 bits.
@@ -618,11 +655,25 @@ fn verify_all(args: &Args) -> Result<Value> {
         .map(|raw| Credential::from_bytes(raw))
         .collect::<Result<_>>()?;
     let resolve = |said: &str| credentials.iter().find(|c| c.said() == said).cloned();
-    let asked = texts(args, "check")?;
+    let asked_for = texts(args, "check")?;
+    let (trusted, asked) = (trusted(args)?, asked(args)?);
+    let last = |id: &str| asked.get(id).cloned();
+    let policy = Policy {
+        trusted: trusted.as_deref(),
+        asked: Some(&last),
+    };
+    let states = registry::Registries::new();
+    let held = Held {
+        log: &log,
+        registries: &registries,
+        states: &states,
+        credentials: &resolve,
+        schemas: None,
+    };
     let reports: Vec<Value> = credentials
         .iter()
-        .filter(|c| asked.is_empty() || asked.iter().any(|a| a == c.said()))
-        .map(|c| report(&verify::credential(c, &log, &registries, &resolve)))
+        .filter(|c| asked_for.is_empty() || asked_for.iter().any(|a| a == c.said()))
+        .map(|c| report(&verify::credential_under(c, &held, &policy)))
         .collect();
     let identifiers: Vec<Value> = log
         .identifiers()

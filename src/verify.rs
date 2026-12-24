@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 use crate::acdc::{Credential, Edge, EdgeGroup, EdgeNode};
-use crate::cesr::IndexedSignature;
+use crate::cesr::{self, IndexedSignature};
 use crate::error::Result;
 use crate::kel::{Kel, Log};
 use crate::keys;
@@ -36,8 +36,60 @@ pub struct Report {
     /// What does not hold and does not count against the credential: a member of an edge group
     /// whose operator lets it fail.
     pub notes: Vec<String>,
-    /// No problem here or in any credential an edge needs.
+    /// The registry the credential names, where it names one.
+    pub registry: Option<String>,
+    /// When the state of that registry was last asked for, where the caller said
+    /// ([`Policy::asked`]). A revocation made since then does not show.
+    pub asked_at: Option<String>,
+    /// The trusted issuer that the authority for this credential comes from, where the caller
+    /// named the issuers it trusts ([`Policy::trusted`]) and the credential leads back to one.
+    pub trusted: Option<String>,
+    /// What was not checked, in words, since the caller did not give what the check needs. It does
+    /// not count against `ok`: the report on the credential asked about lists it for the whole
+    /// chain, and a report under an edge for its own credential.
+    pub unchecked: Vec<String>,
+    /// No problem here or in any credential an edge needs. It says that the chain holds, and not
+    /// whose chain it is: see `trusted` and `unchecked`.
     pub ok: bool,
+}
+
+impl Report {
+    /// The earliest time at which the state of a registry in the chain was last asked for: what
+    /// the report says of revocation is no newer than that. Nothing where the time is not known
+    /// for one of them, or no credential of the chain names a registry.
+    pub fn state_as_of(&self) -> Option<&str> {
+        let mut times = Vec::new();
+        self.times(&mut times)?;
+        times
+            .into_iter()
+            .min_by_key(|(instant, _)| *instant)
+            .map(|(_, text)| text)
+    }
+
+    fn times<'a>(&'a self, times: &mut Vec<(i128, &'a str)>) -> Option<()> {
+        if self.registry.is_some() {
+            let at = self.asked_at.as_deref()?;
+            times.push((cesr::instant(at).ok()?, at));
+        }
+        self.edges
+            .iter()
+            .filter_map(|(_, report)| report.as_ref())
+            .try_for_each(|report| report.times(times))
+    }
+
+    /// Adds what was not checked below this credential, each thing once.
+    fn gather(&self, into: &mut Vec<String>) {
+        for what in &self.unchecked {
+            if !into.contains(what) {
+                into.push(what.clone());
+            }
+        }
+        for (_, report) in &self.edges {
+            if let Some(report) = report {
+                report.gather(into);
+            }
+        }
+    }
 }
 
 /// Gives the schema with a digest, where the verifier holds it.
@@ -57,6 +109,35 @@ pub struct Held<'a> {
     pub schemas: Option<Schemas<'a>>,
 }
 
+/// Looks up when the registry with an identifier was last asked for.
+pub type Asked<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// What a verifier asks of a credential beyond that its chain holds. The logs and the registries
+/// cannot answer either question, since anyone can make a whole chain of their own, and a copy of
+/// a registry does not say that it is an old one. What is left out is listed in
+/// [`Report::unchecked`].
+#[derive(Default, Clone, Copy)]
+pub struct Policy<'a> {
+    /// The identifiers whose own credentials the verifier trusts, such as the one that issues
+    /// the first credential of an ecosystem's chains. With these, a credential that does not lead
+    /// back to one of them is not valid, and an empty list trusts no one.
+    ///
+    /// A credential leads back to a trusted issuer that issued it, or through edges that give its
+    /// issuer authority (`I2I` and `DI2I`, also where neither is stated and the far credential has a
+    /// recipient). An `NI2I` edge gives none, since anyone may point at another's credential.
+    /// Each edge that counts must itself lead back to a trusted issuer, so that a chain
+    /// cannot mix a trusted credential with one its holder made up; in an `OR` group one member
+    /// that does is enough.
+    ///
+    /// A delegator vouches for the keys of the identifiers it delegates, and not for what they
+    /// issue: to trust a delegated issuer, name it. Whether an issuer with authority may issue
+    /// this kind of credential is for the schemas and the ecosystem's rules to say.
+    pub trusted: Option<&'a [String]>,
+    /// When the state of the registry with an identifier was last asked for, from its issuer or
+    /// from a service that follows it: a date and time as KERI writes them.
+    pub asked: Option<Asked<'a>>,
+}
+
 /// The edges are followed no deeper than this.
 const MAX_DEPTH: usize = 16;
 
@@ -67,11 +148,12 @@ const MAX_DEPTH: usize = 16;
 pub const MAX_CREDENTIALS: usize = 1024;
 
 /// A walk down the edges: the credentials on the path to where it is, and how many credentials
-/// it has reached in all.
+/// it has reached in all. `policy` is what the verifier asks of each.
 #[derive(Default)]
-struct Walk {
+struct Walk<'a> {
     trail: Vec<String>,
     reached: usize,
+    policy: Policy<'a>,
 }
 
 /// Checks `credential`: its issuer's log is held and has no fork, nor has the log of any delegator up the
@@ -107,13 +189,55 @@ pub fn credential(
 ///   issuer's log;
 /// - where `held.schemas` is given, the credential validates against its schema;
 /// - the edge section holds: each edge by its operators, each group by its own, down the chain.
+///
+/// It names no trusted issuer, and the report says so: see [`credential_under`].
 pub fn credential_with(credential: &Credential, held: &Held) -> Report {
-    check(credential, held, &mut Walk::default())
+    credential_under(credential, held, &Policy::default())
+}
+
+/// Checks `credential` as `credential_with` does, and that it leads back to an issuer the
+/// verifier trusts, where `policy` names any. Everything `policy` leaves out is listed in the
+/// report's `unchecked`.
+pub fn credential_under(credential: &Credential, held: &Held, policy: &Policy) -> Report {
+    let mut walk = Walk {
+        policy: *policy,
+        ..Walk::default()
+    };
+    let mut report = check(credential, held, &mut walk);
+    let mut unchecked = Vec::new();
+    match policy.trusted {
+        None => unchecked.push(
+            "No trusted root was checked: the report does not say whose chain this is.".to_string(),
+        ),
+        Some(_) if report.trusted.is_none() => {
+            report
+                .problems
+                .push("The credential does not lead back to a trusted issuer.".to_string());
+            report.ok = false;
+        }
+        Some(_) => {}
+    }
+    report.gather(&mut unchecked);
+    report.unchecked = unchecked;
+    report
+}
+
+/// Where the authority behind an edge, or a group of them, comes from.
+#[derive(Clone)]
+enum Lead {
+    /// From this trusted issuer.
+    Authority(String),
+    /// It gives none and needs none: a reference to a credential that is trusted itself, or an
+    /// edge that holds because a credential does not.
+    Neutral,
+    /// It rests on a credential that leads back to no trusted issuer.
+    Untrusted,
 }
 
 /// What one member of the edge section came to.
 struct Outcome {
     valid: bool,
+    lead: Lead,
     problems: Vec<String>,
     notes: Vec<String>,
 }
@@ -122,6 +246,7 @@ impl Outcome {
     fn failed(problem: String) -> Self {
         Self {
             valid: false,
+            lead: Lead::Untrusted,
             problems: vec![problem],
             notes: vec![],
         }
@@ -346,6 +471,36 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
         .unwrap_or_default();
     problems.extend(against_schema(credential, credential.schema(), held));
 
+    let mut unchecked = Vec::new();
+    if held.schemas.is_none() {
+        unchecked.push(format!(
+            "The credential {} was not validated against its schema: no schemas were given.",
+            credential.said()
+        ));
+    }
+    let registry = credential.registry().map(str::to_string);
+    let mut asked_at = None;
+    if let Some(id) = &registry {
+        asked_at = walk.policy.asked.and_then(|asked| asked(id));
+        match asked_at.as_deref().map(cesr::instant) {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                problems.push(format!(
+                    "The time the registry {id} was last asked for cannot be read: {e}."
+                ));
+                asked_at = None;
+            }
+            None => unchecked.push(format!(
+                "When the registry {id} was last asked for is not known: a later revocation would not show."
+            )),
+        }
+    }
+
+    let mut trusted = walk
+        .policy
+        .trusted
+        .and_then(|trusted| trusted.iter().find(|t| **t == issuer))
+        .cloned();
     let mut edges = Vec::new();
     problems.extend(credential.unread_edges());
     if let Ok(Some(section)) = credential.edge_group() {
@@ -354,6 +509,9 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
         walk.trail.pop();
         if outcome.valid {
             notes.extend(outcome.problems);
+            if let (None, Lead::Authority(root)) = (&trusted, outcome.lead) {
+                trusted = Some(root);
+            }
         } else {
             problems.extend(outcome.problems);
         }
@@ -372,6 +530,10 @@ fn check(credential: &Credential, held: &Held, walk: &mut Walk) -> Report {
         edges,
         problems,
         notes,
+        registry,
+        asked_at,
+        trusted,
+        unchecked,
         ok,
     }
 }
@@ -433,6 +595,7 @@ fn group(
         ),
         _ => (all, String::new()),
     };
+    let lead = lead_of(&section.operator, &outcomes);
     let mut problems = Vec::new();
     let mut notes = Vec::new();
     for outcome in outcomes {
@@ -449,8 +612,29 @@ fn group(
     }
     Outcome {
         valid,
+        lead,
         problems,
         notes,
+    }
+}
+
+/// Where the authority behind a group that holds comes from. A group that holds because a member
+/// does not gives none. Of a group that needs one member, one that is trusted is enough; of any
+/// other, each must be.
+fn lead_of(operator: &str, members: &[Outcome]) -> Lead {
+    if matches!(operator, "NAND" | "NOR") {
+        return Lead::Neutral;
+    }
+    let holding = || members.iter().filter(|o| o.valid).map(|o| &o.lead);
+    let untrusted = holding().any(|lead| matches!(lead, Lead::Untrusted));
+    let neutral = holding().any(|lead| matches!(lead, Lead::Neutral));
+    if untrusted && operator != "OR" {
+        return Lead::Untrusted;
+    }
+    match holding().find(|lead| matches!(lead, Lead::Authority(_))) {
+        Some(authority) => authority.clone(),
+        None if untrusted && !neutral => Lead::Untrusted,
+        None => Lead::Neutral,
     }
 }
 
@@ -531,9 +715,16 @@ fn edge(
         )),
         _ => {}
     }
+    let lead = match &report.trusted {
+        _ if inverted => Lead::Neutral,
+        None => Lead::Untrusted,
+        Some(_) if rule_of(edge, &target) == "NI2I" => Lead::Neutral,
+        Some(root) => Lead::Authority(root.clone()),
+    };
     reports.push((edge.clone(), Some(report)));
     Outcome {
         valid: problems.is_empty(),
+        lead,
         problems,
         notes: vec![],
     }
@@ -542,18 +733,23 @@ fn edge(
 /// The rule an edge places on who may issue the credential that carries it, given the credential it
 /// names. Of `I2I`, `NI2I` and `DI2I` the one stated last applies. With none stated, the issuer
 /// must be the far credential's recipient where it has one.
-fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option<String> {
+fn rule_of<'a>(edge: &'a Edge, far: &Credential) -> &'a str {
     let stated = edge
         .operators
         .iter()
         .rev()
         .map(String::as_str)
         .find(|o| matches!(*o, "I2I" | "NI2I" | "DI2I"));
-    let rule = match (stated, far.recipient()) {
+    match (stated, far.recipient()) {
         (Some(rule), _) => rule,
         (None, Some(_)) => "I2I",
         (None, None) => "NI2I",
-    };
+    }
+}
+
+/// Why the issuer of the credential that carries an edge does not meet its rule, where it does not.
+fn issuer_rule(edge: &Edge, issuer: &str, far: &Credential, log: &Log) -> Option<String> {
+    let rule = rule_of(edge, far);
     if rule == "NI2I" {
         return None;
     }

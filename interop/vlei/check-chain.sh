@@ -38,6 +38,16 @@ echo "== The chain"
 take_chain whole
 for link in $links; do expect "$link" true; done
 
+echo "== The chain, held to the issuer of its first credential"
+identifier() { jq -er --arg name "$1" '.identifiers[$name]' "$chain/summary.json"; }
+for link in $links; do
+  "$cli" credential verify "$(said "$link")" --trust "$(identifier geda)" > /dev/null
+  if "$cli" credential verify "$(said "$link")" --trust "$(identifier person)" > /dev/null 2>&1; then
+    echo "$link: verified under an issuer that is not the chain's" >&2; exit 1
+  fi
+  echo "$link: verifies under the GEDA alone"
+done
+
 echo "== The legal entity's credential revoked"
 take_chain le
 "$cli" credential import "$chain/le-revoked.cesr" > /dev/null

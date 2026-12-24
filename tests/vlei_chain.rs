@@ -195,6 +195,20 @@ impl Verifier {
     }
 }
 
+/// Why a credential is refused, followed down its edges: each report above the cause says only
+/// that the credential its edge names does not verify. Gives the credential the cause is in, and
+/// the cause, which is the one problem there.
+fn cause(report: &Report) -> (&str, &str) {
+    assert!(!report.ok, "{} is refused", report.said);
+    let [problem] = &report.problems[..] else {
+        panic!("{}: one problem, not {:?}", report.said, report.problems);
+    };
+    match &report.edges[..] {
+        [(_, Some(below))] if problem.ends_with("names does not verify.") => cause(below),
+        _ => (&report.said, problem),
+    }
+}
+
 #[test]
 #[ignore = "needs a chain made by interop/vlei/make-chain.sh"]
 fn every_link_of_a_vlei_chain_verifies() {
@@ -280,20 +294,24 @@ fn the_issuers_of_a_vlei_chain_are_delegated_down_from_the_root() {
 fn a_vlei_chain_with_a_link_withheld_is_refused() {
     let mut verifier = Verifier::with_the_chain();
     verifier.credentials.remove(&named("credentials", "le"));
-    for name in ["oor_auth", "oor", "ecr_auth", "ecr"] {
+    assert!(verifier.report("qvi").ok);
+    for (name, stopped_at) in [
+        ("oor_auth", "oor_auth"),
+        ("oor", "oor_auth"),
+        ("ecr_auth", "ecr_auth"),
+        ("ecr", "ecr_auth"),
+    ] {
         let report = verifier.report(name);
-        assert!(!report.ok, "{name}");
-        let said = "The credential that the edge 'le' names is not held.";
-        assert!(
-            report.problems.iter().any(|p| p.contains(said)),
-            "{name}: {:?}",
-            report.problems
+        let expected = (
+            &named("credentials", stopped_at)[..],
+            "The credential that the edge 'le' names is not held.",
         );
+        assert_eq!(cause(&report), expected, "{name}");
     }
 }
 
 /// Each link revoked, on its own: what verified before, what the revocation leaves, and that
-/// each credential refused is refused for the revocation.
+/// each credential refused is refused for that revocation and nothing else.
 #[test]
 #[ignore = "needs a chain made by interop/vlei/make-chain.sh"]
 fn a_vlei_chain_with_a_revoked_link_is_refused() {
@@ -311,16 +329,15 @@ fn a_vlei_chain_with_a_revoked_link_is_refused() {
         for link in LINKS.iter().filter(|link| !left.contains(&link.name)) {
             let name = link.name;
             let report = verifier.report(name);
-            assert!(
-                !report.problems.is_empty()
-                    && report.problems.iter().all(|p| p.contains("is revoked")),
-                "{name}: {:?}",
-                report.problems
+            let expected = (
+                &named("credentials", revoked)[..],
+                "The credential is revoked.",
             );
+            assert_eq!(cause(&report), expected, "{name}");
             if name != revoked {
                 assert!(matches!(report.status, Status::Issued { .. }), "{name}");
             }
-            eprintln!("{revoked} revoked, {name} refused: {:?}", report.problems);
+            eprintln!("{revoked} revoked: {name} is refused for it");
         }
     }
 }

@@ -123,9 +123,6 @@ fn case<T>(
             }
             let took = from.elapsed().as_nanos() as f64 / batch as f64;
             times.push((place.0 as u8, took));
-            if std::env::var_os("OLD").is_some() {
-                std::mem::swap(&mut pool[slot], &mut place);
-            }
         }
     }
     // The first measurements warm the caches and the clock.
@@ -352,9 +349,10 @@ fn main() {
         let of: Vec<&Verdict> = all.iter().map(|run| &run[i]).collect();
         let mut t: Vec<f64> = of.iter().map(|v| v.t).collect();
         t.sort_by(f64::total_cmp);
-        // A leak has one sign and shows in each run. Noise has either, and does not.
         let median = (t[(runs - 1) / 2] + t[runs / 2]) / 2.0;
-        let differs = median.abs() > LIMIT;
+        // One run in many passes the limit by chance. Most of them do not.
+        let above = t.iter().filter(|t| t.abs() > LIMIT).count();
+        let differs = above * 2 > runs;
         failed |= differs != (i == 0);
         println!(
             "| {} | {} | {:.2} ns | {:.2} ns | {:.2} | {:.2} | {} of {runs} | {} |",
@@ -364,7 +362,7 @@ fn main() {
             of.iter().map(|v| v.means[1]).sum::<f64>() / runs as f64,
             median,
             t[0].abs().max(t[runs - 1].abs()),
-            t.iter().filter(|t| t.abs() > LIMIT).count(),
+            above,
             if differs {
                 "differs"
             } else {

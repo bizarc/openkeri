@@ -1203,7 +1203,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openkeri"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "argon2",
  "blake2",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "clap",
  "openkeri",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-net"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-serve"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "openkeri",
  "openkeri-net",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-store"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "openkeri",
  "proptest",

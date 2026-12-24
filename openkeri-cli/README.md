@@ -18,10 +18,32 @@ openkeri log export alice > alice.cesr
 openkeri --store other.redb log import alice.cesr
 ```
 
-Install it with `cargo install openkeri-cli --locked`. Each release after
-0.3.2 also has a binary for Linux (x86-64 and arm64, with glibc 2.35 or
-later) and macOS (Intel and Apple silicon, 11 or later, not notarized),
-with a `SHA256SUMS.txt` to check them against.
+## Install
+
+`cargo install openkeri-cli --locked` builds it from crates.io. Each
+release after 0.3.2 also has a binary for Linux (x86-64 and arm64, with
+glibc 2.35 or later) and macOS (Intel and Apple silicon, 11 or later):
+
+```sh
+VERSION=0.3.3
+TARGET=aarch64-apple-darwin   # Apple silicon. See the list below
+FILE=openkeri-cli-$VERSION-$TARGET.tar.gz
+URL=https://github.com/bizarc/openkeri/releases/download/openkeri-cli-v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/SHA256SUMS.txt"
+grep "$FILE" SHA256SUMS.txt | shasum -a 256 -c -   # must say OK
+tar -xzf "$FILE"
+"./${FILE%.tar.gz}/openkeri" --help
+```
+
+`TARGET` is `aarch64-apple-darwin` or `x86_64-apple-darwin` for macOS on
+Apple silicon or Intel, and `aarch64-unknown-linux-gnu` or
+`x86_64-unknown-linux-gnu` for Linux on arm64 or x86-64. Where there is no
+`shasum`, use `sha256sum -c -`. Move the binary to a directory on your
+`PATH` to keep it.
+
+The macOS binaries are not notarized by Apple. macOS runs one fetched with
+`curl` as above, and blocks one downloaded with a browser until you allow
+it in System Settings, under Privacy & Security.
 
 ## How it works
 

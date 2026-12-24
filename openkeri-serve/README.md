@@ -47,14 +47,36 @@ identifier among its witnesses, and posts its events.
 ## Get it
 
 - **From crates.io:** `cargo install openkeri-serve --locked`.
-- **A binary.** Each release after 0.11.0 has one for Linux (x86-64 and arm64, with glibc 2.35 or later) and macOS
-  (Intel and Apple silicon, 11 or later), and a `SHA256SUMS.txt` to check
-  them against: `sha256sum --check --ignore-missing SHA256SUMS.txt`. The
-  binaries for macOS are not notarized.
+- **A binary**, for Linux (x86-64 and arm64, with glibc 2.35 or later) and
+  macOS (Intel and Apple silicon, 11 or later), with each release after
+  0.11.0: [see below](#a-binary-with-curl).
 - **A container image**, `ghcr.io/bizarc/openkeri-serve`, for Linux on
   x86-64 and arm64, for each release after 0.11.0, with the version as its
-  tag. `docker build .` at the
-  top of the repository makes the same from the source.
+  tag. `docker build .` at the top of the repository makes the same from
+  the source.
+
+### A binary with curl
+
+```sh
+VERSION=0.12.0
+TARGET=aarch64-apple-darwin   # Apple silicon. See the list below
+FILE=openkeri-serve-$VERSION-$TARGET.tar.gz
+URL=https://github.com/bizarc/openkeri/releases/download/openkeri-serve-v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/SHA256SUMS.txt"
+grep "$FILE" SHA256SUMS.txt | shasum -a 256 -c -   # must say OK
+tar -xzf "$FILE"
+"./${FILE%.tar.gz}/openkeri-serve" key witness.key
+```
+
+`TARGET` is `aarch64-apple-darwin` or `x86_64-apple-darwin` for macOS on
+Apple silicon or Intel, and `aarch64-unknown-linux-gnu` or
+`x86_64-unknown-linux-gnu` for Linux on arm64 or x86-64. Where there is no
+`shasum`, use `sha256sum -c -`. Move the binary to a directory on your
+`PATH` to keep it.
+
+The macOS binaries are not notarized by Apple. macOS runs one fetched with
+`curl` as above, and blocks one downloaded with a browser until you allow
+it in System Settings, under Privacy & Security.
 
 ## In a container
 

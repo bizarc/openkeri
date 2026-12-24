@@ -13,7 +13,9 @@ if ! grep -qx "ARG RUST=${rust}" Dockerfile; then
   echo "the Dockerfile does not build with Rust ${rust}, as tools/repeatable/rust-version has it" >&2
   exit 1
 fi
-docker build --tag "${image}" .
+# Without the record of the build that some versions of Docker add as an image of its own, for the
+# machine "unknown", so that a release is for the machines it names and no other.
+docker build --provenance=false --tag "${image}" .
 
 work="$(mktemp -d)"
 name="openkeri-image-check-$$"

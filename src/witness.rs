@@ -29,7 +29,7 @@ use crate::cesr::IndexedSignature;
 use crate::error::{err, Result};
 use crate::event::{self, Event, Message};
 use crate::kel::{Escrow, Log, Outcome, Source};
-use crate::keys::{self, Signer};
+use crate::keys::{self, Fault, OwnKey, Sign};
 use crate::store::{self, Change, Persist, Saved, Store};
 use crate::tel;
 
@@ -55,8 +55,7 @@ pub enum Witnessed {
 
 /// One witness: its key, and the logs it holds.
 pub struct Witness {
-    signer: Signer,
-    pre: String,
+    key: OwnKey,
     pub log: Log,
     /// The credential registries of keripy's kind it holds for the issuers that send them.
     pub tel: tel::Registries,
@@ -96,16 +95,13 @@ const GOSSIPED: usize = 1024;
 
 impl Witness {
     /// A witness with this key, which must be one that cannot rotate.
-    pub fn new(signer: Signer) -> Result<Self> {
-        let pre = signer.public_key();
-        if keys::is_transferable(&pre)? {
-            return err("a witness is named by a key that cannot rotate");
-        }
+    pub fn new(signer: impl Sign + 'static) -> Result<Self> {
+        let rule = "a witness is named by a key that cannot rotate";
+        let key = OwnKey::new(Box::new(signer), rule)?;
         let mut log = Log::new();
-        log.own(&pre);
+        log.own(&key.pre);
         Ok(Self {
-            signer,
-            pre,
+            key,
             log,
             tel: tel::Registries::new(),
             news: VecDeque::new(),
@@ -126,7 +122,7 @@ impl Witness {
 
     /// The witness a store holds: its logs and the registries taken in again against them, and
     /// its key, which a store does not hold.
-    pub fn open(signer: Signer, store: &dyn Store) -> Result<Self> {
+    pub fn open(signer: impl Sign + 'static, store: &dyn Store) -> Result<Self> {
         let pre = signer.public_key();
         Self::opened(signer, store, Log::open_owning(store, &[&pre])?)
     }
@@ -134,13 +130,13 @@ impl Witness {
     /// The same, read through the store: the latest events of at most `limit` key event logs and
     /// of at most `limit` registries in memory. The rest is read from the store when it is asked
     /// for ([`Log::open_through`]).
-    pub fn open_through<S>(signer: Signer, store: &S, limit: usize) -> Result<Self>
+    pub fn open_through<S>(signer: impl Sign + 'static, store: &S, limit: usize) -> Result<Self>
     where
         S: Store + Clone + Send + Sync + 'static,
     {
         let mut witness = Self::new(signer)?;
-        witness.log = Log::open_through_owning(store, limit, &[&witness.pre])?;
-        witness.log.own(&witness.pre);
+        witness.log = Log::open_through_owning(store, limit, &[&witness.key.pre])?;
+        witness.log.own(&witness.key.pre);
         witness.tel = tel::Registries::open_through(store, &witness.log, limit)?;
         #[cfg(feature = "codes")]
         {
@@ -149,10 +145,10 @@ impl Witness {
         Ok(witness)
     }
 
-    fn opened(signer: Signer, store: &dyn Store, log: Log) -> Result<Self> {
+    fn opened(signer: impl Sign + 'static, store: &dyn Store, log: Log) -> Result<Self> {
         let mut witness = Self::new(signer)?;
         witness.log = log;
-        witness.log.own(&witness.pre);
+        witness.log.own(&witness.key.pre);
         witness.tel = tel::Registries::open(store, &witness.log)?;
         #[cfg(feature = "codes")]
         {
@@ -179,8 +175,17 @@ impl Witness {
     /// the events before it are held. An event that waits for more is held unsigned, and is
     /// signed when it is sent again after that arrives. A witness that serves a list of
     /// identifiers, or requires codes, backs only the registries of issuers it would sign
-    /// key events for.
+    /// key events for. Where its key does not sign, that is an error, and the event is held
+    /// and signed when it is sent again.
     pub fn back_registry(&mut self, message: Message) -> Result<(tel::Outcome, Option<Message>)> {
+        Ok(self.backed(message)?)
+    }
+
+    /// [`Witness::back_registry`], with an error that tells a key that did not sign.
+    pub(crate) fn backed(
+        &mut self,
+        message: Message,
+    ) -> std::result::Result<(tel::Outcome, Option<Message>), Fault> {
         let event = message.event.clone();
         let outcome = self.tel.receive(message, &self.log)?;
         if !matches!(
@@ -192,20 +197,20 @@ impl Witness {
         let Some((issuer, backers)) = self.tel.backers_of(&event)? else {
             return Ok((outcome, None));
         };
-        let Some(index) = backers.iter().position(|b| *b == self.pre) else {
+        let Some(index) = backers.iter().position(|b| *b == self.key.pre) else {
             return Ok((outcome, None));
         };
         if !self.serves(&issuer) {
             return Ok((outcome, None));
         }
         #[cfg(feature = "codes")]
-        if self.codes.required() && !self.vouched(&issuer) {
+        if self.codes.required() && !self.vouched(&issuer)? {
             return Ok((outcome, None));
         }
         let mut signed = Message::new(event, vec![]);
         signed
             .witness_signatures
-            .push(self.signer.sign_indexed(&signed.event.raw, index as u32));
+            .push(self.key.sign_indexed(&signed.event.raw, index as u32)?);
         let outcome = match outcome {
             tel::Outcome::Accepted => outcome,
             _ => self.tel.receive(signed.clone(), &self.log)?,
@@ -263,7 +268,7 @@ impl Witness {
             return Ok(0);
         }
         let acted = endpoints
-            .admissions(&self.pre, &self.operators)?
+            .admissions(&self.key.pre, &self.operators)?
             .iter()
             .filter(|a| self.codes.apply(&a.oid, &a.said, a.admit, now))
             .count();
@@ -287,26 +292,34 @@ impl Witness {
 
     /// Whether the header presented holds a valid code for the identifier.
     #[cfg(feature = "codes")]
-    fn vouched(&self, pre: &str) -> bool {
-        self.presented
-            .as_ref()
-            .is_some_and(|(header, now)| self.codes.check(&self.signer, pre, header, now))
+    fn vouched(&self, pre: &str) -> std::result::Result<bool, Fault> {
+        let Some((header, now)) = &self.presented else {
+            return Ok(false);
+        };
+        self.codes
+            .check(self.key.signer(), pre, header, now)
+            .map_err(Fault::Unsigned)
     }
 
-    /// Opens a secret sealed to the witness's key ([`Signer::decrypt`]).
+    /// Opens a secret sealed to the witness's key ([`Sign::decrypt`]).
     #[cfg(feature = "codes")]
     pub fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        self.signer.decrypt(cipher)
+        self.key.signer().decrypt(cipher)
     }
 
-    /// The witness's signature over these bytes, as it signs its own replies.
-    pub fn sign(&self, bytes: &[u8]) -> Vec<u8> {
-        self.signer.sign(bytes)
+    /// The witness's signature over these bytes, as it signs its own replies. An error where its
+    /// key does not sign.
+    pub fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.signed(bytes)?)
+    }
+
+    pub(crate) fn signed(&self, bytes: &[u8]) -> std::result::Result<Vec<u8>, Fault> {
+        self.key.sign(bytes)
     }
 
     /// The witness's identifier: its public key.
     pub fn pre(&self) -> &str {
-        &self.pre
+        &self.key.pre
     }
 
     /// Takes a key event. A local event that verifies is stored and receipted where it is the
@@ -317,17 +330,30 @@ impl Witness {
     /// A delegated event that lacks only its delegator's seal is receipted while it waits,
     /// since the delegator asks for the witnesses' signatures before it approves. Which version
     /// of such an event is first seen is settled when the delegator's log anchors one.
+    ///
+    /// Where the witness's key does not sign, that is an error, and the event is held without a
+    /// receipt: as the first version seen, so no other is signed in its place, and it is
+    /// receipted when it is sent again.
     pub fn witness(&mut self, message: Message, source: Source) -> Result<Witnessed> {
+        Ok(self.witnessed(message, source)?)
+    }
+
+    /// [`Witness::witness`], with an error that tells a key that did not sign.
+    pub(crate) fn witnessed(
+        &mut self,
+        message: Message,
+        source: Source,
+    ) -> std::result::Result<Witnessed, Fault> {
         let event = message.event.clone();
         if !matches!(event.ilk(), "icp" | "rot" | "ixn" | "dip" | "drt") {
-            return err(format!("'{}' is not a key event", event.ilk()));
+            return Err(crate::Error(format!("'{}' is not a key event", event.ilk())).into());
         }
         let (pre, sn) = (event.pre().to_string(), event.sn()?);
         if source == Source::Local && !self.serves(&pre) {
             return Ok(Witnessed::NotServed);
         }
         #[cfg(feature = "codes")]
-        if source == Source::Local && self.codes.required() && !self.vouched(&pre) {
+        if source == Source::Local && self.codes.required() && !self.vouched(&pre)? {
             self.log.receive(message, Source::Remote)?;
             return Ok(Witnessed::NoCode);
         }
@@ -339,23 +365,25 @@ impl Witness {
             Outcome::Escrowed(reason) => Ok(Witnessed::Waits(reason)),
             Outcome::Duplicitous => Ok(Witnessed::Discarded),
             _ => {
-                let Some(kel) = self.log.read(&pre)? else {
-                    return err("the log does not hold the event");
-                };
-                let (Some(state), Some(held)) = (kel.state_at(sn)?, kel.event_at(sn)?) else {
-                    return err("the log does not hold the event");
-                };
+                let missing = || crate::Error("the log does not hold the event".into());
+                let kel = self.log.read(&pre)?.ok_or_else(missing)?;
+                let state = kel.state_at(sn)?.ok_or_else(missing)?;
+                let held = kel.event_at(sn)?.ok_or_else(missing)?;
                 let (held, witnesses) = (held.into_owned(), state.into_owned().witnesses);
                 self.sign_event(&held, &witnesses)
             }
         }
     }
 
-    fn sign_event(&mut self, event: &Event, witnesses: &[String]) -> Result<Witnessed> {
-        let Some(index) = witnesses.iter().position(|w| *w == self.pre) else {
+    fn sign_event(
+        &mut self,
+        event: &Event,
+        witnesses: &[String],
+    ) -> std::result::Result<Witnessed, Fault> {
+        let Some(index) = witnesses.iter().position(|w| *w == self.key.pre) else {
             return Ok(Witnessed::NotWitness);
         };
-        let signature = self.signer.sign_indexed(&event.raw, index as u32);
+        let signature = self.key.sign_indexed(&event.raw, index as u32)?;
         let mut receipt = Message::new(
             event::receipt_as(event.pre(), event.sn()?, event.said(), event.format())?,
             vec![],
@@ -446,7 +474,7 @@ impl Witness {
         let (Some(held), Some(state)) = (kel.message_at(sn)?, kel.state_at(sn)?) else {
             return Ok(vec![]);
         };
-        let Some(own) = state.witnesses.iter().position(|w| *w == self.pre) else {
+        let Some(own) = state.witnesses.iter().position(|w| *w == self.key.pre) else {
             return Ok(vec![]);
         };
         let receipt = event::receipt_as(pre, sn, held.event.said(), held.event.format())?;

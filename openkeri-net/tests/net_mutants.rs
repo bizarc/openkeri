@@ -1362,3 +1362,36 @@ async fn a_request_carries_its_own_host_and_length_whatever_its_headers_say() {
 //   empty vector.
 // - host.rs 104:9 `<impl Service for Registrar>::stream` with `vec![]`: as above, the body is
 //   `Vec::new()`.
+
+/// A key that is out of reach.
+struct Away(Signer);
+
+impl keys::Sign for Away {
+    fn public_key(&self) -> String {
+        self.0.public_key()
+    }
+    fn sign(&self, _: &[u8]) -> openkeri::Result<Vec<u8>> {
+        Err(openkeri::Error("the key service timed out".into()))
+    }
+}
+
+#[test]
+fn a_registrar_host_whose_key_does_not_sign_gives_no_ledger_answer() {
+    let registrar = Registrar::new(&backer(0).public_key()).unwrap();
+    let host = Host::new(registrar, Endpoints::new());
+    let ledger = Box::new(ledger::Memory::new());
+    let host = RegistrarHost::new(host, Away(backer(0)), ledger).unwrap();
+    let entry = host.host().with(|registrar, _| {
+        match registrar.register(registered(1), Source::Local).unwrap() {
+            Registered::Anchor(entry) => entry,
+            other => panic!("the registrar backs the event: {other:?}"),
+        }
+    });
+    // What it writes on its ledger needs no signature of its own.
+    assert_eq!(host.settle(), 1);
+    let path = format!("/ledger?pre={}&sn=0&said={}", entry.pre, entry.said);
+    let response = host.request(Request::get(&path));
+    assert_eq!(response.status, 503);
+    assert!(response.header(LEDGER_SIGNATURE).is_none());
+    assert!(response.reason().contains("timed out"));
+}

@@ -3,15 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use openkeri::event::{incept, interact, Inception, Message};
 use openkeri::http::{Request, Response};
-use openkeri::keys::{key_digest, Signer};
+use openkeri::keys::{key_digest, Sign, Signer};
 use openkeri::ledger::{Entry, Ledger};
 use openkeri_net::Client;
-use openkeri_serve::{new_key, probe, run, Config, FileLedger, Kind, Running};
+use openkeri_serve::{new_key, probe, run, run_with_key, Config, FileLedger, Kind, Running};
 use serde_json::{json, Value};
 
 const KINDS: [Kind; 5] = [
@@ -384,4 +385,112 @@ async fn the_binary_asks_a_running_service_for_its_health() {
 fn a_service_with_no_fixed_port_cannot_be_asked() {
     let config = config(&scratch("portless"), json!({}));
     assert!(probe(&config).unwrap_err().0.contains("port 0"));
+}
+
+/// A key held elsewhere: it takes its time over each signature, or does not sign at all.
+struct Elsewhere {
+    signer: Signer,
+    takes: Duration,
+    away: Arc<AtomicBool>,
+}
+
+impl Sign for Elsewhere {
+    fn public_key(&self) -> String {
+        self.signer.public_key()
+    }
+    fn sign(&self, message: &[u8]) -> openkeri::Result<Vec<u8>> {
+        std::thread::sleep(self.takes);
+        match self.away.load(Ordering::Relaxed) {
+            true => Err(openkeri::Error("the key service timed out".into())),
+            false => Ok(self.signer.sign(message)),
+        }
+    }
+}
+
+fn elsewhere(takes: Duration) -> (Elsewhere, Arc<AtomicBool>) {
+    let away = Arc::new(AtomicBool::new(false));
+    let signer = Signer::from_seed(&[101; 32], false);
+    let key = Elsewhere {
+        signer,
+        takes,
+        away: away.clone(),
+    };
+    (key, away)
+}
+
+/// Each service that has a key takes one held elsewhere, and says so where it does not sign as
+/// the service starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_signs_with_a_key_held_elsewhere() {
+    let urls = json!({ "key": null, "urls": ["http://127.0.0.1:1/"] });
+    for kind in [Kind::Witness, Kind::Watcher, Kind::Ledger] {
+        let dir = scratch("elsewhere");
+        let (key, _) = elsewhere(Duration::ZERO);
+        let own = key.public_key();
+        let running = run_with_key(kind, &config(&dir, urls.clone()), key)
+            .await
+            .unwrap();
+        assert_eq!(running.identifier.as_deref(), Some(own.as_str()));
+        let introduction = ask(running.http, "GET", &format!("/oobi/{own}/controller")).await;
+        assert_eq!(introduction.status, 200, "{}", kind.name());
+        running.stop().await;
+
+        let (key, away) = elsewhere(Duration::ZERO);
+        away.store(true, Ordering::Relaxed);
+        let dir = scratch("away");
+        let refused = run_with_key(kind, &config(&dir, urls.clone()), key).await;
+        let error = refused.err().expect("the key does not sign");
+        assert!(error.0.contains("timed out"), "{error}");
+    }
+    let dir = scratch("two-keys");
+    let (key, _) = elsewhere(Duration::ZERO);
+    let refused = run_with_key(Kind::Witness, &config(&dir, json!({})), key).await;
+    assert!(refused.is_err());
+    let (key, _) = elsewhere(Duration::ZERO);
+    let refused = run_with_key(Kind::Observer, &config(&dir, urls), key).await;
+    assert!(refused.is_err());
+}
+
+/// While a key takes its time over a signature, the service still answers for its health, on a
+/// runtime with one thread too; a key that does not sign is a `503` in the counters.
+#[tokio::test]
+async fn a_slow_key_does_not_hold_up_the_health_route() {
+    let dir = scratch("slow");
+    let (key, away) = elsewhere(Duration::from_secs(1));
+    let witness = key.public_key();
+    let settings = config(&dir, json!({ "key": null }));
+    let running = run_with_key(Kind::Witness, &settings, key).await.unwrap();
+    let icp = incept(&Inception {
+        witnesses: vec![witness],
+        witness_threshold: 1,
+        ..Inception::single(
+            &Signer::from_seed(&[1; 32], true).public_key(),
+            &key_digest(&Signer::from_seed(&[2; 32], true).public_key()),
+        )
+    })
+    .unwrap();
+    let signature = Signer::from_seed(&[1; 32], true).sign_indexed(&icp.raw, 0);
+    let post =
+        openkeri::http::post(&Message::new(icp, vec![signature]), None, "/receipts").unwrap();
+    let url = format!("http://{}/", running.http);
+    let send = |post: Request, url: String| async move {
+        let client = Client::new().timeout(Duration::from_secs(10));
+        client.send(&url, &post).await.unwrap()
+    };
+
+    let receipt = tokio::spawn(send(post.clone(), url.clone()));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let health = ask(running.http, "GET", "/health").await;
+    assert_eq!(health.status, 204);
+    assert!(!receipt.is_finished(), "the health route waited on the key");
+    assert_eq!(receipt.await.unwrap().status, 200);
+
+    away.store(true, Ordering::Relaxed);
+    assert_eq!(send(post, url).await.status, 503);
+    let page = counters(&running).await;
+    holds(
+        &page,
+        "openkeri_requests_total{service=\"witness\",port=\"http\",status=\"503\"} 1",
+    );
+    running.stop().await;
 }

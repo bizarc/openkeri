@@ -5,7 +5,7 @@ use std::time::Duration;
 use openkeri::endpoint::Endpoints;
 use openkeri::http::{self, Request, Response};
 use openkeri::kel::Log;
-use openkeri::keys::Signer;
+use openkeri::keys::{signature_text, Sign};
 use openkeri::ledger::{Entry, Found, Ledger};
 use openkeri::mailbox::{self, Mailbox};
 use openkeri::observer::Observer;
@@ -493,12 +493,14 @@ pub fn ledger_answer(registrar: &str, entry: &Entry, found: &Found) -> Option<Ve
 /// [`Client::ledger`](crate::Client::ledger) checks it. A validator that can read the ledger
 /// itself needs no such answer.
 ///
+/// Where the key does not sign, the answer is `503`.
+///
 /// An entry the ledger refuses or holds as pending stays owed, and is anchored again after
 /// the next request.
 #[derive(Clone)]
 pub struct RegistrarHost {
     host: Host<Registrar>,
-    signer: Arc<Signer>,
+    signer: Arc<dyn Sign>,
     ledger: Arc<Mutex<Box<dyn Ledger + Send>>>,
 }
 
@@ -507,7 +509,7 @@ impl RegistrarHost {
     /// key the registrar is named by.
     pub fn new(
         host: Host<Registrar>,
-        signer: Signer,
+        signer: impl Sign + 'static,
         ledger: Box<dyn Ledger + Send>,
     ) -> Result<Self> {
         let pre = host.with(|registrar, _| registrar.pre().to_string());
@@ -567,13 +569,16 @@ impl Handler for RegistrarHost {
             let found = locked(&self.ledger).find(&entry);
             let own = self.signer.public_key();
             return match found.map(|found| ledger_answer(&own, &entry, &found)) {
-                Ok(Some(body)) => Response {
-                    status: 200,
-                    headers: vec![
-                        ("Content-Type".into(), "application/json".into()),
-                        (LEDGER_SIGNATURE.into(), self.signer.sign_qb64(&body)),
-                    ],
-                    body,
+                Ok(Some(body)) => match signature_text(&self.signer, &own, &body) {
+                    Ok(signature) => Response {
+                        status: 200,
+                        headers: vec![
+                            ("Content-Type".into(), "application/json".into()),
+                            (LEDGER_SIGNATURE.into(), signature),
+                        ],
+                        body,
+                    },
+                    Err(e) => Response::refused(503, e),
                 },
                 Ok(None) => Response::refused(404, "the ledger holds no entry for that event"),
                 Err(e) => Response::refused(503, e),

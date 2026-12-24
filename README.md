@@ -182,6 +182,13 @@ Limits of what is built:
   seed, salt, passcode and secret arguments it read, and those in its answer,
   once a call is done. A copy the host keeps, such as a JavaScript string,
   is outside the crate.
+- **A witness's or a watcher's key may be held elsewhere.** `keys::Sign`
+  is what the crate asks of such a key, and of a group member's: `Signer`,
+  which holds one in memory, implements it, and a key service or a
+  hardware module is an implementation of your own. It may fail: the event
+  is held, nothing goes out unsigned, and the event is signed when it is
+  sent again. It blocks until it answers, so it sets its own limit on the
+  time. Each signature is verified before it is used.
 - **Connections.** This crate opens no connection: `http` gives each
   message as a request and says what a witness or a watcher answers. The
   sibling crates `openkeri-net` and `openkeri-serve` carry the messages

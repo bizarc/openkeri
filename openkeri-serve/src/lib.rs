@@ -17,6 +17,7 @@
 //!
 //! [`run`] starts one from a [`Config`]; the binary `openkeri-serve` reads
 //! the configuration from a file and runs until it is interrupted.
+//! [`run_with_key`] starts one whose key is held elsewhere than in a file.
 
 #![forbid(unsafe_code)]
 
@@ -37,7 +38,7 @@ use openkeri::cesr::Primitive;
 use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Format, Message};
 use openkeri::http::{self, Request, Response};
-use openkeri::keys::Signer;
+use openkeri::keys::{signature_by, Sign, Signer};
 use openkeri::observer::Observer;
 use openkeri::routed::Heading;
 use openkeri::tel;
@@ -162,7 +163,7 @@ fn scheme_of(url: &str) -> &str {
 fn own_replies(
     pre: &str,
     urls: &[String],
-    sign: impl Fn(&[u8]) -> Vec<u8>,
+    sign: impl Fn(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<Vec<Message>> {
     let now = openkeri_net::now();
     let heading = Heading {
@@ -190,15 +191,15 @@ fn own_replies(
             Format::V1,
         )?);
     }
-    Ok(events
+    events
         .into_iter()
         .map(|event| {
-            let signature = sign(&event.raw);
+            let signature = sign(&event.raw)?;
             let mut message = Message::new(event, vec![]);
             message.receipts.push((pre.to_string(), signature));
-            message
+            Ok(message)
         })
-        .collect())
+        .collect()
 }
 
 fn tls_of(config: &Config) -> Result<Option<Arc<ServerConfig>>> {
@@ -656,8 +657,45 @@ impl Handler for Logged {
 }
 
 /// Starts a service: opens its store, takes up the state it holds, and listens. It runs on
-/// the tokio runtime it is called in, until [`Running::stop`].
+/// the tokio runtime it is called in, until [`Running::stop`]. It signs with the key in the file
+/// that `key` names, where it has a key.
 pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
+    let signer: Option<Box<dyn Sign>> = match kind {
+        Kind::Witness | Kind::Ledger => Some(Box::new(read_key(needs(kind, "key", &config.key)?)?)),
+        Kind::Watcher => match &config.key {
+            Some(path) => Some(Box::new(read_key(path)?)),
+            None => None,
+        },
+        Kind::Registrar | Kind::Observer => None,
+    };
+    start(kind, config, signer).await
+}
+
+/// Starts a service that signs with this key, wherever it is held, in place of one in a file: for
+/// a program that keeps its key in a key service or a hardware module. A service signs as it
+/// starts, where `urls` are set, so a key that does not sign then is an error here. The
+/// configuration names no `key`.
+pub async fn run_with_key(
+    kind: Kind,
+    config: &Config,
+    signer: impl Sign + 'static,
+) -> Result<Running> {
+    if config.key.is_some() {
+        return Err(Error(
+            "'key' names a key file, and the service was given its key".into(),
+        ));
+    }
+    if matches!(kind, Kind::Registrar | Kind::Observer) {
+        return Err(Error(format!(
+            "a service of kind {} has no key",
+            kind.name()
+        )));
+    }
+    start(kind, config, Some(Box::new(signer))).await
+}
+
+async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Result<Running> {
+    let keyless = || Error(format!("a service of kind {} needs a key", kind.name()));
     if config.admission.is_some() && !(kind == Kind::Witness && config.codes) {
         return Err(Error("'admission' is for a witness that uses codes".into()));
     }
@@ -688,7 +726,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
 
     let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
         Kind::Witness => {
-            let signer = read_key(needs(kind, "key", &config.key)?)?;
+            let signer = signer.ok_or_else(keyless)?;
             let host = match config.cache {
                 Some(limit) => Host::open_through(file.clone(), |store| {
                     Witness::open_through(signer, store, limit)
@@ -740,19 +778,22 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             (Arc::new(host), Some(pre))
         }
         Kind::Watcher => {
-            let signer = config.key.as_ref().map(read_key).transpose()?;
+            let keyed = |watcher: Watcher| match signer {
+                Some(signer) => watcher.keyed(signer),
+                None => Ok(watcher),
+            };
             let host = match config.cache {
                 Some(limit) => Host::open_through(file.clone(), |store| {
-                    Watcher::open_through(signer, store, limit)
+                    Watcher::open_through(None, store, limit).and_then(keyed)
                 })?,
-                None => Host::open(store(), |store| Watcher::open(signer, store))?,
+                None => Host::open(store(), |store| Watcher::open(None, store).and_then(keyed))?,
             }
             .hold(config.hold);
             let pre = host.with(|watcher, _| watcher.pre());
             if let Some(pre) = &pre {
                 let replies = host.with(|watcher, _| {
                     own_replies(pre, &config.urls, |bytes| {
-                        watcher.sign(bytes).unwrap_or_default()
+                        Ok(watcher.sign(bytes)?.unwrap_or_default())
                     })
                 })?;
                 host.with(|watcher, endpoints| {
@@ -866,7 +907,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             (handler, None)
         }
         Kind::Ledger => {
-            let signer = read_key(needs(kind, "key", &config.key)?)?;
+            let signer = signer.ok_or_else(keyless)?;
             let pre = signer.public_key();
             let ledger = Shared::new(FileLedger::open(needs(kind, "ledger", &config.ledger)?)?);
             let host = match config.cache {
@@ -877,7 +918,9 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
             }
             .hold(config.hold);
             // Its introduction gives the URLs its ledger is asked at.
-            let replies = own_replies(&pre, &config.urls, |bytes| signer.sign(bytes))?;
+            let replies = own_replies(&pre, &config.urls, |bytes| {
+                signature_by(&signer, &pre, bytes)
+            })?;
             host.with(|registrar, endpoints| {
                 replies
                     .iter()

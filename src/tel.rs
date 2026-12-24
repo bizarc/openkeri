@@ -1286,16 +1286,17 @@ impl Registries {
             return Ok(Vec::new());
         };
         let kel = log.read(&held.issuer)?;
-        let message = |event: &Event, at: u128, signatures: &[IndexedSignature]| {
-            let mut message = Message::new(event.clone(), vec![]);
-            let anchor = match &kel {
-                Some(kel) => kel.event_at(at)?,
-                None => None,
+        let message =
+            |event: &Event, at: u128, signatures: &[IndexedSignature]| -> Result<Message> {
+                let mut message = Message::new(event.clone(), vec![]);
+                let anchor = match &kel {
+                    Some(kel) => kel.event_at(at)?,
+                    None => None,
+                };
+                message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
+                message.witness_signatures = signatures.to_vec();
+                Ok(message)
             };
-            message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
-            message.witness_signatures = signatures.to_vec();
-            Ok(message)
-        };
         let mut out = Vec::new();
         for m in held.management()?.iter() {
             out.push(message(&m.event, m.anchored_at, &m.signatures)?);

@@ -32,7 +32,9 @@ assert!(round.witnessed());
   before it is taken.
 - **Servers.** `serve` answers HTTP, and HTTPS with a TLS configuration.
   `tcp::serve` takes a plain stream and answers on the same connection.
-  Both hand what arrives to a `Handler`.
+  Both hand what arrives to a `Handler`, on the runtime's threads for
+  blocking work, so one that waits on a lock or on a key held elsewhere
+  (`openkeri::keys::Sign`) does not hold up other connections.
 - **Hosts.** `Host` puts a party of the core crate behind a server, with
   a store behind the party: what a request changed is written, in one
   batch, before its answer goes out. `WitnessHost`, `WatcherHost`,

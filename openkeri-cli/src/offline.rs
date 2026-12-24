@@ -203,7 +203,7 @@ impl Terms {
     }
 
     /// The rotation: the online key signs alone, and the offline key is revealed at weight 0.
-    fn rotation(&self, offline: &str, next: &str) -> Result<Map<String, Value>> {
+    fn rotation(&self, offline: &str, next: &str) -> Result<crate::party::Answer> {
         party::call(
             "rotate",
             json!({

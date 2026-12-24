@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
 use crate::cesr;
@@ -163,7 +163,7 @@ impl Codes {
         };
         let text = match secret {
             Some(given) => {
-                base32_decode(given)?;
+                drop(zeroize::Zeroizing::new(base32_decode(given)?));
                 if given.len() != 32 {
                     return err("a secret is 32 characters of base32");
                 }
@@ -177,8 +177,8 @@ impl Codes {
         };
         let seed = zeroize::Zeroizing::new(cesr::encode("A", text.as_bytes())?);
         let seal = |key: &str| -> Result<String> {
-            let mut once = [0u8; 32];
-            keep::entropy(&mut once)?;
+            let mut once = zeroize::Zeroizing::new([0u8; 32]);
+            keep::entropy(&mut once[..])?;
             cipher::encrypt_secret(&cipher::public_from_signing_key(key)?, &seed, &once)
         };
         let own = seal(witness)?;
@@ -234,7 +234,8 @@ impl Codes {
 /// The RFC 4226 password of `key` at counter `step`: six digits from HMAC-SHA-1, as RFC 6238
 /// takes it at each step of [`STEP`] seconds since 1970.
 pub fn password(key: &[u8], step: u64) -> String {
-    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
+    let mut mac =
+        <Hmac<Sha1> as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(&step.to_be_bytes());
     let hash = mac.finalize().into_bytes();
     let at = usize::from(hash[19] & 0x0f);
@@ -265,7 +266,8 @@ fn constant_eq(a: &str, b: &str) -> bool {
 
 /// Bytes written in base32 (RFC 4648), without padding.
 pub fn base32_encode(bytes: &[u8]) -> String {
-    let mut out = String::new();
+    // Room for all of it, so that no part of a secret is left where the text was before.
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
     let (mut buffer, mut bits) = (0u32, 0u32);
     for &byte in bytes {
         buffer = (buffer << 8) | u32::from(byte);
@@ -283,11 +285,11 @@ pub fn base32_encode(bytes: &[u8]) -> String {
 
 /// The bytes of base32 text (RFC 4648), upper or lower case, with or without padding.
 pub fn base32_decode(text: &str) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(text.len() * 5 / 8));
     let (mut buffer, mut bits) = (0u32, 0u32);
     for c in text.trim_end_matches('=').bytes() {
         let Some(value) = BASE32.iter().position(|&b| b == c.to_ascii_uppercase()) else {
-            return err(format!("'{}' is not a base32 character", c as char));
+            return err("the text holds a character that is not base32");
         };
         buffer = (buffer << 5) | value as u32;
         bits += 5;
@@ -296,7 +298,7 @@ pub fn base32_decode(text: &str) -> Result<Vec<u8>> {
             out.push((buffer >> bits) as u8);
         }
     }
-    Ok(out)
+    Ok(std::mem::take(&mut *out))
 }
 
 impl Persist for Codes {

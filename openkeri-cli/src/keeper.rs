@@ -30,7 +30,7 @@ pub struct New {
     /// The salt, a qb64 salt of 128 bits ("0A..."). The same salt makes the same keys again,
     /// here or in keripy. Keep it secret.
     #[arg(long)]
-    salt: Option<String>,
+    salt: Option<Zeroizing<String>>,
     /// The cost of stretching the salt and the passcode: low, med or high, as keripy's tiers,
     /// or test, which barely stretches them and is for tests alone.
     #[arg(long, default_value = "low", value_parser = ["low", "med", "high", "test"])]
@@ -161,7 +161,7 @@ fn make(new: New, global: &Global) -> Result<()> {
     let mut session = Session::open(file, Keys::With(None))?;
     let mut args = json!({ "tier": new.tier });
     if let Some(salt) = &new.salt {
-        args["salt"] = json!(salt);
+        args["salt"] = json!(salt.as_str());
     }
     if let Some(seed) = &seed {
         args["keeper_seed"] = json!(seed.as_str());
@@ -169,7 +169,7 @@ fn make(new: New, global: &Global) -> Result<()> {
     let made = session.call("party.keeper", args)?;
     session.put(SETTING, "tier", &new.tier);
     session.commit()?;
-    let mut answer = made;
+    let mut answer = made.take();
     answer.insert("sealed".into(), json!(seed.is_some()));
     if seed.is_none() {
         answer.insert("aeid".into(), Value::Null);

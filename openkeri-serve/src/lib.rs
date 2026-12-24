@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-use openkeri::cesr::Primitive;
+use openkeri::cesr;
 use openkeri::endpoint::{Endpoints, Oobi};
 use openkeri::event::{Format, Message};
 use openkeri::http::{self, Request, Response};
@@ -79,7 +79,7 @@ pub fn new_key(path: impl AsRef<Path>) -> Result<String> {
     // The seed and its text are wiped when dropped: the file is where the seed is kept.
     let mut seed = Zeroizing::new([0u8; 32]);
     keep::entropy(&mut seed[..])?;
-    let text = Zeroizing::new(Primitive::new("A", &seed[..]).text()?);
+    let text = Zeroizing::new(cesr::encode("A", &seed[..])?);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -90,7 +90,8 @@ pub fn new_key(path: impl AsRef<Path>) -> Result<String> {
     let mut file = options
         .open(path.as_ref())
         .map_err(|e| failed("the key file could not be made", e))?;
-    let line = Zeroizing::new(format!("{}\n", text.as_str()));
+    // Joined in one piece of memory: `format!` would leave a part behind as it grew.
+    let line = Zeroizing::new([text.as_str(), "\n"].concat());
     std::io::Write::write_all(&mut file, line.as_bytes())
         .map_err(|e| failed("the key file could not be written", e))?;
     Ok(Signer::from_qb64(&text, false)?.public_key())

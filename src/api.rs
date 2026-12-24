@@ -266,7 +266,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::acdc::{self, Credential};
 use crate::cesr::IndexedSignature;
@@ -280,6 +280,7 @@ use crate::salt::Tier;
 use crate::tel::{self, Registries, Status};
 use crate::threshold::Threshold;
 use crate::verify::{self, Held, Policy, Report};
+use crate::wipe;
 
 pub(crate) type Args = Map<String, Value>;
 
@@ -355,6 +356,15 @@ pub(crate) fn text(args: &Args, name: &str) -> Result<String> {
         Some(Value::String(s)) => Ok(s.clone()),
         _ => err(format!("the argument '{name}' is missing or is not text")),
     }
+}
+
+/// An argument that is a secret: a seed, a salt, a passcode. It is wiped when dropped.
+pub(crate) fn secret(args: &Args, name: &str) -> Result<Zeroizing<String>> {
+    text(args, name).map(Zeroizing::new)
+}
+
+pub(crate) fn optional_secret(args: &Args, name: &str) -> Result<Option<Zeroizing<String>>> {
+    Ok(optional_text(args, name)?.map(Zeroizing::new))
 }
 
 pub(crate) fn optional_text(args: &Args, name: &str) -> Result<Option<String>> {
@@ -677,7 +687,7 @@ fn verify_all(args: &Args) -> Result<Value> {
 fn run(operation: &str, args: &Args) -> Result<Value> {
     match operation {
         "key" => {
-            let key = Signer::from_qb64(&text(args, "seed")?, flag(args, "transferable", true))?
+            let key = Signer::from_qb64(&secret(args, "seed")?, flag(args, "transferable", true))?
                 .public_key();
             Ok(json!({ "digest": key_digest(&key), "key": key }))
         }
@@ -730,7 +740,7 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
             json!({ "seal": event::seal(&text(args, "pre")?, number(args, "sn", None)?.into(), &text(args, "said")?) }),
         ),
         "sign" => {
-            let signer = Signer::from_qb64(&text(args, "seed")?, true)?;
+            let signer = Signer::from_qb64(&secret(args, "seed")?, true)?;
             let signed = bytes(args, "text")?;
             if !flag(args, "indexed", true) {
                 return Ok(json!({ "signature": signer.sign_qb64(&signed) }));
@@ -878,50 +888,31 @@ fn run(operation: &str, args: &Args) -> Result<Value> {
     }
 }
 
-/// The names under which an argument or an answer holds a secret: a seed, a salt, a passcode,
-/// or the secret keys are derived from.
-const SECRETS: [&str; 6] = [
-    "seed",
-    "salt",
-    "keeper_seed",
-    "key_salt",
-    "passcode",
-    "secret",
-];
-
-/// Wipes every secret a map holds under one of [`SECRETS`].
-fn wipe(map: &mut Args) {
-    for name in SECRETS {
-        if let Some(Value::String(secret)) = map.get_mut(name) {
-            secret.zeroize();
-        }
-    }
-}
-
-/// One operation over JSON: see the module's table. The secrets the arguments and the answer
-/// hold as values in this crate are wiped before it returns; the text handed in and the text
-/// handed back are the caller's.
+/// One operation over JSON: see the module's table. Every text of the arguments and of the answer
+/// that is held in this crate, a secret among them, is wiped before it returns; the text handed
+/// in and the text handed back are the caller's.
 pub fn call(operation: &str, arguments: &str) -> String {
-    let mut args = serde_json::from_str::<Args>(arguments)
-        .or_else(|e| err(format!("the arguments are not a JSON map: {e}")));
-    let answer = args
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|args| run(operation, args));
-    if let Ok(args) = args.as_mut() {
-        wipe(args);
-    }
-    let mut value = match answer {
+    // A refusal says where the text goes wrong and not what is there, which may be a secret.
+    let args = serde_json::from_str::<Args>(arguments)
+        .map(|args| wipe::Json(Value::Object(args)))
+        .or_else(|e| {
+            err(format!(
+                "the arguments are not a JSON map: line {}, column {}",
+                e.line(),
+                e.column()
+            ))
+        });
+    let answer = args.and_then(|args| {
+        let map = args.as_object().expect("parsed as a map");
+        run(operation, map)
+    });
+    let value = wipe::Json(match answer {
         Ok(Value::Object(mut map)) => {
             map.insert("ok".into(), Value::Bool(true));
             Value::Object(map)
         }
         Ok(other) => json!({ "ok": true, "value": other }),
         Err(e) => json!({ "ok": false, "error": e.0 }),
-    };
-    let text = value.to_string();
-    if let Value::Object(map) = &mut value {
-        wipe(map);
-    }
-    text
+    });
+    std::mem::take(&mut *wipe::json(&value))
 }

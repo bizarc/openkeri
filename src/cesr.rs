@@ -20,6 +20,10 @@
 //! primitives and groups is the Base64 decoding of its text ([`to_binary`],
 //! [`to_text`]).
 
+use std::fmt;
+
+use zeroize::{Zeroize, Zeroizing};
+
 use crate::error::{err, Result};
 use crate::keys::Algorithm;
 
@@ -61,7 +65,8 @@ fn b64_decode_ascii(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() % 4 == 1 {
         return err("Base64 text of this length encodes no whole number of bytes");
     }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    // What is decoded may be a secret: it is wiped where the text is refused part way.
+    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len() * 3 / 4));
     for chunk in bytes.chunks(4) {
         let mut n = 0u32;
         for (i, &c) in chunk.iter().enumerate() {
@@ -75,7 +80,7 @@ fn b64_decode_ascii(bytes: &[u8]) -> Result<Vec<u8>> {
             return err("Base64 text has non-zero unused bits");
         }
     }
-    Ok(out)
+    Ok(std::mem::take(&mut *out))
 }
 
 /// The bytes of URL-safe Base64 text without padding. Unused trailing bits must be zero.
@@ -240,11 +245,40 @@ pub fn full_size(code: &str) -> Result<usize> {
 
 /// A primitive of any code in the table: the code, the value the code itself carries where it
 /// carries one (a tag, the head of a datagram), and the raw bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its bytes are not wiped when it is dropped, since most primitives are public. [`encode`] and
+/// [`decode_as`] leave no copy of theirs, and give a secret to a caller who wipes it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Primitive {
     pub code: String,
     pub soft: String,
     pub raw: Vec<u8>,
+}
+
+/// The codes of private material: the seeds of each algorithm, a salt (`0A` is any 128-bit
+/// number, a sequence number too), and an X25519 private key.
+const PRIVATE_CODES: [&str; 6] = ["A", "J", "Q", "K", "0A", "O"];
+
+/// The bytes are not shown where the code is one of private material.
+impl fmt::Debug for Primitive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("Primitive");
+        shown.field("code", &self.code).field("soft", &self.soft);
+        match PRIVATE_CODES.contains(&self.code.as_str()) {
+            true => shown.field("raw", &format_args!("..")),
+            false => shown.field("raw", &self.raw),
+        };
+        shown.finish()
+    }
+}
+
+/// `raw` behind `zeros` bytes of zeros, in Base64. It is wiped when dropped, as the padded
+/// bytes are, since `raw` may be a secret.
+fn padded_text(zeros: usize, raw: &[u8]) -> Zeroizing<String> {
+    let mut padded = Zeroizing::new(Vec::with_capacity(zeros + raw.len()));
+    padded.resize(zeros, 0u8);
+    padded.extend_from_slice(raw);
+    Zeroizing::new(b64_encode(&padded))
 }
 
 impl Primitive {
@@ -346,9 +380,8 @@ impl Primitive {
                     raw.len()
                 ));
             };
-            let mut padded = vec![0u8; z.lead];
-            padded.extend_from_slice(raw);
-            return Ok(format!("{code}{size}{}", b64_encode(&padded)));
+            let body = padded_text(z.lead, raw);
+            return Ok([code, size.as_str(), &body].concat());
         };
         if self.soft.len() != z.soft - z.extra {
             return err(format!(
@@ -369,19 +402,13 @@ impl Primitive {
                 raw.len()
             ));
         }
-        let mut padded = vec![0u8; pad + z.lead];
-        padded.extend_from_slice(raw);
-        Ok(format!(
-            "{code}{}{}{}",
-            "_".repeat(z.extra),
-            self.soft,
-            &b64_encode(&padded)[pad..]
-        ))
+        let body = padded_text(pad + z.lead, raw);
+        Ok([code, "_".repeat(z.extra).as_str(), &self.soft, &body[pad..]].concat())
     }
 
     /// The primitive in the binary domain.
     pub fn binary(&self) -> Result<Vec<u8>> {
-        b64_decode(&self.text()?)
+        b64_decode(&Zeroizing::new(self.text()?))
     }
 
     pub(crate) fn parse_ascii(text: &[u8]) -> Result<(Self, usize)> {
@@ -411,9 +438,10 @@ impl Primitive {
             ))
         })?;
         let pad = code_size % 4;
-        let mut filled = vec![b'A'; pad];
+        let mut filled = Zeroizing::new(Vec::with_capacity(pad + body.len()));
+        filled.resize(pad, b'A');
         filled.extend_from_slice(body);
-        let padded = b64_decode_ascii(&filled)?;
+        let padded = Zeroizing::new(b64_decode_ascii(&filled)?);
         let Some(lead) = padded.get(..pad + z.lead) else {
             return err(format!(
                 "a '{code}' primitive of {full} characters is too short to hold its {} lead bytes",
@@ -451,20 +479,24 @@ impl Primitive {
         let Some(whole) = bytes.get(..full / 4 * 3) else {
             return err("the bytes end inside a primitive");
         };
-        let (primitive, _) = Self::parse_text(&b64_encode(whole))?;
+        let (primitive, _) = Self::parse_text(&Zeroizing::new(b64_encode(whole)))?;
         Ok((primitive, whole.len()))
     }
 }
 
 /// A primitive: `code` then `raw`, for a code that carries no value of its own.
 pub fn encode(code: &str, raw: &[u8]) -> Result<String> {
-    Primitive::new(code, raw).text()
+    let mut primitive = Primitive::new(code, raw);
+    let text = primitive.text();
+    primitive.raw.zeroize();
+    text
 }
 
 /// The code and bytes of a primitive that is the whole of `text`.
 pub fn decode(text: &str) -> Result<(&str, Vec<u8>)> {
-    let (primitive, used) = Primitive::parse_text(text)?;
+    let (mut primitive, used) = Primitive::parse_text(text)?;
     if used != text.len() {
+        primitive.raw.zeroize();
         return err(format!(
             "a '{}' primitive is {used} characters, not {}",
             primitive.code,
@@ -476,8 +508,9 @@ pub fn decode(text: &str) -> Result<(&str, Vec<u8>)> {
 
 /// The bytes of a primitive that must carry `code`.
 pub fn decode_as(code: &str, text: &str) -> Result<Vec<u8>> {
-    let (found, raw) = decode(text)?;
+    let (found, mut raw) = decode(text)?;
     if found != code {
+        raw.zeroize();
         return err(format!("expected a '{code}' primitive, found '{found}'"));
     }
     Ok(raw)

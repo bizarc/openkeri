@@ -178,10 +178,25 @@ Limits of what is built:
   choice, not the crate's.
 - **Secrets in memory.** Seeds, salts, passcodes, the keys stretched from
   them, decrypted secrets and signing keys are wiped from memory when they
-  are dropped, with the `zeroize` crate. The JSON interface wipes the
-  seed, salt, passcode and secret arguments it read, and those in its answer,
-  once a call is done. A copy the host keeps, such as a JavaScript string,
-  is outside the crate.
+  are dropped, and so are the copies made on the way: text, bytes, and what
+  a hash or a growing buffer held. `Debug` and errors show none of them. The
+  JSON interface wipes the arguments it read and the answer it gave, and
+  `wipe::Json` does so for a Rust host's own. Tests look for each secret in
+  the memory that was given back (`tests/wiped.rs`). What is not wiped:
+  - a copy the compiler makes on the stack or in a register when a value
+    moves, and one the operating system makes (swap, a core dump, the
+    arguments and the environment of a process);
+  - a JavaScript string, which is the host's and cannot be wiped, and what
+    the browser copied on the way into WebAssembly;
+  - the one-time private key inside `crypto_box`'s `seal`, which leaves its
+    bytes on the stack;
+  - a witness-code secret on its way through the HTTP and TLS buffers of
+    `openkeri-net`;
+  - what a store holds in the clear, in the pages `redb` keeps: a keeper
+    with no passcode, and the salt of a blindable registry on the command
+    line;
+  - the copies `clap` makes of `openkeri keeper new --salt`, and a secret the
+    terminal shows.
 - **A witness's or a watcher's key may be held elsewhere.** `keys::Sign`
   is what the crate asks of such a key, and of a group member's: `Signer`,
   which holds one in memory, implements it, and a key service or a

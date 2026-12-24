@@ -98,7 +98,9 @@ pub fn run_salt(command: Salt, global: &Global) -> Result<()> {
     match command {
         Salt::New => {
             let made = party::call("salt.new", json!({}))?;
-            print(global.json, made, |a| format!("{}\n", plain(&a["salt"])));
+            print(global.json, made.take(), |a| {
+                [Zeroizing::new(plain(&a["salt"])).as_str(), "\n"].concat()
+            });
             Ok(())
         }
     }

@@ -5,7 +5,9 @@
 use std::io::{ErrorKind, Write};
 
 use openkeri::error::Result;
+use openkeri::wipe;
 use serde_json::{Map, Value};
+use zeroize::Zeroizing;
 
 /// Writes to standard output. A reader that closed it, as `head` does, has what it wants: the
 /// rest is dropped, and the command ends as it would have.
@@ -22,12 +24,14 @@ pub fn bytes(bytes: &[u8]) -> Result<()> {
 /// A line on standard output. The command's work is done by the time it reports, so where the
 /// line cannot be written the command says so and ends with a failure.
 pub fn line(text: &str) {
-    if let Err(e) = bytes(format!("{text}\n").as_bytes()) {
+    if let Err(e) = bytes(Zeroizing::new([text, "\n"].concat()).as_bytes()) {
         eprintln!("openkeri: {}", e.0);
         std::process::exit(1);
     }
 }
 
+/// Prints an answer. What is printed may be a secret (`salt new`), so the copies made to print
+/// it are wiped.
 pub fn print(
     json: bool,
     mut answer: Map<String, Value>,
@@ -37,9 +41,10 @@ pub fn print(
         let mut object = Map::new();
         object.insert("ok".into(), Value::Bool(true));
         object.append(&mut answer);
-        line(&Value::Object(object).to_string());
+        line(&wipe::json(&wipe::Json(Value::Object(object))));
     } else {
-        let text = text(&answer);
+        let text = Zeroizing::new(text(&answer));
+        wipe::map(&mut answer);
         if !text.is_empty() {
             line(text.trim_end());
         }

@@ -22,16 +22,19 @@
 //! be asked for its changes now and then, and the answer dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{err, Result};
 use crate::tree::Book;
 
-/// One write: a value put under a key of a table, or a key removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One write: a value put under a key of a table, or a key removed. `Debug` shows the size of a
+/// value and not the value, which may hold a keeper's secrets.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Change {
     Put {
         table: String,
@@ -44,7 +47,42 @@ pub enum Change {
     },
 }
 
+/// Bytes shown as how many there are.
+struct Size(usize);
+
+impl fmt::Debug for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0)
+    }
+}
+
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Put { table, key, value } => f
+                .debug_struct("Put")
+                .field("table", table)
+                .field("key", key)
+                .field("value", &Size(value.len()))
+                .finish(),
+            Self::Delete { table, key } => f
+                .debug_struct("Delete")
+                .field("table", table)
+                .field("key", key)
+                .finish(),
+        }
+    }
+}
+
 impl Change {
+    /// Wipes the value, which may hold a keeper's secrets: for whoever is done with a change.
+    /// [`Stored`] does it once its store has the change.
+    pub fn wipe(&mut self) {
+        if let Self::Put { value, .. } = self {
+            value.zeroize();
+        }
+    }
+
     pub fn put(table: &str, key: Vec<u8>, value: Vec<u8>) -> Self {
         Self::Put {
             table: table.to_string(),
@@ -64,7 +102,7 @@ impl Change {
     pub(crate) fn made_in<S: Store + ?Sized>(&self, store: &S) -> Result<bool> {
         Ok(match self {
             Self::Put { table, key, value } => {
-                store.get(table, key)?.as_deref() == Some(value.as_slice())
+                store.get(table, key)?.map(Zeroizing::new).as_deref() == Some(value)
             }
             Self::Delete { table, key } => store.get(table, key)?.is_none(),
         })
@@ -401,10 +439,31 @@ pub(crate) fn paged<'a>(
 /// How many changes a state that opens through its store holds before it writes them.
 pub(crate) const BATCH: usize = 1_000;
 
-/// A store in memory. It lasts as long as the value does.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A store in memory. It lasts as long as the value does. A value is wiped when it is removed or
+/// another takes its place, and all of them when the store is dropped, since a keeper's record
+/// may be among them. `Debug` shows their sizes.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Memory {
     tables: BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>,
+}
+
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_map();
+        for (table, held) in &self.tables {
+            let sizes: Vec<_> = held.iter().map(|(k, v)| (k, Size(v.len()))).collect();
+            shown.entry(table, &sizes);
+        }
+        shown.finish()
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        for held in self.tables.values_mut() {
+            held.values_mut().for_each(Zeroize::zeroize);
+        }
+    }
 }
 
 impl Memory {
@@ -461,14 +520,15 @@ impl Store for Memory {
         for change in changes {
             match change {
                 Change::Put { table, key, value } => {
-                    self.tables
-                        .entry(table.clone())
-                        .or_default()
-                        .insert(key.clone(), value.clone());
+                    let held = self.tables.entry(table.clone()).or_default();
+                    if let Some(mut old) = held.insert(key.clone(), value.clone()) {
+                        old.zeroize();
+                    }
                 }
                 Change::Delete { table, key } => {
-                    if let Some(held) = self.tables.get_mut(table) {
-                        held.remove(key);
+                    let held = self.tables.get_mut(table);
+                    if let Some(mut old) = held.and_then(|held| held.remove(key)) {
+                        old.zeroize();
                     }
                 }
             }
@@ -592,11 +652,13 @@ impl Saved {
             .take_while(|((t, _), _)| t == table)
             .map(|((_, key), _)| key.clone())
             .collect();
-        for (key, value) in records {
+        for (key, mut value) in records {
             let digest = *blake3::hash(&value).as_bytes();
             gone.remove(&key);
             if self.held.insert((table.to_string(), key.clone()), digest) != Some(digest) {
                 changes.push(Change::put(table, key, value));
+            } else {
+                value.zeroize();
             }
         }
         for key in gone {
@@ -675,12 +737,17 @@ impl<T: Persist, S: Store> Stored<T, S> {
         let mut saved = Saved::default();
         let mut owed = Vec::new();
         for change in held.changes(&mut saved)? {
+            let mut change = change;
             if !change.made_in(&store)? {
                 owed.push(change);
+            } else {
+                change.wipe();
             }
         }
         if !owed.is_empty() {
-            store.apply(&owed)?;
+            let written = store.apply(&owed);
+            owed.iter_mut().for_each(Change::wipe);
+            written?;
         }
         Ok(Self { held, store, saved })
     }
@@ -695,11 +762,13 @@ impl<T: Persist, S: Store> Stored<T, S> {
     }
 
     fn save(&mut self) -> Result<()> {
-        let changes = self.held.changes(&mut self.saved)?;
+        let mut changes = self.held.changes(&mut self.saved)?;
         if changes.is_empty() {
             return Ok(());
         }
-        self.store.apply(&changes)
+        let written = self.store.apply(&changes);
+        changes.iter_mut().for_each(Change::wipe);
+        written
     }
 
     pub fn store(&self) -> &S {

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use super::{
     asked, bytes, bytes_list, count, encoded, err, event_arg, flag, given, identifier, number,
-    optional_bytes, optional_text, outcome, report, status, text, texts, tier, trusted, Args,
+    optional_bytes, optional_secret, optional_text, outcome, report, secret, status, text, texts,
+    tier, trusted, Args,
 };
 use crate::acdc::{self, Credential};
 use crate::cesr::{self, IndexedSignature};
@@ -31,6 +32,7 @@ use crate::routed::{self, Checked, Exchanges, Released};
 use crate::store::{Change, Memory, Persist, Saved, Store};
 use crate::verify::{self, Held, Policy};
 use crate::watch::{self, Evidence, Juror, Watcher};
+use crate::wipe;
 use crate::witness::{self, Witness};
 use crate::{bulk, delegation, keep, merkle, registry, said, tel};
 
@@ -75,6 +77,14 @@ struct Party {
     pending: Option<Vec<Change>>,
 }
 
+/// The keeper wipes its own secrets, and the store its records; the writes the host never took
+/// may hold them too.
+impl Drop for Party {
+    fn drop(&mut self) {
+        self.pending.iter_mut().flatten().for_each(Change::wipe);
+    }
+}
+
 thread_local! {
     static PARTIES: RefCell<(u64, BTreeMap<u64, Party>)> = const { RefCell::new((0, BTreeMap::new())) };
 }
@@ -89,12 +99,14 @@ fn scoped(store: &Memory, scope: &str) -> Result<Memory> {
     let prefix = format!("{scope}/");
     for table in store.tables() {
         if let Some(name) = table.strip_prefix(&prefix) {
-            let puts: Vec<Change> = store
+            let mut puts: Vec<Change> = store
                 .range(table, &[])?
                 .into_iter()
                 .map(|(key, value)| Change::put(name, key, value))
                 .collect();
-            sub.apply(&puts)?;
+            let placed = sub.apply(&puts);
+            puts.iter_mut().for_each(Change::wipe);
+            placed?;
         }
     }
     Ok(sub)
@@ -107,12 +119,13 @@ struct Sink<'a> {
 }
 
 impl Sink<'_> {
-    fn apply(&mut self, changes: Vec<Change>) -> Result<()> {
-        self.store.apply(&changes)?;
-        if let Some(pending) = self.pending.as_mut() {
-            pending.extend(changes);
+    fn apply(&mut self, mut changes: Vec<Change>) -> Result<()> {
+        let written = self.store.apply(&changes);
+        match self.pending.as_mut() {
+            Some(pending) if written.is_ok() => pending.extend(changes),
+            _ => changes.iter_mut().for_each(Change::wipe),
         }
-        Ok(())
+        written
     }
 }
 
@@ -272,7 +285,9 @@ fn records(value: Option<&Value>) -> Result<Memory> {
                 cesr::b64_decode(value)?,
             ));
         }
-        store.apply(&puts)?;
+        let placed = store.apply(&puts);
+        puts.iter_mut().for_each(Change::wipe);
+        placed?;
     }
     Ok(store)
 }
@@ -283,7 +298,14 @@ fn exported(store: &Memory) -> Result<Value> {
         let held: Vec<Value> = store
             .range(table, &[])?
             .into_iter()
-            .map(|(key, value)| json!([cesr::b64_encode(&key), cesr::b64_encode(&value)]))
+            .map(|(key, value)| {
+                let value = zeroize::Zeroizing::new(value);
+                // Moved in: `json!` would copy the texts and leave the first copies.
+                Value::Array(vec![
+                    Value::String(cesr::b64_encode(&key)),
+                    Value::String(cesr::b64_encode(&value)),
+                ])
+            })
             .collect();
         tables.insert(table.to_string(), Value::Array(held));
     }
@@ -295,14 +317,16 @@ fn exported(store: &Memory) -> Result<Value> {
 fn change(change: &Change) -> Value {
     match change {
         Change::Put { table, key, value } => {
-            json!({ "table": table, "key": cesr::b64_encode(key), "value": cesr::b64_encode(value) })
+            let mut given = json!({ "table": table, "key": cesr::b64_encode(key), "value": null });
+            given["value"] = Value::String(cesr::b64_encode(value));
+            given
         }
         Change::Delete { table, key } => json!({ "table": table, "key": cesr::b64_encode(key) }),
     }
 }
 
 fn signer(args: &Args, transferable: bool) -> Result<Signer> {
-    Signer::from_qb64(&text(args, "seed")?, transferable)
+    Signer::from_qb64(&secret(args, "seed")?, transferable)
 }
 
 fn open(args: &Args) -> Result<Value> {
@@ -327,7 +351,9 @@ fn open(args: &Args) -> Result<Value> {
                 juror: Juror::open(&scoped(&store, "juror")?)?,
                 keeper: keep::Keeper::open(
                     &scoped(&store, "keeper")?,
-                    optional_text(args, "keeper_seed")?.as_deref(),
+                    optional_secret(args, "keeper_seed")?
+                        .as_ref()
+                        .map(|seed| seed.as_str()),
                 )?,
                 ..Default::default()
             };
@@ -411,6 +437,7 @@ fn open(args: &Args) -> Result<Value> {
     // host, which gave those records, is owed none of it.
     party.save()?;
     if let Some(pending) = party.pending.as_mut() {
+        pending.iter_mut().for_each(Change::wipe);
         pending.clear();
     }
     let handle = PARTIES.with(|parties| {
@@ -816,7 +843,7 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
             // The salt the issuer shares opens every blinded update of the registry that names
             // one of the credentials and states given, or a placeholder.
             let rd = text(args, "registry")?;
-            let salt = crate::salt::raw(&text(args, "salt")?)?;
+            let salt = crate::salt::raw(&secret(args, "salt")?)?;
             let credentials = texts(args, "credentials")?;
             let credentials: Vec<&str> = credentials.iter().map(String::as_str).collect();
             let states = match args.contains_key("states") {
@@ -1180,8 +1207,11 @@ fn places(args: &Args) -> Result<Vec<(u32, Option<u32>)>> {
 
 fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> {
     if operation == "keeper" {
-        let mut keeper = keep::Keeper::new(optional_text(args, "salt")?.as_deref(), tier(args)?)?;
-        if let Some(seed) = optional_text(args, "keeper_seed")? {
+        let mut keeper = keep::Keeper::new(
+            optional_secret(args, "salt")?.as_ref().map(|s| s.as_str()),
+            tier(args)?,
+        )?;
+        if let Some(seed) = optional_secret(args, "keeper_seed")? {
             keeper.protect(&seed)?;
         }
         let aeid = keeper.aeid().to_string();
@@ -1195,7 +1225,7 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
         "keeper.incept" => {
             let (stem, salt) = (
                 optional_text(args, "stem")?,
-                optional_text(args, "key_salt")?,
+                optional_secret(args, "key_salt")?,
             );
             let terms = keep::Terms {
                 count: number(args, "count", Some(1))? as usize,
@@ -1205,7 +1235,7 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
                     false => keep::Algo::Salty,
                 },
                 stem: stem.as_deref(),
-                salt: salt.as_deref(),
+                salt: salt.as_ref().map(|salt| salt.as_str()),
                 transferable: flag(args, "transferable", true),
                 ..Default::default()
             };
@@ -1254,7 +1284,7 @@ fn keeper_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Value> 
         "keeper.protect" => {
             // Every secret is sealed again, to the key of the new seed; without one, they are
             // held in the clear.
-            match optional_text(args, "keeper_seed")? {
+            match optional_secret(args, "keeper_seed")? {
                 Some(seed) => keeper.protect(&seed)?,
                 None => keeper.unprotect()?,
             }
@@ -1328,12 +1358,15 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         }),
         "poll" => poll(args),
         "export" => with(args, |party| {
-            Ok(json!({ "records": exported(&party.store)? }))
+            Ok(wipe::labelled("records", exported(&party.store)?))
         }),
         "changes" => with(args, |party| match party.pending.as_mut() {
-            Some(pending) => Ok(
-                json!({ "changes": std::mem::take(pending).iter().map(change).collect::<Vec<_>>() }),
-            ),
+            Some(pending) => {
+                let mut taken = std::mem::take(pending);
+                let given: Vec<Value> = taken.iter().map(change).collect();
+                taken.iter_mut().for_each(Change::wipe);
+                Ok(wipe::labelled("changes", Value::Array(given)))
+            }
             None => err("the party was opened without 'changes', so it keeps none to give"),
         }),
         "take" => with(args, |party| take(party, args)),

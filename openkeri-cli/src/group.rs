@@ -268,7 +268,7 @@ fn sign_as_member(
     };
     message.signatures.clear();
     message.endorsements = endorsed.endorsements;
-    Ok((message, gathered))
+    Ok((message, gathered.take()))
 }
 
 /// Signs an exchange message of a group as the member, and makes the member's coordination

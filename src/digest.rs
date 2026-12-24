@@ -26,7 +26,7 @@ pub fn code_of(primitive: &str) -> Option<&'static str> {
 
 /// The raw digest of `bytes` with the algorithm `code` names.
 pub(crate) fn raw(code: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-    #[cfg(any(feature = "blake2", feature = "sha2", feature = "sha3"))]
+    #[cfg(any(feature = "blake2", feature = "sha3"))]
     fn of<D: digest::Digest>(bytes: &[u8]) -> Vec<u8> {
         D::digest(bytes).to_vec()
     }
@@ -51,9 +51,9 @@ pub(crate) fn raw(code: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         #[cfg(feature = "sha3")]
         "0F" => of::<sha3::Sha3_512>(bytes),
         #[cfg(feature = "sha2")]
-        "I" => of::<sha2::Sha256>(bytes),
+        "I" => <sha2::Sha256 as sha2::Digest>::digest(bytes).to_vec(),
         #[cfg(feature = "sha2")]
-        "0G" => of::<sha2::Sha512>(bytes),
+        "0G" => <sha2::Sha512 as sha2::Digest>::digest(bytes).to_vec(),
         _ if CODES.contains(&code) => {
             return err(format!(
                 "the digest behind the code '{code}' is not in this build"

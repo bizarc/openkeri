@@ -117,7 +117,9 @@ impl Served {
         };
         let reply =
             Endpoints::location_reply(heading, &self.pre, scheme, &self.url, Format::V1).unwrap();
-        let signature = self.host.with(|witness, _| witness.sign(&reply.raw));
+        let signature = self
+            .host
+            .with(|witness, _| witness.sign(&reply.raw).unwrap());
         let mut message = Message::new(reply, vec![]);
         message.receipts.push((self.pre.clone(), signature));
         message

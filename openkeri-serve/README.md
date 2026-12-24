@@ -175,11 +175,40 @@ Events of a registry of the ACDC specification have no counter of their
 own; the requests that bring them are counted. A direct connection closed
 because it was over the count is not counted.
 
+## A key held elsewhere
+
+`openkeri_serve::run_with_key(kind, &config, key)` starts a witness, a
+watcher or a ledger registrar with any key that implements
+`openkeri::keys::Sign`: its public key, and a signature over the bytes it
+is given. The configuration then has no `key`. Such a key can fail, and
+can be slow.
+
+- **Where it does not sign, nothing goes out unsigned.** The answer is
+  `503` with the reason, also in the counters, and the request is sent
+  again. An event is held all the same, as the first version seen, so no
+  other version is signed in its place. On a direct connection nothing
+  comes back.
+- **A signature is checked before it is used**, against the key's own
+  public key. One that does not verify is an answer of `503`.
+- **A service signs as it starts**, where `urls` are set, so one whose key
+  does not sign then does not start.
+- **One signature is made at a time.** A service signs under the lock of
+  its state, so other requests wait for a slow key, and `GET /health` does
+  not. The key sets its own limit on the time it takes; the service sets
+  none.
+- **Health does not ask the key.** A key that stops signing shows as `503`
+  answers in `openkeri_requests_total`.
+- **A witness with `codes` asks the key to open its secrets** too
+  (`Sign::decrypt`). A key that cannot is of no use to one.
+
 ## Limits
 
 - **The key file is plain.** The seed is in a file only its owner can
   read. It is not under a passcode: `openkeri::keep` encrypts keys at
-  rest, and this binary does not use it yet.
+  rest, and this binary does not use it yet. A program that keeps its key
+  in a key service or a hardware module starts the service with
+  `openkeri_serve::run_with_key` (see below); this binary comes with no
+  such provider.
 - **The ledger in a file is the reference, not a choice of ledger.** It
   is a chain of lines, each with the digest of the line before, with one
   writer. Whoever holds the file can rewrite it from any line on; the

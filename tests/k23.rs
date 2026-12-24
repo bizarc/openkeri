@@ -43,7 +43,9 @@ impl Host {
         };
         let reply = Endpoints::location_reply(heading, &pre, "https", URL, Format::V1).unwrap();
         let mut message = Message::new(reply.clone(), vec![]);
-        message.receipts.push((pre, host.witness.sign(&reply.raw)));
+        message
+            .receipts
+            .push((pre, host.witness.sign(&reply.raw).unwrap()));
         host.endpoints.process(&message, &host.witness.log).unwrap();
         host
     }

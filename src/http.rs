@@ -51,6 +51,7 @@ use crate::endpoint::{self, Endpoint, Endpoints, Oobi};
 use crate::error::{err, Result};
 use crate::event::{Event, Format, Message};
 use crate::kel::{Log, Source};
+use crate::keys::Fault;
 use crate::mailbox::{self, Mailbox};
 use crate::notice::Notice;
 use crate::observer::{self, Observer};
@@ -636,23 +637,36 @@ pub fn introduced(
 
 // ---- the answering side ----
 
+/// What a party gives back for a message it took, if anything.
+type Taken = std::result::Result<Option<Message>, Fault>;
+
+/// A refusal for what the party did not do: `400` where the message does not hold, and `503`
+/// where the party's own key did not sign, so that the message is sent again.
+fn faulty(fault: Fault) -> Response {
+    match fault {
+        Fault::Refused(e) => Response::refused(400, e),
+        Fault::Unsigned(e) => Response::refused(503, e),
+    }
+}
+
 /// What the two services have in common: logs, and a key that may sign.
 trait Party {
     fn log(&mut self) -> &mut Log;
     fn pre(&self) -> Option<String>;
-    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>>;
+    fn sign(&self, bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault>;
     /// Takes a key event that came over a connection the operator vouches for, and gives what
     /// goes back on it.
-    fn direct(&mut self, message: Message) -> Result<Option<Message>>;
+    fn direct(&mut self, message: Message) -> Taken;
     /// Takes a key event that was posted to `/`, and gives the receipt for it where the party
     /// signs one.
-    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
-        self.log().receive(message, Source::Remote).map(|_| None)
+    fn posted(&mut self, message: Message) -> Taken {
+        self.log().receive(message, Source::Remote)?;
+        Ok(None)
     }
     fn receipt(&mut self, receipt: Message) -> Result<()>;
     /// Takes a message of a kind only this party takes, and gives what answers it, if
     /// anything. Nothing where it takes none such.
-    fn other(&mut self, _message: &Message) -> Option<Result<Option<Message>>> {
+    fn other(&mut self, _message: &Message) -> Option<Taken> {
         None
     }
     /// The events of a registry of keripy's kind as a stream, where the party holds
@@ -673,14 +687,14 @@ impl Party for Observer {
     fn pre(&self) -> Option<String> {
         None
     }
-    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
-        None
+    fn sign(&self, _bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        Ok(None)
     }
-    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
+    fn direct(&mut self, message: Message) -> Taken {
         self.posted(message)
     }
     /// A key event may anchor registry events that wait for it.
-    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+    fn posted(&mut self, message: Message) -> Taken {
         self.log.receive(message, Source::Remote)?;
         self.retry();
         Ok(None)
@@ -688,9 +702,11 @@ impl Party for Observer {
     fn receipt(&mut self, receipt: Message) -> Result<()> {
         self.log.receive(receipt, Source::Remote).map(|_| ())
     }
-    fn other(&mut self, message: &Message) -> Option<Result<Option<Message>>> {
-        observer::is_registry_event(message.event.ilk())
-            .then(|| self.take(message.clone()).map(|_| None))
+    fn other(&mut self, message: &Message) -> Option<Taken> {
+        observer::is_registry_event(message.event.ilk()).then(|| {
+            self.take(message.clone())?;
+            Ok(None)
+        })
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
         Some(self.replay(registry, credential))
@@ -707,19 +723,23 @@ impl Party for Registrar {
     fn pre(&self) -> Option<String> {
         Some(Registrar::pre(self).to_string())
     }
-    fn sign(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
-        None
+    fn sign(&self, _bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        Ok(None)
     }
     /// A registrar gives no receipt: its answer is the entry on its ledger.
-    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
-        self.register(message, Source::Local).map(|_| None)
+    fn direct(&mut self, message: Message) -> Taken {
+        self.register(message, Source::Local)?;
+        Ok(None)
     }
-    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+    fn posted(&mut self, message: Message) -> Taken {
         let named = self.log.state_after(&message);
         let own = Registrar::pre(self).to_string();
         match named.is_ok_and(|s| s.registrar_backers && s.witnesses.contains(&own)) {
             true => self.direct(message),
-            false => self.log.receive(message, Source::Remote).map(|_| None),
+            false => {
+                self.log.receive(message, Source::Remote)?;
+                Ok(None)
+            }
         }
     }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
@@ -734,12 +754,12 @@ impl Party for Witness {
     fn pre(&self) -> Option<String> {
         Some(Witness::pre(self).to_string())
     }
-    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        Some(Witness::sign(self, bytes))
+    fn sign(&self, bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        self.signed(bytes).map(Some)
     }
     /// A key event may anchor registry events that wait for it.
-    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
-        let witnessed = self.witness(message, Source::Local);
+    fn direct(&mut self, message: Message) -> Taken {
+        let witnessed = self.witnessed(message, Source::Local);
         self.retry_registries();
         Ok(match witnessed? {
             Witnessed::Receipt(receipt) => Some(*receipt),
@@ -748,14 +768,14 @@ impl Party for Witness {
     }
     /// An event that names the witness is signed as one posted to `/receipts` is, which is
     /// how keripy's witness takes it; any other is held as a validator holds it.
-    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
+    fn posted(&mut self, message: Message) -> Taken {
         let named = self.log.state_after(&message);
         if named.is_ok_and(|state| state.witnesses.iter().any(|w| w == Witness::pre(self))) {
             self.direct(message)
         } else {
             let taken = self.log.receive(message, Source::Remote).map(|_| None);
             self.retry_registries();
-            taken
+            Ok(taken?)
         }
     }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
@@ -765,10 +785,10 @@ impl Party for Witness {
     }
     /// An issuer sends its registry events to its witnesses, as keripy does. A witness that
     /// is one of the registry's backers answers with the event and its signature.
-    fn other(&mut self, message: &Message) -> Option<Result<Option<Message>>> {
+    fn other(&mut self, message: &Message) -> Option<Taken> {
         observer::is_registry_event(message.event.ilk()).then(|| {
-            self.back_registry(message.clone())
-                .map(|(_, signed)| signed)
+            let (_, signed) = self.backed(message.clone())?;
+            Ok(signed)
         })
     }
     fn registry(&self, registry: &str, credential: Option<&str>) -> Option<Result<Vec<u8>>> {
@@ -786,14 +806,16 @@ impl Party for Watcher {
     fn pre(&self) -> Option<String> {
         Watcher::pre(self)
     }
-    fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        Watcher::sign(self, bytes)
+    fn sign(&self, bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        self.signed(bytes)
     }
-    fn direct(&mut self, message: Message) -> Result<Option<Message>> {
-        self.see(message).map(|_| None)
+    fn direct(&mut self, message: Message) -> Taken {
+        self.see(message)?;
+        Ok(None)
     }
-    fn posted(&mut self, message: Message) -> Result<Option<Message>> {
-        self.see(message).map(|_| None)
+    fn posted(&mut self, message: Message) -> Taken {
+        self.see(message)?;
+        Ok(None)
     }
     fn receipt(&mut self, receipt: Message) -> Result<()> {
         self.see(receipt).map(|_| ())
@@ -865,7 +887,7 @@ fn take<P: Party>(
             };
             // The receipt goes back on a direct connection, and into the controller's mailbox
             // either way, where a controller that posted the event looks for it.
-            if let Some(receipt) = receipt.map_err(bad)? {
+            if let Some(receipt) = receipt.map_err(faulty)? {
                 let bytes = receipt.encode_bytes().map_err(bad)?;
                 mailbox
                     .put_at(&pre, "/receipt", &bytes, now)
@@ -989,7 +1011,7 @@ fn take<P: Party>(
                 }
                 let mut stream = Vec::new();
                 for reply in replies {
-                    let Some(signature) = party.sign(&reply.raw) else {
+                    let Some(signature) = party.sign(&reply.raw).map_err(faulty)? else {
                         return Err(Response::refused(
                             400,
                             "this party has no key to sign a transaction state notice with",
@@ -1090,7 +1112,7 @@ fn take<P: Party>(
                     let reply = Notice::of(&kel, now)
                         .and_then(|notice| notice.reply(heading, event.format()))
                         .map_err(bad)?;
-                    let Some(signature) = party.sign(&reply.raw) else {
+                    let Some(signature) = party.sign(&reply.raw).map_err(faulty)? else {
                         return Err(Response::refused(
                             400,
                             "this party has no key to sign a key state notice with",
@@ -1116,7 +1138,7 @@ fn take<P: Party>(
         }
         other => match party.other(&message) {
             Some(taken) => {
-                if let Some(answer) = taken.map_err(bad)? {
+                if let Some(answer) = taken.map_err(faulty)? {
                     out.extend(answer.encode_bytes().map_err(bad)?);
                 }
             }
@@ -1364,8 +1386,9 @@ fn serve<P: Party>(
 /// post there is for the operator to settle: with a list of identifiers
 /// ([`Witness::serve_only`]), or with codes ([`crate::codes`]), where the request's
 /// `Authorization` header must hold a valid code for the event's identifier and an event
-/// without one is held as from a remote source. A witness that requires codes answers
-/// `POST /aids`, where an admitted controller gets its secret ([`aids`]).
+/// without one is held as from a remote source. Where the witness's own key does not sign, the
+/// answer is `503`, and the event is receipted when it is posted again. A witness that requires
+/// codes answers `POST /aids`, where an admitted controller gets its secret ([`aids`]).
 pub fn witness(
     witness: &mut Witness,
     endpoints: &mut Endpoints,
@@ -1632,7 +1655,7 @@ fn witness_answer(
             if !is_key_event(&ilk) {
                 return Response::refused(400, format!("invalid event type ({ilk})for receipting"));
             }
-            match witness.witness(message, Source::Local) {
+            match witness.witnessed(message, Source::Local) {
                 Ok(Witnessed::Receipt(receipt)) => match receipt.encode_bytes() {
                     Ok(bytes) => Response::stream(bytes),
                     Err(e) => Response::refused(400, e),
@@ -1657,7 +1680,7 @@ fn witness_answer(
                     409,
                     "another version of the event was seen first at that place",
                 ),
-                Err(e) => Response::refused(400, e),
+                Err(fault) => faulty(fault),
             }
         }
         ("GET", "/receipts") => {
@@ -1941,6 +1964,8 @@ fn direct<P: Party>(
     let mut out = Vec::new();
     for message in Message::parse_bytes(bytes).unwrap_or_default() {
         // A message that is refused is dropped: a stream has no place for a refusal.
+        // So is one the party's own key did not sign for: its sender gets nothing back, and
+        // sends it again.
         let _ = take(party, endpoints, mailbox, message, true, now, &mut out);
     }
     out

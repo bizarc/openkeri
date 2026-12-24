@@ -78,7 +78,7 @@ fn signed(event: Event, by: &Signer) -> Message {
 fn inception(witness: &str) -> Event {
     incept(&Inception {
         witnesses: vec![witness.into()],
-        witness_threshold: 1u64.into(),
+        witness_threshold: 1,
         ..Inception::single(
             &signer(1).public_key(),
             &key_digest(&signer(2).public_key()),

@@ -17,6 +17,10 @@
 //! credential or the state from the registry. A bound block adds `bn` and
 //! `bd`, the sequence number and digest of the recipient's latest key event
 //! when the update was made.
+//!
+//! `Registries::process` refuses an event that lacks its anchor, its registry
+//! or the event before it. `Registries::receive` holds such an event, stored
+//! with the rest, until what it lacks has come.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +39,7 @@ use crate::said::{self, Kind, Sad, Version};
 use crate::salt::{self, Tier};
 use crate::seal::Seal;
 use crate::store::{self, paged, Cache, Change, Persist, Reader, Saved, Shared, Store, BATCH};
+use crate::tel::{unread, wait, Fail, Outcome, Taken, Wait};
 use crate::tree::Book;
 
 /// The primitive that stands for an empty value.
@@ -960,6 +965,18 @@ impl Past {
 /// is refused: anyone can hand over proofs for events that never come.
 pub const WAITING_PROOFS: usize = 4096;
 
+/// The most events that wait ([`Registries::receive`]). An event past it is refused: anyone can
+/// send events whose anchor never comes.
+pub const WAITING_EVENTS: usize = 10_000;
+
+/// An event that waits, with the blinded blocks that came with it.
+#[derive(Debug, Clone)]
+struct Waiting {
+    why: Wait,
+    event: Transaction,
+    blocks: Vec<Blinded>,
+}
+
 /// The registries a verifier holds, by digest of their inception.
 #[derive(Debug, Clone, Default)]
 pub struct Registries {
@@ -969,8 +986,10 @@ pub struct Registries {
     touched: BTreeSet<(String, u128)>,
     touched_blocks: BTreeSet<(String, String)>,
     /// Proofs handed over ahead of their events, by registry and sequence number. They are
-    /// claims until an event uses one, and they are not stored.
+    /// claims until an event uses one, and one is stored only beside an event that waits.
     waiting: BTreeMap<(String, u128), merkle::Proof>,
+    /// Events that wait for their anchor, their registry or the event before them.
+    escrows: Vec<Waiting>,
     /// While opening a store: registries whose anchor a recovery has superseded, so the rest of
     /// each is rolled back and not taken in again. Empty except during an open.
     truncated: BTreeSet<String>,
@@ -1088,8 +1107,105 @@ impl Registries {
     /// already held is accepted again, and another event at a number already held is refused.
     pub fn process(&mut self, event: Transaction, log: &Log) -> Result<()> {
         self.registries.trim();
-        match self.take(event, log, None)? {
-            Took::Superseded => err(SUPERSEDED_ANCHOR),
+        self.enter(event, log, None).map_err(|f| f.error)?;
+        self.sweep(log);
+        Ok(())
+    }
+
+    /// As [`Registries::process`], with the blinded blocks attached to the event, which are
+    /// disclosed once it is taken in. An event that waits for its anchor, its registry or the
+    /// event before it is held with its blocks, and tried again after each acceptance and each
+    /// call of [`Registries::retry`]. At most [`WAITING_EVENTS`] wait.
+    pub fn receive(
+        &mut self,
+        event: Transaction,
+        blocks: Vec<Blinded>,
+        log: &Log,
+    ) -> Result<Outcome> {
+        self.registries.trim();
+        let mut waiting = Waiting {
+            why: Wait::Anchor,
+            event,
+            blocks,
+        };
+        // A copy of an event that waits adds its blocks to it.
+        if let Some(at) = self.escrows.iter().position(|w| w.event == waiting.event) {
+            for block in self.escrows.remove(at).blocks {
+                if !waiting.blocks.contains(&block) {
+                    waiting.blocks.push(block);
+                }
+            }
+        }
+        match self.enter(waiting.event.clone(), log, None) {
+            Ok(()) => {
+                let rd = waiting.event.registry();
+                for block in waiting.blocks {
+                    self.disclose(rd, block)?;
+                }
+                self.sweep(log);
+                Ok(Outcome::Accepted)
+            }
+            Err(Fail {
+                wait: Some(why),
+                error,
+                ..
+            }) => {
+                if self.escrows.len() >= WAITING_EVENTS {
+                    return err(format!(
+                        "{}; and {WAITING_EVENTS} events already wait",
+                        error.0
+                    ));
+                }
+                self.escrows.push(Waiting { why, ..waiting });
+                Ok(Outcome::Waits(why))
+            }
+            Err(fail) => Err(fail.error),
+        }
+    }
+
+    /// The events that wait, each with what it waits for.
+    pub fn escrowed(&self) -> impl Iterator<Item = (Wait, &Transaction)> {
+        self.escrows.iter().map(|w| (w.why, &w.event))
+    }
+
+    /// Tries the waiting events again: call it when the issuer's key event log has grown, or
+    /// proofs were handed over.
+    pub fn retry(&mut self, log: &Log) {
+        self.sweep(log);
+    }
+
+    fn sweep(&mut self, log: &Log) {
+        loop {
+            let mut progress = false;
+            for waiting in std::mem::take(&mut self.escrows) {
+                match self.enter(waiting.event.clone(), log, None) {
+                    Ok(()) => {
+                        progress = true;
+                        let rd = waiting.event.registry();
+                        for block in waiting.blocks {
+                            // A block that opens nothing is dropped. The event stands without it.
+                            let _ = self.disclose(rd, block);
+                        }
+                    }
+                    Err(Fail {
+                        wait: Some(why), ..
+                    }) => self.escrows.push(Waiting { why, ..waiting }),
+                    // What a store does not give says nothing of the event: it stays.
+                    Err(Fail { unread: true, .. }) => self.escrows.push(waiting),
+                    // An event that can no longer hold is dropped.
+                    Err(_) => {}
+                }
+            }
+            if !progress || self.escrows.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Takes an event in, where one a recovery superseded is an error.
+    fn enter(&mut self, event: Transaction, log: &Log, proof: Option<&merkle::Proof>) -> Taken<()> {
+        match self.take(event, log, proof)? {
+            Took::Superseded => Err(crate::Error(SUPERSEDED_ANCHOR.into()).into()),
             _ => Ok(()),
         }
     }
@@ -1105,10 +1221,9 @@ impl Registries {
         log: &Log,
     ) -> Result<()> {
         self.registries.trim();
-        match self.take(event, log, Some(proof))? {
-            Took::Superseded => err(SUPERSEDED_ANCHOR),
-            _ => Ok(()),
-        }
+        self.enter(event, log, Some(proof)).map_err(|f| f.error)?;
+        self.sweep(log);
+        Ok(())
     }
 
     /// Takes an event in. Gives whether it is new, already held, or superseded by a recovery
@@ -1118,7 +1233,7 @@ impl Registries {
         event: Transaction,
         log: &Log,
         proof: Option<&merkle::Proof>,
-    ) -> Result<Took> {
+    ) -> Taken<Took> {
         let rd = event.registry().to_string();
         let sn = match event.ilk() {
             "rip" => 0,
@@ -1128,18 +1243,21 @@ impl Registries {
             .iter()
             .any(|digest| digest.contains('\0'))
         {
-            return err("a digest in a registry event holds no zero byte");
+            return Err(
+                crate::Error("a digest in a registry event holds no zero byte".into()).into(),
+            );
         }
         // An event already held was anchored when it was taken in.
-        let registry = self.registry(&rd)?;
+        let registry = self.registry(&rd).map_err(unread)?;
         if let Some(registry) = &registry {
-            if let Some((held, ..)) = registry.held_at(sn)? {
+            if let Some((held, ..)) = registry.held_at(sn).map_err(unread)? {
                 return if *held == event {
                     Ok(Took::Already)
                 } else {
-                    err(format!(
+                    Err(crate::Error(format!(
                         "the registry holds another event at sequence number {sn:x}"
                     ))
+                    .into())
                 };
             }
         }
@@ -1147,29 +1265,38 @@ impl Registries {
         // Where the issuer's log anchors the event, and the proof that showed it where one did.
         // `None` means a recovery superseded the key event that anchored it, so the event is
         // itself superseded rather than an error.
-        let anchor = |issuer: &str| -> Result<Option<(u128, Option<merkle::Proof>)>> {
-            let Some(kel) = log.read(issuer)? else {
-                return err(format!(
-                    "the key event log of the issuer {issuer} is not held"
-                ));
+        let anchor = |issuer: &str| -> Taken<Option<(u128, Option<merkle::Proof>)>> {
+            let Some(kel) = log.read(issuer).map_err(unread)? else {
+                return wait(
+                    Wait::Anchor,
+                    format!("the key event log of the issuer {issuer} is not held"),
+                );
             };
-            let in_tree = |proof: &merkle::Proof| -> Result<Option<(u128, Option<merkle::Proof>)>> {
-                match merkle::anchored(&kel, &proof.root_of(event.said())?)? {
+            let in_tree = |proof: &merkle::Proof| -> Taken<Option<(u128, Option<merkle::Proof>)>> {
+                match merkle::anchored(&kel, &proof.root_of(event.said())?).map_err(unread)? {
                     Some(at) => Ok(Some((at, Some(proof.clone())))),
-                    None if anchor_superseded(&kel, &event, Some(proof))? => Ok(None),
-                    None => err(
+                    None if anchor_superseded(&kel, &event, Some(proof)).map_err(unread)? => Ok(None),
+                    None => wait(
+                        Wait::Anchor,
                         "the issuer's key event log anchors no Merkle root that holds this registry event",
                     ),
                 }
             };
-            match (proof, kel.find_seal(&event.seal()?)?, &waiting) {
+            match (
+                proof,
+                kel.find_seal(&event.seal()?).map_err(unread)?,
+                &waiting,
+            ) {
                 (Some(proof), _, _) => in_tree(proof),
                 (None, Some(at), _) => Ok(Some((at, None))),
                 (None, None, Some(proof)) => in_tree(proof),
-                (None, None, None) if anchor_superseded(&kel, &event, None)? => Ok(None),
-                (None, None, None) => {
-                    err("the issuer's key event log does not anchor this registry event")
+                (None, None, None) if anchor_superseded(&kel, &event, None).map_err(unread)? => {
+                    Ok(None)
                 }
+                (None, None, None) => wait(
+                    Wait::Anchor,
+                    "the issuer's key event log does not anchor this registry event",
+                ),
             }
         };
         if event.ilk() == "rip" {
@@ -1189,18 +1316,24 @@ impl Registries {
             return Ok(Took::New);
         }
         let Some(registry) = registry else {
-            return err(format!("the registry {rd} is not held"));
+            return wait(Wait::Registry, format!("the registry {rd} is not held"));
         };
         let Some((at, proof)) = anchor(&registry.issuer)? else {
             return Ok(Took::Superseded);
         };
         if sn != registry.length || event.field("p") != registry.latest.said() {
-            return err(
-                "a registry event follows the one before it: the next sequence number, and its digest as prior",
-            );
+            let follows = "a registry event follows the one before it: the next sequence number, and its digest as prior";
+            // One further on waits for those between. One in the next place names another prior.
+            return match sn > registry.length {
+                true => wait(Wait::Prior, follows),
+                false => Err(crate::Error(follows.into()).into()),
+            };
         }
         let disclosed = match event.ilk() {
-            "bup" => registry.disclosed(event.field("b"))?.map(Cow::into_owned),
+            "bup" => registry
+                .disclosed(event.field("b"))
+                .map_err(unread)?
+                .map(Cow::into_owned),
             _ => None,
         };
         drop(registry);
@@ -1317,6 +1450,7 @@ impl Registries {
 
 const EVENTS: &str = "registry.event";
 const BLOCKS: &str = "registry.block";
+const ESCROWS: &str = "registry.escrow";
 /// Of registries read through their store, and built again each time they open: the index of
 /// their events, and the nodes of their book.
 const INDEX: &str = "registry.index";
@@ -1325,8 +1459,9 @@ const NODES: &str = "registry.tree";
 impl Persist for Registries {
     /// A registry event is one record under its registry and sequence number, with the proof it
     /// was taken in under where there was one. A disclosed block is a record under its registry
-    /// and digest.
-    fn changes(&mut self, _saved: &mut Saved) -> Result<Vec<Change>> {
+    /// and digest. The events that wait are a table, each with its blocks, and with the proof
+    /// that was handed over for it where there was one.
+    fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
         let mut changes = match self.registries.book() {
             Some(book) => book.flush()?,
             None => Vec::new(),
@@ -1361,6 +1496,20 @@ impl Persist for Registries {
                 block_record(block)?,
             ));
         }
+        let mut waiting = Vec::new();
+        for held in &self.escrows {
+            let place = (held.event.registry().to_string(), held.event.sn());
+            let blocks = held.blocks.iter().map(Blinded::attachment);
+            let fields = json!({
+                "proof": self.waiting.get(&place).map(merkle::Proof::to_json),
+                "blocks": blocks.collect::<Result<Vec<String>>>()?,
+            });
+            waiting.push((
+                held.event.said().as_bytes().to_vec(),
+                store::pack(&fields, &held.event.raw),
+            ));
+        }
+        changes.extend(saved.diff(ESCROWS, waiting));
         Ok(changes)
     }
 }
@@ -1412,6 +1561,7 @@ impl Registries {
         held.touched.clear();
         held.touched_blocks.clear();
         held.truncated.clear();
+        held.offer_stored(store, log)?;
         Ok(held)
     }
 
@@ -1449,8 +1599,29 @@ impl Registries {
             }
         }
         book.settle(&mut writer)?;
+        held.offer_stored(store, log)?;
         held.registries.trim();
         Ok(held)
+    }
+
+    /// Offers the stored events that wait again, now that every event taken in is held.
+    fn offer_stored(&mut self, store: &dyn Store, log: &Log) -> Result<()> {
+        for found in paged(store, ESCROWS) {
+            let value = found?.1;
+            let (event, proof) = stored_event(&value)?;
+            let (fields, _) = store::unpack(&value)?;
+            let mut blocks = Vec::new();
+            for attached in fields["blocks"].as_array().into_iter().flatten() {
+                blocks.extend(Blinded::read(attached.as_str().unwrap_or_default())?);
+            }
+            if let Some(proof) = proof {
+                let place = (event.registry().to_string(), event.sn());
+                self.waiting.insert(place, proof);
+            }
+            // One that is taken in now is new to the store, and is written with the next changes.
+            let _ = self.receive(event, blocks, log);
+        }
+        Ok(())
     }
 
     fn take_stored(&mut self, key: &[u8], value: &[u8], log: &Log) -> Result<()> {
@@ -1469,7 +1640,7 @@ impl Registries {
         let took = self.take(event, log, proof.as_ref()).map_err(|e| {
             crate::Error(format!(
                 "the store holds the registry event {said}, which does not hold: {}",
-                e.0
+                e.error.0
             ))
         })?;
         match took {

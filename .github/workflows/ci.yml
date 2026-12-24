@@ -1825,6 +1825,82 @@ jobs:
         if: always()
         run: cat "$RUNNER_TEMP/openkeri-witness.log" || true
 
+  # A vLEI credential chain made afresh with GLEIF's own tooling and verified by this crate:
+  # GLEIF's keripy (`gleif-keri`), its schema server (`vlei`), its workflow script
+  # (GLEIF-IT/qvi-software) and the published schemas (WebOfTrust/vLEI). The root delegates to
+  # the GLEIF External Delegated AID, which delegates to the qualified vLEI issuer; the
+  # credentials run from the issuer's own through the legal entity's to both role credentials.
+  # Every link verifies, and with a link revoked, it and every link below it are refused.
+  # interop/vlei/README.md draws the chain. The versions and commits are pinned together, since
+  # `vlei` names the one `gleif-keri` it runs with.
+  vlei:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # bash with pipefail: a failing command before `| tee` fails its step.
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: "1"
+      VLEI_CHAIN: ${{ github.workspace }}/target/vlei-chain
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install GLEIF's keripy and schema server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium23
+          pip install gleif-keri==1.2.19 vlei==1.0.7
+          pip freeze | grep -iE "^(gleif|vlei)"
+
+      - name: Fetch GLEIF's workflow script and the published schemas
+        run: |
+          fetch() { # REPOSITORY COMMIT DIRECTORY
+            git init -q "$3"
+            git -C "$3" fetch -q --depth 1 "https://github.com/$1" "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+          }
+          fetch GLEIF-IT/qvi-software d8ca6822fc9e79cb4b88011dd104c2310eb117e4 "$RUNNER_TEMP/qvi-software"
+          fetch WebOfTrust/vLEI 6e1a33ddbf1537d1c7e12dc0dae409c2a58ffafa "$RUNNER_TEMP/vLEI"
+
+      - name: Build this crate's test and command line
+        run: |
+          cargo test --locked --test vlei_chain --no-run
+          cargo build --locked -p openkeri-cli
+
+      - name: GLEIF's tooling makes the chain, then revokes two links
+        run: interop/vlei/make-chain.sh "$RUNNER_TEMP/qvi-software" "$RUNNER_TEMP/vLEI" "$VLEI_CHAIN"
+
+      - name: This crate verifies every link, and refuses the chain with a revoked link
+        run: cargo test --locked --test vlei_chain -- --ignored --nocapture
+
+      # The same through the command line, a store for each revocation. `credential verify` exits
+      # with an error where the credential does not verify, so each refusal is read from its answer.
+      - name: This crate's command line verifies the chain, and refuses it once a link is revoked
+        run: interop/vlei/check-chain.sh target/debug/openkeri "$VLEI_CHAIN"
+
+      - name: The witnesses' and the schema server's logs
+        if: failure()
+        run: tail -n 200 "$VLEI_CHAIN"/logs/*.log || true
+
+      - name: Keep the chain that was not verified
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vlei-chain
+          path: |
+            target/vlei-chain/*.cesr
+            target/vlei-chain/summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
   # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is
   # another pair. KERIA is GLEIF's image on Docker Hub (`gleif/keria`); its newest version is

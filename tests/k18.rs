@@ -768,12 +768,41 @@ fn the_json_interface_gives_what_a_log_waits_on_and_takes_proofs_with_a_stream()
     let proof = merkle::proof("E", &leaves, 0).unwrap();
 
     let without = ask("party.open", json!({}))["party"].as_u64().unwrap();
-    let refused = ask("party.take", json!({ "party": without, "stream": stream }));
-    assert_eq!(refused["refused"].as_array().unwrap().len(), 1, "{refused}");
+    // Without the proof nothing shows the event's anchor, so it waits. The proof may come after
+    // it, to a party opened again from its records.
+    let taken = ask("party.take", json!({ "party": without, "stream": stream }));
+    assert_eq!(taken["refused"], json!([]), "{taken}");
+    assert_eq!(
+        taken["taken"].as_array().unwrap().last().unwrap()["outcome"],
+        "escrowed",
+        "{taken}"
+    );
     assert_eq!(
         ask("party.proofs", json!({ "party": without, "registry": rd }))["held"],
         false
     );
+    let proofs = json!({ rd.as_str(): { "0": proof.to_json() } });
+    let without = opened_again(without);
+    ask(
+        "party.take",
+        json!({ "party": without, "stream": "", "proofs": proofs }),
+    );
+    let held = ask("party.proofs", json!({ "party": without, "registry": rd }));
+    assert_eq!(held["proofs"], json!({ "0": proof.to_json() }));
+
+    // The proof is kept beside an event that waits for its issuer's log.
+    let early = ask("party.open", json!({}))["party"].as_u64().unwrap();
+    let event = std::str::from_utf8(&rip.raw).unwrap();
+    let taken = ask(
+        "party.take",
+        json!({ "party": early, "stream": event, "proofs": proofs }),
+    );
+    assert_eq!(taken["taken"][0]["outcome"], "escrowed", "{taken}");
+    let early = opened_again(early);
+    let log = stream.strip_suffix(event).unwrap();
+    ask("party.take", json!({ "party": early, "stream": log }));
+    let held = ask("party.proofs", json!({ "party": early, "registry": rd }));
+    assert_eq!(held["proofs"], json!({ "0": proof.to_json() }));
 
     let with = ask("party.open", json!({}))["party"].as_u64().unwrap();
     let taken = ask(
@@ -783,4 +812,82 @@ fn the_json_interface_gives_what_a_log_waits_on_and_takes_proofs_with_a_stream()
     assert_eq!(taken["refused"], json!([]), "{taken}");
     let held = ask("party.proofs", json!({ "party": with, "registry": rd }));
     assert_eq!(held["proofs"], json!({ "0": proof.to_json() }));
+}
+
+/// A party opened from the records of another.
+fn opened_again(party: u64) -> u64 {
+    let records = ask("party.export", json!({ "party": party }))["records"].clone();
+    ask("party.open", json!({ "records": records }))["party"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The events of a registry of the specification may come in any order, and before the log that
+/// anchors them. Each waits for what it lacks, with the blocks attached to it, and an event that
+/// can never hold is refused at once.
+#[test]
+fn a_registry_of_the_specification_that_comes_early_waits_for_its_log() {
+    let format = Format::v2(Kind::Json);
+    let credential = openkeri::cesr::digest(b"a credential");
+    let mut issuer = Controller::new(3, Controller::terms(3));
+    let nonce = "0ABhY2Rjc3BlY3dvcmtyYXcw";
+    let rip = registry::incept(&issuer.pre, nonce, NOW, format).unwrap();
+    let rd = rip.said().to_string();
+    let block = registry::Blinded::new(nonce, &credential, "issued").unwrap();
+    let bup = registry::blind_update(&rd, 1, &rd, NOW, &block.d, format).unwrap();
+    let upd = registry::update(&rd, 2, bup.said(), NOW, &credential, "revoked", format).unwrap();
+    let mut log = String::new();
+    issuer.anchor(vec![rip.anchor().unwrap()]);
+    issuer.anchor(vec![bup.anchor().unwrap()]);
+    for message in &issuer.sent {
+        log += &message.encode().unwrap();
+    }
+    let sent = issuer.sent.len();
+    issuer.anchor(vec![upd.anchor().unwrap()]);
+    let last: String = issuer.sent[sent..]
+        .iter()
+        .map(|message| message.encode().unwrap())
+        .collect();
+    let text = |event: &registry::Transaction| String::from_utf8(event.raw.clone()).unwrap();
+    let blinded = text(&bup) + &block.attachment().unwrap();
+    let state = |party: u64| {
+        ask(
+            "party.registry",
+            json!({ "party": party, "registry": rd, "credential": credential }),
+        )["stated"]["state"]
+            .clone()
+    };
+
+    // The latest event first, and all of them before the log, in one stream.
+    let party = ask("party.open", json!({}))["party"].as_u64().unwrap();
+    let stream = format!("{}{blinded}{}{log}{last}", text(&upd), text(&rip));
+    let taken = ask("party.take", json!({ "party": party, "stream": stream }));
+    assert_eq!(taken["refused"], json!([]), "{taken}");
+    for event in 0..3 {
+        assert_eq!(taken["taken"][event]["outcome"], "escrowed", "{taken}");
+    }
+    assert_eq!(state(party), "revoked");
+
+    // One at a time, with the party opened from its records after each: what waits is kept, and
+    // the block with it, and nothing is stated that the log does not anchor.
+    let mut party = ask("party.open", json!({}))["party"].as_u64().unwrap();
+    for event in [text(&upd), blinded.clone(), text(&rip)] {
+        ask("party.take", json!({ "party": party, "stream": event }));
+        party = opened_again(party);
+        assert_ne!(state(party), "issued");
+        assert_ne!(state(party), "revoked");
+    }
+    ask("party.take", json!({ "party": party, "stream": log }));
+    assert_eq!(state(party), "issued", "the revocation has no anchor yet");
+    party = opened_again(party);
+    ask("party.take", json!({ "party": party, "stream": last }));
+    assert_eq!(state(party), "revoked");
+
+    // An event that names another event as the one before it is refused, and does not wait.
+    let other = registry::update(&rd, 3, &rd, NOW, &credential, "issued", format).unwrap();
+    issuer.anchor(vec![other.anchor().unwrap()]);
+    let stream = issuer.sent.last().unwrap().encode().unwrap() + &text(&other);
+    let taken = ask("party.take", json!({ "party": party, "stream": stream }));
+    assert_eq!(taken["refused"].as_array().unwrap().len(), 1, "{taken}");
+    assert_eq!(state(party), "revoked");
 }

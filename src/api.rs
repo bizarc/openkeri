@@ -189,6 +189,11 @@
 //! carries for it, as keripy does; each is listed with `part_of`, the grant. A message whose signer's log
 //! is not held waits, and `released` lists what a later call let through.
 //!
+//! An event of either kind of registry that comes before its anchor, its
+//! registry or the event before it has the outcome `escrowed`, as a key event
+//! has: it is held, and taken in once a later message or call brings what it
+//! lacks.
+//!
 //! An event whose backers are ledger registrars waits until enough of their
 //! ledgers hold it. The interface reads no ledger: the caller reads the
 //! entries `party.wanted` lists, each on its registrar's ledger, and reports

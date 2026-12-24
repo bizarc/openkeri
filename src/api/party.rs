@@ -484,17 +484,14 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
         }
         "rip" | "upd" | "bup" => {
             let event = registry::Transaction::from_sad(message.event.ked.clone())?;
-            let rd = event.registry().to_string();
-            c.states.process(event, &c.log)?;
             // The blocks attached open the registry's blinded updates for whoever holds them.
-            for block in message.blinded {
-                c.states.disclose(&rd, block)?;
-            }
-            json!({ "outcome": "accepted" })
+            registry_outcome(c.states.receive(event, message.blinded, &c.log)?)
         }
         ilk if observer::is_registry_event(ilk) => {
-            c.registries.process_message(&message, &c.log)?;
-            json!({ "outcome": "accepted" })
+            // What waits, for its anchor or for the registry, is held as a key event is: a chain
+            // that comes with its last credential first has each registry before the logs that
+            // approve its issuer.
+            registry_outcome(c.registries.receive(message, &c.log)?)
         }
         "rpy" if route.starts_with("/end/role/") || route == "/loc/scheme" => {
             match c.endpoints.process(&message, &c.log)? {
@@ -519,6 +516,13 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
         "exn" | "xip" => checked(&c.exchanges.accept(&message, &c.log)?),
         _ => checked(&c.escrow.offer(message, &c.log)?),
     })
+}
+
+fn registry_outcome(outcome: tel::Outcome) -> Value {
+    json!({ "outcome": match outcome {
+        tel::Outcome::Accepted => "accepted",
+        tel::Outcome::Waits(_) => "escrowed",
+    } })
 }
 
 fn take(party: &mut Party, args: &Args) -> Result<Value> {
@@ -572,6 +576,8 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
                     Err(e) => refused.push(json!({ "message": name, "reason": e.0 })),
                 }
             }
+            c.registries.retry(&c.log);
+            c.states.retry(&c.log);
             let mut released = Vec::new();
             for freed in c.escrow.retry(&c.log) {
                 released.push(match freed {

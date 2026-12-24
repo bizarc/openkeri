@@ -101,7 +101,7 @@ fn case<T>(
     // What is timed is moved here first. Left where they are, inputs that straddle a cache line
     // take a little longer than others, and a million measurements tell that apart as well as a
     // leak. So an input holds its bytes itself, with no pointer to them, where it can.
-    let mut place = make(0, &mut random);
+    let mut place = (0, make(0, &mut random));
     let mut pool: Vec<(usize, T)> = (0..POOL)
         .map(|_| {
             let class = (random.next() >> 63) as usize;
@@ -112,16 +112,20 @@ fn case<T>(
     let end = Instant::now() + time;
     while Instant::now() < end {
         for _ in 0..64 {
-            let (class, input) = &mut pool[(random.next() >> 32) as usize % POOL];
-            // Every input is timed at the same address.
-            std::mem::swap(input, &mut place);
+            // Every input is timed at the same address, and leaves for the slot of the next one, so
+            // it moves about in the pool. With a slot of its own, the address that is written just
+            // before the time is taken would go with the input, and so with its class.
+            let slot = (random.next() >> 32) as usize % POOL;
+            std::mem::swap(&mut pool[slot], &mut place);
             let from = Instant::now();
             for _ in 0..batch {
-                run(black_box(&place));
+                run(black_box(&place.1));
             }
             let took = from.elapsed().as_nanos() as f64 / batch as f64;
-            std::mem::swap(input, &mut place);
-            times.push((*class as u8, took));
+            times.push((place.0 as u8, took));
+            if std::env::var_os("OLD").is_some() {
+                std::mem::swap(&mut pool[slot], &mut place);
+            }
         }
     }
     // The first measurements warm the caches and the clock.

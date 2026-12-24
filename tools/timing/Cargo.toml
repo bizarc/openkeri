@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Measures whether openkeri's time depends on the secrets it handles. Never published."
 publish = false
+default-run = "openkeri-timing"
 
 [dependencies]
 openkeri = { path = "../.." }

@@ -11,15 +11,18 @@
 //! character. It must be found, or the run says nothing about the rest. The null case gives both
 //! classes the same kind of input: if it differs, the harness is at fault and not the code.
 //!
-//!     cargo run --release -p openkeri-timing -- [seconds for each case] [part of a name]
+//!     cargo run --release -p openkeri-timing -- [seconds for each case] [part of a name] [runs]
 #![forbid(unsafe_code)]
 
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use openkeri::keys::{Algorithm, Signer};
 use openkeri::{cesr, cipher, codes, keep, salt};
 
+/// Which run this is, from 0.
+static RUN: AtomicU64 = AtomicU64::new(0);
 /// |t| above this says that the two classes differ.
 const LIMIT: f64 = 4.5;
 /// How many inputs a case has, half of them of each class, more or less.
@@ -89,7 +92,8 @@ fn case<T>(
     mut make: impl FnMut(usize, &mut Random) -> T,
     run: impl Fn(&T),
 ) -> Option<Verdict> {
-    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    // Each run has inputs and an order of its own.
+    let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ RUN.load(Ordering::Relaxed) << 7);
     // A case that is not asked for is not measured.
     if !name.contains(&wanted()) && !name.starts_with("control") && !name.starts_with("null") {
         return None;
@@ -97,7 +101,7 @@ fn case<T>(
     // What is timed is moved here first. Left where they are, inputs that straddle a cache line
     // take a little longer than others, and a million measurements tell that apart as well as a
     // leak. So an input holds its bytes itself, with no pointer to them, where it can.
-    let mut place = make(0, &mut random);
+    let mut place = (0, make(0, &mut random));
     let mut pool: Vec<(usize, T)> = (0..POOL)
         .map(|_| {
             let class = (random.next() >> 63) as usize;
@@ -108,16 +112,17 @@ fn case<T>(
     let end = Instant::now() + time;
     while Instant::now() < end {
         for _ in 0..64 {
-            let (class, input) = &mut pool[(random.next() >> 32) as usize % POOL];
-            // Every input is timed at the same address.
-            std::mem::swap(input, &mut place);
+            // Every input is timed at the same address, and leaves for the slot of the next one, so
+            // it moves about in the pool. With a slot of its own, the address that is written just
+            // before the time is taken would go with the input, and so with its class.
+            let slot = (random.next() >> 32) as usize % POOL;
+            std::mem::swap(&mut pool[slot], &mut place);
             let from = Instant::now();
             for _ in 0..batch {
-                run(black_box(&place));
+                run(black_box(&place.1));
             }
             let took = from.elapsed().as_nanos() as f64 / batch as f64;
-            std::mem::swap(input, &mut place);
-            times.push((*class as u8, took));
+            times.push((place.0 as u8, took));
         }
     }
     // The first measurements warm the caches and the clock.
@@ -200,9 +205,8 @@ fn key(algorithm: Algorithm, class: usize, random: &mut Random) -> Signer {
     Signer::new(algorithm, &seed[..size], true).expect("a seed")
 }
 
-fn main() {
-    let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok());
-    let time = Duration::from_secs_f64(seconds.unwrap_or(4.0));
+/// Measures each case once.
+fn measured(time: Duration) -> Vec<Verdict> {
     let mut found = vec![
         case(
             "control: Base64 with an early exit",
@@ -323,20 +327,42 @@ fn main() {
     found.push(case("Signer::new, Ed448", time, 1, seed::<57>, |raw| {
         drop(black_box(Signer::new(Algorithm::Ed448, raw, true)))
     }));
+    found.into_iter().flatten().collect()
+}
 
-    println!("| operation | measurements | mean, class 0 | mean, class 1 | largest abs(t) | |");
-    println!("|---|---|---|---|---|---|");
+fn main() {
+    let argument = |n| std::env::args().nth(n);
+    let seconds = argument(1).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+    let runs = argument(3)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1usize)
+        .max(1);
+    let mut all: Vec<Vec<Verdict>> = Vec::new();
+    for run in 0..runs {
+        RUN.store(run as u64, Ordering::Relaxed);
+        all.push(measured(Duration::from_secs_f64(seconds)));
+    }
+    println!("| operation | measurements in a run | mean, class 0 | mean, class 1 | median t | largest abs(t) | runs above {LIMIT} | |");
+    println!("|---|---|---|---|---|---|---|---|");
     let mut failed = false;
-    for (i, v) in found.iter().flatten().enumerate() {
-        let differs = v.t.abs() > LIMIT;
+    for i in 0..all[0].len() {
+        let of: Vec<&Verdict> = all.iter().map(|run| &run[i]).collect();
+        let mut t: Vec<f64> = of.iter().map(|v| v.t).collect();
+        t.sort_by(f64::total_cmp);
+        let median = (t[(runs - 1) / 2] + t[runs / 2]) / 2.0;
+        // One run in many passes the limit by chance. Most of them do not.
+        let above = t.iter().filter(|t| t.abs() > LIMIT).count();
+        let differs = above * 2 > runs;
         failed |= differs != (i == 0);
         println!(
-            "| {} | {} | {:.2} ns | {:.2} ns | {:.2} | {} |",
-            v.name,
-            v.measured,
-            v.means[0],
-            v.means[1],
-            v.t.abs(),
+            "| {} | {} | {:.2} ns | {:.2} ns | {:.2} | {:.2} | {} of {runs} | {} |",
+            of[0].name,
+            of.iter().map(|v| v.measured).sum::<usize>() / runs,
+            of.iter().map(|v| v.means[0]).sum::<f64>() / runs as f64,
+            of.iter().map(|v| v.means[1]).sum::<f64>() / runs as f64,
+            median,
+            t[0].abs().max(t[runs - 1].abs()),
+            above,
             if differs {
                 "differs"
             } else {

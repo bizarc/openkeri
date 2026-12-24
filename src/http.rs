@@ -1566,12 +1566,17 @@ pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> 
     if !witness.codes.is_admitted(&state.pre) {
         return Response::refused(400, format!("{} is not valid for this witness", state.pre));
     }
-    let secret = match fields.get("secret").map(|s| std::str::from_utf8(s)) {
-        Some(Ok(secret)) => Some(secret),
-        Some(Err(_)) => return Response::refused(400, "'secret' is not text"),
+    let secret = match fields.get("secret").map(|s| crate::wipe::ascii(s)) {
+        Some(Some(secret)) => Some(secret),
+        Some(None) => return Response::refused(400, "'secret' is not text"),
         None => None,
     };
-    let issued = match witness.codes.issue(&own, &state.pre, &state.keys, secret) {
+    let issued = match witness.codes.issue(
+        &own,
+        &state.pre,
+        &state.keys,
+        secret.as_ref().map(|s| s.as_str()),
+    ) {
         Ok(issued) => issued,
         Err(e) => return Response::refused(400, e),
     };

@@ -574,10 +574,7 @@ fn seal(aeid: &str, secret: &str, source: &mut Source) -> Result<String> {
 #[cfg(feature = "x25519")]
 fn open(seed: &str, cipher: &str) -> Result<Zeroizing<String>> {
     let plain = crate::cipher::decrypt(cipher, &crate::cipher::private_from_seed(seed)?)?;
-    match std::str::from_utf8(&plain) {
-        Ok(text) => Ok(Zeroizing::new(text.to_string())),
-        Err(_) => err("the cipher does not hold a primitive"),
-    }
+    crate::wipe::ascii(&plain).ok_or_else(|| Error("the cipher does not hold a primitive".into()))
 }
 
 #[cfg(not(feature = "x25519"))]

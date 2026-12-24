@@ -211,20 +211,16 @@ impl Codes {
         let seed = signer
             .decrypt(sealed)
             .map_err(|e| crate::Error(format!("the witness's key did not open the secret: {e}")))?;
-        let Ok(text) = std::str::from_utf8(&seed)
-            .map_err(|e| crate::Error(e.to_string()))
-            .and_then(|seed| cesr::decode_as("A", seed))
-        else {
+        let raw = crate::wipe::ascii(&seed)
+            .and_then(|seed| cesr::decode_as("A", &seed).ok())
+            .map(zeroize::Zeroizing::new);
+        let key = raw
+            .and_then(|raw| crate::wipe::ascii(&raw))
+            .and_then(|text| base32_decode(&text).ok())
+            .map(zeroize::Zeroizing::new);
+        let Some(key) = key else {
             return Ok(false);
         };
-        let text = zeroize::Zeroizing::new(text);
-        let Ok(key) = std::str::from_utf8(&text)
-            .map_err(|e| crate::Error(e.to_string()))
-            .and_then(base32_decode)
-        else {
-            return Ok(false);
-        };
-        let key = zeroize::Zeroizing::new(key);
         let step = (at / 1_000_000).div_euclid(STEP);
         Ok(u64::try_from(step).is_ok_and(|step| {
             // How long the code is, is known to whoever sent it. Where it differs is not.

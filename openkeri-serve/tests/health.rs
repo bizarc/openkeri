@@ -462,7 +462,7 @@ async fn a_slow_key_does_not_hold_up_the_health_route() {
     let running = run_with_key(Kind::Witness, &settings, key).await.unwrap();
     let icp = incept(&Inception {
         witnesses: vec![witness],
-        witness_threshold: 1u64.into(),
+        witness_threshold: 1,
         ..Inception::single(
             &Signer::from_seed(&[1; 32], true).public_key(),
             &key_digest(&Signer::from_seed(&[2; 32], true).public_key()),

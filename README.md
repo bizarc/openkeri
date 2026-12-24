@@ -192,9 +192,8 @@ Limits of what is built:
     bytes on the stack;
   - a witness-code secret on its way through the HTTP and TLS buffers of
     `openkeri-net`;
-  - what a store holds in the clear, in the pages `redb` keeps: a keeper
-    with no passcode, and the salt of a blindable registry on the command
-    line;
+  - what a store holds in the clear, in the pages `redb` keeps, such as a
+    keeper with no passcode;
   - the copies `clap` makes of `openkeri keeper new --salt`, and a secret the
     terminal shows.
 - **A witness's or a watcher's key may be held elsewhere.** `keys::Sign`

@@ -555,7 +555,7 @@ pub fn cut(bytes: &[u8]) -> (usize, usize) {
                     Frame::Message(_) => true,
                     Frame::Group(group) => matches!(
                         (group.table, group.counter.letter()),
-                        (Table::V2, 'F' | 'G' | 'H') | (Table::V1, 'W')
+                        (Table::V2, 'F'..='H') | (Table::V1, 'W')
                     ),
                     Frame::GenusVersion(_) => false,
                 };

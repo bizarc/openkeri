@@ -44,6 +44,47 @@ A controller is given the witness's introduction,
 `https://witness.example/oobi/{identifier}/controller`, names the
 identifier among its witnesses, and posts its events.
 
+## Get it
+
+- **From crates.io:** `cargo install openkeri-serve --locked`.
+- **A binary.** Each release after 0.11.0 has one for Linux (x86-64 and arm64, with glibc 2.35 or later) and macOS
+  (Intel and Apple silicon, 11 or later), and a `SHA256SUMS.txt` to check
+  them against: `sha256sum --check --ignore-missing SHA256SUMS.txt`. The
+  binaries for macOS are not notarized.
+- **A container image**, `ghcr.io/bizarc/openkeri-serve`, for Linux on
+  x86-64 and arm64, for each release after 0.11.0, with the version as its
+  tag. `docker build .` at the
+  top of the repository makes the same from the source.
+
+## In a container
+
+One image runs every service: the service is the first argument. The
+image has no shell, and runs as the user 65532, not as root.
+
+```sh
+IMAGE=ghcr.io/bizarc/openkeri-serve:VERSION
+docker volume create witness
+docker run --rm -v witness:/data $IMAGE key witness.key   # prints the identifier
+docker run -d --name witness --restart unless-stopped \
+  -v witness:/data -v ./witness.json:/data/config.json:ro \
+  -p 5642:5642 -p 5632:5632 $IMAGE witness config.json
+```
+
+- **Keep `/data` on a volume.** The key and the store are there. Without
+  one they go with the container, and a witness that lost its store no
+  longer knows which events it saw first. A directory of the host that is
+  mounted there must be one the user 65532 can write to.
+- **The configuration is `/data/config.json`** for the image's health
+  check, which runs `openkeri-serve health /data/config.json`. With
+  another path, give the container a health check of its own. The user
+  65532 must be able to read it. `http` needs
+  a fixed port.
+- **Run one container on a store.** A second one cannot open it.
+- **Stop it with time to close its store.** `docker stop` sends the
+  SIGTERM it waits for.
+- An orchestrator that does not use the image's health check can ask
+  `GET /health` ([Health](#health)).
+
 ## Settings
 
 The configuration is one JSON object. A relative path is under the

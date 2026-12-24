@@ -85,6 +85,16 @@ jobs:
       - name: Test the store and the command line
         run: cargo test --locked --no-fail-fast -p openkeri-store -p openkeri-cli
 
+  # The container image of openkeri-serve: it builds, and each service in it turns healthy and
+  # answers its health route.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image and try each service in it
+        run: tools/image/check.sh
+
   # The ACDC version 2 vectors in tests/data/acdc-v2-keripy/ are what the pinned keripy makes:
   # the script makes them again and fails on any difference. tests/acdc_v2_keripy.rs, run by
   # `check`, holds this crate to them.

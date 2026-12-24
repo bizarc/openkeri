@@ -4,8 +4,8 @@ What was checked in openkeri, with the command for each result, the machine, and
 not show. 24 December 2026, with rustc 1.101.0, at commit
 [`7a15e4a`](https://github.com/bizarc/openkeri/commit/7a15e4adba79d18a505c4250397c2af8c029739b). The
 crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESULTS.md),
-[openkeri-store](openkeri-store/RESULTS.md), [openkeri-serve](openkeri-serve/RESULTS.md) and
-[openkeri-cli](openkeri-cli/RESULTS.md).
+[openkeri-store](openkeri-store/RESULTS.md), [openkeri-serve](openkeri-serve/RESULTS.md),
+[openkeri-cli](openkeri-cli/RESULTS.md) and [openkeri-vlei](openkeri-vlei/RESULTS.md).
 
 **The fixes below are in release 0.14.1.** A user of 0.14.0 or earlier does not have them.
 

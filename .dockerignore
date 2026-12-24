@@ -9,6 +9,7 @@
 !openkeri-net
 !openkeri-serve
 !openkeri-store
+!openkeri-vlei
 !tools/stress
 !tools/timing
 **/target

@@ -172,6 +172,9 @@ Decided by the owner on 6 December 2026.
   in this repository that depend on this one. Each is published when it has
   working code, not before. The three are now published: `openkeri-store`,
   `openkeri-net` and `openkeri-serve`.
+- **The rules of the vLEI are a sibling crate too.** `openkeri-vlei` holds GLEIF's
+  governance framework, so this crate stays free of any one ecosystem. Decided on
+  16 December 2026.
 - **New primitives come from vetted crates.** The other curves and hashes,
   CBOR, MessagePack, Argon2 and JSON Schema validation are not written here.
   Each heavy piece sits behind a feature that is on by default, so a plain

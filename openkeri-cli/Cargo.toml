@@ -18,6 +18,7 @@ path = "src/main.rs"
 openkeri = { path = "..", version = "0.14.1" }
 openkeri-net = { path = "../openkeri-net", version = "0.12.0" }
 openkeri-store = { path = "../openkeri-store", version = "0.13.0" }
+openkeri-vlei = { path = "../openkeri-vlei", version = "0.1.0" }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "derive", "env", "wrap_help"] }
 rpassword = "7"
 serde_json = { version = "1", features = ["preserve_order"] }

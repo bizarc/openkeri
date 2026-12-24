@@ -1,0 +1,19 @@
+[package]
+name = "openkeri-vlei"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "Whether a credential is a valid vLEI, of which type, for which legal entity, and why or why not: the rules of GLEIF's vLEI Ecosystem Governance Framework over openkeri's verification."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "acdc", "vlei", "lei", "credentials"]
+categories = ["authentication", "cryptography"]
+
+[dependencies]
+openkeri = { path = "..", version = "0.14.1", default-features = false, features = ["schema"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+openkeri = { path = ".." }
+proptest = { version = "1", default-features = false, features = ["std"] }

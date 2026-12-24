@@ -97,3 +97,46 @@ page is given.
 | A juror checks a receipt of the other version against the witnesses that version names | `attacks_trust::a_juror_checks_a_receipt_of_the_other_rotation_against_the_witnesses_it_names` | The other rotation cuts a witness and adds one |
 | A controller party reopens with the local events it took, its own names known from the start of the replay | `api::a_controller_party_reopens_with_what_it_took_from_a_local_source` | The records lose the table of its own names, and `own` is given again |
 | A log opened with names of its own writes those its store lacks | `attacks_trust::a_log_opened_with_names_of_its_own_writes_them_to_its_store` | Opened by `Log::open_owning` and `Log::open_through_owning` on an empty store, then opened with no name given |
+
+## The rules of a vLEI
+
+What `openkeri-vlei` holds a vLEI to. Each test is in
+`openkeri-vlei/tests/rules.rs`. It starts from a chain that keeps every rule,
+and expects the rule it breaks to fail and no other. The one exception is
+noted.
+
+| Rule | Test | What the test changes |
+|---|---|---|
+| `type`: the schema is one of the six published | `rule_type_another_schema` | The role credential names another schema |
+| `disclosed`: the attributes and the edges are given in full | `rule_disclosed_attributes_or_edges_by_digest` | One, then the other, is given by its digest |
+| `schema`: the credential validates against its schema | `rule_schema_an_attribute_it_does_not_have`, `rule_schema_a_date_that_is_none` | An attribute more; `dt` is not a date |
+| `digests`: the attributes and the rules hold their own digests | `rule_digests_attributes_without_their_own` | The attributes without `d`, which the schema allows |
+| `rules`: the clauses of the type, by their exact text | `rule_rules_the_digest_of_the_issuing_scripts`, `rule_rules_none_at_all` | The digest GLEIF's scripts state, for each type; no rules section in the QVI credential, which its schema allows |
+| ... and nothing else | `rule_rules_another_text_or_one_more` | Another text, then a clause more. The schema refuses both too |
+| `chain`: the one edge names a credential that is held, of the right type | `rule_chain_a_credential_withheld`, `rule_chain_a_credential_of_another_type` | The authorization is withheld; the edge names the legal entity's credential |
+| `external-issuer`: a GEDA the policy names issued the QVI credential | `rule_external_issuer_one_the_policy_does_not_name` | The policy names another GEDA of the root, then no root |
+| `root-delegation`: the root delegates the GEDA | `rule_root_delegation_another_root` | The policy names another root |
+| `qvi-delegation`: a GEDA delegates the QVI | `rule_qvi_delegation_none_or_by_another` | The QVI is not delegated, then is delegated by the root itself |
+| `issuer`: the issuer is the holder of the credential above | `rule_issuer_another_qvi` | Another QVI issues the role |
+| `authorization-recipient`: the authorization goes to the legal entity's own QVI | `rule_authorization_recipient_another_qvi` | It goes to another QVI, which issues the role |
+| `lei`: the form and the check digits | `rule_lei_check_digits_that_do_not_hold` | The last digit, in every credential below the QVI's |
+| `lei-chain`: the LEI of the credential above | `rule_lei_chain_another_legal_entitys` | Another LEI, in each authorization and each role |
+| `grace-period`: 90 days or more | `rule_grace_period_shorter_than_90_days` | 89 days; 90 is accepted |
+| `holder`: an identifier whose keys can rotate | `rule_holder_an_identifier_that_cannot_rotate` | A key that cannot rotate; an abandoned identifier; a text that is no identifier |
+| `named`: a name and a role | `rule_named_a_blank_name_or_role` | One, then the other, is blank |
+| `authorized-holder`: the person the authorization names | `rule_authorized_holder_another_person` | Another holder |
+| `authorized-name` | `rule_authorized_name_another` | Another name |
+| `authorized-role` | `rule_authorized_role_another` | Another role |
+| `not-revoked`: the credential and each above it | `rule_not_revoked_anywhere_in_the_chain` | Each of the four links is revoked, one at a time |
+| `verifies`: openkeri verifies the credential | `rule_verifies_no_registry_shows_it` | The registries are not held |
+| `accepted-type` | `rule_accepted_type` | The policy accepts official roles alone |
+| `accepted-role` | `rule_accepted_role` | The policy accepts another role; the credential states none |
+| `accepted-lei` | `rule_accepted_lei` | The policy accepts another LEI |
+| `state-age`: no older than the policy allows | `rule_state_age_too_old_unknown_or_in_the_future` | A microsecond too old; not known; later than now |
+| `gleif-keys`: several keys, and none signs alone | `rule_gleif_keys_one_key_or_one_that_signs_alone` | The GEDA has one key; a threshold of one in the GEDA, then in the root |
+| `gleif-witnesses`: 5 or more, and a sufficient threshold | `rule_gleif_witnesses_too_few_or_a_low_threshold` | 4 witnesses; a threshold of 3 of 5 |
+| `qvi-keys`: 3 or more, and none signs alone | `rule_qvi_keys_too_few_or_one_that_signs_alone` | 2 keys; a threshold of one |
+| `qvi-witnesses`: 5 or more and a sufficient threshold, or a ledger registrar | `rule_qvi_witnesses_too_few_or_a_low_threshold` | 4 witnesses; a threshold of 3 of 5 |
+| `qvi-delegates`: the QVI states `DND` | `rule_qvi_delegates_without_do_not_delegate` | The inception without it |
+| `le-keys`: of several keys, none signs alone | `rule_le_keys_several_and_one_signs_alone` | A threshold of one of two; a single key is accepted |
+| `signing-keys`: Ed25519 | `rule_signing_keys_of_another_algorithm` | The legal entity's keys are secp256k1 |

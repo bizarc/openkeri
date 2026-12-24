@@ -1836,7 +1836,7 @@ const NO_ROOT: &str = "No trusted root was checked: the report does not say whos
 
 /// The registries of this controller's own identifiers, each with the time now: it makes their
 /// events, so what it holds of them is current. Nothing here asks after any other's registry.
-fn own_registries(session: &Session) -> Result<Map<String, Value>> {
+pub(crate) fn own_registries(session: &Session) -> Result<Map<String, Value>> {
     let now = openkeri_net::now();
     Ok(records(session, REGISTRY)?
         .into_iter()

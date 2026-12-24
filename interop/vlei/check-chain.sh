@@ -48,11 +48,33 @@ for link in $links; do
   echo "$link: verifies under the GEDA alone"
 done
 
+# LINK RULE [OPTION...]: the first rule that fails, or "none" for a valid vLEI.
+vlei() {
+  local link="$1" rule="$2" answer
+  shift 2
+  answer="$("$cli" vlei verify "$(said "$link")" --root "$(identifier root)" --json "$@" || true)"
+  jq -se --arg rule "$rule" '.[0] | (.first_failure.rule // "none") == $rule
+    and .ok == ($rule == "none")' <<< "$answer" > /dev/null \
+    || { echo "$link: $rule was expected: $answer" >&2; exit 1; }
+  echo "$link: $([ "$rule" = none ] && echo a valid vLEI || echo "refused by the rule $rule")"
+}
+
+echo "== The chain, held to the rules of the vLEI"
+for link in $links; do
+  vlei "$link" none --external "$(identifier geda)" --report-key-rules
+done
+# GLEIF's script makes test identifiers with one witness.
+vlei oor gleif-witnesses --external "$(identifier geda)"
+vlei oor external-issuer --external "$(identifier qvi)" --report-key-rules
+
 echo "== The legal entity's credential revoked"
 take_chain le
 "$cli" credential import "$chain/le-revoked.cesr" > /dev/null
 expect qvi true
-for link in le oor_auth oor ecr_auth ecr; do expect "$link" false; done
+for link in le oor_auth oor ecr_auth ecr; do
+  expect "$link" false
+  vlei "$link" not-revoked --external "$(identifier geda)" --report-key-rules
+done
 
 echo "== The QVI's credential revoked"
 take_chain qvi

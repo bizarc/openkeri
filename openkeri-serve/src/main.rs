@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use openkeri_serve::{new_key, run, Config, Kind};
+use openkeri_serve::{new_key, probe, run, Config, Kind};
 
 const USAGE: &str = "\
 openkeri-serve: runnable KERI services
@@ -15,6 +15,11 @@ openkeri-serve: runnable KERI services
       Seals the store the configuration names, as it is: once for a store
       made before stores were sealed, or after putting back a copy on
       purpose. Seal only the latest copy, with no service running on it.
+
+  openkeri-serve health <configuration.json>
+      Asks the service that runs from the configuration on this host whether it
+      is healthy. The exit status is 0 where it is; otherwise it is 1, and the
+      reason is printed. A container's health check calls it.
 
   openkeri-serve <service> <configuration.json>
       Runs a service until it is interrupted or terminated (SIGINT or
@@ -36,6 +41,7 @@ async fn main() -> ExitCode {
     let outcome = match arguments.as_slice() {
         ["key", path] => new_key(path).map(|identifier| println!("{identifier}")),
         ["seal", path] => seal(path),
+        ["health", path] => Config::read(path).and_then(|config| probe(&config)),
         [service, path] => match Kind::named(service) {
             Some(kind) => serve(kind, path).await,
             None => {
@@ -82,6 +88,9 @@ async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
     eprintln!("{} listening on http://{}", kind.name(), running.http);
     if let Some(tcp) = running.tcp {
         eprintln!("{} listening on tcp://{tcp}", kind.name());
+    }
+    if let Some(metrics) = running.metrics {
+        eprintln!("{} counters on http://{metrics}/metrics", kind.name());
     }
     if let Some(identifier) = &running.identifier {
         eprintln!("identifier {identifier}");

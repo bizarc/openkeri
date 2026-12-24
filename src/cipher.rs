@@ -107,7 +107,7 @@ pub fn encrypt_secret(public: &str, secret: &str, once: &[u8; 32]) -> Result<Str
 /// The cipher of any bytes, as a variable-size primitive: family `C` for a stream, `D` for
 /// text-domain material, `E` for binary-domain material.
 pub fn encrypt(family: char, public: &str, plain: &[u8], once: &[u8; 32]) -> Result<String> {
-    if !matches!(family, 'C' | 'D' | 'E') {
+    if !matches!(family, 'C'..='E') {
         return err(format!("'{family}' is not a family of sealed box ciphers"));
     }
     Primitive::variable(family, &seal(public, plain, once)?)?.text()

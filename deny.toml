@@ -1,5 +1,9 @@
-# cargo-deny's policy for the dependencies of every crate in this workspace, checked in CI (the
-# dependencies job).
+# cargo-deny's policy for the dependencies of every crate in this workspace, of the fuzz targets and
+# of the site's Rust samples, checked in CI (the dependencies job).
+
+[graph]
+# Every feature, so that a dependency behind one is checked too.
+all-features = true
 
 [advisories]
 version = 2
@@ -33,6 +37,10 @@ allow = [
     "BSL-1.0",
 ]
 confidence-threshold = 0.9
+# Crates that no published crate contains, each with a license that is not in the list above.
+exceptions = [
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [bans]
 multiple-versions = "allow"
@@ -40,6 +48,47 @@ wildcards = "deny"
 # The sibling crates name this crate by path alone in their dev-dependencies, which crates.io
 # drops on publishing.
 allow-wildcard-paths = true
+
+# A build script runs on the machine that compiles the crate. A crate that has one and is not named
+# here fails the check, and so does a crate that ships a compiled program. DEPENDENCIES.md holds the
+# decision on each dependency, and tools/check-dependencies.py holds the lock files to it.
+[bans.build]
+executables = "deny"
+allow-build-scripts = [
+    "ahash",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "blake3",
+    "constant_time_eq",
+    "cpufeatures",
+    "crunchy",
+    "curve25519-dalek",
+    "generic-array",
+    "getrandom",
+    "httparse",
+    "jsonschema-value",
+    "libc",
+    "libfuzzer-sys",
+    "num-traits",
+    "parking_lot_core",
+    "proc-macro2",
+    "quote",
+    "radium",
+    "redb",
+    "ref-cast",
+    "rustix",
+    "rustls",
+    "rustversion",
+    "serde",
+    "serde_core",
+    "serde_json",
+    "unicode-general-category",
+    "wasm-bindgen",
+    "wasm-bindgen-shared",
+    "wit-bindgen",
+    "zerocopy",
+    "zmij",
+]
 
 [sources]
 unknown-registry = "deny"

@@ -40,6 +40,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use subtle::ConstantTimeEq;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use serde_json::{json, Value};
@@ -443,7 +444,7 @@ pub struct Lot {
 
 /// What the keeper knows of one identifier. Its salt is wiped when it is dropped, and `Debug`
 /// does not show it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Record {
     /// The number of the identifier's sequence among those the keeper made.
     pub pidx: u128,
@@ -457,6 +458,23 @@ pub struct Record {
     pub new: Lot,
     pub next: Lot,
 }
+
+/// The salt, which is in the clear without protection, is compared in a time that depends on its
+/// length alone.
+impl PartialEq for Record {
+    fn eq(&self, other: &Self) -> bool {
+        self.pidx == other.pidx
+            && self.algo == other.algo
+            && self.stem == other.stem
+            && self.tier == other.tier
+            && self.old == other.old
+            && self.new == other.new
+            && self.next == other.next
+            && bool::from(self.salt.as_bytes().ct_eq(other.salt.as_bytes()))
+    }
+}
+
+impl Eq for Record {}
 
 impl fmt::Debug for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

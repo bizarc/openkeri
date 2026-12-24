@@ -22,12 +22,11 @@
 
 use std::fmt;
 
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{err, Result};
 use crate::keys::Algorithm;
-
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 pub const SEED: &str = "A";
 pub const KEY_NON_TRANSFERABLE: &str = "B";
@@ -36,17 +35,49 @@ pub const DIGEST: &str = "E";
 pub const NUMBER: &str = "0A";
 pub const SIGNATURE: &str = "0B";
 
+/// -1 where `v` is above `n`, 0 where it is not. Both are between -256 and 256.
+fn above(v: i16, n: i16) -> i16 {
+    (n - v) >> 15
+}
+
+/// The value of a character of the alphabet, or -1. It is worked out by arithmetic, with no
+/// branch and no table, so its time does not depend on the character: text that is read may be a
+/// seed or a salt.
+fn sextet(c: u8) -> i16 {
+    let c = i16::from(c);
+    // `offset` added to the character where it is between `low` and `high`, and 0 where not.
+    let between =
+        |low: i16, high: i16, offset: i16| above(c, low - 1) & !above(c, high) & (c + offset);
+    // Each is one more than the value, so that no match leaves -1.
+    between(0x41, 0x5a, 1 - 0x41)
+        + between(0x61, 0x7a, 27 - 0x61)
+        + between(0x30, 0x39, 53 - 0x30)
+        + between(0x2d, 0x2d, 63 - 0x2d)
+        + between(0x5f, 0x5f, 64 - 0x5f)
+        - 1
+}
+
+/// The character of the low six bits of `n`, by arithmetic, as [`sextet`] reads it: what is
+/// written may be a secret, and a table would be read at a place the secret picks.
+fn character(n: u32) -> u8 {
+    let v = (n & 63) as i16;
+    // From `A` on; then the steps to `a`, `0`, `-` and `_`.
+    let c = v + 0x41 + (above(v, 25) & 6) - (above(v, 51) & 75) - (above(v, 61) & 13)
+        + (above(v, 62) & 49);
+    c as u8
+}
+
 fn value_of(c: u8) -> Result<u32> {
-    match ALPHABET.iter().position(|&a| a == c) {
-        Some(i) => Ok(i as u32),
-        None => err(format!(
+    match sextet(c) {
+        -1 => err(format!(
             "'{}' is not a Base64 URL-safe character",
             c as char
         )),
+        v => Ok(v as u32),
     }
 }
 
-/// URL-safe Base64 without padding.
+/// URL-safe Base64 without padding. Its time depends on the length of `bytes` alone.
 pub fn b64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -55,30 +86,42 @@ pub fn b64_encode(bytes: &[u8]) -> String {
             | *chunk.get(2).unwrap_or(&0) as u32;
         let chars = chunk.len() + 1;
         for i in 0..chars {
-            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            out.push(character(n >> (18 - 6 * i)) as char);
         }
     }
     out
 }
 
+/// The time depends on the length of the text alone, unless the text is refused: then it is read
+/// again, to name the first character that is wrong.
 fn b64_decode_ascii(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() % 4 == 1 {
         return err("Base64 text of this length encodes no whole number of bytes");
     }
-    // What is decoded may be a secret: it is wiped where the text is refused part way.
+    // What is decoded may be a secret: it is wiped where the text is refused.
     let mut out = Zeroizing::new(Vec::with_capacity(bytes.len() * 3 / 4));
+    // Negative once a character is not of the alphabet, and not zero once an unused bit is set.
+    let (mut foreign, mut unused) = (0i16, 0u32);
     for chunk in bytes.chunks(4) {
         let mut n = 0u32;
         for (i, &c) in chunk.iter().enumerate() {
-            n |= value_of(c)? << (18 - 6 * i);
+            let value = sextet(c);
+            foreign |= value;
+            n |= ((value & 63) as u32) << (18 - 6 * i);
         }
         let whole = chunk.len() - 1;
         for i in 0..whole {
             out.push((n >> (16 - 8 * i)) as u8);
         }
-        if whole < 3 && n & ((1 << (8 * (3 - whole))) - 1) != 0 {
-            return err("Base64 text has non-zero unused bits");
+        unused |= n & ((1 << (8 * (3 - whole))) - 1);
+    }
+    if foreign < 0 {
+        for &c in bytes {
+            value_of(c)?;
         }
+    }
+    if unused != 0 {
+        return err("Base64 text has non-zero unused bits");
     }
     Ok(std::mem::take(&mut *out))
 }
@@ -92,7 +135,7 @@ pub fn b64_decode(text: &str) -> Result<Vec<u8>> {
 pub fn int_to_b64(mut n: u64, length: usize) -> Result<String> {
     let mut chars = vec![b'A'; length];
     for slot in chars.iter_mut().rev() {
-        *slot = ALPHABET[(n & 63) as usize];
+        *slot = character((n & 63) as u32);
         n >>= 6;
     }
     if n != 0 {
@@ -248,12 +291,21 @@ pub fn full_size(code: &str) -> Result<usize> {
 ///
 /// Its bytes are not wiped when it is dropped, since most primitives are public. [`encode`] and
 /// [`decode_as`] leave no copy of theirs, and give a secret to a caller who wipes it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Primitive {
     pub code: String,
     pub soft: String,
     pub raw: Vec<u8>,
 }
+
+/// The raw bytes, which may be a secret, are compared in a time that depends on their length alone.
+impl PartialEq for Primitive {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code && self.soft == other.soft && bool::from(self.raw.ct_eq(&other.raw))
+    }
+}
+
+impl Eq for Primitive {}
 
 /// The codes of private material: the seeds of each algorithm, a salt (`0A` is any 128-bit
 /// number, a sequence number too), and an X25519 private key.
@@ -1071,4 +1123,59 @@ pub fn parse_counter(text: &str) -> Result<(char, usize)> {
         return err("the text starts with a genus and version code, not a count");
     }
     Ok((counter.letter(), counter.count as usize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    /// The arithmetic gives what the table says, for every byte there is.
+    #[test]
+    fn a_character_has_the_value_the_alphabet_gives_it() {
+        for c in 0..=255u8 {
+            let place = ALPHABET.iter().position(|&a| a == c);
+            assert_eq!(sextet(c), place.map_or(-1, |i| i as i16), "{c:#x}");
+        }
+        for (value, &c) in ALPHABET.iter().enumerate() {
+            assert_eq!(character(value as u32), c);
+            // Bits above the sixth are another character's.
+            assert_eq!(character(value as u32 | 0xffff_ffc0), c);
+        }
+    }
+
+    /// One wrong character is found and named wherever it stands, and so is a set unused bit.
+    #[test]
+    fn a_wrong_character_is_refused_at_every_place() {
+        let bytes: Vec<u8> = (0..32).map(|i| i * 7 + 3).collect();
+        for size in 0..=bytes.len() {
+            let text = b64_encode(&bytes[..size]);
+            assert_eq!(b64_decode(&text).unwrap(), &bytes[..size]);
+            for at in 0..text.len() {
+                let mut wrong = text.clone().into_bytes();
+                wrong[at] = b'+';
+                let refused = b64_decode_ascii(&wrong).unwrap_err().to_string();
+                assert_eq!(refused, "'+' is not a Base64 URL-safe character");
+            }
+        }
+        assert!(b64_decode("AB").is_err() && b64_decode("AAB").is_err());
+    }
+
+    #[test]
+    fn primitives_are_equal_where_every_part_is() {
+        let one = Primitive::new("A", &[7; 32]);
+        assert!(one == one.clone());
+        let mut last = [7; 32];
+        last[31] = 6;
+        let tag = |soft: &str| Primitive {
+            code: "X".into(),
+            soft: soft.into(),
+            raw: vec![],
+        };
+        assert!(one != Primitive::new("A", &last));
+        assert!(one != Primitive::new("A", &[7; 31]));
+        assert!(one != Primitive::new("J", &[7; 32]));
+        assert!(tag("abc") == tag("abc") && tag("abc") != tag("abd"));
+    }
 }

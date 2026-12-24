@@ -10,6 +10,7 @@
 !openkeri-serve
 !openkeri-store
 !tools/stress
+!tools/timing
 **/target
 **/*.redb
 **/*.key

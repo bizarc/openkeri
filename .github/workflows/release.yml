@@ -196,6 +196,50 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The archives and the image of one release, tried together, on each kind of Linux machine.
+  try:
+    needs: [plan, binaries, image]
+    if: contains(needs.plan.outputs.crates, 'openkeri-cli') && needs.plan.outputs.image == 'true'
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { arch: arm64, target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: dist
+      - name: Try them together
+        run: |
+          gunzip --stdout "dist/image-${{ matrix.arch }}.tar.gz" | docker load
+          tools/release/try.sh "openkeri-serve:${{ matrix.arch }}" dist/openkeri-cli-*.tar.gz
+
+  # What `publish-image` does, against a registry that ends with the job.
+  rehearse-image:
+    needs: image
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:2
+        ports: ["5000:5000"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          path: dist
+          merge-multiple: true
+      - name: Push the image to it
+        run: tools/release/push-image.sh localhost:5000/openkeri-serve 0.0.0 dist
+
   publish-binaries:
     needs: assets
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/openkeri-')
@@ -203,48 +247,36 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: assets
           path: dist
-      # The release may have been made by hand, with its notes, before this runs or during it.
       - name: Add the binaries to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          gh release view "${tag}" > /dev/null 2>&1 \
-            || gh release create "${tag}" --verify-tag --latest=false \
-              --title "${tag%-v*} ${tag##*-v}" \
-              --notes "Binaries for Linux and macOS. Check each file against SHA256SUMS.txt." \
-            || gh release view "${tag}" > /dev/null
-          gh release upload "${tag}" dist/*
+        run: tools/release/attach.sh "${GITHUB_REF_NAME}" dist
 
-  # Pushed only once both images were tried.
+  # Pushed only once both images were tried. The image is named after the repository, so that a
+  # copy of the repository publishes under a name of its own.
   publish-image:
     needs: image
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/openkeri-serve-v')
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: image-*
+          path: dist
           merge-multiple: true
       - name: Push the image
         env:
           TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME##*-v}"
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/openkeri-serve"
           echo "${TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          for arch in amd64 arm64; do
-            gunzip --stdout "image-${arch}.tar.gz" | docker load
-            docker tag "openkeri-serve:${arch}" "${image}:${version}-${arch}"
-            docker push "${image}:${version}-${arch}"
-          done
-          docker buildx imagetools create --tag "${image}:${version}" --tag "${image}:latest" \
-            "${image}:${version}-amd64" "${image}:${version}-arm64"
-          docker buildx imagetools inspect "${image}:${version}"
+          tools/release/push-image.sh "ghcr.io/${GITHUB_REPOSITORY}-serve" "${GITHUB_REF_NAME##*-v}" dist

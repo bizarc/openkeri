@@ -95,6 +95,17 @@ jobs:
       - name: Build the image and try each service in it
         run: tools/image/check.sh
 
+  # A witness whose key is in a PKCS#11 module, SoftHSM, and never leaves it.
+  hardware-module:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install SoftHSM and a tool that signs with it
+        run: sudo apt-get update && sudo apt-get install --yes softhsm2 opensc
+      - name: Sign with a key in the module
+        run: cargo test --locked -p openkeri-serve --test hardware_module -- --ignored --nocapture
+
   # The ACDC version 2 vectors in tests/data/acdc-v2-keripy/ are what the pinned keripy makes:
   # the script makes them again and fails on any difference. tests/acdc_v2_keripy.rs, run by
   # `check`, holds this crate to them.

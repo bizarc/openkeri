@@ -224,6 +224,9 @@ watcher or a ledger registrar with any key that implements
 is given. The configuration then has no `key`. Such a key can fail, and
 can be slow.
 
+`tests/hardware_module.rs` is an example: a witness whose key is in a
+PKCS#11 module, which CI runs with SoftHSM.
+
 - **Where it does not sign, nothing goes out unsigned.** The answer is
   `503` with the reason, also in the counters, and the request is sent
   again. An event is held all the same, as the first version seen, so no

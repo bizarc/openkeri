@@ -1,21 +1,41 @@
 name: release
 
-# Publishes the crate compiled to WebAssembly as a release asset, with a
-# SHA256SUMS.txt beside it, so a host can pin a version and check what it
-# downloads. Runs on a version tag; the tag must match Cargo.toml.
+# What a version tag publishes. The tag must match the crate's Cargo.toml.
 #
-# tools/repeatable/build.sh makes the assets, so anyone can build a tag again
-# and get the same SHA256SUMS.txt (tools/repeatable/README.md).
+# - `v*`, the core crate: the crate compiled to WebAssembly, with a
+#   SHA256SUMS.txt beside it, so a host can pin a version and check what it
+#   downloads. tools/repeatable/build.sh makes the assets, so anyone can
+#   build a tag again and get the same SHA256SUMS.txt
+#   (tools/repeatable/README.md).
+# - `openkeri-serve-v*` and `openkeri-cli-v*`: the crate's binary for Linux
+#   and macOS, with a SHA256SUMS.txt, on the tag's release. For
+#   openkeri-serve, the container image too, on GitHub's registry.
+#
+# Only the push of a tag publishes. On a pull request that changes what is
+# here, and when it is started by hand, the binaries and the images are
+# built and tried, and nothing leaves the run but its own artifacts.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "openkeri-serve-v*", "openkeri-cli-v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .dockerignore
+      - Dockerfile
+      - tools/image/**
+      - tools/release/**
+      - tools/repeatable/rust-version
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   wasm:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,3 +82,169 @@ jobs:
           gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" "openkeri-recovery-${version}.html" SHA256SUMS.txt \
             --title "openkeri ${version}" \
             --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. \`openkeri-recovery-${version}.html\` is the recovery page: it makes a recovery code, and signs the rotation that a code makes, on the device alone. Check each file against SHA256SUMS.txt."
+
+  # Which crates' binaries to build: the tag's crate, or both where nothing is published.
+  plan:
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      crates: ${{ steps.plan.outputs.crates }}
+      image: ${{ steps.plan.outputs.image }}
+      rust: ${{ steps.plan.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plan
+        id: plan
+        run: |
+          crates="openkeri-serve openkeri-cli"
+          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
+            crates="${GITHUB_REF_NAME%-v*}"
+            tools/release/version.sh "${crates}" "${GITHUB_REF_NAME}"
+          fi
+          image=false
+          if [[ " ${crates} " == *" openkeri-serve "* ]]; then image=true; fi
+          {
+            echo "crates=${crates}"
+            echo "image=${image}"
+            echo "rust=$(tr -d '[:space:]' < tools/repeatable/rust-version)"
+          } >> "${GITHUB_OUTPUT}"
+
+  # Each on a machine of its own kind, so that what is built is also run. The older Ubuntu, for
+  # the older C library its binaries then ask for.
+  binaries:
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.plan.outputs.rust }}
+          targets: ${{ matrix.target }}
+      - name: Build
+        env:
+          CRATES: ${{ needs.plan.outputs.crates }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          for crate in ${CRATES}; do
+            tools/release/build.sh "${crate}" "${TARGET}" dist
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # What a release would hold, put together on every run, so that publishing only uploads it.
+  assets:
+    needs: [plan, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        env:
+          CRATES: ${{ needs.plan.outputs.crates }}
+        run: |
+          cd dist
+          for crate in ${CRATES}; do
+            count="$(find . -name "${crate}-*.tar.gz" | wc -l)"
+            if [[ "${count}" -ne 4 ]]; then
+              echo "${crate} has ${count} archives, not 4" >&2
+              exit 1
+            fi
+          done
+          sha256sum -- *.tar.gz | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: dist
+          retention-days: 7
+
+  # The image for each kind of machine, built and tried on it by the script CI runs, and kept as
+  # a file, so that the image that is pushed is the one that was tried.
+  image:
+    needs: plan
+    if: needs.plan.outputs.image == 'true'
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image and try each service in it
+        run: |
+          tools/image/check.sh "openkeri-serve:${{ matrix.arch }}"
+          docker save "openkeri-serve:${{ matrix.arch }}" | gzip > "image-${{ matrix.arch }}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-binaries:
+    needs: assets
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/openkeri-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: dist
+      # The release may have been made by hand, with its notes, before this runs or during it.
+      - name: Add the binaries to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "${tag}" > /dev/null 2>&1 \
+            || gh release create "${tag}" --verify-tag --latest=false \
+              --title "${tag%-v*} ${tag##*-v}" \
+              --notes "Binaries for Linux and macOS. Check each file against SHA256SUMS.txt." \
+            || gh release view "${tag}" > /dev/null
+          gh release upload "${tag}" dist/*
+
+  # Pushed only once both images were tried.
+  publish-image:
+    needs: image
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/openkeri-serve-v')
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Push the image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME##*-v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/openkeri-serve"
+          echo "${TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          for arch in amd64 arm64; do
+            gunzip --stdout "image-${arch}.tar.gz" | docker load
+            docker tag "openkeri-serve:${arch}" "${image}:${version}-${arch}"
+            docker push "${image}:${version}-${arch}"
+          done
+          docker buildx imagetools create --tag "${image}:${version}" --tag "${image}:latest" \
+            "${image}:${version}-amd64" "${image}:${version}-arm64"
+          docker buildx imagetools inspect "${image}:${version}"

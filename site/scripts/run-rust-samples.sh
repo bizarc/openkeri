@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../samples/rust"
 failed=0
 for source in examples/*.rs; do
   name="$(basename "${source}" .rs)"
-  printed="$(cargo run --quiet --example "${name}")"
+  printed="$(cargo run --locked --quiet --example "${name}")"
   if [[ "${1:-}" == "--write" ]]; then
     printf '%s\n' "${printed}" > "expected/${name}.txt"
     echo "wrote expected/${name}.txt"

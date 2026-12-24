@@ -42,7 +42,7 @@ jobs:
 
       - name: Lint
         working-directory: site/samples/rust
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run the samples and hold each to its expected output
         run: site/scripts/run-rust-samples.sh

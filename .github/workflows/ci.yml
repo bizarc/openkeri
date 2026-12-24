@@ -20,8 +20,9 @@ permissions:
   contents: read
 
 jobs:
-  # Dependencies of every crate in the workspace: known vulnerabilities, yanked crates, licences
-  # outside deny.toml's list, and crates from anywhere but crates.io.
+  # Dependencies of every crate in the workspace, of the fuzz targets and of the site's samples:
+  # known vulnerabilities, yanked crates, licenses and build scripts outside deny.toml's lists,
+  # crates from anywhere but crates.io, and crates without a row in DEPENDENCIES.md.
   dependencies:
     runs-on: ubuntu-latest
     steps:
@@ -30,7 +31,13 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
       - name: Check dependencies
-        run: cargo deny --workspace --locked check
+        run: |
+          cargo deny --workspace --locked check
+          for manifest in fuzz/Cargo.toml site/samples/rust/Cargo.toml; do
+            cargo deny --manifest-path "$manifest" --locked --config deny.toml check
+          done
+      - name: Hold each lock file to DEPENDENCIES.md
+        run: python3 tools/check-dependencies.py
 
   check:
     runs-on: ubuntu-latest
@@ -50,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-stress -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test

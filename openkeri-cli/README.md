@@ -225,8 +225,8 @@ a witness waits, and `pending` names the witness that asks. Once its
 operator has admitted the identifier, `witness authenticate` gets the
 secret and keeps it, and `receipts gather` sends the event again. From then
 on every command that sends the witness an event sends a code with it. The
-secret is sealed to a random key the keeper holds for this alone, so the
-passcode guards it, and rotations and a new passcode leave it in use.
+secret is sealed to a random key the keeper holds for this and for the
+salts of blindable registries, so the passcode guards it, and rotations and a new passcode leave it in use.
 
 `--authenticator` prints the secret as an `otpauth` URL for an
 authenticator app instead, and keeps nothing. Each event then waits for
@@ -402,8 +402,12 @@ carries the blocks of its registry, and a holder's export passes on the
 blocks it holds. `registry refresh` publishes the same state under a new
 blind, so that neither the first use of the registry nor its disuse
 shows. The salt is kept in the store file with the registry's record,
-not under the passcode: it opens the state of the one credential and
-signs nothing.
+sealed to the key the keeper holds for witness codes, so the passcode
+guards it. The blocks the store holds are not sealed: the file still shows
+the states they carry. An earlier version kept the salt in the clear. Such
+a store works as before, and the next command that changes the registry,
+such as `registry refresh`, seals the salt. A copy of the old record may
+stay in unused parts of the file, and in any backup.
 
 `--private` gives a credential a nonce at its top and another in its
 attributes, as keripy's `kli vc create --private` does, so that neither

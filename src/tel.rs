@@ -916,6 +916,12 @@ impl Registries {
         }
     }
 
+    /// How many events the registries have taken in since they were first made. Registries opened
+    /// from their store go on from the count they had.
+    pub fn accepted(&self) -> u64 {
+        self.order
+    }
+
     /// The events held waiting, each with what it waits for.
     pub fn escrowed(&self) -> impl Iterator<Item = (Wait, &Message)> {
         self.escrows.iter().map(|(w, m)| (*w, m))

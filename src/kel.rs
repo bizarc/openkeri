@@ -1447,6 +1447,13 @@ impl Log {
         self.kels.known.iter()
     }
 
+    /// How many events the log has taken in since it was first made, those a recovery superseded
+    /// and the forks it kept among them. A log opened from its store goes on from the count it
+    /// had.
+    pub fn accepted(&self) -> u64 {
+        self.order
+    }
+
     /// How many logs are in memory now. A log that does not read through its store holds every
     /// log in memory, whole; one that does holds the latest few events of each.
     pub fn in_memory(&self) -> usize {

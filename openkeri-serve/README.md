@@ -24,6 +24,7 @@ of its store that were damaged; `OPENKERI_CRASH_ROUNDS` runs them longer.
 ```sh
 openkeri-serve key witness.key          # makes a signing seed, prints the identifier
 openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then closes its store
+openkeri-serve health witness.json      # asks the running service whether it is healthy
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
@@ -60,6 +61,7 @@ an error.
 | `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
 | `codes` | witness | `true`: an event is signed only with a valid code in its `Authorization` header, as the KERI Foundation's witness (`witopnet`) asks and keripy's client sends. Without one it is held and not signed. `false` unless set |
 | `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network. Where the operator cannot reach it privately, as for a witness at another host, leave it out and list the operator in `controllers` |
+| `metrics` | all | the address of a port of its own for the service's counters, `GET /metrics`, in plain HTTP. Without it they are not given. Keep it off the public network |
 | `fanout` | witness | how many other witnesses of an event are told in one round |
 | `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
 | `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |
@@ -123,6 +125,55 @@ In short:
 - a watcher that follows an identifier whose backers are ledger
   registrars asks each registrar it has a URL for, on each round, and
   holds an event once enough of their ledgers hold it for good.
+
+## Health
+
+Every service answers `GET /health` (and `HEAD`) on its HTTP port, a
+witness on its admission port, and any service on its `metrics` port. The
+answer is `204` where the service can do its work, and `503` with the
+reason, `{"description"}`, where it cannot. It asks for no key or code.
+
+| what is checked | for |
+|---|---|
+| the store took every write. After one it refused, a service answers nothing until it is started again | all |
+| the store reads: its own record reads back, with the count of commits its seal has, and the file and its seal are still where they were | all |
+| the task that trims the mailbox still runs | all, with a `mailbox` limit |
+| the task that fetches in rounds still runs | watcher, registrar and observer that follow something |
+| the ledger file can be read and added to, and was not cut short | ledger |
+
+The check takes the same time however large the store is. It does not read
+the records again: a record that was altered is found when it is asked
+for, and answered with `500`. A peer, a registrar or a witness out of reach
+does not make a service unhealthy, since starting it again would not help.
+
+`openkeri-serve health <configuration.json>` asks the service that runs
+from that configuration on the same host, and ends with the status 0 where
+it is healthy and 1, with the reason, where it is not. It needs a fixed
+port in `http`. Over HTTPS it takes the certificate the configuration
+names, whatever host that certificate is for.
+
+## Counters
+
+With `metrics` set to an address, `GET /metrics` there gives the service's
+counters in Prometheus's text format: one number a line, which `curl` shows
+and any monitor that reads that format can collect. There are no traces and
+no dashboards. Each line has the label `service`.
+
+| name | labels | what it counts |
+|---|---|---|
+| `openkeri_info` | `version` | always 1 |
+| `openkeri_healthy` | | 1 where `/health` is answered `204`, or 0 |
+| `openkeri_requests_total` | `port` (`http` or `admission`), `status` | requests answered since the start. A status of 400 or more is a refusal. Those the server refuses by itself are among them, such as a connection over the count (`503`); `/health` is not |
+| `openkeri_streams_total` | | streams taken on direct connections since the start |
+| `openkeri_rounds_total` | | rounds of fetching made since the start: watcher, registrar, observer |
+| `openkeri_logs` | | identifiers whose key event log is held |
+| `openkeri_events_accepted_total` | `log` | events accepted since the store was made: `key` for key events, forks among them, and `registry` for registries of keripy's kind |
+| `openkeri_escrowed` | `log` | messages held until what they lack arrives |
+| `openkeri_ledger_due` | | entries the ledger does not hold for good yet: ledger |
+
+Events of a registry of the ACDC specification have no counter of their
+own; the requests that bring them are counted. A direct connection closed
+because it was over the count is not counted.
 
 ## Limits
 

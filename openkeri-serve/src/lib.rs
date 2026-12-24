@@ -11,17 +11,24 @@
 //!   checks a credential's state without reaching its issuer.
 //! - A **ledger** registrar anchors the events that name it on a ledger.
 //!
+//! Each answers `GET /health`: `204` where it can do its work, and `503` with
+//! the reason where it cannot. With the `metrics` setting it gives its counters
+//! as text on a port of its own.
+//!
 //! [`run`] starts one from a [`Config`]; the binary `openkeri-serve` reads
 //! the configuration from a file and runs until it is interrupted.
 
 #![forbid(unsafe_code)]
 
 mod config;
+mod health;
 mod ledger;
+mod probe;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -47,8 +54,12 @@ use openkeri_store::File;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use health::{goes_on, writes, Admission, Check, Measure, Metrics, Observed, Sizes};
+use ledger::Shared;
+
 pub use config::{Config, Kind, Source};
 pub use ledger::FileLedger;
+pub use probe::probe;
 
 /// What removes from one host's mailbox: given the age and the size it keeps.
 type Trim = Box<dyn Fn(Option<Duration>, Option<usize>) -> Result<usize> + Send>;
@@ -103,6 +114,8 @@ pub struct Running {
     pub tcp: Option<SocketAddr>,
     /// The address of a witness's admission port, where it has one.
     pub admission: Option<SocketAddr>,
+    /// The address its counters are given on, where they are.
+    pub metrics: Option<SocketAddr>,
     /// The identifier it signs as, where it has a key.
     pub identifier: Option<String>,
     /// What answers its requests: the same handler its servers call.
@@ -665,6 +678,13 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     let mut admission: Option<Arc<dyn Handler>> = None;
     // What removes from the service's mailbox what it no longer keeps.
     let mut trims: Vec<Trim> = Vec::new();
+    // What its health is told by, and what its counters are read from.
+    let mut checks: Vec<Check> = vec![Box::new({
+        let file = file.clone();
+        move || file.check()
+    })];
+    let measure: Measure;
+    let rounds = Arc::new(AtomicU64::new(0));
 
     let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
         Kind::Witness => {
@@ -695,6 +715,17 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
+            checks.push(writes(&host));
+            measure = Box::new({
+                let host = host.clone();
+                move || {
+                    host.with(|witness, _| Sizes {
+                        registry_events: Some(witness.tel.accepted()),
+                        registry_escrow: Some(witness.tel.escrowed().count()),
+                        ..Sizes::of(&witness.log)
+                    })
+                }
+            });
             let mut host = WitnessHost::over(host, client.clone());
             if let Some(fanout) = config.fanout {
                 host = host.fanout(fanout);
@@ -735,13 +766,18 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
+            checks.push(writes(&host));
+            measure = Box::new({
+                let host = host.clone();
+                move || host.with(|watcher, _| Sizes::of(&watcher.log))
+            });
             if !config.controllers.is_empty() && pre.is_none() {
                 return Err(Error(
                     "'controllers' is for a watcher with a key, which their requests name".into(),
                 ));
             }
             if !config.watch.is_empty() || !config.controllers.is_empty() {
-                let (client, handler, watch, peers, every, by, own) = (
+                let (client, handler, watch, peers, every, by, own, rounds) = (
                     client.clone(),
                     handler.clone(),
                     config.watch.clone(),
@@ -749,16 +785,20 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                     config.every,
                     config.controllers.clone(),
                     pre.clone(),
+                    rounds.clone(),
                 );
-                tasks.push(tokio::spawn(async move {
+                let following = tokio::spawn(async move {
                     loop {
                         let watch = targets(&host, &watch, own.as_deref(), &by);
                         watch_round(&client, &host, &handler, &watch).await;
                         ledger_round(&client, &host).await;
                         peer_round(&client, &handler, &watch, &peers).await;
+                        rounds.fetch_add(1, Ordering::Relaxed);
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
-                }));
+                });
+                checks.push(goes_on(&following, "following what it watches"));
+                tasks.push(following);
             }
             streams = true;
             (handler, pre)
@@ -775,16 +815,28 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
+            checks.push(writes(&host));
+            measure = Box::new({
+                let host = host.clone();
+                move || {
+                    host.with(|observer, _| Sizes {
+                        registry_events: Some(observer.tel.accepted()),
+                        registry_escrow: Some(observer.tel.escrowed().count()),
+                        ..Sizes::of(&observer.log)
+                    })
+                }
+            });
             let handler: Arc<dyn Handler> = Arc::new(host.clone());
             if !config.follow.is_empty() || !config.controllers.is_empty() {
-                let (client, handler, every, by) = (
+                let (client, handler, every, by, rounds) = (
                     client.clone(),
                     handler.clone(),
                     config.every,
                     config.controllers.clone(),
+                    rounds.clone(),
                 );
                 let fixed = config.follow.clone();
-                tasks.push(tokio::spawn(async move {
+                let following = tokio::spawn(async move {
                     let mut following = Following::default();
                     loop {
                         // The `follow` setting, then what the controllers it takes requests
@@ -804,16 +856,19 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                             });
                         }
                         follow_round(&client, &host, &handler, &follow, &mut following).await;
+                        rounds.fetch_add(1, Ordering::Relaxed);
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
-                }));
+                });
+                checks.push(goes_on(&following, "following its registrars"));
+                tasks.push(following);
             }
             (handler, None)
         }
         Kind::Ledger => {
             let signer = read_key(needs(kind, "key", &config.key)?)?;
             let pre = signer.public_key();
-            let ledger = FileLedger::open(needs(kind, "ledger", &config.ledger)?)?;
+            let ledger = Shared::new(FileLedger::open(needs(kind, "ledger", &config.ledger)?)?);
             let host = match config.cache {
                 Some(limit) => Host::open_through(file.clone(), |store| {
                     open_registrar_through(&pre, store, limit)
@@ -832,6 +887,20 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
                 let host = host.clone();
                 move |before, bytes| host.trim(before, bytes)
             }));
+            checks.push(writes(&host));
+            checks.push(Box::new({
+                let ledger = ledger.clone();
+                move || ledger.check()
+            }));
+            measure = Box::new({
+                let host = host.clone();
+                move || {
+                    host.with(|registrar, _| Sizes {
+                        ledger_due: Some(registrar.due().len()),
+                        ..Sizes::of(&registrar.log)
+                    })
+                }
+            });
             let host = RegistrarHost::new(host, signer, Box::new(ledger))?;
             // What was owed when the service last stopped is written first.
             host.settle();
@@ -846,15 +915,26 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
 
     if config.mailbox_age.is_some() || config.mailbox_bytes.is_some() {
         let (age, bytes, every) = (config.mailbox_age, config.mailbox_bytes, config.every);
-        tasks.push(tokio::spawn(async move {
+        let trimming = tokio::spawn(async move {
             loop {
                 for trim in &trims {
                     unread(trim(age, bytes));
                 }
                 tokio::time::sleep(every.clamp(Duration::from_millis(50), TRIM)).await;
             }
-        }));
+        });
+        checks.push(goes_on(&trimming, "trimming its mailbox"));
+        tasks.push(trimming);
     }
+    let follows = matches!(kind, Kind::Watcher | Kind::Registrar | Kind::Observer);
+    let service = Arc::new(Observed::new(
+        kind,
+        handler,
+        checks,
+        measure,
+        follows.then_some(rounds),
+    ));
+    let handler: Arc<dyn Handler> = service.clone();
 
     let bind = |address: String| async move {
         TcpListener::bind(&address)
@@ -875,12 +955,24 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
     );
     let mut admitting = None;
     if let (Some(handler), Some(address)) = (admission, &config.admission) {
+        let handler = Arc::new(Admission::new(service.clone(), handler));
         let listener = bind(address.clone()).await?;
         admitting = listener.local_addr().ok();
         tasks.push(tokio::spawn(async move {
             let _ = openkeri_net::serve_with(listener, handler, None, limits).await;
         }));
     }
+    let mut metrics = None;
+    if let Some(address) = &config.metrics {
+        let handler = Arc::new(Metrics::new(service.clone()));
+        let listener = bind(address.clone()).await?;
+        metrics = listener.local_addr().ok();
+        tasks.push(tokio::spawn(async move {
+            let _ = openkeri_net::serve_with(listener, handler, None, limits).await;
+        }));
+    }
+    // The handler given is the last holder of the service once its servers stop.
+    drop(service);
     let mut tcp = None;
     if let (true, Some(address)) = (streams, &config.tcp) {
         let listener = bind(address.clone()).await?;
@@ -895,6 +987,7 @@ pub async fn run(kind: Kind, config: &Config) -> Result<Running> {
         http,
         tcp,
         admission: admitting,
+        metrics,
         identifier,
         handler,
         tasks,

@@ -43,6 +43,11 @@ pub trait Handler: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Told of a request the server refused by itself, with the status it gave: a body it did not
+    /// take, or a connection over the count, which is `503` here also where it was closed
+    /// unanswered. For a handler that counts what is answered; one that does not ignores it.
+    fn refused(&self, _status: u16) {}
+
     /// Whether the connection stays open after this answer, and what is sent on it then. A
     /// mailbox query is answered so: with what is held, then with what arrives.
     fn follow(&self, _request: &Request, _first: &Response) -> Option<Follow> {
@@ -111,6 +116,7 @@ pub async fn serve_with(
     loop {
         let (stream, place) = accepted(&listener, &places).await;
         let Some(place) = place else {
+            handler.refused(503);
             // Every place is taken. Over plain HTTP the peer is told so, while few others are
             // being told; past that, and over HTTPS, the connection is closed unanswered.
             if let (None, Ok(refusing)) = (&acceptor, refusals.clone().try_acquire_owned()) {
@@ -222,7 +228,10 @@ async fn answer(
             let follow = handler.follow(&request, &response);
             (response, follow)
         }
-        Err(refusal) => (refusal, None),
+        Err(refusal) => {
+            handler.refused(refusal.status);
+            (refusal, None)
+        }
     };
     let mut builder = hyper::Response::builder().status(response.status);
     for (name, value) in &response.headers {

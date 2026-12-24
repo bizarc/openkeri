@@ -57,7 +57,7 @@ It differs from GLEIF's own run in five places:
   Sally. Here this crate is the verifier.
 - **The ECR before the OOR.** GLEIF's checks for a grant already made count the
   grants before it and expect this order. Its `main_flow` runs the OOR first,
-  and the ECR's authorization is then never granted.
+  and the grant of the ECR is then skipped.
 - **Two revocations.** GLEIF's function revokes the QVI credential. The same
   function, given the QVI's names, revokes the legal entity's.
 
@@ -90,6 +90,12 @@ the command line (`openkeri`).
 the chain says nothing of a later revocation. The job hands the verifier the
 issuer's own export after it. A verifier that holds only the person's copy
 finds the chain valid, as the last registry event it holds says.
+
+**A rules section with another digest stays refused.** The sample credentials
+in WebOfTrust/vLEI hold the same digest as the rules files, so a credential
+made from either as published is refused here, where keripy accepts it. A
+digest that is not the digest of its block breaks the ACDC specification, and
+this crate does not make an exception for one text.
 
 **The versions are pinned together.** `vlei` names the one `gleif-keri` it
 runs with, and the workflow script is not released in versions.

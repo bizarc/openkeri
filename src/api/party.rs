@@ -493,8 +493,13 @@ fn place(c: &mut Controller, message: Message, source: Source) -> Result<Value> 
             json!({ "outcome": "accepted" })
         }
         ilk if observer::is_registry_event(ilk) => {
-            c.registries.process_message(&message, &c.log)?;
-            json!({ "outcome": "accepted" })
+            // What waits, for its anchor or for the registry, is held as a key event is: a chain
+            // that comes with its last credential first has each registry before the logs that
+            // approve its issuer.
+            json!({ "outcome": match c.registries.receive(message, &c.log)? {
+                tel::Outcome::Accepted => "accepted",
+                tel::Outcome::Waits(_) => "escrowed",
+            } })
         }
         "rpy" if route.starts_with("/end/role/") || route == "/loc/scheme" => {
             match c.endpoints.process(&message, &c.log)? {
@@ -572,6 +577,7 @@ fn take(party: &mut Party, args: &Args) -> Result<Value> {
                     Err(e) => refused.push(json!({ "message": name, "reason": e.0 })),
                 }
             }
+            c.registries.retry(&c.log);
             let mut released = Vec::new();
             for freed in c.escrow.retry(&c.log) {
                 released.push(match freed {

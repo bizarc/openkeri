@@ -546,10 +546,14 @@ pub fn release(session: &mut Session) -> Result<Vec<Value>> {
             "party.take",
             json!({ "stream": waiting["message"], "local": true }),
         )?;
-        if taken["refused"].as_array().is_some_and(|r| !r.is_empty()) {
+        // An event the party holds back, or refuses, is not issued.
+        let accepted = taken["taken"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty() && t.iter().all(|m| m["outcome"] == "accepted"));
+        if !accepted || taken["refused"].as_array().is_some_and(|r| !r.is_empty()) {
             return fail(format!(
-                "the registry event {said} was refused: {}",
-                Value::Array(taken["refused"].as_array().cloned().unwrap_or_default())
+                "the registry event {said} was not accepted: {}",
+                Value::Object(taken)
             ));
         }
         session.remove(TEL, &said);

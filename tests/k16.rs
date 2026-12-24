@@ -590,6 +590,51 @@ fn a_verifier_party_checks_a_credential_and_reads_endpoints_and_notices() {
     );
     assert_eq!(standing["status"]["state"], "issued");
 
+    // The same parts with the registry's events ahead of the log that anchors them, as a chain
+    // that keripy exports has them: in one stream, or in two with the party's records exported
+    // and opened between them. An event waits, unread as an issuance, until its anchor comes.
+    let state = |party: &Value| {
+        ask(
+            "party.registry",
+            json!({ "party": party, "registry": registry, "credential": said }),
+        )["status"]["state"]
+            .clone()
+    };
+    let (early, late) = (
+        format!(
+            "{}{}{}",
+            s(&iss["event"]),
+            s(&vcp["event"]),
+            s(&made["credential"])
+        ),
+        format!("{inception}{first}{second}"),
+    );
+    let one = json!(open(json!({})));
+    let taken = ask(
+        "party.take",
+        json!({ "party": one, "stream": format!("{early}{late}") }),
+    );
+    assert_eq!(taken["refused"], json!([]), "{taken}");
+    assert_eq!(state(&one), "issued");
+    let two = json!(open(json!({})));
+    let taken = ask("party.take", json!({ "party": two, "stream": early }));
+    assert_eq!(taken["refused"], json!([]), "{taken}");
+    for event in 0..2 {
+        assert_eq!(taken["taken"][event]["outcome"], "escrowed", "{taken}");
+    }
+    assert_ne!(state(&two), "issued");
+    let records = ask("party.export", json!({ "party": two }))["records"].clone();
+    let two = json!(open(json!({ "records": records })));
+    ask(
+        "party.take",
+        json!({ "party": two, "stream": format!("{inception}{first}") }),
+    );
+    assert_ne!(state(&two), "issued", "the issuance has no anchor yet");
+    ask("party.take", json!({ "party": two, "stream": second }));
+    assert_eq!(state(&two), "issued");
+    let report = ask("party.verify", json!({ "party": two, "credential": said }));
+    assert_eq!(report["report"]["ok"], true, "{report}");
+
     // After a revocation the same question gets another answer.
     let mut rev = ask(
         "revoke",

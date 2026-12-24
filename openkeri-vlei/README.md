@@ -106,8 +106,11 @@ lists each rule with the test that breaks it alone.
 
 ## What a production vLEI must have
 
-No credential issued in production was read for this crate. For one to be
-valid here, all of these must be true:
+openkeri applies the KERI, ACDC and CESR specifications strictly, and this crate
+applies the EGF the same way. A credential, a log or a signature that breaks a
+rule is refused, whoever issued it, and there is no list of exceptions. Being
+issued in production, or accepted by other software, does not make a credential
+valid here. For one to be valid, all of these must be true:
 
 1. **Every credential of the chain, the QVI's included, states rules whose
    digest is right.** The section is given in full with its own digest, or by

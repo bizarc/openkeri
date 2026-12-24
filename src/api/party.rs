@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::{
-    bytes, bytes_list, count, encoded, err, event_arg, flag, given, identifier, number,
-    optional_bytes, optional_text, outcome, report, status, text, texts, tier, Args,
+    asked, bytes, bytes_list, count, encoded, err, event_arg, flag, given, identifier, number,
+    optional_bytes, optional_text, outcome, report, status, text, texts, tier, trusted, Args,
 };
 use crate::acdc::{self, Credential};
 use crate::cesr::{self, IndexedSignature};
@@ -29,7 +29,7 @@ use crate::observer::{self, Observer};
 use crate::registrar::Registrar;
 use crate::routed::{self, Checked, Exchanges, Released};
 use crate::store::{Change, Memory, Persist, Saved, Store};
-use crate::verify::{self, Held};
+use crate::verify::{self, Held, Policy};
 use crate::watch::{self, Evidence, Juror, Watcher};
 use crate::witness::{self, Witness};
 use crate::{bulk, delegation, keep, merkle, registry, said, tel};
@@ -789,7 +789,13 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                     false => None,
                 },
             };
-            Ok(json!({ "report": report(&verify::credential_with(&credential, &held)) }))
+            let (trusted, asked) = (trusted(args)?, asked(args)?);
+            let last = |id: &str| asked.get(id).cloned();
+            let policy = Policy {
+                trusted: trusted.as_deref(),
+                asked: Some(&last),
+            };
+            Ok(json!({ "report": report(&verify::credential_under(&credential, &held, &policy)) }))
         }
         "registry" => {
             let (rd, credential) = (text(args, "registry")?, text(args, "credential")?);
@@ -1083,7 +1089,13 @@ fn controller_op(c: &mut Controller, operation: &str, args: &Args) -> Result<Val
                     false => Some(&schemas),
                 },
             };
-            Ok(json!({ "report": report(&c.ipex.verify(&grant, &held)?) }))
+            let (trusted, asked) = (trusted(args)?, asked(args)?);
+            let last = |id: &str| asked.get(id).cloned();
+            let policy = Policy {
+                trusted: trusted.as_deref(),
+                asked: Some(&last),
+            };
+            Ok(json!({ "report": report(&c.ipex.verify_under(&grant, &held, &policy)?) }))
         }
         "examine" => {
             let found = c.juror.examine(&c.log)?;

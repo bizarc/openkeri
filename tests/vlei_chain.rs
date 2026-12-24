@@ -21,7 +21,7 @@ use openkeri::routed::Checked;
 use openkeri::said;
 use openkeri::schema;
 use openkeri::tel::{Registries, Status};
-use openkeri::verify::{credential_with, Held, Report};
+use openkeri::verify::{credential_under, Held, Policy, Report};
 use serde_json::Value;
 
 const QVI: &str = "EBfdlu8R27Fbx-ehrqwImnK-8Cm79sqbAQ4MmvEAYqao";
@@ -174,7 +174,11 @@ impl Verifier {
     }
 
     fn report(&self, link: &str) -> Report {
-        credential_with(
+        self.report_under(link, &Policy::default())
+    }
+
+    fn report_under(&self, link: &str, policy: &Policy) -> Report {
+        credential_under(
             self.credential(link),
             &Held {
                 log: &self.log,
@@ -183,6 +187,7 @@ impl Verifier {
                 credentials: &|said| self.credentials.get(said).map(|s| s.credential.clone()),
                 schemas: Some(&|said| self.schemas.get(said).cloned()),
             },
+            policy,
         )
     }
 
@@ -259,6 +264,31 @@ fn every_link_of_a_vlei_chain_verifies() {
         assert!(matches!(report.status, Status::Issued { .. }), "{name}");
         assert_eq!(report.edges.len(), expected.len(), "{name}");
         eprintln!("{name}: {} verifies", report.said);
+    }
+}
+
+#[test]
+#[ignore = "needs a chain made by interop/vlei/make-chain.sh"]
+fn a_vlei_chain_leads_back_to_the_issuer_of_its_first_credential() {
+    let verifier = Verifier::with_the_chain();
+    let under = |link: &str, root: &str| {
+        let trusted = [named("identifiers", root)];
+        verifier.report_under(
+            link,
+            &Policy {
+                trusted: Some(&trusted),
+                asked: None,
+            },
+        )
+    };
+    for link in &LINKS {
+        let report = under(link.name, "geda");
+        assert!(report.ok, "{}: {:?}", link.name, report.problems);
+        assert_eq!(report.trusted, Some(named("identifiers", "geda")));
+        // The person is no issuer, and the root delegates the GEDA and issues nothing itself.
+        for other in ["person", "root"] {
+            assert!(!under(link.name, other).ok, "{} under {other}", link.name);
+        }
     }
 }
 

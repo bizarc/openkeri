@@ -205,6 +205,10 @@ pub struct Revoke {
 pub struct Verify {
     /// A credential's digest, held; or a file with a stream, `-` for standard input.
     credential: String,
+    /// An issuer you trust: its identifier, or its alias or contact name. The credential must
+    /// lead back to it. Repeat it to trust several. Without it, no trusted root is checked.
+    #[arg(long, value_name = "ISSUER")]
+    trust: Vec<String>,
 }
 
 #[derive(Args)]
@@ -1584,10 +1588,17 @@ fn copy_state(session: &Session, said: &str, set: &Value) -> Value {
     }
 }
 
-/// A copy verified: the same shape as `verified` gives, from the copy's proof.
-fn verified_copy(session: &Session, said: &str, set: &Value) -> Map<String, Value> {
+/// A copy verified: the same shape as `verified` gives, from the copy's proof. The proof says
+/// nothing of the copy's schema or edges, so a copy is trusted only where its issuer is.
+fn verified_copy(
+    session: &Session,
+    said: &str,
+    set: &Value,
+    issuer: &str,
+    trusted: Option<&[String]>,
+) -> Map<String, Value> {
     let state = copy_state(session, said, set);
-    let problems: Vec<String> = match state.as_str() {
+    let mut problems: Vec<String> = match state.as_str() {
         Some("issued") => vec![],
         Some("revoked") => vec!["The set the copy belongs to is revoked.".into()],
         _ => vec![format!(
@@ -1595,13 +1606,23 @@ fn verified_copy(session: &Session, said: &str, set: &Value) -> Map<String, Valu
             plain(&state)
         )],
     };
+    let mut unchecked =
+        vec!["The schema and the edges of a copy of a set are not checked.".to_string()];
+    let root = trusted.and_then(|trusted| trusted.iter().find(|t| *t == issuer));
+    match trusted {
+        None => unchecked.insert(0, NO_ROOT.into()),
+        Some(_) if root.is_none() => {
+            problems.push("The credential does not lead back to a trusted issuer.".into())
+        }
+        Some(_) => {}
+    }
     let ok = problems.is_empty();
     let mut answer = Map::new();
     answer.insert("said".into(), json!(said));
     answer.insert("ok".into(), json!(ok));
     answer.insert(
         "report".into(),
-        json!({ "said": said, "status": { "state": state }, "problems": problems, "ok": ok, "copy": true }),
+        json!({ "said": said, "status": { "state": state }, "problems": problems, "trusted": root, "unchecked": unchecked, "ok": ok, "copy": true }),
     );
     answer
 }
@@ -1611,10 +1632,17 @@ pub(crate) fn verified_held(
     session: &Session,
     said: &str,
     kept: &Value,
+    trusted: Option<&[String]>,
 ) -> Result<Map<String, Value>> {
     match kept["set"].is_object() {
-        true => Ok(verified_copy(session, said, &kept["set"])),
-        false => verified(session, said),
+        true => Ok(verified_copy(
+            session,
+            said,
+            &kept["set"],
+            kept["issuer"].as_str().unwrap_or_default(),
+            trusted,
+        )),
+        false => verified(session, said, trusted),
     }
 }
 
@@ -1756,9 +1784,28 @@ pub(crate) fn credentials_in(stream: &[u8]) -> Result<Vec<Signed>> {
     Ok(found)
 }
 
+/// What a report says where no issuer was named as trusted.
+const NO_ROOT: &str = "No trusted root was checked: the report does not say whose chain this is.";
+
+/// The registries of this controller's own identifiers, each with the time now: it makes their
+/// events, so what it holds of them is current. Nothing here asks after any other's registry.
+fn own_registries(session: &Session) -> Result<Map<String, Value>> {
+    let now = openkeri_net::now();
+    Ok(records(session, REGISTRY)?
+        .into_iter()
+        .filter_map(|(_, kept)| Some((kept["pre"].as_str()?.to_string(), json!(now))))
+        .collect())
+}
+
 /// What a credential held is, verified: the report, and its state in its registry.
-fn verified(session: &Session, said: &str) -> Result<Map<String, Value>> {
-    let report = session.call("party.verify", json!({ "credential": said }))?["report"].clone();
+fn verified(
+    session: &Session,
+    said: &str,
+    trusted: Option<&[String]>,
+) -> Result<Map<String, Value>> {
+    let terms =
+        json!({ "credential": said, "trusted": trusted, "asked": own_registries(session)? });
+    let report = session.call("party.verify", terms)?["report"].clone();
     let mut answer = Map::new();
     answer.insert("said".into(), json!(said));
     answer.insert("ok".into(), report["ok"].clone());
@@ -1772,23 +1819,44 @@ fn verified_lines(a: &Map<String, Value>) -> String {
         ("credential", plain(&a["said"])),
         (
             "verifies",
-            match a["ok"] == true {
-                true => "yes".into(),
-                false => "no".into(),
+            match (a["ok"] == true, r["trusted"].as_str()) {
+                (true, Some(root)) => format!("yes, trusted through {root}"),
+                (true, None) => "yes, but no trusted root was checked".into(),
+                (false, _) => "no".into(),
             },
         ),
     ]);
     if !r["status"].is_null() {
         out.push_str(&format!("state      {}\n", plain(&r["status"]["state"])));
     }
+    if let Some(at) = r["state_as_of"].as_str() {
+        out.push_str(&format!("as of      {at}\n"));
+    }
     for problem in r["problems"].as_array().into_iter().flatten() {
         out.push_str(&format!("problem    {}\n", plain(problem)));
+    }
+    for what in r["unchecked"].as_array().into_iter().flatten() {
+        out.push_str(&format!("unchecked  {}\n", plain(what)));
     }
     out
 }
 
 fn verify(c: Verify, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
+    let trusted = c
+        .trust
+        .iter()
+        .map(|name| {
+            let pre = crate::id::resolve(session.file(), name)?;
+            match openkeri::cesr::decode(&pre) {
+                Ok(_) => Ok(pre),
+                Err(_) => fail(format!(
+                    "'{name}' is neither an alias, a contact nor an identifier"
+                )),
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let trusted = (!trusted.is_empty()).then_some(trusted);
     let path = PathBuf::from(&c.credential);
     let (said, kept) = match record(&session, CREDENTIAL, &c.credential)? {
         Some(kept) => (c.credential.clone(), kept),
@@ -1804,7 +1872,7 @@ fn verify(c: Verify, global: &Global) -> Result<()> {
             };
             session.call("party.take", json!({ "stream": given(&stream) }))?;
             let kept = match set {
-                Some(set) => json!({ "set": set }),
+                Some(set) => json!({ "set": set, "issuer": one.credential.issuer() }),
                 None => json!({}),
             };
             (one.credential.said().to_string(), kept)
@@ -1816,7 +1884,7 @@ fn verify(c: Verify, global: &Global) -> Result<()> {
             ))
         }
     };
-    let answer = verified_held(&session, &said, &kept)?;
+    let answer = verified_held(&session, &said, &kept, trusted.as_deref())?;
     let ok = answer["ok"] == true;
     print(global.json, answer, verified_lines);
     match ok {
@@ -1865,7 +1933,7 @@ fn show(c: Show, global: &Global) -> Result<()> {
     let Some(kept) = record(&session, CREDENTIAL, &c.said)? else {
         return fail(format!("no credential {} is held", c.said));
     };
-    let mut answer = verified_held(&session, &c.said, &kept)?;
+    let mut answer = verified_held(&session, &c.said, &kept, None)?;
     let signed = credentials_in(&bytes_of(&kept["signed"])?)?;
     let credential = signed
         .first()

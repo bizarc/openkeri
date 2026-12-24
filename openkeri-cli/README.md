@@ -363,7 +363,7 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 | `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes |
 | `credential issue <id> --copies N [--registry R] ...` | a set of N copies issued at once, each private and unlinkable to the others, anchored by one value |
 | `credential revoke <id> <said>` | revokes it |
-| `credential verify <said\|F>` | the credential, its chain, its schema and its state |
+| `credential verify <said\|F> [--trust ISSUER]...` | the credential, its chain, its schema and its state, and with `--trust` that it leads back to an issuer you trust |
 | `credential list`, `show`, `export`, `import` | credentials held, as streams |
 
 Each registry event is anchored by a seal in an interaction event of its
@@ -431,6 +431,17 @@ stream and the proof (`stream`, `copy`), and `credential import` and
 and the credential with the place of the event that anchors its
 issuance. `credential verify` with a file checks the credential in it
 and keeps nothing.
+
+A credential that verifies is one whose chain holds, and anyone can make
+a chain that holds. `--trust` names an issuer you trust, by identifier,
+alias or contact, and may be repeated: the credential must then have been
+issued by one, or lead back to one through edges that give its issuer
+authority. An `NI2I` edge gives none. A delegator does not vouch for what
+its delegate issues, so name the issuer itself: for a vLEI, the GLEIF
+External Delegated AID that issues the QVI's credential. Without `--trust`
+the answer says that no trusted root was checked. It lists, too, each
+schema that was not run, and each registry whose last word is of an
+unknown age, since a later revocation would not show.
 
 ### Exchange
 

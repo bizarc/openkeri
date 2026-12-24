@@ -590,6 +590,61 @@ fn a_verifier_party_checks_a_credential_and_reads_endpoints_and_notices() {
     );
     assert_eq!(standing["status"]["state"], "issued");
 
+    // The issuers trusted and when a registry was last asked for, with a party and without.
+    let texts = |v: &Value| v.as_array().unwrap().iter().map(s).collect::<Vec<_>>();
+    let open_questions = texts(&report["unchecked"]);
+    assert_eq!(open_questions.len(), 3, "{open_questions:?}");
+    assert_eq!(
+        (&report["trusted"], &report["state_as_of"]),
+        (&Value::Null, &Value::Null)
+    );
+    let root = s(&report["issuer"]);
+    let verified = |mut terms: Value, operation: &str| {
+        let more = match operation {
+            "party.verify" => json!({ "party": verifier, "credential": said }),
+            _ => json!({
+                "messages": format!("{inception}{first}{second}"),
+                "registry_events": [vcp["event"], iss["event"]],
+                "credentials": [made["credential"]],
+            }),
+        };
+        let all = terms.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        let answer = answer(operation, terms);
+        match operation {
+            "party.verify" => answer["report"].clone(),
+            _ => answer["reports"][0].clone(),
+        }
+    };
+    for operation in ["party.verify", "verify"] {
+        let report = verified(
+            json!({ "trusted": [root], "asked": { (registry.clone()): DT } }),
+            operation,
+        );
+        assert_eq!(report["ok"], true, "{operation}: {report}");
+        assert_eq!(report["trusted"], root.as_str());
+        assert_eq!(report["registry"], registry.as_str());
+        assert_eq!(
+            (&report["asked_at"], &report["state_as_of"]),
+            (&json!(DT), &json!(DT))
+        );
+        // What is left is the schema, which was not given.
+        assert_eq!(texts(&report["unchecked"]).len(), 1, "{report}");
+        for no_one in [json!([]), json!([registry])] {
+            let report = verified(json!({ "trusted": no_one }), operation);
+            assert_eq!(report["ok"], false, "{operation}: {report}");
+        }
+        // Arguments that cannot be read are refused, and never taken as not given.
+        for wrong in [
+            json!({ "trusted": root }),
+            json!({ "trusted": [1] }),
+            json!({ "asked": DT }),
+            json!({ "asked": { (registry.clone()): 1 } }),
+        ] {
+            assert_eq!(verified(wrong, operation), Value::Null, "{operation}");
+        }
+    }
+
     // The same parts with the registry's events ahead of the log that anchors them, as a chain
     // that keripy exports has them: in one stream, or in two with the party's records exported
     // and opened between them. An event waits, unread as an issuance, until its anchor comes.
@@ -1012,6 +1067,14 @@ fn a_credential_is_granted_and_admitted_and_a_message_waits_for_its_signers_log(
     )["report"]
         .clone();
     assert_eq!(report["ok"], true, "{report}");
+    for (root, held) in [(&i_pre, true), (&h_pre, false)] {
+        let report = ask(
+            "party.admit",
+            json!({ "party": holder, "grant": grant["said"], "trusted": [root] }),
+        )["report"]
+            .clone();
+        assert_eq!(report["ok"], held, "{report}");
+    }
     let admit = ask(
         "ipex.admit",
         json!({ "from": h_pre, "to": i_pre, "dt": DT, "answers": grant["message"] }),

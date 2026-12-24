@@ -95,7 +95,8 @@ finds the chain valid, as the last registry event it holds says.
 in WebOfTrust/vLEI hold the same digest as the rules files, so a credential
 made from either as published is refused here, where keripy accepts it. A
 digest that is not the digest of its block breaks the ACDC specification, and
-this crate does not make an exception for one text.
+this crate does not make an exception for one text. The mismatch is an open
+report against keripy, [WebOfTrust/keripy#519](https://github.com/WebOfTrust/keripy/issues/519).
 
 **The versions are pinned together.** `vlei` names the one `gleif-keri` it
 runs with, and the workflow script is not released in versions.

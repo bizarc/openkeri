@@ -614,11 +614,14 @@ pub enum Outcome {
     Waits(Wait),
 }
 
-struct Fail {
-    wait: Option<Wait>,
+/// Why a registry event was not taken in. The specification's registry ([`crate::registry`])
+/// uses it too.
+pub(crate) struct Fail {
+    /// What the event waits for, where it may still be taken in later.
+    pub(crate) wait: Option<Wait>,
     /// A store did not give what it holds. That says nothing of the event.
-    unread: bool,
-    error: Error,
+    pub(crate) unread: bool,
+    pub(crate) error: Error,
 }
 
 impl From<Error> for Fail {
@@ -631,16 +634,16 @@ impl From<Error> for Fail {
     }
 }
 
-fn unread(error: Error) -> Fail {
+pub(crate) fn unread(error: Error) -> Fail {
     Fail {
         unread: true,
         ..Fail::from(error)
     }
 }
 
-type Taken<T> = std::result::Result<T, Fail>;
+pub(crate) type Taken<T> = std::result::Result<T, Fail>;
 
-fn wait<T>(reason: Wait, what: impl Into<String>) -> Taken<T> {
+pub(crate) fn wait<T>(reason: Wait, what: impl Into<String>) -> Taken<T> {
     Err(Fail {
         wait: Some(reason),
         ..Fail::from(Error(what.into()))

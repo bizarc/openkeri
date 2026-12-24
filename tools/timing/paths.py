@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 HERE = pathlib.Path(__file__).resolve().parent
 SYSROOT = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True)
 LIBRARY = SYSROOT.stdout.strip() + "/lib/rustlib/src/rust/library"
+SORTS = ("always the same way", "the result is public", "by design")
 KINDS = {"UninitCondition": "branch", "UninitValue": "address"}
 
 
@@ -74,27 +75,28 @@ def main() -> int:
     failed = False
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         results = list(pool.map(lambda c: run(program, c), cases))
-    print("| operation | reported | allowed | |\n|---|---|---|---|")
+    print(f"| operation | reported | {' | '.join(SORTS)} | |\n|---|---|---|---|---|---|")
     refused = []
     for at, (case, found) in enumerate(zip(cases, results)):
-        good = 0
+        good = dict.fromkeys(SORTS, 0)
         for kind, frames in found:
             # The innermost line of a crate, and where there is none, of the standard library.
             place = next((f for f in frames if not f[0].startswith("std/")), None)
             match = next(
                 (i for i, a in enumerate(allowed)
-                 if place and place[0] == a["file"] and place[1] == a["line"]
+                 if place == (a["file"], a["line"]) and kind == a.get("kind", "branch")
                  and case.startswith(a.get("case", ""))), None)
             if at < 3 or match is None:
                 if at >= 3:
                     refused.append((case, kind, place, frames[:6]))
                 continue
             used.add(match)
-            good += 1
-        right = bool(found) if at < 2 else good == len(found)
+            good[allowed[match]["sort"]] += 1
+        right = bool(found) if at < 2 else sum(good.values()) == len(found)
         failed |= not right
         word = ("found" if at < 2 else "holds") if right else "FAILS"
-        print(f"| {case} | {len(found)} | {good} | {word} |")
+        counts = " | ".join(str(n) for n in good.values())
+        print(f"| {case} | {len(found)} | {counts} | {word} |")
     for case, kind, place, frames in refused:
         print(f"\n{case}: {kind}\n  at {place}")
         for file, line in frames:

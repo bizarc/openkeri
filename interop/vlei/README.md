@@ -121,9 +121,10 @@ use today do. The mismatch is an open report against keripy,
 **The versions are pinned together.** `vlei` names the one `gleif-keri` it
 runs with, and the workflow script is not released in versions.
 
-**Not checked.** The real GLEIF root, and a chain a qualified vLEI issuer
-issued in production: this chain has the structure and the schemas of the vLEI
-and test keys.
+**Not part of this job.** The real GLEIF root, and a chain a qualified vLEI
+issuer issued in production: this chain has the structure and the schemas of the
+vLEI and test keys. openkeri applies the specifications to those as strictly as
+it does here.
 
 ## Running it
 

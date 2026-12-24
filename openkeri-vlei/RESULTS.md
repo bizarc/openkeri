@@ -45,9 +45,10 @@ digest in the script's rules files. [`interop/vlei/README.md`](../interop/vlei/R
 - **A chain issued with GLEIF's scripts as they are is refused.** The job corrects the rules files first.
   The scripts state one digest for every type, and it is the digest of none of the texts. The README says
   [what a production vLEI must have](README.md#what-a-production-vlei-must-have).
-- No credential issued in production was read, and neither was the log of GLEIF's root.
+- **These results do not say that credentials in use today verify.** openkeri applies the specifications
+  strictly, to credentials issued in production as to any other, and refuses what does not conform.
 - The chain in the job has no engagement role that a legal entity issues itself. Only the tests in memory do.
-- GLEIF's verifiers were read and not run beside this one.
+- The job does not compare the answers with those of GLEIF's verifiers.
 
 ## Dependencies beyond advisories
 

@@ -73,15 +73,16 @@ jobs:
         shell: bash
         run: tools/repeatable/build.sh dist
 
-      - name: Publish
+      # dist/ also holds what the package was made from, which is not published.
+      - name: Add the files to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version="${{ steps.version.outputs.version }}"
-          cd dist
-          gh release create "v${version}" "openkeri-wasm-${version}.tar.gz" "openkeri-recovery-${version}.html" SHA256SUMS.txt \
-            --title "openkeri ${version}" \
-            --notes "The crate compiled to WebAssembly: \`web/openkeri.js\` and \`web/openkeri_bg.wasm\`, one JSON-in, JSON-out function, \`call\`. \`openkeri-recovery-${version}.html\` is the recovery page: it makes a recovery code, and signs the rotation that a code makes, on the device alone. Check each file against SHA256SUMS.txt."
+          mkdir assets
+          cp "dist/openkeri-wasm-${version}.tar.gz" "dist/openkeri-recovery-${version}.html" dist/SHA256SUMS.txt assets/
+          tools/release/attach.sh "${GITHUB_REF_NAME}" assets
 
   # Which crates' binaries to build: the tag's crate, or both where nothing is published.
   plan:

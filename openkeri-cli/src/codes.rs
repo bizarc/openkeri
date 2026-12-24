@@ -15,7 +15,7 @@ use openkeri::codes::{base32_decode, base32_encode};
 use openkeri::event::Message;
 use openkeri::http::Request;
 use serde_json::{json, Map, Value};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::exchange::{party_pre, signer_for};
 use crate::id::resolve;
@@ -68,7 +68,11 @@ fn place_of(pre: &str, witness: &str) -> String {
 }
 
 /// The secret kept for an identifier at a witness.
-fn kept(session: &Session, pre: &str, witness: &str) -> Result<Option<Zeroizing<String>>> {
+pub(crate) fn kept(
+    session: &Session,
+    pre: &str,
+    witness: &str,
+) -> Result<Option<Zeroizing<String>>> {
     let Some(cipher) = session.get(CODES, &place_of(pre, witness))? else {
         return Ok(None);
     };
@@ -122,13 +126,11 @@ pub fn shut(session: &Session, pre: &str, witness: &str) -> Result<bool> {
 pub fn typed(session: &mut Session, given: &[String]) -> Result<()> {
     for one in given {
         let Some((witness, code)) = one.rsplit_once('=') else {
-            return fail(format!(
-                "'{one}' is not a witness and its code, as W=123456"
-            ));
+            return fail("'--code' takes a witness and its code, as W=123456");
         };
         let code = code.trim();
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return fail(format!("'{code}' is not a code of six digits"));
+            return fail("a witness's code is six digits, as W=123456");
         }
         let witness = resolve(session.file(), witness)?;
         session.codes.insert(witness, code.to_string());
@@ -220,7 +222,11 @@ fn new_secret() -> Result<Zeroizing<String>> {
 fn request(fields: &[(&str, &[u8])], witness: &str) -> Result<Request> {
     let salt = party::call("salt.new", json!({}))?;
     let boundary = format!("openkeri{}", plain(&salt["salt"]));
-    let mut body = Vec::new();
+    // Room for all of it, so that no part of a secret is left where the body was before.
+    let room = fields
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + 256);
+    let mut body = Vec::with_capacity(room.sum::<usize>() + 256);
     for (name, value) in fields {
         body.extend(
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
@@ -246,7 +252,7 @@ fn request(fields: &[(&str, &[u8])], witness: &str) -> Result<Request> {
 }
 
 /// Keeps a secret, sealed to the keeper's key for them, which is made with the first one.
-fn keep(session: &mut Session, pre: &str, witness: &str, secret: &str) -> Result<()> {
+pub(crate) fn keep(session: &mut Session, pre: &str, witness: &str, secret: &str) -> Result<()> {
     let key = match party::setting(session.file(), SEALED_TO)? {
         Some(key) => key,
         None => {
@@ -322,7 +328,10 @@ fn authenticate(c: Authenticate, global: &Global) -> Result<()> {
     if let Some(secret) = &own {
         fields.push(("secret", secret.as_bytes()));
     }
-    let response = net::ask(&url, &request(&fields, &witness)?)?;
+    let mut request = request(&fields, &witness)?;
+    let response = net::ask(&url, &request);
+    request.body.zeroize();
+    let response = response?;
     if response.status != 200 {
         let why = response.reason();
         return fail(match response.status {
@@ -371,10 +380,16 @@ fn authenticate(c: Authenticate, global: &Global) -> Result<()> {
         session.remove(CODES, &place_of(&pre, &witness));
         answer.insert(
             "url".into(),
-            json!(format!(
-                "otpauth://totp/openkeri:{witness}?secret={}&issuer=openkeri",
-                secret.as_str()
-            )),
+            Value::String(
+                [
+                    "otpauth://totp/openkeri:",
+                    witness.as_str(),
+                    "?secret=",
+                    secret.as_str(),
+                    "&issuer=openkeri",
+                ]
+                .concat(),
+            ),
         );
     } else {
         keep(&mut session, &pre, &witness, &secret)?;

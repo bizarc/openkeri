@@ -73,14 +73,36 @@ pub const ATTACHMENT: &str = "CESR-ATTACHMENT";
 /// The header that names the identifier a posted message is for.
 pub const DESTINATION: &str = "CESR-DESTINATION";
 
-/// An HTTP request, less the host it goes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An HTTP request, less the host it goes to. `Debug` shows the size of the body, which may
+/// carry a controller's secret for witness codes, and not the value of an `Authorization` header.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
     /// The path, with the query where there is one.
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(
+                |(name, value)| match name.eq_ignore_ascii_case("authorization") {
+                    true => (name.as_str(), ".."),
+                    false => (name.as_str(), value.as_str()),
+                },
+            )
+            .collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("headers", &headers)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -1415,16 +1437,21 @@ pub fn witness(
 
 /// The fields of a form, as `multipart/form-data` (keripy's client sends `POST /aids` so) or
 /// as a JSON object of text.
+/// The fields of a form, by name. They are wiped when dropped: one may be a secret.
 #[cfg(feature = "codes")]
-fn form(request: &Request) -> std::result::Result<BTreeMap<String, Vec<u8>>, Response> {
+type Fields = BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>;
+
+#[cfg(feature = "codes")]
+fn form(request: &Request) -> std::result::Result<Fields, Response> {
     let kind = request.header("Content-Type").unwrap_or("");
     let mut fields = BTreeMap::new();
     if kind.starts_with("application/json") {
-        let value: Value = serde_json::from_slice(&request.body)
+        let value = serde_json::from_slice(&request.body)
+            .map(crate::wipe::Json)
             .map_err(|e| Response::refused(400, format!("the body is not JSON: {e}")))?;
         for (name, value) in value.as_object().into_iter().flatten() {
             if let Some(text) = value.as_str() {
-                fields.insert(name.clone(), text.as_bytes().to_vec());
+                fields.insert(name.clone(), text.as_bytes().to_vec().into());
             }
         }
         return Ok(fields);
@@ -1470,7 +1497,7 @@ fn form(request: &Request) -> std::result::Result<BTreeMap<String, Vec<u8>>, Res
                 })
             });
             if let Some(name) = name {
-                fields.insert(name, part[split + 4..].to_vec());
+                fields.insert(name, part[split + 4..].to_vec().into());
             }
         }
         at = end;
@@ -1539,15 +1566,12 @@ pub fn aids(witness: &mut Witness, endpoints: &Endpoints, request: &Request) -> 
     if !witness.codes.is_admitted(&state.pre) {
         return Response::refused(400, format!("{} is not valid for this witness", state.pre));
     }
-    let secret = match fields.get("secret").map(|s| String::from_utf8(s.clone())) {
+    let secret = match fields.get("secret").map(|s| std::str::from_utf8(s)) {
         Some(Ok(secret)) => Some(secret),
         Some(Err(_)) => return Response::refused(400, "'secret' is not text"),
         None => None,
     };
-    let issued = match witness
-        .codes
-        .issue(&own, &state.pre, &state.keys, secret.as_deref())
-    {
+    let issued = match witness.codes.issue(&own, &state.pre, &state.keys, secret) {
         Ok(issued) => issued,
         Err(e) => return Response::refused(400, e),
     };

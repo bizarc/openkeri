@@ -26,6 +26,7 @@
 //! service or a hardware module.
 
 use ed25519_dalek::{Signer as _, Verifier as _};
+use zeroize::ZeroizeOnDrop;
 
 use crate::cesr::{self, IndexedSignature};
 use crate::digest;
@@ -112,9 +113,10 @@ impl Algorithm {
                 }
             }
         }
+        // No more of it than a code, since a seed may have been given for a key.
         err(format!(
-            "'{}' does not start with a public key code",
-            key.get(..key.len().min(8)).unwrap_or("")
+            "'{}' does not start a public key code",
+            key.chars().next().unwrap_or_default()
         ))
     }
 
@@ -144,10 +146,26 @@ enum Key {
     Ed448(Box<ed448_goldilocks_plus::SigningKey>),
 }
 
+/// A key pair held in memory. The private key is wiped when it is dropped, and the type has no
+/// `Debug`, so nothing prints it.
 pub struct Signer {
     key: Key,
     transferable: bool,
 }
+
+/// Each kind of key wipes itself when it is dropped, and this does not build where one does not.
+impl ZeroizeOnDrop for Signer {}
+
+const _: () = {
+    const fn wiped<T: ZeroizeOnDrop>() {}
+    wiped::<ed25519_dalek::SigningKey>();
+    #[cfg(feature = "secp256k1")]
+    wiped::<k256::ecdsa::SigningKey>();
+    #[cfg(feature = "secp256r1")]
+    wiped::<p256::ecdsa::SigningKey>();
+    #[cfg(feature = "ed448")]
+    wiped::<ed448_goldilocks_plus::SigningKey>();
+};
 
 fn not_built<T>(algorithm: Algorithm) -> Result<T> {
     err(format!(
@@ -174,9 +192,11 @@ impl Signer {
             ))
         };
         let key = match algorithm {
-            Algorithm::Ed25519 => Key::Ed25519(ed25519_dalek::SigningKey::from_bytes(
-                seed.try_into().map_err(|_| bad())?,
-            )),
+            // The array is read where the caller holds it, and not copied.
+            Algorithm::Ed25519 => {
+                let seed: &[u8; 32] = seed.try_into().map_err(|_| bad())?;
+                Key::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed))
+            }
             #[cfg(feature = "secp256k1")]
             Algorithm::Secp256k1 => {
                 Key::Secp256k1(k256::ecdsa::SigningKey::from_slice(seed).map_err(|_| bad())?)
@@ -187,9 +207,9 @@ impl Signer {
             }
             #[cfg(feature = "ed448")]
             Algorithm::Ed448 => {
-                let seed: [u8; 57] = seed.try_into().map_err(|_| bad())?;
+                let seed: &[u8; 57] = seed.try_into().map_err(|_| bad())?;
                 Key::Ed448(Box::new(ed448_goldilocks_plus::SigningKey::from_bytes(
-                    &seed.into(),
+                    seed.into(),
                 )))
             }
             #[allow(unreachable_patterns)]

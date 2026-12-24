@@ -65,7 +65,7 @@ pub fn raw(salt: &str) -> Result<Zeroizing<Vec<u8>>> {
 /// `size` bytes stretched from the salt at the path.
 #[cfg(feature = "argon2")]
 pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Zeroizing<Vec<u8>>> {
-    use argon2::{Algorithm, Argon2, Params, Version};
+    use argon2::{Algorithm, Argon2, Block, Params, Version};
     if salt.len() != 16 {
         return err("a salt is sixteen bytes");
     }
@@ -73,8 +73,10 @@ pub fn stretch(salt: &[u8], path: &str, tier: Tier, size: usize) -> Result<Zeroi
     let params = Params::new(memory, passes, 1, Some(size))
         .map_err(|e| crate::Error(format!("the derivation cannot run: {e}")))?;
     let mut out = Zeroizing::new(vec![0u8; size]);
+    // The memory Argon2id fills is made from the salt, and its last block gives the output.
+    let mut blocks = Zeroizing::new(vec![Block::default(); params.block_count()]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(path.as_bytes(), salt, &mut out)
+        .hash_password_into_with_memory(path.as_bytes(), salt, &mut out, &mut blocks[..])
         .map_err(|e| crate::Error(format!("the derivation failed: {e}")))?;
     Ok(out)
 }

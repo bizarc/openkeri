@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::{
     bytes, err, event_arg, flag, format, given, map, number, optional_bytes, optional_text, sad,
-    terms, text, texts, tier, Args,
+    secret, terms, text, texts, tier, Args,
 };
 use crate::acdc::Credential;
 use crate::cesr;
@@ -49,12 +49,8 @@ fn algorithm(args: &Args) -> Result<Algorithm> {
 /// argument `stem` or the stem given.
 #[cfg(feature = "hkdf")]
 fn derived(args: &Args, stem: &str) -> Result<keep::Derived> {
-    let text: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
-        text(args, "secret")?
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect(),
-    );
+    let mut text = secret(args, "secret")?;
+    text.retain(|c| !c.is_whitespace());
     let secret = zeroize::Zeroizing::new(cesr::b64_decode(&text)?);
     keep::Derived::new(
         &secret,
@@ -322,25 +318,25 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let split = namespace::split(&id)?;
             Ok(json!({ "pre": split.prefix, "rest": split.rest }))
         })(),
-        "salt.new" => keep::new_salt().map(|salt| json!({ "salt": salt })),
+        "salt.new" => keep::new_salt().map(|salt| json!({ "salt": salt.as_str() })),
         // A secret sealed to the X25519 key that goes with an identifier's signing key: only
         // the holder of that key opens it (`party.keeper.decrypt`).
         #[cfg(feature = "x25519")]
         "cipher.encrypt" => (|| {
-            let mut once = [0u8; 32];
-            keep::entropy(&mut once)?;
+            let mut once = zeroize::Zeroizing::new([0u8; 32]);
+            keep::entropy(&mut once[..])?;
             let public = crate::cipher::public_from_signing_key(&text(args, "key")?)?;
-            let cipher = crate::cipher::encrypt_secret(&public, &text(args, "secret")?, &once)?;
+            let cipher = crate::cipher::encrypt_secret(&public, &secret(args, "secret")?, &once)?;
             Ok(json!({ "cipher": cipher }))
         })(),
         "salt.nonce" => (|| {
-            let raw = salt::raw(&text(args, "salt")?)?;
+            let raw = salt::raw(&secret(args, "salt")?)?;
             let nonce = salt::nonce(&raw, &text(args, "path")?, tier(args)?)?;
             Ok(json!({ "nonce": nonce }))
         })(),
         "keep.key" => (|| {
             let sequence = keep::Sequence::new(
-                &text(args, "salt")?,
+                &secret(args, "salt")?,
                 &optional_text(args, "stem")?.unwrap_or_default(),
                 tier(args)?,
             )?
@@ -355,7 +351,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             )
         })(),
         "keep.passcode" => (|| {
-            let (seed, key) = keep::passcode(&text(args, "passcode")?, tier(args)?)?;
+            let (seed, key) = keep::passcode(&secret(args, "passcode")?, tier(args)?)?;
             Ok(json!({ "seed": seed.as_str(), "key": key }))
         })(),
         #[cfg(feature = "hkdf")]
@@ -385,7 +381,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
         "recovery.places" => recovery_places(args),
         #[cfg(feature = "codes")]
         "codes.authorization" => (|| {
-            let header = crate::codes::authorization(&text(args, "secret")?, &text(args, "dt")?)?;
+            let header = crate::codes::authorization(&secret(args, "secret")?, &text(args, "dt")?)?;
             Ok(json!({ "authorization": header }))
         })(),
         "schema.said" => (|| {
@@ -460,7 +456,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             Ok(json!({ "seal": seal.to_json() }))
         })(),
         "bulk.issue" => (|| {
-            let raw = salt::raw(&text(args, "salt")?)?;
+            let raw = salt::raw(&secret(args, "salt")?)?;
             let copies = number(args, "copies", None)? as usize;
             let recipients = texts(args, "recipients")?;
             let each = |k: usize, terms: &mut crate::acdc::Terms| {
@@ -537,7 +533,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             transaction(made)
         })(),
         "registry.blind" => (|| {
-            let raw = salt::raw(&text(args, "salt")?)?;
+            let raw = salt::raw(&secret(args, "salt")?)?;
             let sn = number(args, "sn", None)?.into();
             Ok(json!({ "nonce": registry::blind(&raw, sn, tier(args)?)? }))
         })(),

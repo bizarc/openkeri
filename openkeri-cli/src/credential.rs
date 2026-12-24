@@ -30,6 +30,7 @@ use openkeri::registry::Blinded;
 use openkeri::said::Kind;
 use openkeri::seal::Seal;
 use openkeri::store::Store;
+use openkeri::wipe;
 use serde_json::{json, Map, Value};
 
 use crate::delegation::{read_in, write_out};
@@ -37,9 +38,10 @@ use crate::id::{alias_of, anchor, own_pre, resolve, state, Spreading};
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::log::{bytes_of, given, taken_lines};
 use crate::out::{lines, plain, print};
-use crate::party::{self, Session, CREDENTIAL, REGISTRY, SCHEMA, TEL};
+use crate::party::{self, Answer, Session, CREDENTIAL, REGISTRY, SCHEMA, TEL};
 use crate::witness::place;
 use crate::{fail, net, Global, Result};
+use zeroize::Zeroizing;
 
 /// Schemas: the shapes credentials take, each held under its digest.
 #[derive(Subcommand)]
@@ -341,6 +343,20 @@ pub(crate) fn record(session: &Session, table: &str, key: &str) -> Result<Option
         .and_then(|v| serde_json::from_slice(&v).ok()))
 }
 
+/// The registries kept, by name. Each is wiped when dropped, since a blindable registry's record
+/// holds its salt.
+pub(crate) fn registries(session: &Session) -> Result<Vec<(String, wipe::Json)>> {
+    Ok(session
+        .file()
+        .range(REGISTRY, &[])?
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let value = serde_json::from_slice(&Zeroizing::new(v)).ok()?;
+            Some((String::from_utf8_lossy(&k).into_owned(), wipe::Json(value)))
+        })
+        .collect())
+}
+
 // ---- registry events, anchored and released ----
 
 /// A registry event as made: the operation's answer, the prefix and sequence number its seal
@@ -553,7 +569,7 @@ pub fn release(session: &mut Session) -> Result<Vec<Value>> {
         if !accepted || taken["refused"].as_array().is_some_and(|r| !r.is_empty()) {
             return fail(format!(
                 "the registry event {said} was not accepted: {}",
-                Value::Object(taken)
+                Value::Object(taken.take())
             ));
         }
         session.remove(TEL, &said);
@@ -740,13 +756,12 @@ fn anchored_lines(a: &Map<String, Value>) -> Vec<(&'static str, String)> {
 // ---- registries ----
 
 /// A registry of the controller's, by name or prefix: its name and record.
-fn registry_named(session: &Session, name: &str) -> Result<(String, Value)> {
-    if let Some(found) = record(session, REGISTRY, name)? {
-        return Ok((name.to_string(), found));
-    }
-    records(session, REGISTRY)?
-        .into_iter()
-        .find(|(_, r)| r["pre"] == name)
+fn registry_named(session: &Session, name: &str) -> Result<(String, wipe::Json)> {
+    let mut held = registries(session)?;
+    let named = held.iter().position(|(n, _)| n == name);
+    named
+        .or_else(|| held.iter().position(|(_, r)| r["pre"] == name))
+        .map(|at| held.swap_remove(at))
         .map_or_else(|| fail(format!("no registry is named '{name}'")), Ok)
 }
 
@@ -769,7 +784,7 @@ fn registry_new(mut c: RegistryNew, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     c.backers = backer_prefixes(&session, &c.backers)?;
     let issuer = own_pre(&session, &c.issuer)?;
-    if record(&session, REGISTRY, &c.name)?.is_some() {
+    if session.get(REGISTRY, &c.name)?.is_some() {
         return fail(format!("a registry is already named '{}'", c.name));
     }
     if c.spec || c.blindable {
@@ -815,7 +830,7 @@ fn registry_new(mut c: RegistryNew, global: &Global) -> Result<()> {
         kept["threshold"] = json!(threshold);
         kept["management"] = json!({ "sn": 0, "said": made["said"] });
     }
-    session.put(REGISTRY, &c.name, &kept.to_string());
+    session.put(REGISTRY, &c.name, &wipe::json(&kept));
     session.commit()?;
     answer.insert("name".into(), json!(c.name));
     answer.insert("registry".into(), json!(pre));
@@ -929,7 +944,7 @@ fn registry_rotate(mut c: RegistryRotate, global: &Global) -> Result<()> {
     kept["backers"] = json!(backing.backers);
     kept["threshold"] = json!(backing.threshold);
     kept["management"] = json!({ "sn": sn, "said": made["said"] });
-    session.put(REGISTRY, &name, &kept.to_string());
+    session.put(REGISTRY, &name, &wipe::json(&kept));
     session.commit()?;
     answer.insert("name".into(), json!(name));
     answer.insert("registry".into(), json!(rd));
@@ -958,7 +973,7 @@ fn spec_update(
     td: &str,
     ts: &str,
     bound: Option<(u64, String)>,
-) -> Result<(Map<String, Value>, u64, Option<String>)> {
+) -> Result<(Answer, u64, Option<String>)> {
     let sn = registry["last"]["sn"].as_u64().unwrap_or(0) + 1;
     let mut terms = json!({
         "registry": registry["pre"], "sn": sn, "prior": registry["last"]["said"],
@@ -1036,10 +1051,10 @@ fn spec_registry_new(
         json!({ "issuer": issuer, "nonce": nonce, "dt": openkeri_net::now(), "version": 2 }),
     )?;
     let pre = plain(&rip["registry"]);
-    let mut kept = json!({
+    let mut kept = wipe::Json(json!({
         "name": c.name, "pre": pre, "issuer": issuer, "said": rip["said"], "nonce": nonce,
         "kind": kind, "last": { "sn": 0, "said": rip["said"] },
-    });
+    }));
     // A blindable registry is in use before its credential is: a placeholder update follows
     // its inception, under the same anchor.
     let placeholder = match c.blindable {
@@ -1061,7 +1076,7 @@ fn spec_registry_new(
     if let Some((made, sn, _)) = &placeholder {
         stated(&mut kept, made, *sn, "", "");
     }
-    session.put(REGISTRY, &c.name, &kept.to_string());
+    session.put(REGISTRY, &c.name, &wipe::json(&kept));
     session.commit()?;
     answer.insert("name".into(), json!(c.name));
     answer.insert("registry".into(), json!(pre));
@@ -1129,7 +1144,7 @@ fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
         c.spreading.wait,
     )?;
     stated(&mut kept, &made, sn, &td, &ts);
-    session.put(REGISTRY, &name, &kept.to_string());
+    session.put(REGISTRY, &name, &wipe::json(&kept));
     session.commit()?;
     answer.insert("name".into(), json!(name));
     answer.insert("registry".into(), json!(rd));
@@ -1156,7 +1171,7 @@ fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
 fn registry_list(global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let mut all = Vec::new();
-    for (name, r) in records(&session, REGISTRY)? {
+    for (name, r) in registries(&session)? {
         let issuer = plain(&r["issuer"]);
         let by = alias_of(session.file(), &issuer)?.unwrap_or(issuer.clone());
         all.push(json!({ "name": name, "pre": r["pre"], "issuer": issuer, "issuer_alias": by }));
@@ -1268,7 +1283,7 @@ fn json_arg(given: Option<&str>, what: &str) -> Result<Option<Value>> {
 
 /// The registry a credential is issued from, checked: the issuer's, not given to a credential
 /// already where it is blindable, and held.
-fn issuing_registry(session: &Session, c: &Issue, issuer: &str) -> Result<(String, Value)> {
+fn issuing_registry(session: &Session, c: &Issue, issuer: &str) -> Result<(String, wipe::Json)> {
     let name = c.registry.clone().unwrap_or_default();
     let (registry_name, registry) = registry_named(session, &name)?;
     if registry["issuer"] != issuer {
@@ -1390,7 +1405,7 @@ fn issue(c: Issue, global: &Global) -> Result<()> {
         if registry["kind"] == "blindable" {
             registry["credential"] = json!(said);
         }
-        session.put(REGISTRY, &registry_name, &registry.to_string());
+        session.put(REGISTRY, &registry_name, &wipe::json(&registry));
         kept["kind"] = registry["kind"].clone();
         kept["signed"] = given(&Signed::new(credential.clone()).encode()?);
     } else {
@@ -1464,11 +1479,11 @@ fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
         }
     };
     let schema = held_schema(&session, &c.schema)?;
-    let mut terms = json!({
+    let mut terms = wipe::Json(json!({
         "issuer": issuer, "schema": c.schema, "dt": openkeri_net::now(),
         "data": json_arg(Some(&c.data), "data")?.unwrap_or_else(|| json!({})),
         "copies": copies, "salt": party::call("salt.new", json!({}))?["salt"], "version": 2,
-    });
+    }));
     if let Some((_, r)) = &registry {
         terms["registry"] = r["pre"].clone();
     }
@@ -1480,7 +1495,7 @@ fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
             terms[name] = value;
         }
     }
-    let set = party::call("bulk.issue", terms.clone())?;
+    let set = party::call("bulk.issue", Value::clone(&terms))?;
     let made: Vec<Value> = set["copies"].as_array().cloned().unwrap_or_default();
     for copy in &made {
         follows(&schema, &copy["credential"])?;
@@ -1506,7 +1521,7 @@ fn issue_copies(c: Issue, copies: u32, global: &Global) -> Result<()> {
             if r["kind"] == "blindable" {
                 r["credential"] = json!(aggregate);
             }
-            session.put(REGISTRY, name, &r.to_string());
+            session.put(REGISTRY, name, &wipe::json(r));
             answer
         }
         None => {
@@ -1693,7 +1708,7 @@ fn revoke(c: Revoke, global: &Global) -> Result<()> {
             c.spreading.wait,
         )?;
         stated(&mut registry, &made, sn, &td, "revoked");
-        session.put(REGISTRY, &registry_name, &registry.to_string());
+        session.put(REGISTRY, &registry_name, &wipe::json(&registry));
         kept["rev"] = made["said"].clone();
         return revoked(session, kept, answer, &c.said, &rd, global);
     }
@@ -1977,7 +1992,7 @@ fn import(c: Import, global: &Global) -> Result<()> {
     }
     session.commit()?;
     answer.insert("credentials".into(), Value::Array(held));
-    print(global.json, answer, |a| {
+    print(global.json, answer.take(), |a| {
         let mut out = taken_lines(a);
         for said in a["credentials"].as_array().into_iter().flatten() {
             out.push_str(&format!("credential {}\n", plain(said)));

@@ -1,6 +1,7 @@
 //! `openkeri`: a controller's command line for openkeri. See the crate's README.
 
-#![forbid(unsafe_code)]
+// The tests look into freed memory, through an allocator of their own.
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +29,8 @@ mod party;
 mod pending;
 mod stream;
 mod watcher;
+#[cfg(test)]
+mod wiped;
 mod witness;
 
 pub use openkeri::{Error, Result};
@@ -167,36 +170,39 @@ fn main() -> ExitCode {
         },
         Err(e) => return failed(&e, cli.json),
     };
-    let done = match cli.command {
-        Command::Keeper(c) => keeper::run(c, &global),
-        Command::Identifier(c) => id::run(*c, &global),
-        Command::Log(c) => log::run(c, &global),
-        Command::Receipts(c) => witness::run(c, &global),
-        Command::Witness(c) => codes::run(c, &global),
-        Command::Oobi(c) => oobi::run(c, &global),
-        Command::Endpoint(c) => endpoint::run(c, &global),
-        Command::Location(c) => endpoint::run_location(c, &global),
-        Command::Contact(c) => contact::run(c, &global),
-        Command::Mailbox(c) => mailbox::run(c, &global),
-        Command::Watcher(c) => watcher::run(c, &global),
-        Command::Duplicity(c) => watcher::run_duplicity(c, &global),
-        Command::Delegation(c) => delegation::run(c, &global),
-        Command::Group(c) => group::run(c, &global),
-        Command::Schema(c) => credential::run_schema(c, &global),
-        Command::Registry(c) => credential::run_registry(c, &global),
-        Command::Credential(c) => credential::run(c, &global),
-        Command::Exchange(c) => exchange::run(c, &global),
-        Command::Pending(c) => pending::run(c, &global),
-        Command::Salt(c) => keys::run_salt(c, &global),
-        Command::Key(c) => keys::run_key(c, &global),
-        Command::Recovery(c) => keys::run_recovery(c, &global),
-        Command::Offline(c) => offline::run(c, &global),
-        Command::Stream(c) => stream::run(c, &global),
-        Command::Seal => party::seal(&global),
-    };
-    match done {
+    match run(cli.command, &global) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => failed(&e, global.json),
+    }
+}
+
+fn run(command: Command, global: &Global) -> Result<()> {
+    match command {
+        Command::Keeper(c) => keeper::run(c, global),
+        Command::Identifier(c) => id::run(*c, global),
+        Command::Log(c) => log::run(c, global),
+        Command::Receipts(c) => witness::run(c, global),
+        Command::Witness(c) => codes::run(c, global),
+        Command::Oobi(c) => oobi::run(c, global),
+        Command::Endpoint(c) => endpoint::run(c, global),
+        Command::Location(c) => endpoint::run_location(c, global),
+        Command::Contact(c) => contact::run(c, global),
+        Command::Mailbox(c) => mailbox::run(c, global),
+        Command::Watcher(c) => watcher::run(c, global),
+        Command::Duplicity(c) => watcher::run_duplicity(c, global),
+        Command::Delegation(c) => delegation::run(c, global),
+        Command::Group(c) => group::run(c, global),
+        Command::Schema(c) => credential::run_schema(c, global),
+        Command::Registry(c) => credential::run_registry(c, global),
+        Command::Credential(c) => credential::run(c, global),
+        Command::Exchange(c) => exchange::run(c, global),
+        Command::Pending(c) => pending::run(c, global),
+        Command::Salt(c) => keys::run_salt(c, global),
+        Command::Key(c) => keys::run_key(c, global),
+        Command::Recovery(c) => keys::run_recovery(c, global),
+        Command::Offline(c) => offline::run(c, global),
+        Command::Stream(c) => stream::run(c, global),
+        Command::Seal => party::seal(global),
     }
 }
 

@@ -63,6 +63,18 @@ pub fn map(held: &mut Map<String, Value>) {
     held.values_mut().for_each(value);
 }
 
+/// The text of a secret that is ASCII, as every primitive and every base32 text is, wiped when
+/// dropped; `None` where a byte is not ASCII. `std::str::from_utf8` looks each byte up in a table,
+/// so it reads memory at places the secret picks. This reads every byte the same way.
+pub fn ascii(secret: &[u8]) -> Option<Zeroizing<String>> {
+    if secret.iter().fold(0, |all, byte| all | byte) >= 0x80 {
+        return None;
+    }
+    let mut text = Zeroizing::new(String::with_capacity(secret.len()));
+    text.extend(secret.iter().map(|&byte| char::from(byte & 0x7f)));
+    Some(text)
+}
+
 /// A map of one label, with the value moved in. `json!` would copy it, and leave what it copied
 /// from as it was.
 pub fn labelled(label: &str, held: Value) -> Value {
@@ -106,6 +118,19 @@ mod tests {
 
     fn held() -> Value {
         json!({ "seed": "Asecret", "n": 7, "deep": [{ "salt": "0Asalt" }, null, true] })
+    }
+
+    #[test]
+    fn ascii_is_text_and_nothing_else_is() {
+        let all: Vec<u8> = (0..0x80).collect();
+        assert_eq!(ascii(&all).unwrap().as_bytes(), all);
+        assert_eq!(ascii(b"").unwrap().as_str(), "");
+        for at in 0..all.len() {
+            let mut wrong = all.clone();
+            wrong[at] |= 0x80;
+            assert!(ascii(&wrong).is_none(), "{at}");
+        }
+        assert!(ascii("0Asalté".as_bytes()).is_none());
     }
 
     #[test]

@@ -22,11 +22,15 @@ import tomllib
 import xml.etree.ElementTree as ET
 
 HERE = pathlib.Path(__file__).resolve().parent
+SYSROOT = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True)
+LIBRARY = SYSROOT.stdout.strip() + "/lib/rustlib/src/rust/library"
 KINDS = {"UninitCondition": "branch", "UninitValue": "address"}
 
 
 def source(frame: ET.Element) -> tuple[str, str] | None:
     """The file, from the crate's name on, and the text of the line."""
+    if at := frame.findtext("dir"):
+        frame.find("dir").text = re.sub(r"^/rustc/[^/]+/library", LIBRARY, at)
     folder, name, line = (frame.findtext(k) for k in ("dir", "file", "line"))
     if not name or not line:
         return None
@@ -83,7 +87,7 @@ def main() -> int:
                  and case.startswith(a.get("case", ""))), None)
             if at < 3 or match is None:
                 if at >= 3:
-                    refused.append((case, kind, frames[:6]))
+                    refused.append((case, kind, place, frames[:6]))
                 continue
             used.add(match)
             good += 1
@@ -91,8 +95,8 @@ def main() -> int:
         failed |= not right
         word = ("found" if at < 2 else "holds") if right else "FAILS"
         print(f"| {case} | {len(found)} | {good} | {word} |")
-    for case, kind, frames in refused:
-        print(f"\n{case}: {kind}")
+    for case, kind, place, frames in refused:
+        print(f"\n{case}: {kind}\n  at {place}")
         for file, line in frames:
             print(f"    {file}: {line}")
     for i in set(range(len(allowed))) - used:

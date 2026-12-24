@@ -87,9 +87,9 @@ fn open(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<String>>
 /// The base32 text a seed primitive carries.
 fn text_in(seed: &str) -> Result<Zeroizing<String>> {
     let raw = Zeroizing::new(cesr::decode_as("A", seed)?);
-    match std::str::from_utf8(&raw) {
-        Ok(text) => Ok(Zeroizing::new(text.to_string())),
-        Err(_) => fail("the secret is not text"),
+    match openkeri::wipe::ascii(&raw) {
+        Some(text) => Ok(text),
+        None => fail("the secret is not text"),
     }
 }
 

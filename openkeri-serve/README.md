@@ -58,7 +58,7 @@ identifier among its witnesses, and posts its events.
 ### A binary with curl
 
 ```sh
-VERSION=0.12.0
+VERSION=0.13.0
 TARGET=aarch64-apple-darwin   # Apple silicon. See the list below
 FILE=openkeri-serve-$VERSION-$TARGET.tar.gz
 URL=https://github.com/bizarc/openkeri/releases/download/openkeri-serve-v$VERSION

@@ -172,11 +172,26 @@ fn an_issuer_and_a_holder_go_through_every_step_of_the_exchange() {
     read(&bob, "bob");
     assert_eq!(the(&bob, "grant")["turn"], "yours");
     assert_eq!(the(&bob, "grant")["credential"], said.as_str());
-    let admitted = json(&openkeri(
-        &bob,
-        &["exchange", "admit", "bob", &grant, "--json"],
-    ));
+
+    // An issuer bob does not trust, and a name that is no one's: neither is admitted, nothing
+    // is held or sent, and the grant is still his to answer.
+    let trusting = |root: &str, more: &[&str]| {
+        let mut args = vec!["exchange", "admit", "bob", &grant, "--trust", root];
+        args.extend(more);
+        openkeri(&bob, &args)
+    };
+    let not = refused(&trusting("bob", &[]));
+    assert!(
+        not.contains("does not lead back to a trusted issuer"),
+        "{not}"
+    );
+    assert!(refused(&trusting("nobody", &[])).contains("'nobody' is neither"));
+    refused(&openkeri(&bob, &["credential", "verify", &said]));
+    assert_eq!(the(&bob, "grant")["turn"], "yours");
+    let admitted = json(&trusting("acme", &["--json"]));
     assert_eq!(admitted["verified"], true, "{admitted}");
+    assert_eq!(admitted["trusted"], registry["issuer"], "{admitted}");
+    assert!(!admitted["unchecked"].to_string().contains("trusted root"));
     assert_eq!(admitted["credential"], said.as_str());
     let verified = json(&openkeri(&bob, &["credential", "verify", &said, "--json"]));
     assert_eq!(verified["ok"], true, "{verified}");
@@ -471,6 +486,7 @@ fn a_group_admits_a_credential_and_grants_it_on_once_its_members_sign() {
         &["exchange", "admit", "team", &grant, "--json"],
     ));
     assert_eq!(admit["verified"], true, "{admit}");
+    assert!(admit["unchecked"].to_string().contains("No trusted root"));
     assert_eq!(admit["waiting"], true, "{admit}");
     assert_eq!(admit["hosts"], serde_json::json!([]), "{admit}");
     let admit_said = text(&admit["said"]);

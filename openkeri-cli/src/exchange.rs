@@ -37,7 +37,7 @@ use openkeri::wipe;
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
-use crate::credential::{credentials_in, record, records, registries, salt_of};
+use crate::credential::{credentials_in, record, records, registries, salt_of, trusted};
 use crate::deliver::deliver;
 use crate::id::{alias_of, endorse, own_pre, resolve};
 use crate::keeper::{open_to_read, open_with_keys};
@@ -62,7 +62,7 @@ pub enum Exchange {
     /// exchange.
     Grant(Grant),
     /// Admit a grant that arrived, once the credential in it verifies, and hold the credential.
-    Admit(Answer),
+    Admit(Admit),
     /// Refuse a message that arrived. It ends the exchange.
     Spurn(Answer),
     /// Sign, as the controller's member, a message another member of a group proposed; the
@@ -147,6 +147,16 @@ pub struct Answer {
     /// A note for the other party (keripy's `m`).
     #[arg(long, default_value = "")]
     note: String,
+}
+
+#[derive(Args)]
+pub struct Admit {
+    #[command(flatten)]
+    answer: Answer,
+    /// An issuer you trust: its identifier, or its alias or contact name. The credential must
+    /// lead back to it. Repeat it to trust several. Without it, no trusted root is checked.
+    #[arg(long, value_name = "ISSUER")]
+    trust: Vec<String>,
 }
 
 #[derive(Args)]
@@ -571,6 +581,13 @@ fn sent(
         if let Some(ok) = a.get("verified") {
             rows.push(("verified", plain(ok)));
         }
+        if let Some(root) = a.get("trusted") {
+            let through = match root.as_str() {
+                Some(root) => root.to_string(),
+                None => "no trusted root was checked".into(),
+            };
+            rows.push(("trusted", through));
+        }
         if a["registry_held"] == false {
             rows.push((
                 "not verified",
@@ -804,8 +821,10 @@ fn answer(c: Answer, step: &str, global: &Global) -> Result<()> {
     sent(session, global, step, &made, &to, extra)
 }
 
-fn admit(c: Answer, global: &Global) -> Result<()> {
+fn admit(c: Admit, global: &Global) -> Result<()> {
+    let Admit { answer: c, trust } = c;
     let mut session = open_with_keys(global)?;
+    let trusted = trusted(&session, &trust)?;
     let pre = party_pre(&session, &c.id)?;
     let (prior, grant) = answered_message(&session, &pre, &c.said)?;
     if prior["step"] != "grant" {
@@ -825,7 +844,11 @@ fn admit(c: Answer, global: &Global) -> Result<()> {
         let salt = open_sealed(&session, &pre, cipher)?;
         disclosed = Some(disclose(&session, rd, &salt, &credential)?);
     }
-    let report = session.call("party.admit", json!({ "grant": c.said }))?["report"].clone();
+    let report = session.call(
+        "party.admit",
+        json!({ "grant": c.said, "trusted": trusted }),
+    )?["report"]
+        .clone();
     if report["ok"] != true {
         let problems: Vec<String> = report["problems"]
             .as_array()
@@ -861,6 +884,8 @@ fn admit(c: Answer, global: &Global) -> Result<()> {
     extra.insert("answers".into(), json!(c.said));
     extra.insert("credential".into(), json!(said));
     extra.insert("verified".into(), json!(true));
+    extra.insert("trusted".into(), report["trusted"].clone());
+    extra.insert("unchecked".into(), report["unchecked"].clone());
     if let Some(n) = disclosed {
         extra.insert("disclosed".into(), json!(n));
     }

@@ -132,7 +132,7 @@ fn verify(c: Verify, global: &Global) -> Result<()> {
         if let (Some(set), 1) = (&set, found.len()) {
             kept["set"] = set.clone();
         }
-        let mut verified = verified_held(&session, said, &kept)?;
+        let mut verified = verified_held(&session, said, &kept, None)?;
         verified.insert("state".into(), held_state(&session, said, &kept));
         credentials.push(Value::Object(verified));
     }

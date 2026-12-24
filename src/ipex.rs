@@ -39,7 +39,7 @@ use crate::routed::{self, Checked, Exchanges, Heading};
 use crate::said::{self, Sad};
 use crate::seal::Seal;
 use crate::store::{self, Change, Persist, Saved, Store};
-use crate::verify::{self, Held, Report};
+use crate::verify::{self, Held, Policy, Report};
 
 /// The six messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -619,10 +619,18 @@ impl Ipex {
     /// issuer's log and registry as the verifier holds them. The registry and key events the
     /// grant embeds are the caller's to give to its registries and log first ([`issuance`]).
     pub fn verify(&self, grant: &str, held: &Held) -> Result<Report> {
+        self.verify_under(grant, held, &Policy::default())
+    }
+
+    /// As [`verify`](Self::verify), and that the credential leads back to an issuer the verifier
+    /// trusts, where `policy` names any.
+    pub fn verify_under(&self, grant: &str, held: &Held, policy: &Policy) -> Result<Report> {
         match self.taken.get(grant) {
-            Some(taken) if taken.step == Step::Grant => {
-                Ok(verify::credential_with(&credential(&taken.event)?.0, held))
-            }
+            Some(taken) if taken.step == Step::Grant => Ok(verify::credential_under(
+                &credential(&taken.event)?.0,
+                held,
+                policy,
+            )),
             _ => err(format!("no grant {grant} is held")),
         }
     }

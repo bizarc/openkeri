@@ -172,6 +172,35 @@ fn an_issuer_issues_and_revokes_and_a_holder_verifies() {
     let none = ok(&run(&looker, None, &["credential", "list"], None));
     assert!(none.contains("no credential is held"), "{none}");
 
+    // Whose chain it is: said to be unchecked, unless a trusted issuer is named.
+    let verify = |store: &Path, what: &str, trust: &[&str]| {
+        let mut args = vec!["credential", "verify", what];
+        trust.iter().for_each(|t| args.extend(["--trust", *t]));
+        run(store, None, &args, None)
+    };
+    let from = path(&file);
+    let plainly = ok(&verify(&looker, from, &[]));
+    assert!(plainly.contains("yes, but no trusted root was checked"));
+    assert!(plainly.contains("a later revocation would not show"));
+    let issuer = text(&made["issuer"]);
+    let by_root = ok(&verify(&looker, from, &[&bob, &issuer]));
+    assert!(by_root.contains(&format!("yes, trusted through {issuer}")));
+    assert!(!by_root.contains("No trusted root"), "{by_root}");
+    let not = ok_or_err(&verify(&looker, from, &[&bob]));
+    assert!(
+        not.contains("does not lead back to a trusted issuer"),
+        "{not}"
+    );
+    refused(&verify(&looker, from, &[&bob]));
+    // A name that is no one's is an error, and never a root that is passed over.
+    assert!(refused(&verify(&looker, from, &["nobody"])).contains("'nobody' is neither"));
+    // The issuer makes its registry's events, so what it holds of them is current.
+    let own = ok(&verify(&acme, &said, &["acme"]));
+    assert!(
+        own.contains("as of") && !own.contains("last asked"),
+        "{own}"
+    );
+
     // The holder takes it in.
     let taken = json(&run(
         &holder,
@@ -778,6 +807,23 @@ fn a_set_issued_in_bulk_shows_one_copy_at_a_time_and_falls_together() {
         None,
     ));
     assert_eq!(checked["ok"], true, "{checked}");
+    let unchecked = checked["report"]["unchecked"].to_string();
+    assert!(
+        unchecked.contains("No trusted root") && unchecked.contains("schema and the edges"),
+        "{unchecked}"
+    );
+    // A copy is trusted where its issuer is, from its file or held.
+    let shown = json(&run(&acme, None, &["id", "show", "acme", "--json"], None));
+    let issuer = text(&shown["pre"]);
+    for (store, what) in [(&looker, path(&file)), (&acme, made[1].as_str())] {
+        let verify = |root: &str| {
+            let args = ["credential", "verify", what, "--trust", root];
+            run(store, None, &args, None)
+        };
+        ok(&verify(&issuer));
+        refused(&verify(&bob));
+        assert!(ok_or_err(&verify(&bob)).contains("does not lead back"));
+    }
     let taken = json(&run(
         &holder,
         None,

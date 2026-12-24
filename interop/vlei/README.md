@@ -74,6 +74,7 @@ streams `kli export` and `kli vc export --full` wrote:
   issuer's log and registry, and every link above it;
 - the QVI is delegated by the GEDA, and the GEDA by the root. Without the
   root's log, nothing verifies;
+- each link is refused with the published rules digest put back;
 - with the legal entity's credential withheld, each link below it is refused;
 - with the legal entity's credential revoked, the QVI credential verifies, and
   the legal entity's and the four below it are refused, for the revocation
@@ -91,12 +92,18 @@ the chain says nothing of a later revocation. The job hands the verifier the
 issuer's own export after it. A verifier that holds only the person's copy
 finds the chain valid, as the last registry event it holds says.
 
-**A rules section with another digest stays refused.** The sample credentials
-in WebOfTrust/vLEI hold the same digest as the rules files, so a credential
-made from either as published is refused here, where keripy accepts it. A
-digest that is not the digest of its block breaks the ACDC specification, and
-this crate does not make an exception for one text. The mismatch is an open
-report against keripy, [WebOfTrust/keripy#519](https://github.com/WebOfTrust/keripy/issues/519).
+**A rules section with another digest is refused, and stays so.** A digest
+that is not the digest of its block breaks the ACDC specification, and this
+crate makes no exception. The consequence is wide. GLEIF's own scripts for
+issuing credentials ([GLEIF-IT/gar](https://github.com/GLEIF-IT/gar), read on
+24 December 2026) copy the same rules files in without correcting them, and a
+vLEI chain always holds a QVI credential. A chain issued that way is refused
+here, though keripy accepts it, until it is issued again with the right digest.
+The refusal says that the credential's own digest holds, so it is not taken
+for a credential that was changed on its way. This job shows that a chain that
+follows the specification verifies. It does not show that the credentials in
+use today do. The mismatch is an open report against keripy,
+[WebOfTrust/keripy#519](https://github.com/WebOfTrust/keripy/issues/519).
 
 **The versions are pinned together.** `vlei` names the one `gleif-keri` it
 runs with, and the workflow script is not released in versions.

@@ -1251,7 +1251,7 @@ impl Credential {
         for label in ["a", "e", "r"] {
             if !block_holds(sad.get(label)) {
                 return err(format!(
-                    "the digest of the credential's '{label}' block is not the digest of the block"
+                    "the digest of the credential's '{label}' block is not the digest of the block, though the credential's own digest holds: whoever made the credential gave the block this digest"
                 ));
             }
         }

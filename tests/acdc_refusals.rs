@@ -246,6 +246,29 @@ fn a_version_1_credential_whose_attribute_digest_does_not_hold_is_refused() {
     );
 }
 
+#[test]
+fn a_version_1_credential_whose_rules_digest_does_not_hold_is_refused() {
+    // As above, for the rule section. The digest is the one GLEIF's published vLEI rules files
+    // hold, which is the digest of none of them. The refusal says that the credential's own
+    // digest holds, so it is not read as a credential changed on its way.
+    let mut sad = credential(&terms()).unwrap().sad;
+    let rules = json!({
+        "d": "EDIai3Wkd-Z_4cezz9nYEcCK3KNH5saLvZoS_84JL6NU",
+        "usageDisclaimer": { "l": "Usage of a credential asserts nothing of its holder." },
+    });
+    sad.insert("r".into(), rules.clone());
+    let wrong = said::saidify(&sad, &["d"]).unwrap();
+    refused(
+        Credential::parse(&said::serialize(&wrong)),
+        "'r' block is not the digest of the block, though the credential's own digest holds",
+    );
+    // With the block's own digest the same credential is read.
+    let block = said::saidify(rules.as_object().unwrap(), &["d"]).unwrap();
+    sad.insert("r".into(), Value::Object(block));
+    let right = said::saidify(&sad, &["d"]).unwrap();
+    Credential::parse(&said::serialize(&right)).unwrap();
+}
+
 // A credential read whole: version 2.
 
 #[test]

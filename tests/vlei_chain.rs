@@ -18,6 +18,7 @@ use openkeri::event::Message;
 use openkeri::kel::{Log, Source};
 use openkeri::registry;
 use openkeri::routed::Checked;
+use openkeri::said;
 use openkeri::schema;
 use openkeri::tel::{Registries, Status};
 use openkeri::verify::{credential_with, Held, Report};
@@ -308,6 +309,27 @@ fn a_vlei_chain_with_a_link_withheld_is_refused() {
         );
         assert_eq!(cause(&report), expected, "{name}");
     }
+}
+
+/// The rules files GLEIF publishes hold one digest that is the digest of none of them, and
+/// `make-chain.sh` corrects it. Each link with that digest put back is refused.
+#[test]
+#[ignore = "needs a chain made by interop/vlei/make-chain.sh"]
+fn a_vlei_credential_with_the_published_rules_digest_is_refused() {
+    let verifier = Verifier::with_the_chain();
+    let mut tried = 0;
+    for link in LINKS {
+        let mut sad = verifier.credential(link.name).sad.clone();
+        let Some(rules) = sad.get_mut("r").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        rules["d"] = "EDIai3Wkd-Z_4cezz9nYEcCK3KNH5saLvZoS_84JL6NU".into();
+        let text = said::serialize(&said::saidify(&sad, &["d"]).unwrap());
+        let refused = Credential::parse(&text).unwrap_err().to_string();
+        assert!(refused.contains("'r' block"), "{}: {refused}", link.name);
+        tried += 1;
+    }
+    assert_eq!(tried, LINKS.len(), "every link has a rules section");
 }
 
 /// Each link revoked, on its own: what verified before, what the revocation leaves, and that

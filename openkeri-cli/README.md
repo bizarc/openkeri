@@ -455,7 +455,7 @@ unknown age, since a later revocation would not show.
 | `exchange offer <id> <credential> [--to P] [--answers APPLY] [--metadata]` | offers a credential held; `--metadata` offers its metadata form, for a credential of version 2 |
 | `exchange agree <id> <offer>` | agrees to an offer, which commits the identifier to its rules |
 | `exchange grant <id> <credential> [--to P] [--answers AGREE]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry |
-| `exchange admit <id> <grant>` | admits a grant once the credential verifies, and holds the credential |
+| `exchange admit <id> <grant> [--trust ISSUER]...` | admits a grant once the credential verifies, and with `--trust` only where it leads back to an issuer you trust, as `credential verify` has it; holds the credential |
 | `exchange spurn <id> <said>` | refuses a message, which ends the exchange |
 | `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is |
 | `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers |

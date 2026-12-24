@@ -1888,10 +1888,9 @@ fn verified_lines(a: &Map<String, Value>) -> String {
     out
 }
 
-fn verify(c: Verify, global: &Global) -> Result<()> {
-    let session = open_to_read(global)?;
-    let trusted = c
-        .trust
+/// The issuers `--trust` names, by identifier: none where the option is not given.
+pub(crate) fn trusted(session: &Session, names: &[String]) -> Result<Option<Vec<String>>> {
+    let trusted = names
         .iter()
         .map(|name| {
             let pre = crate::id::resolve(session.file(), name)?;
@@ -1903,7 +1902,12 @@ fn verify(c: Verify, global: &Global) -> Result<()> {
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    let trusted = (!trusted.is_empty()).then_some(trusted);
+    Ok((!trusted.is_empty()).then_some(trusted))
+}
+
+fn verify(c: Verify, global: &Global) -> Result<()> {
+    let session = open_to_read(global)?;
+    let trusted = trusted(&session, &c.trust)?;
     let path = PathBuf::from(&c.credential);
     let (said, kept) = match record(&session, CREDENTIAL, &c.credential)? {
         Some(kept) => (c.credential.clone(), kept),

@@ -41,14 +41,23 @@ The schemas are the six published ones, from `schema/acdc` of
 
 `make-chain.sh` reads GLEIF's script whole except for its last line, which
 starts it, and calls GLEIF's functions in the order of GLEIF's `main_flow`.
-It differs from GLEIF's own run in three places:
+It differs from GLEIF's own run in five places:
 
 - **A root is added.** GLEIF's script starts at the GEDA. Here a root is made
   above it by the same functions, with the root's members in the place the
   GEDA's have in GLEIF's script, so the GEDA is a delegated identifier, as it
   is in the vLEI.
+- **The rules sections have their own digests.** The rules files of GLEIF's
+  script all hold the digest `EDIai3Wkd-Z_4cezz9nYEcCK3KNH5saLvZoS_84JL6NU`,
+  over three different texts, and it is the digest of none of them. The ACDC
+  specification makes a rules section's `d` the digest of the section. keripy
+  does not check it; this crate does, and refuses a credential made from the
+  files as they are. `kli saidify` gives each file its digest first.
 - **No Sally.** GLEIF's script presents the credentials to GLEIF's verifier,
   Sally. Here this crate is the verifier.
+- **The ECR before the OOR.** GLEIF's checks for a grant already made count the
+  grants before it and expect this order. Its `main_flow` runs the OOR first,
+  and the ECR's authorization is then never granted.
 - **Two revocations.** GLEIF's function revokes the QVI credential. The same
   function, given the QVI's names, revokes the legal entity's.
 

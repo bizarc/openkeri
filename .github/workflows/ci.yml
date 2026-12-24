@@ -1869,6 +1869,17 @@ jobs:
         if: failure()
         run: tail -n 200 "$VLEI_CHAIN"/logs/*.log || true
 
+      - name: Keep the chain that was not verified
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vlei-chain
+          path: |
+            target/vlei-chain/*.cesr
+            target/vlei-chain/summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
   # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is
   # another pair. KERIA is GLEIF's image on Docker Hub (`gleif/keria`); its newest version is

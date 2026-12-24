@@ -1,5 +1,5 @@
 //! The schema of a credential. An ACDC's type is its schema: a JSON Schema
-//! (draft 2020-12) whose `$id` is the schema's own digest, which the
+//! (2020-12, or draft-07 where it says so) whose `$id` is the schema's own digest, which the
 //! credential holds in `s`. A schema is fixed, so nothing in it is fetched:
 //! a reference to another schema names that schema by digest, and the
 //! caller hands over the schemas it holds.
@@ -24,9 +24,14 @@ use crate::digest;
 use crate::error::{err, Result};
 use crate::said::{self, Kind, Sad};
 
-/// The one dialect: the identifier of JSON Schema 2020-12. It names the dialect and is never
-/// fetched.
+/// The dialect of the ACDC specification: the identifier of JSON Schema 2020-12. It names the
+/// dialect and is never fetched. An issuer publishes a schema in no other, and a schema that
+/// states none is read as this one.
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// The one other dialect a verifier reads: the identifier of JSON Schema draft-07, which every
+/// published vLEI schema states. A schema that states it is validated by the rules of draft-07.
+pub const DRAFT_07: &str = "http://json-schema.org/draft-07/schema#";
 
 /// Keywords that make a schema depend on where it is evaluated from, which a fixed schema
 /// does not use.
@@ -146,8 +151,8 @@ fn walk(value: &Value, inside: bool, out: &mut Vec<String>) -> Result<()> {
 }
 
 /// Holds a schema to the rules of the ACDC specification: its `$id` is its bare digest, its
-/// `$schema`, where it has one, is the 2020-12 dialect, its `version`, where it has one, is
-/// `major.minor.patch`, a schema bundled inside it holds its own digest in its `$id`, it uses no
+/// `$schema`, where it has one, is a dialect this crate validates (2020-12, or draft-07, which
+/// only a reader accepts), its `version`, where it has one, is `major.minor.patch`, a schema bundled inside it holds its own digest in its `$id`, it uses no
 /// dynamic reference, and a reference that leaves it names a schema by digest.
 pub fn check(schema: &Sad) -> Result<()> {
     let Some(Value::String(id)) = schema.get("$id") else {
@@ -164,11 +169,11 @@ pub fn check(schema: &Sad) -> Result<()> {
     }
     match schema.get("$schema") {
         None => {}
-        Some(Value::String(dialect)) if dialect == DIALECT => {}
+        Some(Value::String(dialect)) if dialect == DIALECT || dialect == DRAFT_07 => {}
         Some(other) => {
             return err(format!(
-            "the schema states the dialect {other}, and an ACDC schema is validated as {DIALECT}"
-        ))
+                "the schema states the dialect {other}, and an ACDC schema is validated as {DIALECT}, or as {DRAFT_07} where it states that"
+            ))
         }
     }
     match schema.get("version") {
@@ -191,11 +196,16 @@ pub fn issue(schema: &Sad) -> Result<Sad> {
     Ok(made)
 }
 
-/// Holds a schema to what its issuer must do, beyond [`check`]: it states a `version`, and
-/// wherever a `oneOf` offers a digest or a block, the compact variant, the digest, is first.
+/// Holds a schema to what its issuer must do, beyond [`check`]: its dialect is 2020-12, it states
+/// a `version`, and wherever a `oneOf` offers a digest or a block, the compact variant, the digest, is first.
 /// A verifier reads a schema that breaks these rules; an issuer does not publish one.
 pub fn check_issued(schema: &Sad) -> Result<()> {
     check(schema)?;
+    if schema.get("$schema").is_some_and(|d| d != DIALECT) {
+        return err(format!(
+            "a schema an issuer publishes is in the dialect {DIALECT}"
+        ));
+    }
     if !schema.contains_key("version") {
         return err("a schema an issuer publishes states its 'version' as major.minor.patch");
     }
@@ -311,7 +321,7 @@ mod run {
     use jsonschema::{Draft, Retrieve, Uri};
     use serde_json::Value;
 
-    use super::{check, references, said_in};
+    use super::{check, references, said_in, DRAFT_07};
     use crate::error::{err, Result};
 
     /// The schemas a schema refers to, gathered before validation so that nothing is fetched
@@ -379,8 +389,13 @@ mod run {
             wanted.extend(references(&found)?);
             held.insert(said, plain(&found));
         }
+        // `check` held the schema to one of the two.
+        let draft = match schema.get("$schema") {
+            Some(Value::String(dialect)) if dialect == DRAFT_07 => Draft::Draft7,
+            _ => Draft::Draft202012,
+        };
         let validator = jsonschema::options()
-            .with_draft(Draft::Draft202012)
+            .with_draft(draft)
             .with_retriever(Held(held))
             .build(&plain(schema))
             .map_err(|e| crate::Error(format!("the schema is not a JSON Schema: {e}")))?;

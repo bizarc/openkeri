@@ -34,6 +34,9 @@ if [ "$(tail -n 1 vlei-workflow.sh)" != main_flow ]; then
   exit 1
 fi
 sed '$d' vlei-workflow.sh > functions.sh
+# GLEIF's rules files hold one digest over three different texts, and it is the digest of none of
+# them. keripy issues what it is given. The files are given their own digests here.
+for rules in acdc-info/rules/*.json; do kli saidify --file "$rules"; done
 
 servers=()
 stop() {
@@ -199,17 +202,19 @@ create_qvi_reg
 le_credential
 le_said="$(issued "$QAR1" "$QAR1_PASSCODE" "$QVI_NAME" "$LE_SCHEMA")" || exit 1
 
-part "The official organizational role (OOR), its authorization first"
+# GLEIF's checks for a grant already made count the grants before it, and expect the ECR's two
+# before the OOR's two. (Its main_flow runs them the other way, and then grants no ECR.)
+part "The engagement context role (ECR), its authorization first"
 create_le_reg
 prepare_le_edge
-oor_auth_and_oor_cred
-oor_auth_said="$(issued "$LAR1" "$LAR1_PASSCODE" "$LE_MS_NAME" "$OOR_AUTH_SCHEMA")" || exit 1
-oor_said="$(issued "$QAR1" "$QAR1_PASSCODE" "$QVI_NAME" "$OOR_SCHEMA")" || exit 1
-
-part "The engagement context role (ECR), its authorization first"
 ecr_auth_and_ecr_cred
 ecr_auth_said="$(issued "$LAR1" "$LAR1_PASSCODE" "$LE_MS_NAME" "$ECR_AUTH_SCHEMA")" || exit 1
 ecr_said="$(issued "$QAR1" "$QAR1_PASSCODE" "$QVI_NAME" "$ECR_SCHEMA")" || exit 1
+
+part "The official organizational role (OOR), its authorization first"
+oor_auth_and_oor_cred
+oor_auth_said="$(issued "$LAR1" "$LAR1_PASSCODE" "$LE_MS_NAME" "$OOR_AUTH_SCHEMA")" || exit 1
+oor_said="$(issued "$QAR1" "$QAR1_PASSCODE" "$QVI_NAME" "$OOR_SCHEMA")" || exit 1
 
 export_credential() { # NAME PASSCODE ALIAS SAID FILE
   kli vc export --name "$1" --passcode "$2" --alias "$3" --said "$4" --full > "$out/$5" \

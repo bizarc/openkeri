@@ -1099,7 +1099,7 @@ fn a_credential_validates_against_its_schema_in_every_form() {
     };
     assert!(changed(&|s| s["title"] = json!("Another"), false).contains("not the digest"));
     assert!(changed(
-        &|s| s["$schema"] = json!("http://json-schema.org/draft-07/schema#"),
+        &|s| s["$schema"] = json!("http://json-schema.org/draft-04/schema#"),
         true
     )
     .contains("dialect"));
@@ -1812,4 +1812,53 @@ fn a_bulk_issued_set_is_one_commitment_to_many_unlinkable_copies() {
     assert_eq!(set.credentials[1].aggregate().unwrap()[1]["score"], 96);
     assert!(bulk::issue(&template, 0, SALT, Tier::Test, format).is_err());
     w.reopens();
+}
+
+/// Every published vLEI schema states JSON Schema draft-07. A verifier reads one by the rules of
+/// draft-07, whether it is a credential's own schema or one that a schema refers to; an issuer
+/// publishes none.
+#[test]
+fn a_draft_07_schema_is_read_as_draft_07_and_not_published() {
+    let made = |schema: Value| schema::saidify(schema.as_object().unwrap()).unwrap();
+    // `dependentRequired` is a rule in 2020-12 and nothing in draft-07; an array of `items` is a
+    // rule for each place in draft-07.
+    let body = |dialect: &str| {
+        made(json!({
+            "$id": "", "$schema": dialect, "version": "1.0.0", "type": "object",
+            "dependentRequired": { "a": ["b"] }
+        }))
+    };
+    let none = |_: &str| None;
+    let failures = |schema: &serde_json::Map<String, Value>, value: Value| {
+        schema::validate_value(schema, &value, &none).unwrap().len()
+    };
+    let (old, new) = (body(schema::DRAFT_07), body(schema::DIALECT));
+    assert_eq!(failures(&old, json!({ "a": 1 })), 0);
+    assert_eq!(failures(&new, json!({ "a": 1 })), 1);
+    let places = made(json!({
+        "$id": "", "$schema": schema::DRAFT_07, "items": [{ "type": "string" }, { "type": "integer" }]
+    }));
+    assert_eq!(failures(&places, json!(["one", 2])), 0);
+    assert_eq!(failures(&places, json!([1, "two"])), 2);
+
+    // Each schema is read in the dialect it states, a schema referred to among them.
+    for (outer, inner, count) in [
+        (schema::DIALECT, &old, 0),
+        (schema::DIALECT, &new, 1),
+        (schema::DRAFT_07, &old, 0),
+        (schema::DRAFT_07, &new, 1),
+    ] {
+        let whole = made(json!({
+            "$id": "", "$schema": outer, "properties": { "x": { "$ref": inner["$id"] } }
+        }));
+        let held = |said: &str| (inner["$id"] == said).then(|| Value::Object(inner.clone()));
+        let found = schema::validate_value(&whole, &json!({ "x": { "a": 1 } }), &held).unwrap();
+        assert_eq!(found.len(), count, "{outer} refers to {}", inner["$schema"]);
+    }
+
+    schema::check(&old).unwrap();
+    schema::check_issued(&new).unwrap();
+    let refused = schema::check_issued(&old).unwrap_err().to_string();
+    assert!(refused.contains("publishes is in the dialect"), "{refused}");
+    assert!(schema::issue(&old).is_err());
 }

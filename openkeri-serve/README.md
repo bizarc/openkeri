@@ -24,6 +24,7 @@ of its store that were damaged; `OPENKERI_CRASH_ROUNDS` runs them longer.
 ```sh
 openkeri-serve key witness.key          # makes a signing seed, prints the identifier
 openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then closes its store
+openkeri-serve health witness.json      # asks the running service whether it is healthy
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
@@ -43,6 +44,47 @@ A controller is given the witness's introduction,
 `https://witness.example/oobi/{identifier}/controller`, names the
 identifier among its witnesses, and posts its events.
 
+## Get it
+
+- **From crates.io:** `cargo install openkeri-serve --locked`.
+- **A binary.** Each release after 0.11.0 has one for Linux (x86-64 and arm64, with glibc 2.35 or later) and macOS
+  (Intel and Apple silicon, 11 or later), and a `SHA256SUMS.txt` to check
+  them against: `sha256sum --check --ignore-missing SHA256SUMS.txt`. The
+  binaries for macOS are not notarized.
+- **A container image**, `ghcr.io/bizarc/openkeri-serve`, for Linux on
+  x86-64 and arm64, for each release after 0.11.0, with the version as its
+  tag. `docker build .` at the
+  top of the repository makes the same from the source.
+
+## In a container
+
+One image runs every service: the service is the first argument. The
+image has no shell, and runs as the user 65532, not as root.
+
+```sh
+IMAGE=ghcr.io/bizarc/openkeri-serve:VERSION
+docker volume create witness
+docker run --rm -v witness:/data $IMAGE key witness.key   # prints the identifier
+docker run -d --name witness --restart unless-stopped \
+  -v witness:/data -v ./witness.json:/data/config.json:ro \
+  -p 5642:5642 -p 5632:5632 $IMAGE witness config.json
+```
+
+- **Keep `/data` on a volume.** The key and the store are there. Without
+  one they go with the container, and a witness that lost its store no
+  longer knows which events it saw first. A directory of the host that is
+  mounted there must be one the user 65532 can write to.
+- **The configuration is `/data/config.json`** for the image's health
+  check, which runs `openkeri-serve health /data/config.json`. With
+  another path, give the container a health check of its own. The user
+  65532 must be able to read it. `http` needs
+  a fixed port.
+- **Run one container on a store.** A second one cannot open it.
+- **Stop it with time to close its store.** `docker stop` sends the
+  SIGTERM it waits for.
+- An orchestrator that does not use the image's health check can ask
+  `GET /health` ([Health](#health)).
+
 ## Settings
 
 The configuration is one JSON object. A relative path is under the
@@ -60,6 +102,7 @@ an error.
 | `serves` | witness | the identifiers the witness signs for. With no list, every identifier that names it |
 | `codes` | witness | `true`: an event is signed only with a valid code in its `Authorization` header, as the KERI Foundation's witness (`witopnet`) asks and keripy's client sends. Without one it is held and not signed. `false` unless set |
 | `admission` | witness with `codes` | the address of the admission port, where the operator admits controllers. Keep it off the public network. Where the operator cannot reach it privately, as for a witness at another host, leave it out and list the operator in `controllers` |
+| `metrics` | all | the address of a port of its own for the service's counters, `GET /metrics`, in plain HTTP. Without it they are not given. Keep it off the public network |
 | `fanout` | witness | how many other witnesses of an event are told in one round |
 | `hold` | all | seconds a mailbox query's connection is kept open. 30 unless set |
 | `watch` | watcher | the introductions (OOBI URLs) of the identifiers to follow |
@@ -124,11 +167,89 @@ In short:
   registrars asks each registrar it has a URL for, on each round, and
   holds an event once enough of their ledgers hold it for good.
 
+## Health
+
+Every service answers `GET /health` (and `HEAD`) on its HTTP port, a
+witness on its admission port, and any service on its `metrics` port. The
+answer is `204` where the service can do its work, and `503` with the
+reason, `{"description"}`, where it cannot. It asks for no key or code.
+
+| what is checked | for |
+|---|---|
+| the store took every write. After one it refused, a service answers nothing until it is started again | all |
+| the store reads: its own record reads back, with the count of commits its seal has, and the file and its seal are still where they were | all |
+| the task that trims the mailbox still runs | all, with a `mailbox` limit |
+| the task that fetches in rounds still runs | watcher, registrar and observer that follow something |
+| the ledger file can be read and added to, and was not cut short | ledger |
+
+The check takes the same time however large the store is. It does not read
+the records again: a record that was altered is found when it is asked
+for, and answered with `500`. A peer, a registrar or a witness out of reach
+does not make a service unhealthy, since starting it again would not help.
+
+`openkeri-serve health <configuration.json>` asks the service that runs
+from that configuration on the same host, and ends with the status 0 where
+it is healthy and 1, with the reason, where it is not. It needs a fixed
+port in `http`. Over HTTPS it takes the certificate the configuration
+names, whatever host that certificate is for.
+
+## Counters
+
+With `metrics` set to an address, `GET /metrics` there gives the service's
+counters in Prometheus's text format: one number a line, which `curl` shows
+and any monitor that reads that format can collect. There are no traces and
+no dashboards. Each line has the label `service`.
+
+| name | labels | what it counts |
+|---|---|---|
+| `openkeri_info` | `version` | always 1 |
+| `openkeri_healthy` | | 1 where `/health` is answered `204`, or 0 |
+| `openkeri_requests_total` | `port` (`http` or `admission`), `status` | requests answered since the start. A status of 400 or more is a refusal. Those the server refuses by itself are among them, such as a connection over the count (`503`); `/health` is not |
+| `openkeri_streams_total` | | streams taken on direct connections since the start |
+| `openkeri_rounds_total` | | rounds of fetching made since the start: watcher, registrar, observer |
+| `openkeri_logs` | | identifiers whose key event log is held |
+| `openkeri_events_accepted_total` | `log` | events accepted since the store was made: `key` for key events, forks among them, and `registry` for registries of keripy's kind |
+| `openkeri_escrowed` | `log` | messages held until what they lack arrives |
+| `openkeri_ledger_due` | | entries the ledger does not hold for good yet: ledger |
+
+Events of a registry of the ACDC specification have no counter of their
+own; the requests that bring them are counted. A direct connection closed
+because it was over the count is not counted.
+
+## A key held elsewhere
+
+`openkeri_serve::run_with_key(kind, &config, key)` starts a witness, a
+watcher or a ledger registrar with any key that implements
+`openkeri::keys::Sign`: its public key, and a signature over the bytes it
+is given. The configuration then has no `key`. Such a key can fail, and
+can be slow.
+
+- **Where it does not sign, nothing goes out unsigned.** The answer is
+  `503` with the reason, also in the counters, and the request is sent
+  again. An event is held all the same, as the first version seen, so no
+  other version is signed in its place. On a direct connection nothing
+  comes back.
+- **A signature is checked before it is used**, against the key's own
+  public key. One that does not verify is an answer of `503`.
+- **A service signs as it starts**, where `urls` are set, so one whose key
+  does not sign then does not start.
+- **One signature is made at a time.** A service signs under the lock of
+  its state, so other requests wait for a slow key, and `GET /health` does
+  not. The key sets its own limit on the time it takes; the service sets
+  none.
+- **Health does not ask the key.** A key that stops signing shows as `503`
+  answers in `openkeri_requests_total`.
+- **A witness with `codes` asks the key to open its secrets** too
+  (`Sign::decrypt`). A key that cannot is of no use to one.
+
 ## Limits
 
 - **The key file is plain.** The seed is in a file only its owner can
   read. It is not under a passcode: `openkeri::keep` encrypts keys at
-  rest, and this binary does not use it yet.
+  rest, and this binary does not use it yet. A program that keeps its key
+  in a key service or a hardware module starts the service with
+  `openkeri_serve::run_with_key` (see below); this binary comes with no
+  such provider.
 - **The ledger in a file is the reference, not a choice of ledger.** It
   is a chain of lines, each with the digest of the line before, with one
   writer. Whoever holds the file can rewrite it from any line on; the

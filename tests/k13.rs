@@ -92,7 +92,9 @@ impl Host {
         };
         let reply = Endpoints::location_reply(heading, &pre, "http", url, Format::V1).unwrap();
         let mut message = Message::new(reply.clone(), vec![]);
-        message.receipts.push((pre, self.witness.sign(&reply.raw)));
+        message
+            .receipts
+            .push((pre, self.witness.sign(&reply.raw).unwrap()));
         message
     }
 }
@@ -544,7 +546,7 @@ fn an_introduction_is_answered_with_logs_and_proofs_and_taken_in_verified() {
 
     // A reply that does not verify is refused, and what it claims is not believed.
     let mut forged = hosts[1].location("http://attacker.example/");
-    forged.receipts[0].1 = hosts[0].witness.sign(&forged.event.raw);
+    forged.receipts[0].1 = hosts[0].witness.sign(&forged.event.raw).unwrap();
     let stream = Response::stream(forged.encode_bytes().unwrap());
     let (mut log, mut endpoints) = (Log::new(), Endpoints::new());
     assert!(http::introduced(&blind, &stream, &mut log, &mut endpoints).is_err());

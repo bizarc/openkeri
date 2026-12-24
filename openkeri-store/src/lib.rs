@@ -50,6 +50,7 @@ const PAGES: usize = 8 * 1024 * 1024;
 /// A store in one file. A clone is the same file.
 #[derive(Clone)]
 pub struct File {
+    path: PathBuf,
     database: Arc<Database>,
     /// The seal beside the file, held while a write commits and seals.
     seal: Arc<Mutex<Held>>,
@@ -395,6 +396,7 @@ impl File {
                 .map_err(|e| failed("sync its seal", e))?;
         }
         Ok(Self {
+            path: path.to_path_buf(),
             database: Arc::new(database),
             seal: Arc::new(Mutex::new(held)),
         })
@@ -423,6 +425,31 @@ impl File {
         }
         .make()?;
         Ok(commits)
+    }
+
+    /// Whether the store still reads and is still in its place: its own record reads back and
+    /// says as many commits as its seal, and the file and the seal are where they were opened.
+    /// It is what a health check asks: a few pages are read, however large the store is, so it
+    /// says nothing of the records, each of which is checked when it is read. It waits for a
+    /// write that is being made.
+    pub fn check(&self) -> Result<()> {
+        let held = self.seal.lock().map_err(|_| {
+            Error("the store's seal was left broken by a writer that failed".into())
+        })?;
+        let Some((id, commits)) = own_record(&self.database)? else {
+            return Err(Error("the store's own record is gone".into()));
+        };
+        if (&id, commits) != (&held.seal.id, held.seal.commits) {
+            return Err(Error(format!(
+                "the store holds {commits} commits and its seal says {}",
+                held.seal.commits
+            )));
+        }
+        // A file removed while it is open goes on being written, and is lost when it is closed.
+        for path in [&self.path, &held.seal.path] {
+            std::fs::metadata(path).map_err(|e| failed(&format!("find {}", path.display()), e))?;
+        }
+        Ok(())
     }
 
     /// The names of the tables the file holds, apart from its own record.

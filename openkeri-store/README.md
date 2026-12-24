@@ -42,6 +42,9 @@ let outcome = log.update(|log| log.process(message))??;
   name with `.new` added, sealed, and moved to its path once it is whole, so an
   empty file at the path is a store cut to nothing, and is refused rather
   than made again.
+- **Checked while it runs.** `File::check` says whether the open store still
+  reads, agrees with its seal, and is still at its path with its seal: what
+  a service's health check asks. It does not read the records.
 - **One process at a time.** A second open of a file fails while the first
   is held. Clones of a `File` share it inside one process, and
   `openkeri::store::Scoped` gives each holder tables of its own.

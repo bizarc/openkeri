@@ -1,0 +1,15 @@
+# Only what the build of openkeri-serve reads: no store, key or build output gets in by accident.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!README.md
+!src
+!openkeri-cli
+!openkeri-net
+!openkeri-serve
+!openkeri-store
+!tools/stress
+**/target
+**/*.redb
+**/*.key

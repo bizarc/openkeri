@@ -20,11 +20,16 @@
 //! bytes, and neither the specification nor keripy says how 56 bytes become
 //! that key, so a `K` primitive is carried and makes no signer.
 
+//!
+//! A [`Signer`] holds its key in memory. [`Sign`] is what a witness and a
+//! watcher ask of a key, so that it may sit elsewhere, such as in a key
+//! service or a hardware module.
+
 use ed25519_dalek::{Signer as _, Verifier as _};
 
 use crate::cesr::{self, IndexedSignature};
 use crate::digest;
-use crate::error::{err, Result};
+use crate::error::{err, Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Algorithm {
@@ -281,6 +286,160 @@ impl Signer {
         };
         let private = crate::cipher::private_from_seed(&seed)?;
         crate::cipher::decrypt(cipher, &private)
+    }
+}
+
+/// A key that signs, wherever it is held. [`Signer`] holds one in memory; a key in a key service
+/// or a hardware module is another implementation, and this crate ships none.
+///
+/// - **It may fail.** The error goes to whoever asked for the signature, and nothing goes out
+///   unsigned: a witness holds the event and signs it when it is sent again
+///   ([`crate::witness::Witness::witness`]).
+///   The error's words go to whoever asked too, over HTTP as well, so they hold nothing private.
+/// - **It may be slow, and it blocks.** The caller waits for the answer, and a service signs
+///   under the lock of its state, so one signature is made at a time. An implementation that
+///   reaches over a network sets its own limit on the time, and gives an error past it.
+/// - **It is not believed.** Each signature a party asks for is verified against the public key
+///   before it is used ([`signature_by`]).
+pub trait Sign: Send + Sync {
+    /// The public key as a primitive, under the code for an identifier that can or cannot
+    /// rotate. It is the same each time and is given at once: an implementation reads it when
+    /// it is made.
+    fn public_key(&self) -> String;
+
+    /// The signature over these bytes, raw: the bytes the algorithm's signature code carries,
+    /// so an ECDSA signature is `r` and `s`, and not DER.
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
+
+    /// Opens a sealed box made to the X25519 key that goes with this Ed25519 key, as
+    /// [`Signer::decrypt`] does. Only a witness that requires codes asks for it; a key that
+    /// does not have it is of no use to one.
+    #[cfg(feature = "x25519")]
+    fn decrypt(&self, _cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        err("this key opens no sealed box")
+    }
+}
+
+impl Sign for Signer {
+    fn public_key(&self) -> String {
+        Signer::public_key(self)
+    }
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        Ok(Signer::sign(self, message))
+    }
+    #[cfg(feature = "x25519")]
+    fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        Signer::decrypt(self, cipher)
+    }
+}
+
+impl<T: Sign + ?Sized> Sign for std::sync::Arc<T> {
+    fn public_key(&self) -> String {
+        (**self).public_key()
+    }
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        (**self).sign(message)
+    }
+    #[cfg(feature = "x25519")]
+    fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        (**self).decrypt(cipher)
+    }
+}
+
+impl<T: Sign + ?Sized> Sign for Box<T> {
+    fn public_key(&self) -> String {
+        (**self).public_key()
+    }
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        (**self).sign(message)
+    }
+    #[cfg(feature = "x25519")]
+    fn decrypt(&self, cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        (**self).decrypt(cipher)
+    }
+}
+
+/// The signature of `signer` over `message`, once it verifies against `key`, its public key. An
+/// error where the signer fails, and where what it gives is not that key's signature.
+pub fn signature_by(signer: &dyn Sign, key: &str, message: &[u8]) -> Result<Vec<u8>> {
+    let signature = signer
+        .sign(message)
+        .map_err(|e| Error(format!("the key {key} did not sign: {e}")))?;
+    match verify(key, message, &signature) {
+        Ok(true) => Ok(signature),
+        _ => err(format!(
+            "what was given as a signature of the key {key} does not verify"
+        )),
+    }
+}
+
+/// [`signature_by`] as a primitive, under the signature code of the key's algorithm.
+pub fn signature_text(signer: &dyn Sign, key: &str, message: &[u8]) -> Result<String> {
+    let code = Algorithm::of_key(key)?.0.signature_code();
+    cesr::encode(code, &signature_by(signer, key, message)?)
+}
+
+/// Why a party did not do what it was asked: what it was given does not hold, or its own key did
+/// not sign, which is no fault of who asked, and may pass.
+pub(crate) enum Fault {
+    Refused(Error),
+    Unsigned(Error),
+}
+
+impl From<Error> for Fault {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<Fault> for Error {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Refused(error) | Fault::Unsigned(error) => error,
+        }
+    }
+}
+
+/// A party's own key: one that cannot rotate, with its public key.
+pub(crate) struct OwnKey {
+    signer: Box<dyn Sign>,
+    pub(crate) pre: String,
+    algorithm: Algorithm,
+}
+
+impl OwnKey {
+    /// The key, or an error that says `rule` where it can rotate.
+    pub(crate) fn new(signer: Box<dyn Sign>, rule: &str) -> Result<Self> {
+        let pre = signer.public_key();
+        let (algorithm, transferable) = Algorithm::of_key(&pre)?;
+        if transferable {
+            return err(rule);
+        }
+        Ok(Self {
+            signer,
+            pre,
+            algorithm,
+        })
+    }
+
+    pub(crate) fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, Fault> {
+        signature_by(self.signer.as_ref(), &self.pre, message).map_err(Fault::Unsigned)
+    }
+
+    pub(crate) fn sign_indexed(
+        &self,
+        message: &[u8],
+        index: u32,
+    ) -> std::result::Result<IndexedSignature, Fault> {
+        Ok(IndexedSignature {
+            algorithm: self.algorithm,
+            ..IndexedSignature::both(index, self.sign(message)?)
+        })
+    }
+
+    #[cfg(feature = "codes")]
+    pub(crate) fn signer(&self) -> &dyn Sign {
+        self.signer.as_ref()
     }
 }
 

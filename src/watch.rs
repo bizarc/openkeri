@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use crate::error::{err, Result};
 use crate::event::{self, Message};
 use crate::kel::{Kel, Log, Outcome, Source};
-use crate::keys::{self, Signer};
+use crate::keys::{self, Fault, OwnKey, Sign, Signer};
 use crate::notice::Notice;
 use crate::store::{self, paged, Change, Persist, Reader, Saved, Shared, Store, BATCH};
 use crate::tree::{Book, Own};
@@ -30,7 +30,7 @@ pub struct Watcher {
     pub log: Log,
     /// The watcher's juror: the forks its log has shown, kept as evidence to give to others.
     pub juror: Juror,
-    signer: Option<Signer>,
+    key: Option<OwnKey>,
     /// How many forks of each identifier that has any the juror was shown.
     shown: BTreeMap<String, u128>,
 }
@@ -41,16 +41,16 @@ impl Watcher {
     }
 
     /// A watcher that signs receipts of what it holds, with a key that cannot rotate.
-    pub fn with_key(signer: Signer) -> Result<Self> {
-        if keys::is_transferable(&signer.public_key())? {
-            return err("a watcher signs receipts with a key that cannot rotate");
-        }
-        Ok(Self {
-            log: Log::new(),
-            juror: Juror::new(),
-            signer: Some(signer),
-            shown: BTreeMap::new(),
-        })
+    pub fn with_key(signer: impl Sign + 'static) -> Result<Self> {
+        Self::new().keyed(signer)
+    }
+
+    /// The same watcher with this key, wherever the key is held: for one opened from its store
+    /// with none ([`Watcher::open`], [`Watcher::open_through`]).
+    pub fn keyed(mut self, signer: impl Sign + 'static) -> Result<Self> {
+        let rule = "a watcher signs receipts with a key that cannot rotate";
+        self.key = Some(OwnKey::new(Box::new(signer), rule)?);
+        Ok(self)
     }
 
     /// The watcher a store holds: its logs and its juror's evidence as stored, and its key,
@@ -82,12 +82,17 @@ impl Watcher {
 
     /// The watcher's identifier: its public key, where it has one.
     pub fn pre(&self) -> Option<String> {
-        self.signer.as_ref().map(Signer::public_key)
+        self.key.as_ref().map(|key| key.pre.clone())
     }
 
     /// The watcher's signature over these bytes, as it signs its own replies, where it has a key.
-    pub fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        self.signer.as_ref().map(|signer| signer.sign(bytes))
+    /// An error where the key does not sign.
+    pub fn sign(&self, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self.signed(bytes)?)
+    }
+
+    pub(crate) fn signed(&self, bytes: &[u8]) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        self.key.as_ref().map(|key| key.sign(bytes)).transpose()
     }
 
     /// Takes a message as any validator does. The first valid version of an event is the one
@@ -120,7 +125,7 @@ impl Watcher {
     /// The watcher's own receipt of the event it holds at a place: the version it saw first.
     /// It keeps the receipt and gives it, to exchange with the other watchers of a pool.
     pub fn receipt(&mut self, pre: &str, sn: u128) -> Result<Message> {
-        let Some(signer) = &self.signer else {
+        let Some(key) = &self.key else {
             return err("this watcher has no key to sign receipts with");
         };
         let Some(event) = self.log.event(pre, sn)? else {
@@ -134,7 +139,7 @@ impl Watcher {
         );
         receipt
             .receipts
-            .push((signer.public_key(), signer.sign(&event.raw)));
+            .push((key.pre.clone(), key.sign(&event.raw)?));
         self.log.receive(receipt.clone(), Source::Remote)?;
         Ok(receipt)
     }

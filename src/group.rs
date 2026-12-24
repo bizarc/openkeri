@@ -29,7 +29,7 @@ use crate::cesr::IndexedSignature;
 use crate::error::{err, Result};
 use crate::event::{Endorsement, Event, Format, Message, Pathed};
 use crate::kel::Log;
-use crate::keys::{self, Signer};
+use crate::keys::{self, Algorithm, Sign};
 use crate::routed::{self, Checked, Heading};
 use crate::said::{self, Sad};
 use crate::store::{self, Change, Persist, Saved, Store};
@@ -210,13 +210,17 @@ impl Gathering {
     /// rotation it also names the place of the key's digest among the prior event's next key
     /// digests, or none where the prior event did not commit to the key: a member the rotation
     /// brings in, say. It is added to those gathered and given back, to send to the other
-    /// members.
-    pub fn sign(&mut self, signer: &Signer) -> Result<IndexedSignature> {
+    /// members. An error where the key does not sign.
+    pub fn sign(&mut self, signer: &dyn Sign) -> Result<IndexedSignature> {
         let key = signer.public_key();
         let Some(index) = self.keys.iter().position(|k| *k == key) else {
             return err("the key is not one of the group's keys for this event");
         };
-        let mut signature = signer.sign_indexed(&self.event.raw, index as u32);
+        let signed = keys::signature_by(signer, &key, &self.event.raw)?;
+        let mut signature = IndexedSignature {
+            algorithm: Algorithm::of_key(&key)?.0,
+            ..IndexedSignature::both(index as u32, signed)
+        };
         if let Some((next, _)) = &self.prior_next {
             let mut ondex = None;
             for (place, digest) in next.iter().enumerate() {

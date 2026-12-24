@@ -458,7 +458,11 @@ fn issued_codes() -> Codes {
 fn a_code_counts_at_both_ends_of_its_window() {
     let codes = issued_codes();
     let header = codes::authorization(SECRET, "2026-12-13T01:00:00.000000+00:00").unwrap();
-    let check = |now: &str| codes.check(&witness_key(0), CONTROLLER, &header, now);
+    let check = |now: &str| {
+        codes
+            .check(&witness_key(0), CONTROLLER, &header, now)
+            .unwrap()
+    };
     assert!(check("2026-12-13T01:10:00.000000+00:00"));
     assert!(!check("2026-12-13T01:10:01.000000+00:00"));
     assert!(check("2026-12-13T00:59:00.000000+00:00"));
@@ -480,8 +484,13 @@ fn a_code_wrong_in_two_digits_alike_is_refused() {
         .collect();
     assert_ne!(flipped, code);
     let now = "2026-12-13T01:00:10.000000+00:00";
-    assert!(codes.check(&witness_key(0), CONTROLLER, &header, now));
-    assert!(!codes.check(&witness_key(0), CONTROLLER, &format!("{flipped}#{at}"), now));
+    let check = |header: &str| {
+        codes
+            .check(&witness_key(0), CONTROLLER, header, now)
+            .unwrap()
+    };
+    assert!(check(&header));
+    assert!(!check(&format!("{flipped}#{at}")));
 }
 
 /// What a witness keeps of its codes is written to its store and read back: who is admitted and
@@ -511,12 +520,10 @@ fn codes_are_written_to_a_store_and_read_back() {
     assert!(opened.has_secret(CONTROLLER));
     let at = "2026-12-13T01:00:00.000000+00:00";
     let header = codes::authorization(SECRET, at).unwrap();
-    assert!(opened.check(
-        &witness_key(0),
-        CONTROLLER,
-        &header,
-        "2026-12-13T01:00:10.000000+00:00"
-    ));
+    let now = "2026-12-13T01:00:10.000000+00:00";
+    assert!(opened
+        .check(&witness_key(0), CONTROLLER, &header, now)
+        .unwrap());
     assert!(!opened.apply(CONTROLLER, "EReply", false, ADMITTED_AT));
     assert!(opened.is_admitted(CONTROLLER));
 }

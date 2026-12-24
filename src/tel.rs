@@ -916,6 +916,12 @@ impl Registries {
         }
     }
 
+    /// How many events the registries have taken in since they were first made. Registries opened
+    /// from their store go on from the count they had.
+    pub fn accepted(&self) -> u64 {
+        self.order
+    }
+
     /// The events held waiting, each with what it waits for.
     pub fn escrowed(&self) -> impl Iterator<Item = (Wait, &Message)> {
         self.escrows.iter().map(|(w, m)| (*w, m))
@@ -1280,16 +1286,17 @@ impl Registries {
             return Ok(Vec::new());
         };
         let kel = log.read(&held.issuer)?;
-        let message = |event: &Event, at: u128, signatures: &[IndexedSignature]| {
-            let mut message = Message::new(event.clone(), vec![]);
-            let anchor = match &kel {
-                Some(kel) => kel.event_at(at)?,
-                None => None,
+        let message =
+            |event: &Event, at: u128, signatures: &[IndexedSignature]| -> Result<Message> {
+                let mut message = Message::new(event.clone(), vec![]);
+                let anchor = match &kel {
+                    Some(kel) => kel.event_at(at)?,
+                    None => None,
+                };
+                message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
+                message.witness_signatures = signatures.to_vec();
+                Ok(message)
             };
-            message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
-            message.witness_signatures = signatures.to_vec();
-            Ok(message)
-        };
         let mut out = Vec::new();
         for m in held.management()?.iter() {
             out.push(message(&m.event, m.anchored_at, &m.signatures)?);

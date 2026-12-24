@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::limits::{accepted, Watched};
+use crate::server::apart;
 use crate::{failed, Handler, Limits, LIMITS, MAX_BODY};
 
 /// How long a connection is quiet before the last message on it is taken as whole.
@@ -175,7 +176,8 @@ async fn connected(mut connection: Watched<TcpStream>, handler: Arc<dyn Handler>
             }
             // Closed or failed: what is held is all there will be.
             Ok(_) => {
-                let _ = connection.write_all(&handler.stream(&held)).await;
+                let back = apart(move || handler.stream(&held)).await;
+                let _ = connection.write_all(&back).await;
                 return;
             }
             // Quiet: the last message is whole where the stream ends on a frame.
@@ -194,8 +196,9 @@ async fn connected(mut connection: Watched<TcpStream>, handler: Arc<dyn Handler>
             }
         };
         if take > 0 {
-            let back = handler.stream(&held[..take]);
-            held.drain(..take);
+            let rest = held.split_off(take);
+            let (whole_ones, to) = (std::mem::replace(&mut held, rest), handler.clone());
+            let back = apart(move || to.stream(&whole_ones)).await;
             begun = Instant::now();
             whole &= !held.is_empty();
             if connection.write_all(&back).await.is_err() {

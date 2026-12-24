@@ -18,6 +18,11 @@ openkeri log export alice > alice.cesr
 openkeri --store other.redb log import alice.cesr
 ```
 
+Install it with `cargo install openkeri-cli --locked`. Each release after
+0.3.2 also has a binary for Linux (x86-64 and arm64, with glibc 2.35 or
+later) and macOS (Intel and Apple silicon, 11 or later, not notarized),
+with a `SHA256SUMS.txt` to check them against.
+
 ## How it works
 
 - **One store file.** Every command works on one file of `openkeri-store`:

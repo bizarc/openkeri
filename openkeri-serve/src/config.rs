@@ -84,6 +84,9 @@ pub struct Config {
     /// For a witness that uses codes: the address of its admission port, where its operator
     /// admits controllers. It must not be reachable from the public network.
     pub admission: Option<String>,
+    /// The address of a port of its own for the service's counters, `GET /metrics`, in plain
+    /// HTTP. With none, they are not given. It belongs on an address the public cannot reach.
+    pub metrics: Option<String>,
     /// For a witness: how many other witnesses of an event it tells in one round.
     pub fanout: Option<usize>,
     /// How long a mailbox query's connection is kept open.
@@ -187,7 +190,7 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 21] = [
+        const KNOWN: [&str; 22] = [
             "store",
             "key",
             "http",
@@ -197,6 +200,7 @@ impl Config {
             "serves",
             "codes",
             "admission",
+            "metrics",
             "fanout",
             "hold",
             "watch",
@@ -321,6 +325,7 @@ impl Config {
                 _ => return Err(wrong("'codes' is true or false")),
             },
             admission: text("admission")?,
+            metrics: text("metrics")?,
             fanout: match &value["fanout"] {
                 Value::Null => None,
                 n => Some(

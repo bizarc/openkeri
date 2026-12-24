@@ -13,6 +13,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use openkeri::digest;
 use openkeri::ledger::{Entry, Found, Ledger, Read};
@@ -112,6 +113,24 @@ impl FileLedger {
         }
     }
 
+    /// Whether the file can be read and added to, and is not shorter than its lines were: what a
+    /// health check asks, in a time that does not grow with the file. It does not read the lines,
+    /// which each question of the ledger does. A ledger with no entry needs no file yet.
+    pub fn check(&self) -> Result<()> {
+        let mut options = OpenOptions::new();
+        let file = match options.read(true).append(true).open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.count == 0 => return Ok(()),
+            Err(e) => return Err(failed("opened", e)),
+        };
+        let size = file.metadata().map_err(|e| failed("read", e))?.len();
+        // A line is never shorter than the digest it holds.
+        match size < self.count as u64 * self.last.len() as u64 {
+            true => Err(Error("the ledger file is shorter than it was".into())),
+            false => Ok(()),
+        }
+    }
+
     /// Whether the ledger still holds the line a reference names: the reference an earlier
     /// answer gave for an entry. A file rewritten from that line or before it does not.
     pub fn holds(&self, reference: &str) -> bool {
@@ -147,6 +166,37 @@ impl FileLedger {
             Ok(())
         })?;
         Ok(found)
+    }
+}
+
+/// One ledger file for the registrar that writes it and the health check that looks at it.
+#[derive(Clone)]
+pub(crate) struct Shared(Arc<Mutex<FileLedger>>);
+
+impl Shared {
+    pub(crate) fn new(ledger: FileLedger) -> Self {
+        Self(Arc::new(Mutex::new(ledger)))
+    }
+
+    /// The ledger. A panic elsewhere does not close it: each question checks the file again.
+    fn held(&self) -> MutexGuard<'_, FileLedger> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        self.held().check()
+    }
+}
+
+impl Read for Shared {
+    fn find(&self, entry: &Entry) -> Result<Found> {
+        self.held().find(entry)
+    }
+}
+
+impl Ledger for Shared {
+    fn anchor(&mut self, entry: &Entry) -> Result<Found> {
+        self.held().anchor(entry)
     }
 }
 

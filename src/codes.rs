@@ -32,7 +32,7 @@ use crate::cesr;
 use crate::cipher;
 use crate::error::{err, Result};
 use crate::keep;
-use crate::keys::Signer;
+use crate::keys::Sign;
 use crate::store::{Change, Persist, Saved, Store};
 
 /// The table of admitted identifiers: each identifier, with the date and time it was admitted.
@@ -194,40 +194,40 @@ impl Codes {
     /// Whether an `Authorization` header holds a valid code for the identifier: `<code>#<date
     /// and time>`, the code being the identifier's password at that time, and the time within
     /// [`AGE`] before and [`AHEAD`] after `now`. `signer` is the witness's, which opens the
-    /// secret.
-    pub fn check(&self, signer: &Signer, pre: &str, header: &str, now: &str) -> bool {
+    /// secret. An error where it does not: the code is then neither right nor wrong.
+    pub fn check(&self, signer: &dyn Sign, pre: &str, header: &str, now: &str) -> Result<bool> {
         let Some(sealed) = self.sealed.get(pre) else {
-            return false;
+            return Ok(false);
         };
         let Some((code, at)) = header.trim().split_once('#') else {
-            return false;
+            return Ok(false);
         };
         let (Ok(at), Ok(now)) = (cesr::instant(at), cesr::instant(now)) else {
-            return false;
+            return Ok(false);
         };
         let age = (now - at) / 1_000_000;
         if age > AGE || -age > AHEAD {
-            return false;
+            return Ok(false);
         }
-        let Ok(seed) = signer.decrypt(sealed) else {
-            return false;
-        };
+        let seed = signer
+            .decrypt(sealed)
+            .map_err(|e| crate::Error(format!("the witness's key did not open the secret: {e}")))?;
         let Ok(text) = std::str::from_utf8(&seed)
             .map_err(|e| crate::Error(e.to_string()))
             .and_then(|seed| cesr::decode_as("A", seed))
         else {
-            return false;
+            return Ok(false);
         };
         let text = zeroize::Zeroizing::new(text);
         let Ok(key) = std::str::from_utf8(&text)
             .map_err(|e| crate::Error(e.to_string()))
             .and_then(base32_decode)
         else {
-            return false;
+            return Ok(false);
         };
         let key = zeroize::Zeroizing::new(key);
         let step = (at / 1_000_000).div_euclid(STEP);
-        u64::try_from(step).is_ok_and(|step| constant_eq(&password(&key, step), code.trim()))
+        Ok(u64::try_from(step).is_ok_and(|step| constant_eq(&password(&key, step), code.trim())))
     }
 }
 
@@ -356,6 +356,8 @@ mod tests {
         assert_eq!(base32_encode(&[0u8; 20]).len(), 32);
     }
 
+    use crate::keys::Signer;
+
     fn signer(byte: u8, transferable: bool) -> Signer {
         Signer::from_seed(&[byte; 32], transferable)
     }
@@ -387,56 +389,72 @@ mod tests {
         let step = (cesr::instant(at).unwrap() / 1_000_000 / 30) as u64;
         let header = format!("{}#{at}", password(&key, step));
         let now = |iso: &str| iso.to_string();
-        assert!(codes.check(
-            &witness,
-            pre,
-            &header,
-            &now("2026-12-13T01:00:20.000000+00:00")
-        ));
-        assert!(codes.check(
-            &witness,
-            pre,
-            &header,
-            &now("2026-12-13T01:09:59.000000+00:00")
-        ));
+        assert!(codes
+            .check(
+                &witness,
+                pre,
+                &header,
+                &now("2026-12-13T01:00:20.000000+00:00")
+            )
+            .unwrap());
+        assert!(codes
+            .check(
+                &witness,
+                pre,
+                &header,
+                &now("2026-12-13T01:09:59.000000+00:00")
+            )
+            .unwrap());
         // Too old, too far ahead, another identifier, a wrong code, no time.
-        assert!(!codes.check(
-            &witness,
-            pre,
-            &header,
-            &now("2026-12-13T01:10:20.000000+00:00")
-        ));
-        assert!(!codes.check(
-            &witness,
-            pre,
-            &header,
-            &now("2026-12-13T00:58:00.000000+00:00")
-        ));
-        assert!(!codes.check(
-            &witness,
-            "EOther",
-            &header,
-            &now("2026-12-13T01:00:20.000000+00:00")
-        ));
+        assert!(!codes
+            .check(
+                &witness,
+                pre,
+                &header,
+                &now("2026-12-13T01:10:20.000000+00:00")
+            )
+            .unwrap());
+        assert!(!codes
+            .check(
+                &witness,
+                pre,
+                &header,
+                &now("2026-12-13T00:58:00.000000+00:00")
+            )
+            .unwrap());
+        assert!(!codes
+            .check(
+                &witness,
+                "EOther",
+                &header,
+                &now("2026-12-13T01:00:20.000000+00:00")
+            )
+            .unwrap());
         let wrong = format!(
             "{:06}#{at}",
             (password(&key, step).parse::<u32>().unwrap() + 1) % 1_000_000
         );
-        assert!(!codes.check(
-            &witness,
-            pre,
-            &wrong,
-            &now("2026-12-13T01:00:20.000000+00:00")
-        ));
-        assert!(!codes.check(&witness, pre, &password(&key, step), &now(at)));
+        assert!(!codes
+            .check(
+                &witness,
+                pre,
+                &wrong,
+                &now("2026-12-13T01:00:20.000000+00:00")
+            )
+            .unwrap());
+        assert!(!codes
+            .check(&witness, pre, &password(&key, step), &now(at))
+            .unwrap());
 
         assert!(codes.withdraw(pre));
-        assert!(!codes.check(
-            &witness,
-            pre,
-            &header,
-            &now("2026-12-13T01:00:20.000000+00:00")
-        ));
+        assert!(!codes
+            .check(
+                &witness,
+                pre,
+                &header,
+                &now("2026-12-13T01:00:20.000000+00:00")
+            )
+            .unwrap());
     }
 
     #[test]

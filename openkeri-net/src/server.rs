@@ -31,8 +31,10 @@ pub struct Follow {
     pub more: Box<dyn FnMut() -> openkeri::Result<Vec<u8>> + Send>,
 }
 
-/// What a server hands each request to. It is called on the server's task and does not wait on
-/// anything: the state behind it sits in a lock, and what it starts runs on a task of its own.
+/// What a server hands each request to. It may block, as on the lock its state sits in, or on a
+/// key held elsewhere ([`openkeri::keys::Sign`]): the servers call it on the runtime's threads
+/// for blocking work, so other connections are served meanwhile. What it starts runs on a task
+/// of its own.
 pub trait Handler: Send + Sync + 'static {
     /// The answer to an HTTP request.
     fn request(&self, request: Request) -> Response;
@@ -42,6 +44,11 @@ pub trait Handler: Send + Sync + 'static {
     fn stream(&self, _bytes: &[u8]) -> Vec<u8> {
         Vec::new()
     }
+
+    /// Told of a request the server refused by itself, with the status it gave: a body it did not
+    /// take, or a connection over the count, which is `503` here also where it was closed
+    /// unanswered. For a handler that counts what is answered; one that does not ignores it.
+    fn refused(&self, _status: u16) {}
 
     /// Whether the connection stays open after this answer, and what is sent on it then. A
     /// mailbox query is answered so: with what is held, then with what arrives.
@@ -111,6 +118,7 @@ pub async fn serve_with(
     loop {
         let (stream, place) = accepted(&listener, &places).await;
         let Some(place) = place else {
+            handler.refused(503);
             // Every place is taken. Over plain HTTP the peer is told so, while few others are
             // being told; past that, and over HTTPS, the connection is closed unanswered.
             if let (None, Ok(refusing)) = (&acceptor, refusals.clone().try_acquire_owned()) {
@@ -168,6 +176,19 @@ fn closing(mut response: Response) -> Response {
     response
 }
 
+/// Runs what may block on a thread for it, and gives what it gives. A panic there is a panic
+/// here, as if it ran here.
+pub(crate) async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => done,
+        Err(e) => match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // Not run, since the runtime is stopping, and this task with it.
+            Err(_) => std::future::pending().await,
+        },
+    }
+}
+
 async fn answer(
     handler: Arc<dyn Handler>,
     incoming: hyper::Request<Incoming>,
@@ -218,11 +239,17 @@ async fn answer(
                     .collect(),
                 body,
             };
-            let response = handler.request(request.clone());
-            let follow = handler.follow(&request, &response);
-            (response, follow)
+            apart(move || {
+                let response = handler.request(request.clone());
+                let follow = handler.follow(&request, &response);
+                (response, follow)
+            })
+            .await
         }
-        Err(refusal) => (refusal, None),
+        Err(refusal) => {
+            handler.refused(refusal.status);
+            (refusal, None)
+        }
     };
     let mut builder = hyper::Response::builder().status(response.status);
     for (name, value) in &response.headers {
@@ -232,10 +259,10 @@ async fn answer(
     }
     let body = match follow {
         None => Full::new(Bytes::from(response.body)).boxed(),
-        Some(mut follow) => {
+        Some(Follow { hold, mut more }) => {
             let (parts, feed) = mpsc::channel(16);
             tokio::spawn(async move {
-                let until = Instant::now() + follow.hold;
+                let until = Instant::now() + hold;
                 let mut next = response.body;
                 loop {
                     // A reader that went away ends the answer.
@@ -246,8 +273,10 @@ async fn answer(
                         return;
                     }
                     tokio::time::sleep(BEAT).await;
-                    next = match (follow.more)() {
-                        Ok(more) => more,
+                    let came;
+                    (came, more) = apart(move || (more(), more)).await;
+                    next = match came {
+                        Ok(came) => came,
                         Err(_) => return,
                     };
                 }

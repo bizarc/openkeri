@@ -454,3 +454,23 @@ fn a_store_made_before_seals_opens_once_it_is_sealed() {
     file.apply(&[Change::put("t", b"b".to_vec(), b"new".to_vec())])
         .unwrap();
 }
+
+/// A store's check holds while it is written and in its place, and says what is gone where its
+/// file or its seal was removed.
+#[test]
+#[cfg(unix)]
+fn a_store_that_was_removed_fails_its_check() {
+    for seal in [false, true] {
+        let temp = Temp::new(if seal { "check-seal" } else { "check-file" });
+        let mut store = File::open(&temp.0).unwrap();
+        store.check().unwrap();
+        store
+            .apply(&[Change::put("t", b"k".to_vec(), b"v".to_vec())])
+            .unwrap();
+        store.check().unwrap();
+        let gone = if seal { temp.seal() } else { temp.0.clone() };
+        std::fs::remove_file(&gone).unwrap();
+        let why = store.check().unwrap_err().0;
+        assert!(why.contains(gone.to_str().unwrap()), "{why}");
+    }
+}

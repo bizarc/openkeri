@@ -1,0 +1,168 @@
+# Results: dependencies and timing
+
+What was checked in openkeri, with the command for each result, the machine, and what the check does
+not show. 24 December 2026, with rustc 1.101.0, at commit
+[`7a15e4a`](https://github.com/bizarc/openkeri/commit/7a15e4adba79d18a505c4250397c2af8c029739b). The
+crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESULTS.md),
+[openkeri-store](openkeri-store/RESULTS.md), [openkeri-serve](openkeri-serve/RESULTS.md) and
+[openkeri-cli](openkeri-cli/RESULTS.md).
+
+**The fixes below came after release 0.14.0.** A user of 0.14.0 or earlier does not have them.
+
+These are the checks of the project itself. They are not an independent audit, and there was none.
+
+## Secrets: the path
+
+**Result: no branch and no address depends on a secret, but for the lines listed with a reason.**
+
+`secret-paths` marks each secret as memory that was never written, and Valgrind 3.22 reports each
+branch and each address that depends on it. CI runs this on each change, on x86-64 and on ARM
+([the run](https://github.com/bizarc/openkeri/actions/runs/51651294619)). [tools/timing/README.md](tools/timing/README.md) has the commands and the
+method, and [allowed.toml](tools/timing/allowed.toml) has each reported line and the reason it may stay.
+
+The reports on x86-64. ARM reports the same lines or fewer, and some of them more often:
+
+| Operation | Reported | Always the same way | The result is public | By design |
+|---|---|---|---|---|
+| control: a branch on a secret | 2 | 0 | 0 | 0 |
+| control: a table read at a secret place | 32 | 0 | 0 | 0 |
+| null: arithmetic on a secret | 0 | 0 | 0 | 0 |
+| cesr::decode, a seed | 3 | 1 | 2 | 0 |
+| cesr::encode, a seed | 2 | 2 | 0 | 0 |
+| cesr::Primitive, equality | 0 | 0 | 0 | 0 |
+| codes::base32_decode | 3 | 2 | 1 | 0 |
+| codes::base32_encode | 1 | 1 | 0 | 0 |
+| codes::password | 1 | 1 | 0 | 0 |
+| codes::Codes::check | 24 | 15 | 9 | 0 |
+| codes::Codes::issue | 9 | 6 | 3 | 0 |
+| codes::authorization | 12 | 11 | 1 | 0 |
+| keep::hkdf_sha256 | 0 | 0 | 0 | 0 |
+| keep::Derived::key | 2 | 2 | 0 | 0 |
+| keep::passcode | 12 | 4 | 2 | 6 |
+| salt::stretch | 6 | 0 | 0 | 6 |
+| cipher::private_from_seed | 5 | 3 | 2 | 0 |
+| cipher::encrypt, the plaintext and the key used once | 2 | 2 | 0 | 0 |
+| cipher::decrypt, the private key | 6 | 2 | 4 | 0 |
+| sign, Ed25519 | 0 | 0 | 0 | 0 |
+| sign, secp256k1 | 11 | 5 | 5 | 1 |
+| sign, secp256r1 | 9 | 3 | 5 | 1 |
+| sign, Ed448 | 0 | 0 | 0 | 0 |
+
+The two controls must be found, and the null case must not. What the three sorts mean:
+
+- **Always the same way**: the branch is on data made from a secret, and goes one way for every
+  secret. An example is the question whether a Base64 character takes one byte.
+- **The result is public**: it tells what the caller learns in any case, such as whether a box opens.
+- **By design**: Argon2id reads memory at places that depend on its input, after the first half of
+  its first pass (RFC 9106). The input is the salt, as in keripy. Signing on the two ECDSA curves
+  draws a number again where the first is out of range (RFC 6979), which tells about the number that
+  is thrown away.
+
+In X25519, Valgrind reports the loop over the bits of the key on x86-64. The machine code of that
+build was read: the branch asks whether the loop is at its end, and the bit goes into a
+constant-time swap by arithmetic.
+
+### Limits
+
+- Only what the cases run is seen. Another path, or another input, can hold a branch that is not here.
+- An instruction whose own time depends on its data is not seen. The next section looks for that.
+- A person wrote each reason after reading the code. No tool checks it.
+- Another compiler can make other machine code. CI repeats the check with the stable compiler.
+- The WebAssembly build was not checked in this way.
+
+## Secrets: the time
+
+**Result: no difference seen on Intel, Arm and Apple processors. On AMD EPYC processors three
+operations differ in some runs, by 0.4 ns or less, and the cause is not known.**
+
+`openkeri-timing` times two classes of input, such as one fixed key against random keys, and compares
+them with Welch's t-test. Each cell is the largest abs(t) of 7 runs of 2 seconds. A run differs
+above 4.5, and the brackets say how many did.
+
+| Operation | AMD EPYC 9V74 | AMD EPYC 7763 | AMD EPYC 7763, another | Arm Neoverse-N2 | Apple M1 | Intel i7-8700B | WebAssembly, EPYC 9V74 | WebAssembly, Apple M1 |
+|---|---|---|---|---|---|---|---|---|
+| control: Base64 with an early exit | 320.56 (7/7) | 377.84 (7/7) | 325.00 (7/7) | 2871.45 (7/7) | 3437.46 (7/7) | 540.26 (7/7) | 5386.85 (7/7) | 4140.77 (7/7) |
+| null: cesr::decode, both classes random | 2.22 | 3.24 | 2.50 | 2.01 | 1.97 | 2.01 | 2.05 | 2.89 |
+| cesr::decode, a seed | 2.74 | 4.57 (1/7) | 8.31 (5/7) | 2.65 | 1.90 | 2.21 | 4.51 (1/7) | 1.90 |
+| cesr::encode, a seed | 3.43 | 3.32 | 3.67 | 2.42 | 1.90 | 1.50 | 3.60 | 2.36 |
+| codes::base32_decode | 2.57 | 1.41 | 2.08 | 2.20 | 2.90 | 3.02 | 2.85 | 1.53 |
+| codes::base32_encode | 2.29 | 3.17 | 3.07 | 2.35 | 2.30 | 3.66 | 2.51 | 2.81 |
+| codes::password | 50.10 (7/7) | 2.38 | 1.83 | 2.87 | 2.25 | 2.07 | 105.78 (7/7) | 2.38 |
+| keep::hkdf_sha256 | 38.98 (7/7) | 4.01 | 8.05 (2/7) | 1.72 | 2.63 | 1.54 | 4.29 | 2.30 |
+| salt::stretch, Argon2id at the test tier | 9.26 (1/7) | 3.73 | 3.04 | 1.82 | 2.56 | 1.90 | 3.89 | 3.06 |
+| cipher::decrypt, a tag wrong first or last | 2.05 | 2.40 | 2.26 | 1.83 | 2.61 | 1.64 | 2.78 | 2.23 |
+| Codes::check, a digit wrong first or last | 1.98 | 2.85 | 3.80 | 2.71 | 2.29 | 2.83 | 2.50 | 2.14 |
+| sign, Ed25519 | 2.54 | 1.87 | 3.21 | 2.44 | 1.91 | 2.01 | 2.05 | 2.00 |
+| sign, secp256k1 | 1.74 | 1.99 | 2.41 | 2.52 | 2.80 | 1.93 | 2.05 | 2.43 |
+| sign, secp256r1 | 1.80 | 2.24 | 1.97 | 2.63 | 2.86 | 2.61 | 2.96 | 2.01 |
+| sign, Ed448 | 4.17 | 3.31 | 3.02 | 2.60 | 2.54 | 2.20 | 1.90 | 1.95 |
+| Signer::new, Ed448 | 1.96 | 2.11 | 1.85 | 2.30 | 2.24 | 3.47 | 2.06 | 2.17 |
+
+- The machines are hosted by GitHub and shared: [the run](https://github.com/bizarc/openkeri/actions/runs/51651294619). WebAssembly ran in Node
+  24.22.
+- The control is the Base64 decoder of openkeri 0.14.0. It is found on each machine.
+- To repeat it: `cargo run --locked --release -p openkeri-timing -- 2 "" 7`.
+
+### The differences on AMD EPYC
+
+| Operation | Machine | Difference of the means | Time of the operation |
+|---|---|---|---|
+| `codes::password` | EPYC 9V74 | 0.08 ns | 230 ns |
+| `codes::password` | EPYC 9V74, WebAssembly | 0.02 ns | 617 ns |
+| `keep::hkdf_sha256` | EPYC 9V74 | 0.14 ns | 494 ns |
+| `cesr::decode` | one of two EPYC 7763 | 0.02 ns | 220 ns |
+
+A cycle of these processors takes about 0.3 ns. Two more
+measurements looked for the cause ([the first](https://github.com/bizarc/openkeri/actions/runs/51648845092),
+[the second](https://github.com/bizarc/openkeri/actions/runs/51649849634)). The second took the operation apart on an
+EPYC 9V74, in six processes:
+
+- SHA-1 alone, in software, differs too, by about 0.1 ns. It is additions, rotations and logic, with no
+  branch and no table.
+- The class that is slower changes from one process to the next, with the same program and the same
+  keys. The largest difference there was 0.39 ns, in `codes::password`.
+- In the first, no difference was seen on an EPYC 9V45 or on an Intel Xeon 8573C.
+
+So the difference appears on some processors, and there in code that has no path to depend on a secret.
+**What in the processor makes it is not known.** It is reported here since it was measured.
+
+### Limits
+
+- "No difference seen" is not a proof. It says that this many measurements on this machine saw nothing.
+- The times are of whole operations in one process. Power, electromagnetic and cache measurements,
+  and a time over a network, were not made.
+- A comparison in constant time still shows the length. Each length here is public.
+- `serde_json` reads a secret in a JSON store before openkeri does, and claims no constant time.
+- `ed448-goldilocks-plus` claims no constant time and was never audited. `p256` was never independently
+  audited.
+
+## What was found and fixed
+
+| Found | Fix |
+|---|---|
+| Decoding a seed or a salt from Base64 searched the alphabet and stopped at the character | arithmetic on each character |
+| Encoding one looked the character up in a table by the secret | the same |
+| Base32, for the secret of a witness code, did both | the same |
+| `codes::password` read at a place that the secret chooses, and formatted the digits | reads every place, and writes six digits by arithmetic |
+| `==` on `cesr::Primitive` and `keep::Record` stopped at the first byte that differed | `subtle` |
+| An opened secret was checked as UTF-8 through a table, at places that the secret chooses | `wipe::ascii`, which reads every byte the same way |
+
+Valgrind found the last one, after the times had shown nothing. Tests hold the new code to the old
+behavior for every byte.
+
+A plain `==` stays where neither side is secret: digests and SAIDs, next key commitments, seals, public
+keys, and the result of a signature check.
+
+## Dependencies beyond advisories
+
+**Result: each dependency has the decision of the maintainer.**  Flagged, and looked at one by one: `ed448-goldilocks-plus` (pinned), and `crypto_box`, `jsonschema`, `ciborium`, `argon2`, `p256`, `k256`, `blake3` and `subtle` (kept).
+
+| Fact | Command |
+|---|---|
+| 172 crates of other people in a build with every feature, on every platform | `cargo tree -p openkeri -e normal,build --target all --all-features --prefix none \| sed 's/ (.*//' \| sort -u` |
+| Each crate in a lock file has a row in [DEPENDENCIES.md](DEPENDENCIES.md) | `python3 tools/check-dependencies.py` |
+| Owners, last release, downloads, `unsafe` and build scripts, gathered again | `python3 tools/dependency-facts.py` |
+| No known vulnerability, no other registry, no license outside the list | `cargo deny --locked check` |
+
+CI runs the second and the last on each change. The source of the flagged crates was read where they
+handle a secret. The source of the others was not read.

@@ -14,6 +14,6 @@ Only the latest release is supported.
 
 How the crates are fuzzed, and the findings so far, are in [fuzz/README.md](fuzz/README.md).
 
-Where the crates handle a secret, and how that was measured, is in
-[tools/timing/README.md](tools/timing/README.md). Each dependency, with its owners and the
+What the checks of secrets and dependencies found, with the command for each and its limits, is in
+[RESULTS.md](RESULTS.md). Each dependency, with its owners and the
 recommendation on it, is in [DEPENDENCIES.md](DEPENDENCIES.md). CI refuses one that is not there.

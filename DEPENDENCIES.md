@@ -42,6 +42,10 @@ update inside a version line passes with no one reading it, apart from the advis
 
 ## Where each fact comes from
 
+`python3 tools/dependency-facts.py` gathers the owners, the last release, the downloads, `unsafe` and what
+runs when building again, and prints each row that is no longer right. "Brought in by" and "fork" are not
+in the script.
+
 - **Brought in by**: `cargo metadata` for the features, and `cargo tree --target all --all-features`
   for what is built on any platform.
 - **Owners, last release, downloads**: the crates.io API, read on 24 December 2026. "Last release"

@@ -93,7 +93,7 @@ fn import(c: Import, global: &Global) -> Result<()> {
     let session = open_to_read(global)?;
     let taken = session.call("party.take", json!({ "stream": given(&stream) }))?;
     session.commit()?;
-    print(global.json, taken, taken_lines);
+    print(global.json, taken.take(), taken_lines);
     Ok(())
 }
 

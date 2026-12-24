@@ -74,7 +74,8 @@ pub fn public_from_signing_key(key: &str) -> Result<String> {
 /// It is wiped when dropped, as are the bytes it is made from.
 pub fn private_from_seed(seed: &str) -> Result<Zeroizing<String>> {
     let raw = Zeroizing::new(cesr::decode_as(cesr::SEED, seed)?);
-    let mut hash: Zeroizing<[u8; 64]> = Zeroizing::new(sha2::Sha512::digest(&*raw).into());
+    let mut hash = Zeroizing::new([0u8; 64]);
+    sha2::Sha512::new_with_prefix(&*raw).finalize_into((&mut *hash).into());
     let scalar = &mut hash[..32];
     scalar[0] &= 248;
     scalar[31] &= 127;
@@ -94,7 +95,7 @@ fn seal(public: &str, plain: &[u8], once: &[u8; 32]) -> Result<Vec<u8>> {
 /// The cipher of a seed (`A...`, `J...`, `Q...`) or a salt (`0A...`) primitive, to an X25519
 /// public key: a `P` or a `1AAH` primitive. `once` is 32 bytes never used before.
 pub fn encrypt_secret(public: &str, secret: &str, once: &[u8; 32]) -> Result<String> {
-    cesr::decode(secret)?;
+    drop(Zeroizing::new(cesr::decode(secret)?.1));
     let code = match secret.len() {
         44 => "P",
         24 => "1AAH",
@@ -112,6 +113,24 @@ pub fn encrypt(family: char, public: &str, plain: &[u8], once: &[u8; 32]) -> Res
     Primitive::variable(family, &seal(public, plain, once)?)?.text()
 }
 
+/// A private key while it opens a box. `crypto_box` wipes the scalar of its key when it is
+/// dropped and not the bytes beside it, so those are written over first.
+struct Opener(Box<SecretKey>);
+
+impl Opener {
+    fn new(key: &[u8; 32]) -> Self {
+        Self(Box::new(SecretKey::from(*key)))
+    }
+}
+
+impl Drop for Opener {
+    fn drop(&mut self) {
+        *self.0 = SecretKey::from([0u8; 32]);
+        // The write is kept, though nothing reads the key again.
+        std::hint::black_box(&*self.0);
+    }
+}
+
 /// The plaintext of a cipher primitive, opened with an X25519 private key (`O...`).
 /// The plaintext is wiped when dropped, since what a sealed box holds is most often a secret.
 pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
@@ -125,7 +144,8 @@ pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
     }
     let raw = Zeroizing::new(cesr::decode_as(PRIVATE, private)?);
     let key: Zeroizing<[u8; 32]> = Zeroizing::new(raw[..].try_into().expect("32 bytes"));
-    SecretKey::from(*key)
+    Opener::new(&key)
+        .0
         .unseal(&primitive.raw)
         .map(Zeroizing::new)
         .or_else(|_| err("the cipher does not open with this key"))

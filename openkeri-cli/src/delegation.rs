@@ -215,10 +215,11 @@ fn take_local(session: &Session, messages: &[Message]) -> Result<Map<String, Val
     for message in messages {
         stream.extend(message.encode_bytes()?);
     }
-    session.call(
+    let taken = session.call(
         "party.take",
         json!({ "stream": given(&stream), "local": true }),
-    )
+    )?;
+    Ok(taken.take())
 }
 
 fn approve(c: Approve, global: &Global) -> Result<()> {

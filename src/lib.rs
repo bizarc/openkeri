@@ -50,6 +50,7 @@ pub mod verify;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 pub mod watch;
+pub mod wipe;
 pub mod witness;
 
 pub use error::{Error, Result};

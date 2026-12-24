@@ -258,7 +258,9 @@ pub fn spread(session: &mut Session, message: &Value, wait: Duration) -> Result<
             .first()
             .map_or(0, |m| m.witness_signatures.len() as u64);
         let tally = match witnessed {
-            true => session.call("party.tally", json!({ "pre": pre, "sn": sn }))?,
+            true => session
+                .call("party.tally", json!({ "pre": pre, "sn": sn }))?
+                .take(),
             false => Map::new(),
         };
         // A delegated event the log does not hold yet waits for its delegator, not its

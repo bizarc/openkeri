@@ -33,15 +33,17 @@ use openkeri::acdc::{Credential, Signed};
 use openkeri::event::{Event, Format, Message, Pathed};
 use openkeri::ipex::{self, Envelope, Issuance};
 use openkeri::said::{Kind, Sad};
+use openkeri::wipe;
 use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
 
-use crate::credential::{credentials_in, record, records};
+use crate::credential::{credentials_in, record, records, registries};
 use crate::deliver::deliver;
 use crate::id::{alias_of, endorse, own_pre, resolve};
 use crate::keeper::{open_to_read, open_with_keys};
 use crate::log::{bytes_of, given};
 use crate::out::{lines, plain, print};
-use crate::party::{Session, CREDENTIAL, EXCHANGE, GROUP_EXCHANGE, REGISTRY};
+use crate::party::{Session, CREDENTIAL, EXCHANGE, GROUP_EXCHANGE};
 use crate::{fail, Global, Result};
 
 /// The topic keripy sends the exchange under.
@@ -869,12 +871,12 @@ fn admit(c: Answer, global: &Global) -> Result<()> {
 
 /// The salt of a blindable registry: the controller's own, where it keeps the registry, or the
 /// one a grant sealed to one of its identifiers, opened with the keeper.
-fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<String> {
-    if let Some((_, registry)) = records(session, REGISTRY)?
+fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<Zeroizing<String>> {
+    if let Some((_, registry)) = registries(session)?
         .into_iter()
         .find(|(_, r)| r["pre"] == rd && r["salt"].is_string())
     {
-        return Ok(plain(&registry["salt"]));
+        return Ok(Zeroizing::new(plain(&registry["salt"])));
     }
     match (
         credential["salt"]["cipher"].as_str(),
@@ -917,13 +919,13 @@ fn seal_to(session: &Session, to: &str, secret: &str) -> Result<String> {
 }
 
 /// Opens a secret sealed to `pre`, or to the member that signs for it, with the keeper.
-fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<String> {
+fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<String>> {
     let signer = signer_for(session, pre)?;
     match session.call(
         "party.keeper.decrypt",
         json!({ "pre": signer, "cipher": cipher }),
     ) {
-        Ok(answer) => Ok(plain(&answer["plain"])),
+        Ok(answer) => Ok(Zeroizing::new(plain(&answer["plain"]))),
         Err(e) => fail(format!(
             "the salt the grant carries does not open with the keys of {signer}: {}",
             e.0
@@ -934,8 +936,9 @@ fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<String> {
 /// Opens with the salt the blinded updates of a registry that state the credential: unbound,
 /// or bound to one of the key events of its recipient. Gives how many opened.
 fn disclose(session: &Session, rd: &str, salt: &str, credential: &Credential) -> Result<u64> {
-    let mut args = json!({ "registry": rd, "salt": salt, "credentials": [credential.said()] });
-    let mut opened = session.call("party.disclose", args.clone())?["disclosed"]
+    let mut args =
+        wipe::Json(json!({ "registry": rd, "salt": salt, "credentials": [credential.said()] }));
+    let mut opened = session.call("party.disclose", Value::clone(&args))?["disclosed"]
         .as_u64()
         .unwrap_or(0);
     let events = match credential.recipient() {
@@ -947,7 +950,7 @@ fn disclose(session: &Session, rd: &str, salt: &str, credential: &Credential) ->
     for event in events {
         args["bound_sn"] = event["sn"].clone();
         args["bound_said"] = event["said"].clone();
-        opened += session.call("party.disclose", args.clone())?["disclosed"]
+        opened += session.call("party.disclose", Value::clone(&args))?["disclosed"]
             .as_u64()
             .unwrap_or(0);
     }

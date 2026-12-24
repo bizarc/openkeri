@@ -39,7 +39,8 @@
 //! identifier to keys the holder chooses, such as those of another wallet.
 
 use std::collections::BTreeMap;
-use zeroize::{Zeroize, Zeroizing};
+use std::fmt;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use serde_json::{json, Value};
 
@@ -48,6 +49,7 @@ use crate::error::{err, Error, Result};
 use crate::keys::{self, Algorithm, Signer};
 use crate::salt::{self, Tier};
 use crate::store::{Change, Persist, Saved, Store};
+use crate::wipe;
 
 /// A source of random bytes.
 pub type Source = Box<dyn FnMut(&mut [u8]) -> Result<()>>;
@@ -64,11 +66,16 @@ pub fn entropy(_bytes: &mut [u8]) -> Result<()> {
     err("this build leaves out the operating system's randomness (feature 'entropy'): give the keeper a source")
 }
 
-/// A new salt of 128 bits from the operating system, as a `0A` primitive.
-pub fn new_salt() -> Result<String> {
-    let mut raw = [0u8; 16];
-    entropy(&mut raw)?;
-    cesr::encode(salt::SALT, &raw)
+/// A new salt of 128 bits from the operating system, as a `0A` primitive. It is wiped when
+/// dropped.
+pub fn new_salt() -> Result<Zeroizing<String>> {
+    drawn_salt(&mut entropy)
+}
+
+fn drawn_salt(source: &mut dyn FnMut(&mut [u8]) -> Result<()>) -> Result<Zeroizing<String>> {
+    let mut raw = Zeroizing::new([0u8; 16]);
+    source(&mut raw[..])?;
+    cesr::encode(salt::SALT, &raw[..]).map(Zeroizing::new)
 }
 
 fn tier_name(tier: Tier) -> &'static str {
@@ -98,6 +105,9 @@ pub struct Made {
     pub seed: Zeroizing<String>,
 }
 
+/// Its signer and its seed are each wiped.
+impl ZeroizeOnDrop for Made {}
+
 fn made(algorithm: Algorithm, raw: &[u8], transferable: bool) -> Result<Made> {
     Ok(Made {
         signer: Signer::new(algorithm, raw, transferable)?,
@@ -105,7 +115,7 @@ fn made(algorithm: Algorithm, raw: &[u8], transferable: bool) -> Result<Made> {
     })
 }
 
-/// The keys of one identifier, stretched from a salt.
+/// The keys of one identifier, stretched from a salt. The salt is wiped when it is dropped.
 #[derive(Clone)]
 pub struct Sequence {
     salt: Zeroizing<Vec<u8>>,
@@ -113,6 +123,8 @@ pub struct Sequence {
     tier: Tier,
     algorithm: Algorithm,
 }
+
+impl ZeroizeOnDrop for Sequence {}
 
 impl Sequence {
     /// The sequence of this salt (a `0A` primitive) under a stem. Two sequences of one salt
@@ -186,7 +198,12 @@ pub fn passcode(passcode: &str, tier: Tier) -> Result<(Zeroizing<String>, String
     if passcode.len() < 21 || !passcode.is_char_boundary(21) {
         return err("a passcode has at least 21 characters");
     }
-    let salt = salt::raw(&format!("0AA{}", &passcode[..21]))?;
+    let mut text = Zeroizing::new(String::with_capacity(24));
+    text.push_str("0AA");
+    text.push_str(&passcode[..21]);
+    // The error names no character, since it would be one of the passcode's.
+    let salt = salt::raw(&text)
+        .or_else(|_| err("the first 21 characters of a passcode are Base64 URL-safe characters"))?;
     let made = at_path(&salt, "", tier, Algorithm::Ed25519, false)?;
     Ok((made.seed, made.signer.public_key()))
 }
@@ -206,7 +223,8 @@ pub fn hkdf_sha256(
     info: &[u8],
     length: usize,
 ) -> Result<Zeroizing<Vec<u8>>> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
+    use zeroize::Zeroize;
     type HmacSha256 = Hmac<sha2::Sha256>;
     if length > 255 * 32 {
         return err("HKDF with SHA-256 gives at most 8160 bytes");
@@ -214,18 +232,28 @@ pub fn hkdf_sha256(
     let keyed = |key: &[u8]| {
         HmacSha256::new_from_slice(key).map_err(|e| Error(format!("HMAC refused its key: {e}")))
     };
+    // The bytes of a finished HMAC, written over `out` and wiped where they were.
+    let finish = |mac: HmacSha256, out: &mut [u8; 32]| {
+        let mut bytes = mac.finalize().into_bytes();
+        out.copy_from_slice(&bytes);
+        bytes.as_mut_slice().zeroize();
+    };
     let mut extract = keyed(salt)?;
     extract.update(secret);
-    let prk = Zeroizing::new(extract.finalize().into_bytes().to_vec());
+    let mut prk = Zeroizing::new([0u8; 32]);
+    finish(extract, &mut prk);
     let mut out = Zeroizing::new(Vec::with_capacity(length));
-    let mut block = Zeroizing::new(Vec::new());
+    let mut block = Zeroizing::new([0u8; 32]);
     let mut counter = 1u8;
     while out.len() < length {
-        let mut expand = keyed(&prk)?;
-        expand.update(&block);
+        let mut expand = keyed(&prk[..])?;
+        // The first block has none before it.
+        if counter > 1 {
+            expand.update(&block[..]);
+        }
         expand.update(info);
         expand.update(&[counter]);
-        *block = expand.finalize().into_bytes().to_vec();
+        finish(expand, &mut block);
         let take = (length - out.len()).min(block.len());
         out.extend_from_slice(&block[..take]);
         counter = counter.wrapping_add(1);
@@ -240,7 +268,8 @@ pub fn hkdf_sha256(
 /// the secret as the input key, an empty salt, and the path `{stem}/{ridx}/{kidx}` (the numbers
 /// in decimal) in UTF-8 as the info. A browser makes the same seed with WebCrypto:
 /// `deriveBits({name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info}, key, 256)`.
-/// Unlike [`Sequence`], no Argon2id step is needed: the secret is already uniformly random.
+/// Unlike [`Sequence`], no Argon2id step is needed: the secret is already uniformly random. It
+/// is wiped when this is dropped.
 #[cfg(feature = "hkdf")]
 #[derive(Clone)]
 pub struct Derived {
@@ -248,6 +277,9 @@ pub struct Derived {
     stem: String,
     algorithm: Algorithm,
 }
+
+#[cfg(feature = "hkdf")]
+impl ZeroizeOnDrop for Derived {}
 
 #[cfg(feature = "hkdf")]
 impl Derived {
@@ -409,20 +441,36 @@ pub struct Lot {
     pub kidx: u128,
 }
 
-/// What the keeper knows of one identifier.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the keeper knows of one identifier. Its salt is wiped when it is dropped, and `Debug`
+/// does not show it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Record {
     /// The number of the identifier's sequence among those the keeper made.
     pub pidx: u128,
     pub algo: Algo,
     /// The salt of the sequence as held: a cipher under protection.
-    salt: String,
+    salt: Zeroizing<String>,
     pub stem: String,
     pub tier: Tier,
     /// The keys the last rotation retired, the keys in use, and the next keys.
     pub old: Lot,
     pub new: Lot,
     pub next: Lot,
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Record")
+            .field("pidx", &self.pidx)
+            .field("algo", &self.algo)
+            .field("salt", &format_args!(".."))
+            .field("stem", &self.stem)
+            .field("tier", &self.tier)
+            .field("old", &self.old)
+            .field("new", &self.new)
+            .field("next", &self.next)
+            .finish()
+    }
 }
 
 /// What an inception or a rotation hands to the event: the signing keys, and the digests of the
@@ -433,8 +481,8 @@ pub struct Keys {
     pub next: Vec<String>,
 }
 
-/// The terms of a new identifier's keys.
-#[derive(Debug, Clone)]
+/// The terms of a new identifier's keys. `Debug` says whether there is a salt, and not what it is.
+#[derive(Clone)]
 pub struct Terms<'a> {
     /// How many signing keys, and how many next keys. No next keys makes an identifier that
     /// cannot rotate.
@@ -447,6 +495,20 @@ pub struct Terms<'a> {
     pub salt: Option<&'a str>,
     pub transferable: bool,
     pub algorithm: Algorithm,
+}
+
+impl fmt::Debug for Terms<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Terms")
+            .field("count", &self.count)
+            .field("next_count", &self.next_count)
+            .field("algo", &self.algo)
+            .field("stem", &self.stem)
+            .field("salt", &self.salt.map(|_| format_args!("..")))
+            .field("transferable", &self.transferable)
+            .field("algorithm", &self.algorithm)
+            .finish()
+    }
 }
 
 impl Default for Terms<'_> {
@@ -464,23 +526,26 @@ impl Default for Terms<'_> {
 }
 
 /// The keys of a controller's identifiers. Every secret it holds in the clear (its seed, and
-/// its salts and seeds where it is not under protection) is wiped when it is dropped.
+/// its salts and seeds where it is not under protection) is wiped when it is dropped, and when
+/// another takes its place.
 pub struct Keeper {
     aeid: String,
     seed: Option<Zeroizing<String>>,
     pidx: u128,
-    salt: String,
+    salt: Zeroizing<String>,
     tier: Tier,
     records: BTreeMap<String, Record>,
     /// Per public key, its seed as held: a cipher under protection.
-    secrets: BTreeMap<String, String>,
+    secrets: BTreeMap<String, Zeroizing<String>>,
     source: Source,
 }
 
+impl ZeroizeOnDrop for Keeper {}
+
 #[cfg(feature = "x25519")]
 fn seal(aeid: &str, secret: &str, source: &mut Source) -> Result<String> {
-    let mut once = [0u8; 32];
-    source(&mut once)?;
+    let mut once = Zeroizing::new([0u8; 32]);
+    source(&mut once[..])?;
     crate::cipher::encrypt_secret(
         &crate::cipher::public_from_signing_key(aeid)?,
         secret,
@@ -512,18 +577,6 @@ fn seed_of(aeid: &str, seed: &str) -> bool {
     Signer::from_qb64(seed, false).is_ok_and(|s| s.public_key() == aeid)
 }
 
-impl Drop for Keeper {
-    fn drop(&mut self) {
-        self.salt.zeroize();
-        for held in self.secrets.values_mut() {
-            held.zeroize();
-        }
-        for record in self.records.values_mut() {
-            record.salt.zeroize();
-        }
-    }
-}
-
 impl Keeper {
     /// A keeper with this salt (a `0A` primitive), or with a new one from the operating system.
     pub fn new(salt: Option<&str>, tier: Tier) -> Result<Self> {
@@ -535,13 +588,9 @@ impl Keeper {
         let salt = match salt {
             Some(salt) => {
                 salt::raw(salt)?;
-                salt.to_string()
+                Zeroizing::new(salt.to_string())
             }
-            None => {
-                let mut raw = [0u8; 16];
-                source(&mut raw)?;
-                cesr::encode(salt::SALT, &raw)?
-            }
+            None => drawn_salt(&mut source)?,
         };
         Ok(Self {
             aeid: String::new(),
@@ -578,11 +627,11 @@ impl Keeper {
         self.records.keys()
     }
 
-    fn hold(&mut self, secret: &str) -> Result<String> {
+    fn hold(&mut self, secret: &str) -> Result<Zeroizing<String>> {
         if self.aeid.is_empty() {
-            return Ok(secret.to_string());
+            return Ok(Zeroizing::new(secret.to_string()));
         }
-        seal(&self.aeid, secret, &mut self.source)
+        seal(&self.aeid, secret, &mut self.source).map(Zeroizing::new)
     }
 
     fn reveal(&self, held: &str) -> Result<Zeroizing<String>> {
@@ -701,7 +750,7 @@ impl Keeper {
             return err(format!("the keeper already holds the identifier {pre}"));
         }
         let salt = if salt.is_empty() {
-            String::new()
+            Zeroizing::default()
         } else {
             self.hold(&salt)?
         };
@@ -847,9 +896,7 @@ impl Keeper {
         };
         for lot in [&record.old, &record.new, &record.next] {
             for key in &lot.keys {
-                if let Some(mut held) = self.secrets.remove(key) {
-                    held.zeroize();
-                }
+                self.secrets.remove(key);
             }
         }
         Ok(())
@@ -943,7 +990,8 @@ impl Keeper {
     }
 
     /// The keeper as it is stored. Under protection every salt and seed in it is a cipher; the
-    /// seed that opens them is not in it.
+    /// seed that opens them is not in it. In the clear it holds them as they are: a caller that
+    /// keeps it in a [`wipe::Json`] wipes it.
     pub fn export(&self) -> Value {
         let lot = |l: &Lot| json!({ "keys": l.keys, "ridx": format!("{:x}", l.ridx), "kidx": format!("{:x}", l.kidx) });
         let records: serde_json::Map<String, Value> = self
@@ -953,7 +1001,7 @@ impl Keeper {
                 let record = json!({
                     "pidx": format!("{:x}", r.pidx),
                     "algo": match r.algo { Algo::Salty => "salty", Algo::Randy => "randy" },
-                    "salt": r.salt,
+                    "salt": r.salt.as_str(),
                     "stem": r.stem,
                     "tier": tier_name(r.tier),
                     "old": lot(&r.old),
@@ -963,14 +1011,23 @@ impl Keeper {
                 (pre.clone(), record)
             })
             .collect();
-        json!({
+        let secrets: serde_json::Map<String, Value> = self
+            .secrets
+            .iter()
+            .map(|(key, held)| (key.clone(), Value::String(held.to_string())))
+            .collect();
+        let mut form = json!({
             "aeid": self.aeid,
             "pidx": format!("{:x}", self.pidx),
-            "salt": self.salt,
+            "salt": self.salt.as_str(),
             "tier": tier_name(self.tier),
-            "prefixes": records,
-            "secrets": self.secrets,
-        })
+            "prefixes": null,
+            "secrets": null,
+        });
+        // Moved in, where `json!` would copy them and leave the first copy.
+        form["prefixes"] = Value::Object(records);
+        form["secrets"] = Value::Object(secrets);
+        form
     }
 
     /// A keeper from its stored form. Where the form is under protection, `seed` must be the
@@ -1006,7 +1063,7 @@ impl Keeper {
         let aeid = text(stored, "aeid")?;
         let seed = match (aeid.is_empty(), seed) {
             (true, _) => None,
-            (false, Some(seed)) if seed_of(&aeid, seed) => Some(seed.to_string()),
+            (false, Some(seed)) if seed_of(&aeid, seed) => Some(Zeroizing::new(seed.to_string())),
             (false, Some(_)) => return err("the seed is not the seed of the keeper's aeid"),
             (false, None) => {
                 return err("the keeper is under protection and needs the seed of its aeid")
@@ -1027,7 +1084,7 @@ impl Keeper {
                         "randy" => Algo::Randy,
                         _ => return Err(bad()),
                     },
-                    salt: text(r, "salt")?,
+                    salt: Zeroizing::new(text(r, "salt")?),
                     stem: text(r, "stem")?,
                     tier: tier_of(&text(r, "tier")?)?,
                     old: lot(r, "old")?,
@@ -1041,13 +1098,16 @@ impl Keeper {
             .and_then(Value::as_object)
             .ok_or_else(bad)?
             .iter()
-            .map(|(key, held)| Ok((key.clone(), held.as_str().ok_or_else(bad)?.to_string())))
+            .map(|(key, held)| {
+                let held = held.as_str().ok_or_else(bad)?;
+                Ok((key.clone(), Zeroizing::new(held.to_string())))
+            })
             .collect::<Result<_>>()?;
         let keeper = Self {
             aeid,
-            seed: seed.map(Zeroizing::new),
+            seed,
             pidx: number(stored, "pidx")?,
-            salt: text(stored, "salt")?,
+            salt: Zeroizing::new(text(stored, "salt")?),
             tier: tier_of(&text(stored, "tier")?)?,
             records,
             secrets,
@@ -1067,7 +1127,8 @@ impl Persist for Keeper {
     /// The keeper is one record: the form [`Keeper::export`] gives. Under protection every
     /// salt and seed in it is a cipher.
     fn changes(&mut self, saved: &mut Saved) -> Result<Vec<Change>> {
-        let record = (b"keeper".to_vec(), self.export().to_string().into_bytes());
+        let mut form = wipe::json(&wipe::Json(self.export()));
+        let record = (b"keeper".to_vec(), std::mem::take(&mut *form).into_bytes());
         Ok(saved.diff(KEEPER, vec![record]))
     }
 }
@@ -1079,7 +1140,9 @@ impl Keeper {
         let Some(value) = store.get(KEEPER, b"keeper")? else {
             return Ok(None);
         };
-        let stored: Value = serde_json::from_slice(&value)
+        let value = Zeroizing::new(value);
+        let stored = serde_json::from_slice(&value)
+            .map(wipe::Json)
             .map_err(|_| Error("the stored form of the keeper is not JSON".into()))?;
         Self::import(&stored, seed).map(Some)
     }

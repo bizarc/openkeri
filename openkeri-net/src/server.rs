@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio::time::{timeout, Instant};
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::limits::{accepted, Watched};
 use crate::{Limits, LIMITS, MAX_BODY};
@@ -205,7 +206,7 @@ async fn answer(
     let read = match body.size_hint().lower() > MAX_BODY as u64 {
         true => Err(over()),
         false => match timeout(limits.body, Limited::new(body, MAX_BODY).collect()).await {
-            Ok(Ok(body)) => Ok(body.to_bytes().to_vec()),
+            Ok(Ok(body)) => Ok(Zeroizing::new(body.to_bytes().to_vec())),
             // The connection is closed after a refusal of its body, which may be partly unread.
             Ok(Err(e)) if e.is::<LengthLimitError>() => Err(over()),
             Ok(Err(_)) => Err(closing(Response::refused(
@@ -219,8 +220,8 @@ async fn answer(
         },
     };
     let (response, follow) = match read {
-        Ok(body) => {
-            let request = Request {
+        Ok(mut body) => {
+            let mut request = Request {
                 method: head.method.as_str().to_string(),
                 path: head
                     .uri
@@ -237,11 +238,13 @@ async fn answer(
                         )
                     })
                     .collect(),
-                body,
+                body: std::mem::take(&mut *body),
             };
             apart(move || {
                 let response = handler.request(request.clone());
                 let follow = handler.follow(&request, &response);
+                // It may carry a controller's secret for witness codes.
+                request.body.zeroize();
                 (response, follow)
             })
             .await

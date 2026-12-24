@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use openkeri::cesr::{b64_decode, b64_encode};
 use openkeri::store::{Change, Store};
+use openkeri::wipe;
 use openkeri_store::File;
 use serde_json::{json, Map, Value};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{fail, Result};
 
@@ -76,14 +77,45 @@ pub const GROUP_EXCHANGE: &str = "cli/group-exchange";
 /// the keeper's that the setting `codes` names.
 pub const CODES: &str = "cli/codes";
 
+/// An answer of the JSON interface. It may hold a seed or a salt, so its texts are wiped when it
+/// is dropped.
+#[derive(Default)]
+pub struct Answer(Map<String, Value>);
+
+impl Answer {
+    /// The map itself, for a caller that prints it or wipes it.
+    pub fn take(mut self) -> Map<String, Value> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for Answer {
+    type Target = Map<String, Value>;
+    fn deref(&self) -> &Map<String, Value> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Answer {
+    fn deref_mut(&mut self) -> &mut Map<String, Value> {
+        &mut self.0
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        wipe::map(&mut self.0);
+    }
+}
+
 /// One operation of the JSON interface. The answer's `ok` is taken off; a refusal is an error.
-pub fn call(operation: &str, args: Value) -> Result<Map<String, Value>> {
-    let mut text = args.to_string();
-    let answer = openkeri::api::call(operation, &text);
-    // The arguments may hold a seed.
-    text.zeroize();
-    let mut answer: Map<String, Value> = match serde_json::from_str(&answer) {
-        Ok(Value::Object(map)) => map,
+/// The arguments may hold a secret, and so may the text of the answer: both are wiped here.
+pub fn call(operation: &str, args: Value) -> Result<Answer> {
+    let text = wipe::json(&wipe::Json(args));
+    let answer = Zeroizing::new(openkeri::api::call(operation, &text));
+    drop(text);
+    let mut answer = match serde_json::from_str(&answer) {
+        Ok(Value::Object(map)) => Answer(map),
         _ => return fail(format!("the interface gave no map for '{operation}'")),
     };
     match answer.remove("ok") {
@@ -171,10 +203,10 @@ pub fn seal(global: &crate::Global) -> Result<()> {
 }
 
 /// The keeper's stored form, where the file holds a keeper.
-pub fn stored_keeper(file: &File) -> Result<Option<Value>> {
+pub fn stored_keeper(file: &File) -> Result<Option<wipe::Json>> {
     match file.get(KEEPER, b"keeper")? {
-        Some(raw) => serde_json::from_slice(&raw)
-            .map(Some)
+        Some(raw) => serde_json::from_slice(&Zeroizing::new(raw))
+            .map(|form| Some(wipe::Json(form)))
             .or_else(|_| fail("the stored keeper is not JSON")),
         None => Ok(None),
     }
@@ -232,7 +264,14 @@ impl Session {
             let held: Vec<Value> = file
                 .range(&table, &[])?
                 .into_iter()
-                .map(|(k, v)| json!([b64_encode(&k), b64_encode(&v)]))
+                .map(|(k, v)| {
+                    // Moved in: `json!` would copy the texts and leave the first copies.
+                    let v = Zeroizing::new(v);
+                    Value::Array(vec![
+                        Value::String(b64_encode(&k)),
+                        Value::String(b64_encode(&v)),
+                    ])
+                })
                 .collect();
             tables.insert(table, Value::Array(held));
         }
@@ -246,7 +285,8 @@ impl Session {
         // was imported before it was taken over holds events from elsewhere up to there, so
         // naming it here, from the start, would refuse them.
         own.retain(|pre| !matches!(file.get(OWN, pre.as_bytes()), Ok(Some(_))));
-        let mut args = json!({ "records": tables, "own": own, "changes": true });
+        let mut args = json!({ "own": own, "changes": true });
+        args["records"] = Value::Object(tables);
         if let Keys::With(Some(seed)) = &keys {
             args["keeper_seed"] = json!(seed.as_str());
         }
@@ -265,7 +305,7 @@ impl Session {
     }
 
     /// An operation on this party.
-    pub fn call(&self, operation: &str, mut args: Value) -> Result<Map<String, Value>> {
+    pub fn call(&self, operation: &str, mut args: Value) -> Result<Answer> {
         args["party"] = json!(self.party);
         call(operation, args)
     }
@@ -342,15 +382,19 @@ impl Session {
             });
         }
         batch.append(&mut self.own);
-        if !batch.is_empty() {
-            self.file.apply(&batch)?;
-        }
-        Ok(())
+        let written = match batch.is_empty() {
+            true => Ok(()),
+            false => self.file.apply(&batch),
+        };
+        batch.iter_mut().for_each(Change::wipe);
+        written
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // A record of a blindable registry holds its salt.
+        self.own.iter_mut().for_each(Change::wipe);
         let _ = call("party.close", json!({ "party": self.party }));
     }
 }

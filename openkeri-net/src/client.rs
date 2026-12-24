@@ -21,6 +21,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
+use zeroize::Zeroizing;
 
 use crate::{failed, tcp, MAX_BODY};
 
@@ -585,7 +586,8 @@ where
             builder = builder.header(name.as_str(), value.as_str());
         }
     }
-    let outgoing = match builder.body(Full::new(Bytes::from(request.body))) {
+    // The body may be a secret for witness codes: this copy is wiped once it is sent.
+    let outgoing = match builder.body(Full::new(Bytes::from_owner(Zeroizing::new(request.body)))) {
         Ok(outgoing) => outgoing,
         Err(e) => return failed("the request cannot be sent", e),
     };

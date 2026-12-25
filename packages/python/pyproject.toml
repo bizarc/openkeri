@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openkeri"
+version = "0.1.0"
+description = "KERI, ACDC and CESR: the JSON interface of the openkeri library."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["keri", "acdc", "cesr", "identity", "credentials"]
+
+[project.urls]
+Repository = "https://github.com/bizarc/openkeri"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["openkeri"]
+
+[tool.setuptools.package-data]
+openkeri = ["py.typed", "*.so", "*.dylib", "*.dll"]

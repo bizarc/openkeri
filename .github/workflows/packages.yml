@@ -1,0 +1,93 @@
+name: packages
+
+# The packages for other languages: each is built, installed as a user installs it, and tested.
+# Nothing is published here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          # The last one is what `python` starts: it builds, and each tests the same wheel.
+          python-version: |
+            3.10
+            3.14
+      - name: Build the wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel packages/python --outdir wheel
+          ls -l wheel
+      # Names the oldest glibc the library runs with, and refuses a wheel that needs more than that.
+      - name: Label the wheel for Linux
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install auditwheel patchelf
+          python -m auditwheel repair wheel/*.whl --wheel-dir repaired
+          rm -r wheel && mv repaired wheel
+          ls -l wheel
+      - name: Install it and test, on the oldest Python and the newest
+        run: |
+          for version in 3.10 3.14; do
+            if [[ "$RUNNER_OS" = Windows ]]; then start=(py "-$version"); else start=("python$version"); fi
+            "${start[@]}" -m venv "env-$version"
+            bin="env-$version/bin"; [[ -d "$bin" ]] || bin="env-$version/Scripts"
+            "$bin/python" -m pip install --quiet pytest wheel/*.whl
+            "$bin/python" -m pytest -q packages/python/tests
+          done
+
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+      - name: Build
+        working-directory: packages/node
+        run: npm run build && npm pack
+      # From the tarball, in a project of its own, so that a file it lacks is missed.
+      - name: Install it in a project
+        run: |
+          mkdir -p "$RUNNER_TEMP/project/packages/node/test"
+          cp packages/cases.json "$RUNNER_TEMP/project/packages/"
+          cp packages/node/test/* "$RUNNER_TEMP/project/packages/node/test/"
+          cd "$RUNNER_TEMP/project"
+          echo '{ "private": true, "type": "module" }' > package.json
+          npm install "$GITHUB_WORKSPACE"/packages/node/openkeri-*.tgz typescript@5
+          npx tsc --noEmit --strict --target es2022 --module nodenext packages/node/test/types.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test on Node 20
+        run: cd "$RUNNER_TEMP/project" && node --test packages/node/test/openkeri.test.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test on Node 24
+        run: cd "$RUNNER_TEMP/project" && node --test packages/node/test/openkeri.test.js

@@ -1,0 +1,12 @@
+# What the builds leave.
+*.so
+*.dylib
+*.dll
+*.egg-info/
+__pycache__/
+build/
+dist/
+node_modules/
+/node/pkg/
+/node/*.tgz
+/node/LICENSE

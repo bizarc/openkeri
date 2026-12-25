@@ -1476,13 +1476,15 @@ pub fn tsp_payload(data: &[u8]) {
     let Some(fields) = text(rest) else {
         return;
     };
-    let fields = &fields[..fields.len() / 4 * 4];
+    // Base64 characters only, checked before the text is cut to whole groups of four: a cut
+    // inside a character of several bytes is a panic of this target's own.
     if !fields
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return;
     }
+    let fields = &fields[..fields.len() / 4 * 4];
     let world = tsp_world();
     let tag = TSP_TAGS[*first as usize % TSP_TAGS.len()];
     let Some(message) = tsp_sealed(tag, fields) else {

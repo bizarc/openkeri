@@ -49,9 +49,9 @@ repository's lock files.
 | An invite from this crate to a `tsp_sdk` store that has not seen the sender, whom the invite names by the long form of its `did:peer:4` | `tsp_sdk` resolves the sender, verifies the invite's digest and accepts. This crate's table takes the accept, and the relationship stands in both directions | both commands |
 
 **Result: each side read every message of the other, and each formed and ended a relationship the other
-began.** The rows of the direct messages are from the `tsp` job on Linux (`ubuntu-latest`), at commit
-`848ee2f`. The rows of the relationships are from a run on macOS (Apple silicon) with `tsp_sdk` built there
-from the same commit of `tsp_sdk`. The job repeats the whole exchange on each change.
+began.** These rows are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commit `bfd1437`, and
+from a run on macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The job
+repeats the whole exchange on each change.
 
 `tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
 exchange refused that invite, since this crate then read only the short form as a sender. It now reads and
@@ -127,7 +127,8 @@ relationships that takes anything but an invite or a padding message, and on a r
 | What | Result | Command |
 |---|---|---|
 | Both targets on their seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
-| 61 seconds under libFuzzer, from the seeds | 1,722,788 runs, no finding | the `fuzz.yml` workflow, at commit `848ee2f`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
+| `tsp_message`, 61 seconds under libFuzzer, from the seeds | 1,964,852 runs, no finding | the `fuzz.yml` workflow, at commit `bfd1437`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
+| `tsp_payload`, its first run under libFuzzer | one finding after 3 seconds, in the target and not in the crate: the target cut its input inside a character of two bytes. The target is fixed and the input is kept ([finding 11](../fuzz/README.md#findings)). No run of the fixed target is recorded here | the same workflow, at commit `bfd1437` |
 
 ## Dependencies
 

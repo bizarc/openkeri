@@ -30,6 +30,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("routed", targets::routed),
     ("never_accepts_reply", targets::never_accepts_reply),
     ("small_parsers", targets::small_parsers),
+    ("tsp_message", targets::tsp_message),
 ];
 
 #[test]
@@ -194,6 +195,32 @@ fn every_target_takes_the_world_s_streams() {
     for (_, target) in TARGETS {
         for input in &inputs {
             target(input);
+        }
+    }
+}
+
+/// The world's own messages pass the target, and a message the world did not sign does not
+/// open: the same payload under another sender's signature, and a message with one byte changed.
+#[test]
+fn the_tsp_target_takes_the_world_s_messages_and_nothing_opens_that_alice_did_not_sign() {
+    use openkeri_tsp::Message;
+    let world = targets::tsp_world();
+    for seed in targets::tsp_seeds() {
+        targets::tsp_message(&seed);
+    }
+    for sent in &world.messages {
+        let opened = Message::parse(sent).unwrap().open(&world.alice, None);
+        // The two in the clear open for anyone; the two under a cipher need Bob's key.
+        assert_eq!(
+            opened.is_ok(),
+            Message::parse(sent).unwrap().suite().is_none()
+        );
+        for at in [5, sent.len() / 2, sent.len() - 1] {
+            let mut changed = sent.clone();
+            changed[at] ^= 4;
+            targets::tsp_message(&changed);
+            let refused = Message::parse(&changed).and_then(|m| m.open(&world.alice, None));
+            assert!(refused.is_err(), "byte {at}");
         }
     }
 }

@@ -1273,3 +1273,135 @@ pub fn small_parsers(data: &[u8]) {
         }
     }
 }
+
+// ---- the Trust Spanning Protocol ----
+
+/// Two parties and the messages one of them sent the other: all that was ever signed here.
+pub struct TspWorld {
+    pub alice: openkeri_tsp::Keys,
+    pub bob: openkeri_tsp::Keys,
+    bob_private: String,
+    /// Alice's messages to Bob, each under a cipher or in the clear, with one signature.
+    pub messages: Vec<Vec<u8>>,
+    /// A `did:peer:4` in its long form.
+    pub long_form: String,
+}
+
+/// What follows the signed part of a message with one Ed25519 signature: the two count codes,
+/// three bytes each, and the 66 bytes of the signature with its index.
+const TSP_ATTACHED: usize = 72;
+
+fn tsp_party(n: u8) -> (openkeri_tsp::Keys, openkeri::keys::Signer, String, String) {
+    let signer = openkeri::keys::Signer::from_seed(&[n; 32], true);
+    let seed = cesr::encode("A", &[n; 32]).expect("a seed");
+    let encryption =
+        openkeri::cipher::public_from_signing_key(&signer.public_key()).expect("a key");
+    let long = openkeri_tsp::peer::long_form(&signer.public_key(), &encryption, "tsp://")
+        .expect("a long form");
+    let keys = openkeri_tsp::peer::resolve(&long).expect("its keys");
+    let private = openkeri::cipher::private_from_seed(&seed)
+        .expect("a private key")
+        .to_string();
+    (keys, signer, private, long)
+}
+
+thread_local! {
+    static TSP_WORLD: RefCell<Option<&'static TspWorld>> = const { RefCell::new(None) };
+}
+
+/// The protocol's world, made once per process.
+pub fn tsp_world() -> &'static TspWorld {
+    TSP_WORLD.with(|w| {
+        *w.borrow_mut().get_or_insert_with(|| {
+            use openkeri_tsp::{seal, sign, Sender, Suite};
+            let (alice, signer, _, long_form) = tsp_party(61);
+            let (bob, _, bob_private, _) = tsp_party(62);
+            let signers = [(0, &signer)];
+            let sender = Sender {
+                keys: &alice,
+                signers: &signers,
+            };
+            let messages = vec![
+                seal(&sender, &bob, b"under hpke", 3, Suite::Hpke, &[1; 32]),
+                seal(
+                    &sender,
+                    &bob,
+                    b"in a sealed box",
+                    0,
+                    Suite::SealedBox,
+                    &[2; 32],
+                ),
+                sign(&sender, Some(&bob.vid), b"in the clear", 2),
+                sign(&sender, None, b"to anyone", 0),
+            ]
+            .into_iter()
+            .map(|m| m.expect("a message"))
+            .collect();
+            Box::leak(Box::new(TspWorld {
+                alice,
+                bob,
+                bob_private,
+                messages,
+                long_form,
+            }))
+        })
+    })
+}
+
+/// A message of the Trust Spanning Protocol, as bytes and as text, with an identifier and a
+/// `did:peer:4` read from the same input. Whatever opens is one of the world's own messages:
+/// its signed part is byte for byte what Alice signed, counted here from the end of the input
+/// and not by the crate.
+pub fn tsp_message(data: &[u8]) {
+    use openkeri_tsp::{peer, Message, Receiver, Vid};
+    let world = tsp_world();
+    if let Some(text) = text(data) {
+        let _ = Vid::new(text);
+        let _ = Message::parse_text(text);
+        if let Ok(keys) = peer::resolve(text) {
+            assert_eq!(peer::short_form(text).ok(), Some(keys.vid));
+        }
+    }
+    let Ok(message) = Message::parse(data) else {
+        return;
+    };
+    let bob = Receiver {
+        keys: &world.bob,
+        private: &world.bob_private,
+    };
+    for (keys, receiver) in [
+        (&world.alice, Some(&bob)),
+        (&world.alice, None),
+        (&world.bob, Some(&bob)),
+    ] {
+        let Ok(payload) = message.open(keys, receiver) else {
+            continue;
+        };
+        assert_eq!(keys.vid, world.alice.vid, "Bob signed nothing");
+        // The count codes of the signature may each be the large one, three bytes longer.
+        let signed = world.messages.iter().any(|sent| {
+            let part = &sent[..sent.len() - TSP_ATTACHED];
+            data.starts_with(part)
+                && [0, 3, 6].contains(&(data.len() - part.len()).wrapping_sub(TSP_ATTACHED))
+        });
+        assert!(signed, "a message opened that Alice did not sign");
+        assert!(
+            payload.application().is_ok(),
+            "the world's payloads are all read"
+        );
+    }
+}
+
+/// Seeds for [`tsp_message`]: the world's messages, one of them as text, and a long form.
+pub fn tsp_seeds() -> Vec<Vec<u8>> {
+    let world = tsp_world();
+    let mut seeds = world.messages.clone();
+    seeds.push(
+        cesr::to_text(&world.messages[0])
+            .expect("whole groups")
+            .into_bytes(),
+    );
+    seeds.push(world.long_form.clone().into_bytes());
+    seeds.push(world.alice.vid.as_str().as_bytes().to_vec());
+    seeds
+}

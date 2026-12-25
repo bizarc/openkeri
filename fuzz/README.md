@@ -72,6 +72,7 @@ debug assertions on for every crate through `RUSTFLAGS`, which overrides the pro
 | `routed` | queries, replies, exchanges, proposals and introductions | a panic |
 | `never_accepts_reply` | a stream of replies and exchanges | a reply or exchange authenticated that the world did not sign; a record taken that is older or by another author |
 | `small_parsers` | ciphertexts (sealed boxes and HPKE), OOBIs, seals, thresholds, Merkle proofs, SAD paths | a panic; a value that does not read back as itself |
+| `tsp_message` | a message of the Trust Spanning Protocol in bytes and in text, an identifier, a `did:peer:4` | a panic; a message that opens and that the world did not sign |
 
 The `never_accepts_*` targets recount signatures themselves, with `keys::verify`, and do not
 trust the log's own count (`src/oracle.rs`).

@@ -59,10 +59,9 @@ repository's lock files.
 | A routed message from this crate to this crate, through a `tsp_sdk` store | `tsp_sdk` gives the same next hop and sends the message on. This crate's table at the end takes it as a nested message from the intermediary, and the inner one, verified under its source's keys, is the bytes that went in | both commands |
 
 **Result: each side read every message of the other, each formed and ended a relationship the other began,
-each accepted a nested relationship the other invited, and each sent the other's routed message on.** The
-rows of the first two stages are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commits
-`bfd1437` and `6519bfa`. The rows of nested and routed messages are from a run on macOS (Apple silicon) with
-`tsp_sdk` built there from the same commit of `tsp_sdk`, at commit `d4398cb`. The job repeats the whole
+each accepted a nested relationship the other invited, and each sent the other's routed message on.** These
+rows are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commit `68997ff`, and from a run on
+macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The job repeats the whole
 exchange on each change.
 
 `tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
@@ -167,7 +166,7 @@ make, and on any change to the table.
 | `tsp_message`, 61 seconds under libFuzzer, from the seeds | 2,884,225 runs, no finding | the `fuzz.yml` workflow, at commit `6519bfa`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
 | `tsp_payload`, its first run under libFuzzer | one finding after 3 seconds, in the target and not in the crate: the target cut its input inside a character of two bytes. The target is fixed and the input is kept ([finding 11](../fuzz/README.md#findings)) | the same workflow, at commit `bfd1437` |
 | `tsp_payload`, fixed, 61 seconds under libFuzzer, from the seeds | 67,845 runs, no finding | the same workflow, at commit `6519bfa` |
-| `tsp_hop` | no run under libFuzzer is recorded here: its first is on the change that adds the target | the same workflow |
+| `tsp_hop`, its first run: 61 seconds under libFuzzer, from the seeds | 31,989 runs, no finding | the same workflow, at commit `68997ff` |
 
 ## Dependencies
 

@@ -1,4 +1,4 @@
-# Results: dependencies and timing
+# Results: dependencies, timing and leaving for another wallet
 
 What was checked in openkeri, with the command for each result, the machine, and what the check does
 not show. 24 December 2026, with rustc 1.101.0, at commit
@@ -10,6 +10,26 @@ crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESU
 **The fixes below are in release 0.14.1.** A user of 0.14.0 or earlier does not have them.
 
 These are the checks of the project itself. They are not an independent audit, and there was none.
+
+## Leaving for another wallet
+
+**Result: after an exit rotation, a real KERI wallet controls the identifier.** It takes the log from
+this crate's witness, signs the next rotation and an interaction, and the recovery code can no longer
+rotate the identifier.
+
+| Wallet | Versions | Command |
+|---|---|---|
+| keripy and its command line | keripy 1.3.6 | `interop/exit/check.sh keripy` |
+| Signify-TS with KERIA | Signify-TS 0.4.1 with KERIA 0.4.4 and 0.4.7 | `interop/exit/check.sh signify` |
+
+CI runs both on each change, and first did so on the change that added this section, on 24 December
+2026. [`interop/exit/README.md`](interop/exit/README.md) lists the steps.
+
+### Limits
+
+- Neither wallet has a command that takes an identifier made elsewhere. The check does that step with
+  keripy's own classes, and with a request to KERIA that Signify-TS has no call for.
+- Credentials of the identifier are not moved, and a delegated identifier and a group are not tried.
 
 ## Secrets: the path
 

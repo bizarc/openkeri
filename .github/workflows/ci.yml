@@ -1285,6 +1285,16 @@ jobs:
           test "$events" -eq 3
           curl -sf "$at/receipts?pre=$pre&sn=2" | grep -q '"t":"rct"'
 
+      # An exit, and keripy as the wallet that takes over: a recovery code signs the exit rotation to
+      # a key of a keripy keystore, the keystore takes the log from this crate's witness and adopts
+      # the identifier, and `kli rotate` signs the next rotation. interop/exit/README.md.
+      - name: A keripy wallet takes over an identifier after its exit rotation
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked -p openkeri-cli
+          WITNESS_URL=http://127.0.0.1:5652 WITNESS_ID="$(cat "$RUNNER_TEMP/openkeri/identifier")" \
+            WORK="$RUNNER_TEMP/exit-keripy" timeout 300 interop/exit/check.sh keripy
+
       # A witness of this crate's that uses codes, as the KERI Foundation's witness does: its
       # operator admits a keripy controller on the admission port, `kli witness authenticate`
       # gets the secret from `POST /aids`, and `kli witness submit --authenticate` sends a code
@@ -2110,6 +2120,15 @@ jobs:
           # Issued, the credential verifies with no problem.
           head -n 1 "$out/witness-issued.verified" | jq -e '.ok == true and .report.problems == []'
           head -n 1 "$out/keria-issued.verified" | jq -e '.ok == true and .report.problems == []'
+
+      # The same exit with a Signify wallet: its agent in KERIA takes the log from this crate's
+      # witness, and the wallet signs the next rotation. interop/exit/README.md.
+      - name: A Signify wallet takes over an identifier after its exit rotation
+        if: ${{ !cancelled() }}
+        run: |
+          KERIA_URL=http://127.0.0.1:3901 KERIA_BOOT=http://127.0.0.1:3903 \
+            WITNESS_URL=http://127.0.0.1:5652 WITNESS_ID="$(cat "$RUNNER_TEMP/openkeri/identifier")" \
+            WORK="$RUNNER_TEMP/exit-signify" timeout 300 interop/exit/check.sh signify
 
       - name: KERIA's log
         if: always()

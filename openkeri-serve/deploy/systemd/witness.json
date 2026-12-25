@@ -1,0 +1,8 @@
+{
+  "store": "/var/lib/openkeri/witness.redb",
+  "key": "/var/lib/openkeri/witness.key",
+  "http": "0.0.0.0:5642",
+  "metrics": "127.0.0.1:9642",
+  "urls": ["http://witness.example:5642/"],
+  "log": "service"
+}

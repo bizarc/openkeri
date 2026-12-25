@@ -1,0 +1,19 @@
+# Backs up the witness's store to /var/lib/openkeri/witness.backup, in place of the backup
+# before it. The witness makes it without stopping. Copy the file off the host afterwards.
+[Unit]
+Description=Back up the store of the openkeri witness
+Documentation=https://github.com/bizarc/openkeri/tree/main/openkeri-serve
+
+[Service]
+Type=oneshot
+# The user the witness runs as: the operator's socket is that user's alone.
+User=openkeri
+Group=openkeri
+UMask=0077
+ExecStart=/usr/local/bin/openkeri-serve backup /etc/openkeri/witness.json /var/lib/openkeri/witness.backup
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/openkeri

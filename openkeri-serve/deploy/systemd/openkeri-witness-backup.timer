@@ -1,0 +1,11 @@
+# Once a day, and after a start where the host was off at the time.
+[Unit]
+Description=Back up the store of the openkeri witness each day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

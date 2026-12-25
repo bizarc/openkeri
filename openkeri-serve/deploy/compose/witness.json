@@ -1,0 +1,8 @@
+{
+  "store": "witness.redb",
+  "key": "witness.key",
+  "http": "0.0.0.0:5642",
+  "metrics": "0.0.0.0:9642",
+  "urls": ["http://witness.example:5642/"],
+  "log": "service"
+}

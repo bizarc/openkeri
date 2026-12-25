@@ -112,6 +112,98 @@ docker run -d --name witness --restart unless-stopped \
 - An orchestrator that does not use the image's health check can ask
   `GET /health` ([Health](#health)).
 
+## A worked deployment
+
+[`deploy/`](deploy) has a witness set up two ways, each with every file it
+needs. CI runs both on each change (`tools/deploy/check.sh`): the witness
+starts, turns healthy, is backed up while it runs, lists its store and its
+escrow, and stops with its store closed. Before either, put the URL the
+witness is reached at from outside in `urls` of its `witness.json`.
+
+### Under Docker Compose
+
+[`deploy/compose/`](deploy/compose) has `compose.yaml` and `witness.json`.
+In that directory:
+
+```sh
+export OPENKERI_IMAGE=ghcr.io/bizarc/openkeri-serve:VERSION
+docker compose run --rm witness key witness.key   # once: prints the identifier
+docker compose up --detach --wait                 # returns when the witness is healthy
+```
+
+The key and the store are on the volume `data`. The witness listens on
+5642, and its counters are on 9642 for the host alone. Docker starts it
+again after a failure and after the host starts, gives it 30 seconds to
+close its store when it is stopped, and keeps its log, 50 MB at most
+(`docker compose logs witness`). The container's file system is read-only
+apart from `/data`.
+
+```sh
+BIN=/usr/local/bin/openkeri-serve
+docker compose exec witness $BIN backup config.json /data/witness.backup
+docker compose cp witness:/data/witness.backup .   # then copy it off the host
+docker compose exec witness $BIN store config.json
+docker compose exec witness $BIN escrow config.json
+```
+
+### Under systemd
+
+[`deploy/systemd/`](deploy/systemd) has a unit for the witness, a unit and
+a timer for its backup, and `witness.json`. With the
+[binary](#a-binary-with-curl) at `/usr/local/bin/openkeri-serve`, as root
+in that directory:
+
+```sh
+useradd --system --home-dir /var/lib/openkeri --shell /usr/sbin/nologin openkeri
+install -d -o openkeri -g openkeri -m 0700 /var/lib/openkeri
+install -d -m 0755 /etc/openkeri
+install -m 0644 witness.json /etc/openkeri/witness.json
+sudo -u openkeri openkeri-serve key /var/lib/openkeri/witness.key   # once: prints the identifier
+install -m 0644 openkeri-witness.service openkeri-witness-backup.service \
+  openkeri-witness-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now openkeri-witness.service openkeri-witness-backup.timer
+```
+
+The witness runs as the user `openkeri`, which owns `/var/lib/openkeri`:
+the key, the store, its seal and the operator's socket. It can write
+nowhere else. Its log is the journal (`journalctl -u openkeri-witness`).
+systemd starts it again 5 seconds after a failure, and gives up after 5
+tries in 5 minutes, so that a witness whose store is refused is a failed
+unit and not one that starts for ever. It has 30 seconds to close its
+store when it is stopped.
+
+The timer backs the store up once a day, to
+`/var/lib/openkeri/witness.backup` in place of the backup before it. The
+witness makes the backup without stopping. Copy the file off the host
+after each one: a backup beside its store is lost with it. The commands
+that ask the running witness are run as its user:
+
+```sh
+systemctl start openkeri-witness-backup.service   # a backup now
+sudo -u openkeri openkeri-serve store /etc/openkeri/witness.json
+sudo -u openkeri openkeri-serve escrow /etc/openkeri/witness.json
+sudo -u openkeri openkeri-serve health /etc/openkeri/witness.json
+```
+
+With `log_file` in the configuration, add its directory to the unit
+(`LogsDirectory=openkeri` for `/var/log/openkeri`), and have `logrotate`
+run `systemctl reload openkeri-witness` after it moved the file.
+
+### What neither has
+
+- **HTTPS.** The witness listens in plain HTTP. Give it a certificate with
+  `tls`, or put a proxy that has one in front of it.
+- **A copy of the backup off the host**, and a record of the store's
+  position kept elsewhere
+  ([below](#an-older-copy-of-the-store-and-its-seal)). Both are the
+  deployer's: where they go is not this crate's to choose.
+- **A watch on `/health` and on the counters.** Neither Docker nor systemd
+  starts a service again because it answers `503`.
+- **Another service.** A watcher, a registrar, an observer or a ledger
+  registrar runs the same way, with its name in place of `witness` and
+  its own [settings](#settings).
+
 ## Settings
 
 The configuration is one JSON object. A relative path is under the

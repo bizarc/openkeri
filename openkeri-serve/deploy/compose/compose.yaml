@@ -1,0 +1,36 @@
+# A witness in a container, kept running by Docker. openkeri-serve/README.md has the steps,
+# and tools/deploy/check.sh runs them.
+#
+#   export OPENKERI_IMAGE=ghcr.io/bizarc/openkeri-serve:VERSION
+#   docker compose run --rm witness key witness.key
+#   docker compose up --detach --wait
+name: openkeri-witness
+
+services:
+  witness:
+    image: ${OPENKERI_IMAGE:?set OPENKERI_IMAGE, such as ghcr.io/bizarc/openkeri-serve:VERSION}
+    command: ["witness", "config.json"]
+    restart: unless-stopped
+    # Time to close the store: Docker sends SIGTERM, and SIGKILL when this has passed.
+    stop_grace_period: 30s
+    # The service writes to /data alone.
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      # The key and the store. Without a volume they go with the container.
+      - data:/data
+      - ./witness.json:/data/config.json:ro
+    ports:
+      - "5642:5642"
+      # The counters, for this host alone.
+      - "127.0.0.1:9642:9642"
+    # The log is standard error, which Docker keeps with the time of each line.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  data:

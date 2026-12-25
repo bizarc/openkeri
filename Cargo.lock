@@ -1408,6 +1408,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkeri-tsp"
+version = "0.1.0"
+dependencies = [
+ "openkeri",
+ "proptest",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "openkeri-vlei"
 version = "0.1.0"
 dependencies = [

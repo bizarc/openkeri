@@ -481,3 +481,19 @@ A chain issued with GLEIF's current scripts is refused, since the rules sections
 they write state a wrong digest.
 [`openkeri-vlei/README.md`](openkeri-vlei/README.md#what-a-production-vlei-must-have)
 lists what a production vLEI must have to be valid.
+
+## Trust Spanning Protocol
+
+This crate seals and opens the ciphers of the Trust Spanning Protocol and does
+not know its messages. The sibling crate `openkeri-tsp` makes and opens the
+protocol's direct messages: the envelope, the cipher or the payload in the
+clear, and the signatures. A sender is a KERI identifier, with every signing
+key of its log held to the log's threshold, or a `did:peer:4`. It reproduces
+the test vectors of the protocol's Appendix A byte for byte, and CI exchanges
+messages both ways with `tsp_sdk`, the protocol's reference implementation.
+
+This is the first stage. Relationships, nested and routed messages, control
+messages, transports and the post-quantum algorithms are not built.
+[`openkeri-tsp/README.md`](openkeri-tsp/README.md) has the guide, the rules a
+message is held to, and the points where the protocol's text is silent and the
+choice is this crate's.

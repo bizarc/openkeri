@@ -17,6 +17,7 @@ members = ["."]
 libfuzzer-sys = "0.4"
 openkeri = { path = ".." }
 openkeri-store = { path = "../openkeri-store" }
+openkeri-tsp = { path = "../openkeri-tsp" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 # The ML-DSA-65 experiment, fuzzed only where the build is also given `--cfg openkeri_unstable`
@@ -160,3 +161,9 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "tsp_message"
+path = "fuzz_targets/tsp_message.rs"
+test = false
+doc = false
+bench = false

@@ -57,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -72,7 +72,7 @@ jobs:
         run: 'cargo test --locked --features wasm --lib wasm::'
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-c -p openkeri-stress
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-c -p openkeri-stress
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -2013,6 +2013,53 @@ jobs:
             target/vlei-chain/summary.json
           if-no-files-found: ignore
           retention-days: 7
+
+  # openkeri-tsp and tsp_sdk, the reference implementation of the Trust Spanning Protocol
+  # (OpenWallet Foundation Labs), exchange direct messages both ways. tsp_sdk is built from a
+  # pinned commit with its own lock file, in its own checkout: none of it enters this
+  # repository's lock files. tools/tsp/exchange.rs is its side of the exchange, built there as
+  # one of its examples.
+  tsp:
+    runs-on: ubuntu-latest
+    env:
+      TSP_SDK_COMMIT: 2b708069b77721fdcbe33d88c08097eb22aed878
+      OPENKERI_TSP_THEIRS: ${{ github.workspace }}/target/tsp-theirs.json
+      OPENKERI_TSP_OURS: ${{ github.workspace }}/target/tsp-ours.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch tsp_sdk at its pinned commit
+        run: |
+          git init -q "$RUNNER_TEMP/tsp"
+          git -C "$RUNNER_TEMP/tsp" fetch -q --depth 1 https://github.com/openwallet-foundation-labs/tsp "$TSP_SDK_COMMIT"
+          git -C "$RUNNER_TEMP/tsp" checkout -q FETCH_HEAD
+          cp tools/tsp/exchange.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_exchange.rs"
+
+      - name: Build this crate's side and tsp_sdk's
+        run: |
+          cargo test --locked -p openkeri-tsp --test tsp_sdk --no-run
+          cd "$RUNNER_TEMP/tsp"
+          cargo build --locked -p tsp_sdk --example openkeri_exchange
+
+      - name: tsp_sdk makes two identifiers and its messages
+        run: |
+          mkdir -p target
+          cd "$RUNNER_TEMP/tsp"
+          cargo run --locked -p tsp_sdk --example openkeri_exchange -- make "$OPENKERI_TSP_THEIRS"
+
+      - name: This crate reads what tsp_sdk wrote
+        run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads
+
+      - name: This crate writes its messages for tsp_sdk
+        run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_writes
+
+      - name: tsp_sdk reads what this crate wrote
+        run: |
+          cd "$RUNNER_TEMP/tsp"
+          cargo run --locked -p tsp_sdk --example openkeri_exchange -- check "$OPENKERI_TSP_OURS"
 
   # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
   # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is

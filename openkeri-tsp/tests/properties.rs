@@ -129,7 +129,7 @@ proptest! {
         let message = hers.invite(&from_alice, &bob.keys, &nonce, pads.0, suite(sealed.0), &once).unwrap();
         prop_assert_eq!(message.len() % 3, 0);
         let event = takes(&mut his, &message, &alice, &bob).unwrap();
-        let Event::Invited { digest } = event else { panic!("an invite") };
+        let Event::Invited { digest, .. } = event else { panic!("an invite") };
         prop_assert_eq!(digest.starts_with('F'), sealed.0);
         let message = his.accept(&from_bob, &alice.keys, pads.1, suite(sealed.1), &once).unwrap();
         let event = takes(&mut hers, &message, &bob, &alice).unwrap();

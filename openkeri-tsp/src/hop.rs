@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::message::{bytes_field, field, group, list_field, payload_group, seal_payload};
 use crate::message::{vid_field, vid_text};
-use crate::{err, Keys, Kind, Message, Payload, Result, Sender, Suite, Vid};
+use crate::{err, Keys, Kind, Message, Payload, Receiver, Result, Sender, Suite, Vid};
 
 /// The most hops a payload is read or made with. The text sets no limit; an endpoint needs
 /// one, so that a message cannot make a chain of intermediaries work without end.
@@ -88,6 +88,8 @@ pub fn route(
     wrap(sender, receiver, hops, inner, pad, suite, once)
 }
 
+// The arguments are those of `route`.
+#[allow(clippy::too_many_arguments)]
 fn wrap(
     sender: &Sender,
     receiver: &Keys,
@@ -99,6 +101,22 @@ fn wrap(
 ) -> Result<Vec<u8>> {
     // The inner message is one whole message, as its receiver will hold it to.
     Message::parse(inner)?;
+    carry(sender, receiver, hops, inner, pad, suite, once)
+}
+
+/// As `wrap`, for an intermediary: `inner` goes on as it came, and is not looked into. The
+/// text has an intermediary not process the identifiers of the message it passes on.
+// The arguments are those of `route`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn carry(
+    sender: &Sender,
+    receiver: &Keys,
+    hops: &[Vid],
+    inner: &[u8],
+    pad: usize,
+    suite: Suite,
+    once: &[u8; 32],
+) -> Result<Vec<u8>> {
     let fields = Zeroizing::new(
         [
             hops_text(hops)?.as_str(),
@@ -112,21 +130,35 @@ fn wrap(
 }
 
 /// A nested or routed payload, read from a verified payload.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
     /// The rest of the path. Empty for a nested message, which is for the one who opened it.
     /// Otherwise the first is where the inner message goes next.
     pub hops: Vec<Vid>,
-    /// The inner message, taken apart and not yet verified.
-    pub message: Message,
-    /// The inner message in binary, as it arrived: what an intermediary sends on.
+    /// The inner message in binary, as it arrived. It is not yet taken apart: an
+    /// intermediary sends it on unread.
     pub bytes: Vec<u8>,
+}
+
+impl Hop {
+    /// The inner message, taken apart. Nothing in it is verified yet.
+    pub fn message(&self) -> Result<Message> {
+        Message::parse(&self.bytes)
+    }
+
+    /// Verifies and opens the inner message as [`Message::open`] does, for the one the
+    /// nested message was for. One difference: an invite or an accept in the clear may name
+    /// its sender by the long form of a `did:peer:4`, as the invite and the accept of a
+    /// nested relationship do. The outer cipher hid it.
+    pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
+        self.message()?.open_in(sender, receiver, true)
+    }
 }
 
 impl Payload {
     /// The hops and the inner message of a nested or routed payload. Refuses a payload of
-    /// another type, one that came in the clear, a hop list that is not whole or is too
-    /// long, and an inner message that is not one whole message.
+    /// another type, one that came in the clear, and a hop list that is not whole or is too
+    /// long. The inner message is whatever follows the padding, to the end of the payload.
     pub fn hop(&self) -> Result<Hop> {
         self.of(Kind::Hop, "a nested or routed message")?;
         if self.suite.is_none() {
@@ -138,12 +170,12 @@ impl Payload {
         let (mut padding, used) = bytes_field('B', &fields[at..], "the padding field")?;
         zeroize::Zeroize::zeroize(&mut padding);
         at += used;
-        let message = Message::parse_text(&fields[at..])?;
+        if at == fields.len() {
+            return err(
+                "a nested or routed message has a message inside it, and this one has none",
+            );
+        }
         let bytes = openkeri::cesr::to_binary(&fields[at..])?;
-        Ok(Hop {
-            hops,
-            message,
-            bytes,
-        })
+        Ok(Hop { hops, bytes })
     }
 }

@@ -207,7 +207,13 @@ fn relationships(file: &Value) -> (Value, Table<Memory>, Table<Memory>) {
         let event = table.receive(&message, &from.keys, &to.receiver()).unwrap();
         // The digest this crate verified is the one tsp_sdk kept.
         let digest = digest_text(&invite["digest"]);
-        assert_eq!(event, Event::Invited { digest });
+        assert_eq!(
+            event,
+            Event::Invited {
+                digest,
+                reply_path: vec![]
+            }
+        );
     };
 
     let mut bob_table = Table::<Memory>::default();

@@ -435,16 +435,14 @@ fn the_nested_and_the_routed_message_are_made_again_byte_for_byte_and_read() {
         let read = opened.hop().unwrap();
         assert_eq!(read.hops, hops, "{name}");
         assert_eq!(read.bytes, inner, "{name}");
-        assert_eq!(read.message.sender(), &inner_from.keys.vid);
-        assert_eq!(read.message.receiver(), Some(&inner_to.keys.vid));
+        let message = read.message().unwrap();
+        assert_eq!(message.sender(), &inner_from.keys.vid);
+        assert_eq!(message.receiver(), Some(&inner_to.keys.vid));
         let receiver = Receiver {
             keys: &inner_to.keys,
             private: &inner_to.private,
         };
-        let inner_payload = read
-            .message
-            .open(&inner_from.keys, Some(&receiver))
-            .unwrap();
+        let inner_payload = read.open(&inner_from.keys, Some(&receiver)).unwrap();
         assert_eq!(
             &inner_payload.application().unwrap()[..],
             content.as_bytes()

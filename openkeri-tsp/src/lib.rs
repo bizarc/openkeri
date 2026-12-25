@@ -47,12 +47,15 @@ mod relationship;
 mod vid;
 
 pub use control::{
-    accept, decline, invite, padding, refer, Accept, Decline, Introduction, Invite, Referral,
+    accept, accept_nested, decline, invite, invite_nested, invite_routed, padding, refer,
+    refer_routed, Accept, Decline, Introduction, Invite, Referral,
 };
 pub use hop::{nest, route, Hop, MAX_HOPS};
 pub use message::{seal, sign, Kind, Message, Payload, Receiver, Sender, Suite};
 pub use openkeri::{Error, Result};
-pub use relationship::{Event, Memory, Pending, Relationships, State, Table};
+pub use relationship::{
+    Event, Forward, Memory, Nested, Path, Pending, Relationships, State, Table, MAX_DEPTH,
+};
 pub use vid::{Keys, Vid};
 
 pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {

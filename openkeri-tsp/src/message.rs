@@ -246,6 +246,17 @@ pub(crate) fn seal_payload(
     finish(sender, &indices, &[head, sealed].concat())
 }
 
+/// A signed-only message around `payload`, a payload group in text.
+pub(crate) fn sign_payload(
+    sender: &Sender,
+    receiver: Option<&Vid>,
+    payload: &str,
+) -> Result<Vec<u8>> {
+    let indices = sender.indices()?;
+    let head = head_text(&sender.keys.vid, receiver)?;
+    finish(sender, &indices, &[head.as_str(), payload].concat())
+}
+
 /// A signed-only message from `sender`: `body` and `pad` bytes of padding in the clear, which
 /// anyone who knows the sender's keys can verify. `receiver` is whom the envelope names, if
 /// anyone. The sender field of the payload is left empty, as the text allows: the envelope
@@ -490,6 +501,18 @@ impl Message {
     /// **This crate's own:** in a signed-only payload the text lets the sender field be empty
     /// and is silent on a field that names someone else. That is refused here.
     pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
+        self.open_in(sender, receiver, false)
+    }
+
+    /// As [`Message::open`]. With `nested`, the message came inside a sealed one, and an
+    /// invite or an accept in the clear may then name its sender by the form that introduces
+    /// it: the outer cipher is what hid it.
+    pub(crate) fn open_in(
+        &self,
+        sender: &Keys,
+        receiver: Option<&Receiver>,
+        nested: bool,
+    ) -> Result<Payload> {
         sender.check()?;
         // The envelope may name the sender by the form that introduces it (the text, under "VID Syntax"): the
         // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
@@ -535,7 +558,8 @@ impl Message {
         let Some((_, kind)) = known.filter(|_| tag.code == "X") else {
             return err("the payload is of no type the protocol defines");
         };
-        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && self.suite().is_some()) {
+        let hidden = self.suite().is_some() || nested;
+        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && hidden) {
             return err(
                 "the long form of a did:peer:4 names the sender only in the invite or the accept that introduces it",
             );

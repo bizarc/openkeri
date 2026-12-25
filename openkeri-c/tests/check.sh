@@ -12,9 +12,10 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/openkeri-c.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # The system libraries that a program linked with the static library names too.
-cargo rustc --locked --release -p openkeri-c --crate-type staticlib -- --print native-static-libs \
+CARGO_TERM_COLOR=never cargo rustc --locked --release -p openkeri-c --crate-type staticlib -- --print native-static-libs \
   2> "$work/libraries" || { cat "$work/libraries"; exit 1; }
 libraries="$(sed -n 's/^note: native-static-libs: //p' "$work/libraries" | tr -d '\r')"
+[[ -n "$libraries" ]] || { echo "no list of system libraries"; cat "$work/libraries"; exit 1; }
 cargo build --locked --release -p openkeri-c
 
 source=openkeri-c/tests/interface.c
@@ -22,7 +23,8 @@ strict=(-Wall -Wextra -Werror -pedantic -I openkeri-c/include)
 case "$(uname -s)" in
   MINGW* | MSYS*)
     cc="${CC:-clang}" cxx="${CXX:-clang++}"
-    strict+=(-fms-runtime-lib=dll)
+    # Rust's libraries use the shared C runtime. clang links the static one too unless told not to.
+    strict+=(-fms-runtime-lib=dll "-Wl,/nodefaultlib:libcmt")
     shared=("$out/openkeri_c.dll.lib")
     static=("$out/openkeri_c.lib")
     for library in $libraries; do

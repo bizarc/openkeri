@@ -3,13 +3,15 @@
 What was checked in openkeri-tsp, with the command for each result and what the check does not show. 25
 December 2026. These are the checks of the project itself, and not an independent audit.
 
-The crate makes and opens direct messages of the Trust Spanning Protocol (Trust over IP, Release 1.0). This is
-its first stage. The [guide](README.md#what-this-stage-does-not-do) lists what is not built.
+The crate makes and opens direct messages of the Trust Spanning Protocol (Trust over IP, Release 1.0), and
+forms and ends the relationships they are sent in. These are its first two stages. The
+[guide](README.md#what-is-not-built) lists what is not built.
 
 ## The protocol's own test vectors
 
-**Result: each of the three direct messages of Appendix A is made again byte for byte, and each of the ten
-messages signed with Ed25519 verifies and opens to the payload the appendix gives.** The vectors are read from
+**Result: each of the three direct messages and the five relationship messages of Appendix A is made again
+byte for byte, and each of the ten messages signed with Ed25519 verifies and opens to the payload the appendix
+gives.** The vectors are read from
 the file the reference implementation generates them into ([`tests/data/README.md`](tests/data/README.md)).
 
 | What | Result | Command |
@@ -17,6 +19,7 @@ the file the reference implementation generates them into ([`tests/data/README.m
 | The seven identifiers with Ed25519 and X25519 keys | each resolves to the keys the file gives, and the same keys and endpoint give the same `did:peer:4`, document and all | `cargo test -p openkeri-tsp --test vectors` |
 | The three direct messages: under the sealed box, under HPKE, signed only | made again from the keys and the 32 bytes of the one-time key, each is the appendix's message byte for byte | the same |
 | The ten messages signed with Ed25519: those three, five relationship messages, a nested and a routed message | the signature verifies, the cipher opens, and the payload is the one the file gives | the same |
+| The five relationship messages: an invite under each cipher, a referral, an accept, a decline | made again from the keys, the nonce and the 32 bytes of the one-time key, each is the appendix's message byte for byte. Read, each gives the digest, the nonce and the new identifier the file gives, and the referral's signature verifies under the new identifier's keys | the same |
 | The seven of those ten that are not application messages | the type is named and `Payload::application` refuses it | the same |
 | The message and the two identifiers with ML-DSA-65 and MLKEM768-X25519 keys | refused: those algorithms are not built | the same |
 
@@ -24,8 +27,9 @@ the file the reference implementation generates them into ([`tests/data/README.m
 
 - The vectors of the appendix come from the reference implementation. They show that this crate and that
   implementation agree, and not that either is right where the text could be read two ways.
-- The relationship, nested and routed messages are opened as far as the payload group. Their fields are not
-  read.
+- The nested and the routed message are opened as far as the payload group. Their fields are not read.
+- The appendix has no accept of a referral, no padding message and no invite with a reply path. Those are
+  checked against the text and, for the padding message, in the exchange below.
 
 ## The exchange with tsp_sdk
 
@@ -37,16 +41,28 @@ repository's lock files.
 |---|---|---|
 | The same keys in both | from the keys `tsp_sdk` made, this crate makes the same two `did:peer:4` identifiers, character for character | `cargo test -p openkeri-tsp --test tsp_sdk -- --ignored` (the `tsp` job) |
 | Four messages made by `tsp_sdk`: two under HPKE, one of them with no bytes, one in a sealed box, one signed only | this crate verifies and opens each to the bytes that went in, and refuses each under the other party's keys | the same |
-| Ten messages made by this crate: under each cipher, signed only with and without a receiver, with padding of 1, 2 and 300 bytes, with no bytes, and with 20,000 bytes | `tsp_sdk` verifies and opens each to the bytes that went in, and reads the cipher this crate used | `cargo run -p tsp_sdk --example openkeri_exchange -- check FILE` (the `tsp` job) |
+| Ten messages made by this crate: under each cipher, signed only with and without a receiver, with padding of 1, 2 and 300 bytes, with no bytes, and with 20,000 bytes | `tsp_sdk` verifies and opens each to the bytes that went in, and reads the cipher this crate used | `cargo run -p tsp_sdk --example openkeri_exchange -- check THEIRS OURS ANSWERS` (the `tsp` job) |
+| An invite from a `tsp_sdk` store, accepted by this crate | this crate verifies the invite's digest, which is the one `tsp_sdk` kept. `tsp_sdk` takes this crate's accept, and holds the pair as related in both directions | both commands |
+| Under that relationship | `tsp_sdk`'s store takes this crate's application message and its padding message. This crate's table takes `tsp_sdk`'s application message | both commands |
+| The end of that relationship, made by `tsp_sdk` | this crate's table removes the relationship, names the digest to answer with, and takes no further application message | the first command |
+| A second invite from a `tsp_sdk` store, declined by this crate | `tsp_sdk` takes the decline and holds the pair as unrelated | the second command |
+| An invite from this crate to a `tsp_sdk` store that has not seen the sender, whom the invite names by the long form of its `did:peer:4` | `tsp_sdk` resolves the sender, verifies the invite's digest and accepts. This crate's table takes the accept, and the relationship stands in both directions | both commands |
 
-**Result: each side read every message of the other.** These rows are from the `tsp` job on Linux
-(`ubuntu-latest`), at commit `848ee2f`, and from a run on macOS (Apple silicon) with `tsp_sdk` built there from
-the same commit. The job repeats the exchange on each change.
+**Result: each side read every message of the other, and each formed and ended a relationship the other
+began.** The rows of the direct messages are from the `tsp` job on Linux (`ubuntu-latest`), at commit
+`848ee2f`. The rows of the relationships are from a run on macOS (Apple silicon) with `tsp_sdk` built there
+from the same commit of `tsp_sdk`. The job repeats the whole exchange on each change.
+
+`tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
+exchange refused that invite, since this crate then read only the short form as a sender. It now reads and
+writes the long form in an invite or an accept ([the guide](README.md#a-didpeer4-the-receiver-has-not-seen)).
 
 ### Limits
 
 - `tsp_sdk` signs with one key, so no message with several signatures is exchanged with it. Those are checked
   only by this crate's own tests.
+- No referral is exchanged with `tsp_sdk`, and no pair of invites sent at the same time. The appendix's
+  referral is made again byte for byte, and the rest is checked only by this crate's own tests.
 - Both sides use `did:peer:4`. `tsp_sdk` at that commit has no KERI identifier, so the form this crate writes
   one in (`urn:keri:`) and the key it seals to are checked against the protocol's text and nothing else.
 
@@ -59,14 +75,20 @@ changes one part of it, and names the reason for the refusal.
 | What | Command |
 |---|---|
 | 12 tests of the envelope, the payload, the signature group, the receiver, the sender field and the application payload, with the form of an identifier | `cargo test -p openkeri-tsp --test refusals` |
+| 16 tests of relationships: an application message before any invite, an accept that answers no invite that waits, a decline that names no digest of the relationship, a second and a replayed invite, two invites at once, a referral with and without a relationship and with a signature that does not verify, a relationship message in the clear, the layout and the digest of each message, the long form of a `did:peer:4`, and identifiers with three keys | `cargo test -p openkeri-tsp --test relationships` |
 | 7 tests with a KERI identifier of three keys under a weighted threshold: any two sign, one alone is refused by sender and by receiver, a rotation changes the keys that sign and the key that opens | `cargo test -p openkeri-tsp --test keri` |
 | 4 tests of `did:peer:4`: the hash, the size, and which documents are read | `cargo test -p openkeri-tsp --test peer` |
 | 2 tests inside the crate of base58 and of what follows the hash | `cargo test -p openkeri-tsp --lib` |
-| The two examples of the guide, built and run | `cargo test -p openkeri-tsp --doc` |
+| The four examples of the guide, built and run | `cargo test -p openkeri-tsp --doc` |
 
 One test is the attack the sender field is there for. Mallory lifts Alice's cipher to Bob into an envelope of
 her own and signs it. Under HPKE the cipher does not open, since it is bound to the envelope's sender. Under
 the sealed box it opens, and the sender field names Alice, so the message is refused.
+
+After each refusal of a relationship message the tests compare the table with what it was before. Three
+replays are among them: an accept captured from a relationship that has ended is refused after the two form
+another, a decline sent twice is refused the second time, and the invite that formed a relationship, sent
+again while it stands, is verified and changes nothing.
 
 ## Generated inputs
 
@@ -74,7 +96,7 @@ the sealed box it opens, and the sender field names Alice, so the message is ref
 
 | What | Command |
 |---|---|
-| 96 cases for each of eight properties | `cargo test -p openkeri-tsp --test properties` |
+| 96 cases for each of eleven properties | `cargo test -p openkeri-tsp --test properties` |
 
 - A message made with one to four keys, any threshold, either cipher or none, any body up to 1,500 bytes and
   any padding up to 700 opens to the same bytes, and the signatures name the keys that signed.
@@ -83,22 +105,33 @@ the sealed box it opens, and the sender field names Alice, so the message is ref
 - Random bytes, and random bytes after a good start, are refused without a panic.
 - An identifier made by the grammar is read, and one with a stray character is not.
 - A `did:peer:4` reads back as its keys, and one with a changed character is refused.
+- A relationship formed with any nonce, any padding and either cipher on each side stands under the same two
+  digests on both sides, and ends on both.
+- An invite, an accept, a decline or a padding message with one bit changed anywhere is refused and changes no
+  table. Whole again, it is taken.
+- Any fields after the type and the sender field of a relationship payload, signed and sealed as a good one,
+  are read or refused without a panic, and a table takes none of them but a padding message.
 
 ## Fuzzing
 
 The fuzz target `tsp_message` reads its input as a message in bytes and in text, as an identifier and as a
 `did:peer:4`. It stops on a panic, and on a message that opens and that its world did not sign: it counts the
-signed part from the end of the input itself, and compares it byte for byte with the four messages the world
-made ([`fuzz/README.md`](../fuzz/README.md)).
+signed part from the end of the input itself, and compares it byte for byte with the nine messages the world
+made, five of them relationship messages ([`fuzz/README.md`](../fuzz/README.md)).
+
+A changed message does not verify, so that target does not reach the readers of a payload's fields. The target
+`tsp_payload` does: it signs and seals a payload whose fields are its input, as the sender would, and reads it
+as the receiver. It stops on a panic, on a payload read by the reader of another type, on a table with no
+relationships that takes anything but an invite or a padding message, and on a refusal that changes the table.
 
 | What | Result | Command |
 |---|---|---|
-| The target on its seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
+| Both targets on their seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
 | 61 seconds under libFuzzer, from the seeds | 1,722,788 runs, no finding | the `fuzz.yml` workflow, at commit `848ee2f`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
 
 ## Dependencies
 
-openkeri-tsp depends on `openkeri` with the features `hpke` and `sha2`, on `serde_json` and on `zeroize`. It
+openkeri-tsp depends on `openkeri` with the features `hpke`, `sha2` and `blake2`, on `serde_json` and on `zeroize`. It
 adds no crate to the lock file: all three are in the build of `openkeri` already. It has no `unsafe` code and
 no build script.
 
@@ -106,4 +139,6 @@ no build script.
 
 - No one outside the project has reviewed this crate.
 - Timing was not measured. Signatures and ciphers are openkeri's and the crates under it.
-- The parts of the protocol this stage does not build.
+- The parts of the protocol that are not built.
+- A store of relationships other than the one in memory. A program that keeps them elsewhere implements the
+  `Relationships` trait, and nothing here tests such a store.

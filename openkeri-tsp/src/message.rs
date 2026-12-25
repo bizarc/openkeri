@@ -491,7 +491,7 @@ impl Message {
     /// and is silent on a field that names someone else. That is refused here.
     pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
         sender.check()?;
-        // The envelope may name the sender by the form that introduces it (the text, 3.1): the
+        // The envelope may name the sender by the form that introduces it (the text, under "VID Syntax"): the
         // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
         let introduced = sender.vid != self.sender;
         if introduced && !introduces(&self.sender, &sender.vid) {

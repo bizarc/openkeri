@@ -167,3 +167,10 @@ path = "fuzz_targets/tsp_message.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tsp_payload"
+path = "fuzz_targets/tsp_payload.rs"
+test = false
+doc = false
+bench = false

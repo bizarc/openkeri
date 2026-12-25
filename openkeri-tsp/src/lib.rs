@@ -7,19 +7,23 @@
 //! kinds: a KERI identifier, with as many signing keys and the threshold its log gives it
 //! ([`keri`]), and a `did:peer:4`, whose document is in the identifier itself ([`peer`]).
 //!
-//! This is the first stage: **direct messages**, from one identifier straight to another.
-//! [`seal`] makes a confidential message, [`sign`] a signed-only one, and [`Message`] reads
-//! either. The application payload and the padding field are built; so are both ciphers, HPKE
-//! in base mode and the sealed box.
+//! Two stages are built:
 //!
-//! # What this stage is not
+//! - **Direct messages**, from one identifier straight to another. [`seal`] makes a
+//!   confidential message, [`sign`] a signed-only one, and [`Message`] reads either, under
+//!   either cipher: HPKE in base mode and the sealed box.
+//! - **Relationships.** [`invite`], [`accept`] and [`decline`] make the messages that form
+//!   and end a relationship, [`refer`] the invite that introduces a second identifier over a
+//!   relationship, and [`padding`] a message of padding alone. [`Table`] keeps an endpoint's
+//!   relationships and holds each arriving message to them: an application message is taken
+//!   only from a sender whose invite was taken.
 //!
-//! - **No relationships.** The text has an endpoint drop an application message from a sender
-//!   it has no relationship with. Whether to accept a sender is the caller's until the
-//!   relationship messages are built.
-//! - **No nested or routed messages**, no control messages and no transport. A message of one
-//!   of those types is read as far as its signature, its cipher and its sender field, and its
-//!   type is named: [`Payload::application`] refuses it.
+//! # What is not built
+//!
+//! - **No nested or routed messages**, no generic control message and no transport. A message
+//!   of one of those types is read as far as its signature, its cipher and its sender field,
+//!   and its type is named. An invite that asks for its accept over a route is read and not
+//!   taken.
 //! - **Ed25519 and X25519 only.** The text also requires ML-DSA-65 signatures and the
 //!   MLKEM768-X25519 key encapsulation. Neither is built, and an identifier with such a key is
 //!   refused.
@@ -28,8 +32,9 @@
 //!
 //! Where the text is silent, this crate chooses, and each choice is marked where it is made:
 //! which key of a KERI identifier a message is encrypted to and how such an identifier is
-//! written ([`keri`]), a `did:peer:4` with several keys ([`peer`]), and the sender field of a
-//! signed-only payload ([`Message::open`]).
+//! written ([`keri`]), a `did:peer:4` with several keys ([`peer`]), the sender field of a
+//! signed-only payload ([`Message::open`]), and what a table does with an invite it already
+//! has an answer to ([`Table`]).
 
 #![forbid(unsafe_code)]
 

@@ -487,13 +487,17 @@ lists what a production vLEI must have to be valid.
 This crate seals and opens the ciphers of the Trust Spanning Protocol and does
 not know its messages. The sibling crate `openkeri-tsp` makes and opens the
 protocol's direct messages: the envelope, the cipher or the payload in the
-clear, and the signatures. A sender is a KERI identifier, with every signing
-key of its log held to the log's threshold, or a `did:peer:4`. It reproduces
-the test vectors of the protocol's Appendix A byte for byte, and CI exchanges
-messages both ways with `tsp_sdk`, the protocol's reference implementation.
+clear, and the signatures. It also forms and ends relationships: the invite,
+the accept, the decline and the referral, with a table that takes an
+application message only from a sender whose invite was taken. A sender is a
+KERI identifier, with every signing key of its log held to the log's
+threshold, or a `did:peer:4`. It reproduces the direct and the relationship
+messages of the protocol's Appendix A byte for byte. In CI it exchanges
+messages both ways with `tsp_sdk`, the protocol's reference implementation,
+and each of the two forms and ends a relationship the other began.
 
-This is the first stage. Relationships, nested and routed messages, control
-messages, transports and the post-quantum algorithms are not built.
+These are the first two stages. Nested and routed messages, transports and
+the post-quantum algorithms are not built.
 [`openkeri-tsp/README.md`](openkeri-tsp/README.md) has the guide, the rules a
 message is held to, and the points where the protocol's text is silent and the
 choice is this crate's.

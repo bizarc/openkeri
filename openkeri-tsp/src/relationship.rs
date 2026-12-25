@@ -15,22 +15,35 @@
 //! | padding | always | it is discarded |
 //!
 //! Anything else is refused, and the table is left as it was. The text has an endpoint drop
-//! such a message without an answer; the error says why, for the caller's own log.
+//! such a message without an answer; the error names the reason, for the caller's own log.
 //!
 //! # What is this crate's own
 //!
 //! The text leaves these open, and another implementation may choose otherwise:
 //!
 //! - **An invite where a relationship already stands, or where their earlier invite waits, is
-//!   ignored**, as the reference implementation does. The text says only that a replayed
-//!   invite "can at most re-create the inbound half of a relationship". Taking it would let a
-//!   replay of an old invite put its old digest in place of the one both sides hold.
+//!   ignored**, as the reference implementation does. In the text a replayed invite "can at
+//!   most re-create the inbound half of a relationship", and no more is written of it. Taking
+//!   it would let a replay of an old invite put its old digest in place of the one both
+//!   sides hold.
+//! - **A second invite of ours is not made while the first waits.** The first is taken back
+//!   with a decline, so that the other side does not go on holding it.
 //! - **A relationship message in the clear is refused.** The text has control messages
 //!   encoded as ciphertext. A signed-only one is for a nested message, which is not built.
 //! - **A referral is taken only over a relationship that stands in both directions**, and a
 //!   decline of it comes back over that relationship with the referral's digest.
 //! - **An application message is made only once our own invite is out.** The text forbids
-//!   starting with an application message; it does not say which side's invite must be first.
+//!   starting with an application message, and does not name the side whose invite is first.
+//!
+//! # The long form of a `did:peer:4`
+//!
+//! A `did:peer:4` is resolved from its long form, which has its document in it, and is named
+//! by its short form from then on. The text lets the other form appear "only where a VID is
+//! introduced" (under "VID Syntax"), and the reference implementation writes the long form as the sender of
+//! an invite, and of the accept of a referral. This crate reads the long form as the sender
+//! of an invite or an accept that is sealed, and of no other message, and keeps the
+//! relationship under the short form. It writes the long form where the caller gives the
+//! sender's keys that form as their identifier.
 //!
 //! Not built: an invite that asks for its accept over a route, and relationships formed
 //! inside a nested message. Both need nested and routed messages.

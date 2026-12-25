@@ -1281,8 +1281,10 @@ pub struct TspWorld {
     pub alice: openkeri_tsp::Keys,
     pub bob: openkeri_tsp::Keys,
     bob_private: String,
-    /// Alice's messages to Bob, each under a cipher or in the clear, with one signature.
+    /// Alice's messages to Bob, each under a cipher or in the clear, with one signature:
+    /// application messages, and then an invite, an accept, a decline and a padding message.
     pub messages: Vec<Vec<u8>>,
+    alice_signer: openkeri::keys::Signer,
     /// A `did:peer:4` in its long form.
     pub long_form: String,
 }
@@ -1313,7 +1315,7 @@ thread_local! {
 pub fn tsp_world() -> &'static TspWorld {
     TSP_WORLD.with(|w| {
         *w.borrow_mut().get_or_insert_with(|| {
-            use openkeri_tsp::{seal, sign, Sender, Suite};
+            use openkeri_tsp::{accept, decline, invite, padding, seal, sign, Sender, Suite};
             let (alice, signer, _, long_form) = tsp_party(61);
             let (bob, _, bob_private, _) = tsp_party(62);
             let signers = [(0, &signer)];
@@ -1333,6 +1335,11 @@ pub fn tsp_world() -> &'static TspWorld {
                 ),
                 sign(&sender, Some(&bob.vid), b"in the clear", 2),
                 sign(&sender, None, b"to anyone", 0),
+                invite(&sender, &bob, &[3; 16], 2, Suite::Hpke, &[3; 32]).map(|made| made.0),
+                invite(&sender, &bob, &[4; 16], 0, Suite::SealedBox, &[4; 32]).map(|made| made.0),
+                accept(&sender, &bob, &tsp_digest(), 0, Suite::Hpke, &[5; 32]).map(|made| made.0),
+                decline(&sender, &bob, &tsp_digest(), 1, Suite::Hpke, &[6; 32]),
+                padding(&sender, &bob, &[7; 16], 9, Suite::Hpke, &[7; 32]),
             ]
             .into_iter()
             .map(|m| m.expect("a message"))
@@ -1342,6 +1349,7 @@ pub fn tsp_world() -> &'static TspWorld {
                 bob,
                 bob_private,
                 messages,
+                alice_signer: signer,
                 long_form,
             }))
         })
@@ -1385,14 +1393,162 @@ pub fn tsp_message(data: &[u8]) {
                 && [0, 3, 6].contains(&(data.len() - part.len()).wrapping_sub(TSP_ATTACHED))
         });
         assert!(signed, "a message opened that Alice did not sign");
-        assert!(
-            payload.application().is_ok(),
-            "the world's payloads are all read"
-        );
+        tsp_read(&payload);
     }
 }
 
+/// Bob's private key, for a test that opens what the world sealed to him.
+pub fn tsp_bob_private() -> &'static str {
+    &tsp_world().bob_private
+}
+
+/// A digest for the world's accept and decline, which answer no invite.
+fn tsp_digest() -> String {
+    openkeri::digest::digest("I", b"an invite of Bob's").expect("a digest")
+}
+
+/// Reads a payload with each reader. The reader of its own type is the only one that may
+/// read it. Gives whether it did.
+fn tsp_read(payload: &openkeri_tsp::Payload) -> bool {
+    use openkeri_tsp::Kind;
+    let read = [
+        (Kind::Application, payload.application().is_ok()),
+        (Kind::Invite, payload.invite().is_ok()),
+        (Kind::Accept, payload.accept().is_ok()),
+        (Kind::Decline, payload.decline().is_ok()),
+        (Kind::Padding, payload.padding().is_ok()),
+    ];
+    for (kind, ok) in read {
+        assert!(!ok || kind == payload.kind, "read as {kind:?}");
+    }
+    read.iter().any(|(_, ok)| *ok)
+}
+
+/// The types of payload [`tsp_payload`] makes, by the first byte of its input.
+const TSP_TAGS: [&str; 7] = ["XRFI", "XRFA", "XRFD", "XPAD", "XSCS", "XCTL", "XHOP"];
+
+/// A message from Alice to Bob, signed by Alice and sealed to Bob, whose payload has the
+/// type and the sender field of a good one and then `fields`, which is whole groups of four
+/// Base64 characters.
+pub fn tsp_sealed(tag: &str, fields: &str) -> Option<String> {
+    let world = tsp_world();
+    let field = |vid: &openkeri_tsp::Vid| {
+        cesr::Primitive::variable('B', vid.as_str().as_bytes())
+            .and_then(|p| p.text())
+            .ok()
+    };
+    let sender = field(&world.alice.vid)?;
+    let head = format!("YTSP-BAA{sender}{}", field(&world.bob.vid)?);
+    let inner = format!("{tag}{sender}{fields}");
+    let payload = format!("{}{inner}", cesr::counter('Z', inner.len() / 4).ok()?);
+    let sealed = openkeri::cipher::encrypt_hpke(
+        world.bob.encryption.as_ref()?,
+        b"YTSP-",
+        &cesr::to_binary(&head).ok()?,
+        &cesr::to_binary(&payload).ok()?,
+        &[7; 32],
+    )
+    .ok()?;
+    let content = format!("{head}{sealed}");
+    let framed = format!("{}{content}", cesr::counter('E', content.len() / 4).ok()?);
+    let signature = cesr::Indexed {
+        code: "B".into(),
+        index: 0,
+        ondex: None,
+        raw: world.alice_signer.sign(&cesr::to_binary(&framed).ok()?),
+    }
+    .text()
+    .ok()?;
+    Some(format!("{framed}-CAX-KAW{signature}"))
+}
+
+/// The fields of a payload of the Trust Spanning Protocol, as its receiver reads them after
+/// the signature has verified and the cipher has opened: the first byte of the input picks
+/// the type, and the rest is the text after the sender field. A payload is read by the
+/// reader of its type or by none. A table with no relationships takes of it an invite or a
+/// padding message and nothing else, an invite it takes waits under the digest that was read,
+/// and a refusal leaves the table as it was.
+pub fn tsp_payload(data: &[u8]) {
+    use openkeri_tsp::{Event, Kind, Memory, Message, Receiver, Relationships, State, Table};
+    let Some((first, rest)) = data.split_first() else {
+        return;
+    };
+    let Some(fields) = text(rest) else {
+        return;
+    };
+    let fields = &fields[..fields.len() / 4 * 4];
+    if !fields
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return;
+    }
+    let world = tsp_world();
+    let tag = TSP_TAGS[*first as usize % TSP_TAGS.len()];
+    let Some(message) = tsp_sealed(tag, fields) else {
+        return;
+    };
+    let bob = Receiver {
+        keys: &world.bob,
+        private: &world.bob_private,
+    };
+    let message = Message::parse_text(&message).expect("a message made here is whole");
+    let payload = message
+        .open(&world.alice, Some(&bob))
+        .expect("signed by Alice and sealed to Bob");
+    assert_eq!(payload.kind.code(), tag);
+    let read = tsp_read(&payload);
+
+    let mut table = Table::<Memory>::default();
+    match table.receive(&message, &world.alice, &bob) {
+        Ok(Event::Padding) => assert!(read && payload.kind == Kind::Padding),
+        Ok(Event::Invited { digest }) => {
+            assert_eq!(payload.invite().expect("an invite").digest, digest);
+            let state = table.records.state(&world.bob.vid, &world.alice.vid);
+            assert_eq!(state.ok().flatten(), Some(State::Received { digest }));
+        }
+        Ok(event) => panic!("a table with no relationships took {event:?}"),
+        Err(_) => assert_eq!(table.records, Memory::default()),
+    }
+}
+
+/// Seeds for [`tsp_payload`]: the fields of a good payload of each type, with each digest
+/// worked out here over the bytes the text gives for it (9.4) and not by the crate.
+pub fn tsp_payload_seeds() -> Vec<Vec<u8>> {
+    let world = tsp_world();
+    let field = |vid: &openkeri_tsp::Vid| {
+        cesr::Primitive::variable('B', vid.as_str().as_bytes())
+            .and_then(|p| p.text())
+            .expect("an identifier in a field")
+    };
+    let sender = field(&world.alice.vid);
+    let head = format!("YTSP-BAA{sender}{}", field(&world.bob.vid));
+    // A digest over what stands before it, 33 bytes of `#` in its place, and what follows.
+    let digest = |before: &str, after: &str| {
+        let mut input = cesr::to_binary(before).expect("whole groups");
+        input.extend([0x23; 33]);
+        input.extend(cesr::to_binary(after).expect("whole groups"));
+        openkeri::digest::digest("I", &input).expect("a digest")
+    };
+    let nonce = cesr::encode("0A", &[3; 16]).expect("a nonce");
+    let invite = digest(&format!("{head}XRFI{sender}"), &format!("{nonce}-JAA-JAA"));
+    let reply = digest(&format!("{head}XRFA{sender}{invite}"), "");
+    [
+        (0, format!("{invite}{nonce}-JAA-JAA4BAA")),
+        (0, format!("{invite}{nonce}-JAB{sender}-JAA4BAA")),
+        (1, format!("{invite}{reply}4BAA")),
+        (2, format!("{invite}4BAA")),
+        (3, format!("{nonce}4BAA")),
+        (4, "4BAA-AAB4BAA".to_string()),
+        (5, String::new()),
+    ]
+    .into_iter()
+    .map(|(first, fields)| [&[first][..], fields.as_bytes()].concat())
+    .collect()
+}
+
 /// Seeds for [`tsp_message`]: the world's messages, one of them as text, and a long form.
+/// An identifier too.
 pub fn tsp_seeds() -> Vec<Vec<u8>> {
     let world = tsp_world();
     let mut seeds = world.messages.clone();

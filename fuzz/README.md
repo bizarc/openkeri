@@ -73,6 +73,7 @@ debug assertions on for every crate through `RUSTFLAGS`, which overrides the pro
 | `never_accepts_reply` | a stream of replies and exchanges | a reply or exchange authenticated that the world did not sign; a record taken that is older or by another author |
 | `small_parsers` | ciphertexts (sealed boxes and HPKE), OOBIs, seals, thresholds, Merkle proofs, SAD paths | a panic; a value that does not read back as itself |
 | `tsp_message` | a message of the Trust Spanning Protocol in bytes and in text, an identifier, a `did:peer:4` | a panic; a message that opens and that the world did not sign |
+| `tsp_payload` | the fields of a payload of the Trust Spanning Protocol, signed and sealed as a good one: an invite, an accept, a decline, a padding message | a panic; a payload read by the reader of another type; a table with no relationships that takes anything but an invite or a padding message, or that a refusal changes |
 
 The `never_accepts_*` targets recount signatures themselves, with `keys::verify`, and do not
 trust the log's own count (`src/oracle.rs`).

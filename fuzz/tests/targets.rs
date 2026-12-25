@@ -31,6 +31,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("never_accepts_reply", targets::never_accepts_reply),
     ("small_parsers", targets::small_parsers),
     ("tsp_message", targets::tsp_message),
+    ("tsp_payload", targets::tsp_payload),
 ];
 
 #[test]
@@ -210,7 +211,7 @@ fn the_tsp_target_takes_the_world_s_messages_and_nothing_opens_that_alice_did_no
     }
     for sent in &world.messages {
         let opened = Message::parse(sent).unwrap().open(&world.alice, None);
-        // The two in the clear open for anyone; the two under a cipher need Bob's key.
+        // Those in the clear open for anyone; those under a cipher need Bob's key.
         assert_eq!(
             opened.is_ok(),
             Message::parse(sent).unwrap().suite().is_none()
@@ -223,4 +224,38 @@ fn the_tsp_target_takes_the_world_s_messages_and_nothing_opens_that_alice_did_no
             assert!(refused.is_err(), "byte {at}");
         }
     }
+}
+
+/// Each seed of the payload target is taken by it, the first of them as an invite whose
+/// digest holds, and the same invite with one character of its nonce changed is refused.
+#[test]
+fn the_tsp_payload_target_takes_a_good_invite_and_refuses_one_whose_digest_does_not_hold() {
+    use openkeri_tsp::{Event, Memory, Message, Receiver, Table};
+    let world = targets::tsp_world();
+    let seeds = targets::tsp_payload_seeds();
+    for seed in &seeds {
+        targets::tsp_payload(seed);
+    }
+    let bob = Receiver {
+        keys: &world.bob,
+        private: targets::tsp_bob_private(),
+    };
+    let take = |fields: &str| {
+        let text = targets::tsp_sealed("XRFI", fields).unwrap();
+        let message = Message::parse_text(&text).unwrap();
+        Table::<Memory>::default().receive(&message, &world.alice, &bob)
+    };
+    let fields = std::str::from_utf8(&seeds[0][1..]).unwrap();
+    assert!(matches!(take(fields).unwrap(), Event::Invited { .. }));
+    // The last character of the nonce: 44 of the digest, 24 of the nonce.
+    let mut changed = fields.to_string();
+    changed.replace_range(67..68, if &fields[67..68] == "A" { "B" } else { "A" });
+    let error = take(&changed).unwrap_err().0;
+    assert!(
+        error.contains("is not the digest of this message"),
+        "{error}"
+    );
+    let mut changed = seeds[0].clone();
+    changed[68] ^= 1;
+    targets::tsp_payload(&changed);
 }

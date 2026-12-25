@@ -33,6 +33,8 @@ static files (`next build` writes `out/`), so any static host serves it.
 | path | holds |
 |---|---|
 | `content/concepts/`, `content/chapters/` | the pages, as MDX named `NN-slug.mdx`. A file is in the navigation by existing. `status: planned` in the front matter marks a chapter that has a title and one paragraph |
+| `lib/nav.ts` | the navigation. `PARTS` puts each chapter in a part by its number: the core, "Run it" and "Build on it". Only the chapters of the first part have browser steps |
+| `lib/crates.ts`, `lib/packages.ts`, `lib/readme.ts` | the sibling crates and the packages for other languages, each with a page rendered from its README. A package is listed by having a directory in `../packages/` |
 | `samples/rust/` | a Cargo package of its own, outside the crate's workspace, with the crate as a path dependency |
 | `samples/browser/` | the browser steps, and the first call from Node |
 | `app/`, `components/`, `lib/` | the pages and what renders them. `lib/repo.ts` reads the repository's files |

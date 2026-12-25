@@ -5,6 +5,8 @@ import { meta, pages } from "@/lib/content";
 import { RUST_INSTALL_LINES, wasmInstallLines } from "@/lib/install.mjs";
 import { siblings } from "@/lib/crates";
 import { crateVersion, moduleGroups } from "@/lib/modules";
+import { PARTS, partOf } from "@/lib/nav";
+import { packages } from "@/lib/packages";
 import { REPOSITORY_URL } from "@/lib/repo";
 import { highlight } from "@/lib/shiki";
 import { OPENKERI_VERSION } from "@/scripts/openkeri-version.mjs";
@@ -23,6 +25,7 @@ export default function Home() {
   const counts = conformanceCounts();
   const groups = moduleGroups();
   const others = siblings();
+  const languages = packages();
   const chapters = pages("chapters").map(meta);
   const concepts = pages("concepts").map(meta);
   const written = chapters.filter((c) => c.status === "written").length;
@@ -115,6 +118,16 @@ export default function Home() {
               </li>
             ))}
           </ul>
+          {languages.length > 0 && (
+            <p className="mt-4 max-w-3xl text-secondary">
+              From another language, the crate is one function over JSON.{" "}
+              <Link href="/reference/packages/" className="font-medium text-accent-text underline underline-offset-2">
+                Packages for other languages
+              </Link>{" "}
+              lists a package for each of {languages.map((pkg) => pkg.title.replace(/^openkeri for /, "")).join(", ")}, and
+              says which are published.
+            </p>
+          )}
           <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {groups.map((group) => (
               <li key={group.title} className="rounded-lg border border-default bg-surface-raised p-4">
@@ -201,7 +214,7 @@ export default function Home() {
           </h2>
           <p className="mt-2 max-w-3xl text-secondary">
             Each chapter ends with something you ran. The Rust samples are files that the repository compiles and runs
-            on every change. The browser steps run the released WebAssembly build in the page. {written === chapters.length
+            on every change. The browser steps of the first part run the released WebAssembly build in the page. {written === chapters.length
               ? `All ${chapters.length} chapters are written.`
               : `${written} of ${chapters.length} chapters are written; the rest are listed with what they will teach.`}
           </p>
@@ -218,21 +231,30 @@ export default function Home() {
                 ))}
               </ul>
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-primary">Chapters</h3>
-              <ol className="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-                {chapters.map((c) => (
-                  <li key={c.href} className="flex items-baseline gap-2">
-                    <span className="w-5 shrink-0 text-right font-mono text-xs text-muted">{c.order}</span>
-                    <Link href={c.href} className="text-secondary underline-offset-2 hover:text-primary hover:underline">
-                      {c.title}
-                    </Link>
-                    {c.status === "planned" && (
-                      <span className="shrink-0 rounded-full border border-default px-1.5 text-micro text-muted">planned</span>
-                    )}
-                  </li>
-                ))}
-              </ol>
+            <div className="space-y-6">
+              {PARTS.map((part) => {
+                const inPart = chapters.filter((c) => partOf(c.order) === part);
+                if (!inPart.length) return null;
+                return (
+                  <div key={part.title}>
+                    <h3 className="text-sm font-semibold text-primary">{part.title}</h3>
+                    <p className="mt-1 text-sm text-muted">{part.about}</p>
+                    <ol className="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+                      {inPart.map((c) => (
+                        <li key={c.href} className="flex items-baseline gap-2">
+                          <span className="w-5 shrink-0 text-right font-mono text-xs text-muted">{c.order}</span>
+                          <Link href={c.href} className="text-secondary underline-offset-2 hover:text-primary hover:underline">
+                            {c.title}
+                          </Link>
+                          {c.status === "planned" && (
+                            <span className="shrink-0 rounded-full border border-default px-1.5 text-micro text-muted">planned</span>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>

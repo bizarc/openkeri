@@ -3,9 +3,9 @@ import { notFound } from "next/navigation";
 import { DocShell } from "@/components/DocShell";
 import { Rendered } from "@/components/Rendered";
 import { mdxComponents as M } from "@/components/docs/mdx-components";
-import { readme, siblings } from "@/lib/crates";
+import { siblings } from "@/lib/crates";
 import { render } from "@/lib/mdx";
-import { sourceUrl } from "@/lib/repo";
+import { readme } from "@/lib/readme";
 import { extractToc } from "@/lib/toc";
 
 type Params = { crate: string };
@@ -26,7 +26,7 @@ export default async function CratePage({ params }: { params: Promise<Params> })
   const { crate: name } = await params;
   const crate = siblings().find((candidate) => candidate.name === name);
   if (!crate) notFound();
-  const body = readme(crate, sourceUrl);
+  const { body } = readme(crate.readme);
   return (
     <DocShell
       href={`/reference/crates/${crate.name}/`}

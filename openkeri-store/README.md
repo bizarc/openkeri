@@ -32,9 +32,9 @@ let outcome = log.update(|log| log.process(message))??;
   seal, and the seal is brought up. A seal that is missing, another store's, or not a seal, is refused, and so is a missing file
   whose seal is past its first commit. A store made before seals, by 0.9.0
   or before, is refused until it is sealed once with `File::seal`
-  (`openkeri-serve seal`, `openkeri seal`). What stays out of reach: an
-  older copy of both the file and its seal, put back together, opens. That
-  takes a record kept off the host. The seal is not synced at each commit,
+  (`openkeri-serve seal`, `openkeri seal`). An older copy of both the file
+  and its seal, put back together, opens by the files alone: see "A position
+  kept elsewhere" below. The seal is not synced at each commit,
   which would double what a write costs: it holds after a killed process,
   and after a power cut it may be behind by the commits whose seals were
   not on disk yet, and a rollback of those is not seen.
@@ -45,6 +45,29 @@ let outcome = log.update(|log| log.process(message))??;
 - **Checked while it runs.** `File::check` answers whether the open store still
   reads, agrees with its seal, and is still at its path with its seal: what
   a service's health check asks. It does not read the records.
+- **Backed up while it is open.** `File::backup` writes the store to
+  another file as one commit left it. It reads in one transaction, so
+  writes go on meanwhile and are not in the backup. The backup is one file:
+  a store with the same identifier and every table, marked as a backup in
+  its own record, with the permissions of the store's file. It is not
+  opened as a store. `backup_position` gives its identifier and its count
+  of commits, and checks every page of it.
+- **Put back on purpose.** `restore` puts a backup back as the store, with
+  its seal. A backup is an earlier state, so it is put back only where it
+  is shown to be the latest: at the count of the seal beside the store, of
+  the store where it still opens, and of a position the caller kept, or
+  after them. A backup before one of those, or one with nothing to show how
+  far the store had come, is put back only with `forget`. The store then
+  counts on from one after the highest count shown, so no count is given
+  twice, and keeps a mark (`File::restored`). A backup of another store is
+  refused, and so is any backup while a process holds the store.
+- **A position kept elsewhere.** `File::position` gives the store's
+  identifier and its count of commits. `File::open_at` opens a store only
+  where it is that store, at that count or after it. A program that keeps
+  the position where a copy of the file does not reach, such as another
+  host or a database, and opens with it, has an older copy of the file and
+  its seal refused. The crate keeps no such record: where it is kept, and
+  how often, is for the program that runs the store.
 - **One process at a time.** A second open of a file fails while the first
   is held. Clones of a `File` share it inside one process, and
   `openkeri::store::Scoped` gives each holder tables of its own.

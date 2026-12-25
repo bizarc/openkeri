@@ -504,6 +504,7 @@ fn put(store: &mut File, key: &str, value: &str) {
 /// Step 11, item 1 (25 December 2026): a backup is taken from a store that is open and
 /// written. It holds every table as one commit left it, and nothing written after.
 #[test]
+#[cfg_attr(miri, ignore = "20 MiB of records take hours under Miri")]
 fn a_backup_holds_the_store_as_one_commit_left_it() {
     let (temp, kept, back) = (
         Temp::new("backup"),

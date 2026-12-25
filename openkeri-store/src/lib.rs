@@ -608,9 +608,9 @@ impl File {
     /// Where there is no file but a seal past its first commit, the store was removed, and it is
     /// not made again: that would forget all it held. Remove the seal to start a new store.
     ///
-    /// What stays out of reach: an older copy of both the file and its seal, put back together,
-    /// is a sound store and seal of an earlier state, and it opens. That takes a record kept
-    /// somewhere else again, such as another host. And the seal is synced when the store is made,
+    /// An older copy of both the file and its seal, put back together, is a sound store and seal
+    /// of an earlier state, and it opens here: [`File::open_at`] refuses it, given a position
+    /// kept somewhere else again, such as another host. And the seal is synced when the store is made,
     /// opened and closed, not at each commit: after a power cut, and not after a killed process,
     /// it may be behind, and a rollback of the commits it lost is not seen.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {

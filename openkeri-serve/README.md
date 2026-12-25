@@ -25,6 +25,8 @@ of its store that were damaged; `OPENKERI_CRASH_ROUNDS` runs them longer.
 openkeri-serve key witness.key          # makes a signing seed, prints the identifier
 openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then closes its store
 openkeri-serve health witness.json      # asks the running service whether it is healthy
+openkeri-serve backup witness.json witness.backup    # while it runs, or stopped
+openkeri-serve restore witness.json witness.backup   # stopped: puts the backup back
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
@@ -217,6 +219,76 @@ it is healthy and 1, with the reason, where it is not. It needs a fixed
 port in `http`. Over HTTPS it takes the certificate the configuration
 names, whatever host that certificate is for.
 
+## Backup and restore
+
+`openkeri-serve backup <configuration.json> <file>` writes the store to
+`<file>`: every table, as one commit left it, in one file.
+
+- **The running service makes it.** A store is held by one process, so the
+  command asks the service, on a Unix socket beside the store
+  (`<store>.control`) that only the service's user can open. The service
+  reads its store in one transaction and goes on answering: writes made
+  meanwhile are not held, and are not in the backup. Where no service runs
+  on the store, the command reads the file itself. In a container:
+  `docker exec witness /usr/local/bin/openkeri-serve backup config.json witness.backup`
+  writes under `/data`.
+- **What it costs.** On a Mac, a store file of 570 MB took 9.5 seconds with
+  no writer and up to 59 MiB of memory, whatever the size; `RESULTS.md` of
+  `openkeri-store` has the measurements. Each write made during a backup
+  takes new pages, about 40 to 60 KB of file, and the file does not shrink
+  after. A service whose store is too deep in directories for a socket's
+  name (about 100 bytes) prints that at its start, and is backed up
+  stopped.
+- **Keep the backup off the host**, with the count of commits the command
+  prints. It holds no key: the key file is backed up apart.
+
+`openkeri-serve restore <configuration.json> <file>` puts a backup back as
+the store, with its seal. Stop the service first: nothing is put back under
+one that runs.
+
+- **A backup is an earlier state.** A witness started on one no longer
+  holds what it took since, and may receipt another version of an event it
+  had receipted. So the command puts a backup back only where it is the
+  latest: at the count of the seal beside the store, and of the store where
+  it still opens, or after them. That is so after a disk fault that
+  damaged the store and left its seal.
+- **`--forget` gives up what came after.** A backup that is behind the
+  seal or the store, or one put back where neither is left, as on a new
+  host, needs `--forget`. The command prints how many commits are
+  forgotten, where the count is known. Tell a witness's controllers
+  first: they send their events again, and learn that a receipt given
+  after the backup may be given again for another version. A registrar
+  shows a credential revoked after the backup as not revoked until its
+  issuer sends the registry again.
+- **It leaves a mark.** A store put back with `--forget` counts on from
+  one after the highest count that was shown, so no count is given twice.
+  The service prints at each start that its store was put back, and the
+  counter `openkeri_store_restores` gives how often.
+- **Refused always:** a file that is not a backup, a damaged one, and a
+  backup of another store than the seal's or the file's.
+
+### An older copy of the store and its seal
+
+A copy of both the store and its seal, as a snapshot of a volume holds
+them, is a sound store of an earlier state: put back, it opens, and the
+files alone do not show it. What shows it is the store's position, its
+identifier and its count of commits, kept where the copy does not reach.
+This crate gives the position and keeps no record of it; where the record
+is kept is for whoever runs the service.
+
+- **From the counters:** `openkeri_store_commits` has the count, with the
+  store's identifier as a label. It never falls while one store is
+  served. A monitor on another host that alerts when it is lower than it
+  was, or when the identifier changed, sees an older copy after it
+  started. In Prometheus, compare with `max_over_time`; `rate` hides a
+  fall.
+- **From a program:** `Running::position` gives the position, and a
+  service started with it in `Config::known` refuses a store before it
+  (`openkeri_store::File::open_at`). A program that keeps the position in a
+  database or on another host, and starts the service with it, has the
+  older copy refused before anything is served. The binary has no setting
+  for it, since a configuration file does not change as the store does.
+
 ## Counters
 
 With `metrics` set to an address, `GET /metrics` there gives the service's
@@ -235,6 +307,8 @@ no dashboards. Each line has the label `service`.
 | `openkeri_events_accepted_total` | `log` | events accepted since the store was made: `key` for key events, forks among them, and `registry` for registries of keripy's kind |
 | `openkeri_escrowed` | `log` | messages held until what they lack arrives |
 | `openkeri_ledger_due` | | entries the ledger does not hold for good yet: ledger |
+| `openkeri_store_commits` | `store`, the store's identifier | commits the store holds. It never falls: a lower count is an older copy of the store ([above](#an-older-copy-of-the-store-and-its-seal)) |
+| `openkeri_store_restores` | | times the store was put back from a backup with `--forget` |
 
 Events of a registry of the ACDC specification have no counter of their
 own; the requests that bring them are counted. A direct connection closed
@@ -310,18 +384,20 @@ PKCS#11 module, which CI runs with SoftHSM.
   a reference ledger, one file. It holds none of it in memory, and reads and
   checks the whole chain before it writes an entry: about 3 milliseconds
   for every 1,000 entries the file holds.
-- **An older copy of the store with its seal is served.** A service
+- **An older copy of the store with its seal opens.** A service
   refuses a store that was damaged, with bits flipped or cut short, and one
   older than the seal beside it (`<store>.seal`, see `openkeri-store`): a
   whole older copy of the file put in its place, or a latest commit damaged
-  after a kill. A missing seal is refused too. An older copy of both the store and its
-  seal, put back together, is a sound store and seal of an earlier state:
-  the service opens it and serves that state, without what it took since,
-  and a witness so started may receipt another version of an event it had
-  receipted. Nothing on one host shows that it is not the latest; that takes a
-  record kept off it, which is not built. Put back a copy of a witness's
-  store only with its controllers told, and seal it then with
-  `openkeri-serve seal`.
+  after a kill. A missing seal is refused too. An older copy of both the
+  store and its seal, put back together, is a sound store and seal of an
+  earlier state: the binary opens it and serves that state, without what it
+  took since. Nothing on one host shows that it is not the latest. The
+  service gives its store's position for a record kept off the host, and
+  keeps none itself: see [An older copy of the store and its
+  seal](#an-older-copy-of-the-store-and-its-seal). Put a store back with
+  `openkeri-serve restore`, which leaves a mark, and not by copying files.
+- **No backup is taken on Windows while a service runs.** The socket is a
+  Unix one. There, stop the service and run `backup`.
 - **A store made by 0.9.0 or before is refused until it is sealed.** Stop the
   service, run `openkeri-serve seal <configuration.json>` once on the
   latest copy, and start it again.

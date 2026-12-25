@@ -10,3 +10,6 @@ node_modules/
 /node/pkg/
 /node/*.tgz
 /node/LICENSE
+.build/
+/swift/OpenKERIC.xcframework/
+/swift/Package.resolved

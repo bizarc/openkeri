@@ -250,7 +250,9 @@ Limits of what is built:
   Hub (`gleif/keria`) with the newest Signify-TS on npm. On 21 December
   2026 the newest are KERIA 0.4.7 and Signify-TS 0.4.1.
   [`interop/signify/README.md`](interop/signify/README.md) lists the
-  flow. Before the job, they were run by hand. Two things they do differ
+  flow. In the same job a Signify wallet takes over an identifier after its
+  exit rotation, as keripy does in the `keripy` job
+  ([`interop/exit/README.md`](interop/exit/README.md)). Before the job, they were run by hand. Two things they do differ
   from the specification, and the witness takes both as keripy does:
   - Signify-TS 0.4.1 writes a rotation's backer threshold as a JSON
     number (`"bt":1`), where the specification makes `bt` a hex string,

@@ -65,6 +65,10 @@ Then the job checks this crate's side:
   with the credential; and revoked, from the same two sources after the
   revocation.
 
+The job then runs `take-over.mjs`: a Signify wallet takes over an identifier
+after its exit rotation. [`interop/exit/README.md`](../exit/README.md) lists
+that flow.
+
 ## Decisions
 
 **The schema.** The schema is `openkeri-net/tests/data/schema.json`, the

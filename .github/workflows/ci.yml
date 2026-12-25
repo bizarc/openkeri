@@ -57,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-stress -p openkeri-timing -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -72,7 +72,7 @@ jobs:
         run: 'cargo test --locked --features wasm --lib wasm::'
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-stress
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-c -p openkeri-stress
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -91,6 +91,35 @@ jobs:
 
       - name: Test the store and the command line
         run: cargo test --locked --no-fail-fast -p openkeri-store -p openkeri-cli
+
+  # The C interface: a C program, built as C and as C++, against the shared library and the static
+  # one. On Linux, Valgrind also looks for errors and leaks in it.
+  c:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Valgrind
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq valgrind
+
+      - name: Build and run the C program
+        shell: bash
+        env:
+          VALGRIND: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: openkeri-c/tests/check.sh
+
+      - name: Call the library from Rust as C does
+        run: cargo test --locked -p openkeri-c
 
   # The container image of openkeri-serve: it builds, and each service in it turns healthy and
   # answers its health route.

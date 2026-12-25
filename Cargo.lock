@@ -1226,6 +1226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkeri-c"
+version = "0.1.0"
+dependencies = [
+ "openkeri",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "openkeri-cli"
 version = "0.4.2"
 dependencies = [

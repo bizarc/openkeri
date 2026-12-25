@@ -1,0 +1,21 @@
+[package]
+name = "openkeri-c"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "openkeri for C, and for each language that calls C: the JSON interface as one function, with a header."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "cesr", "acdc", "ffi", "identity"]
+categories = ["external-ffi-bindings", "cryptography"]
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+openkeri = { path = "..", version = "0.14.1" }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }

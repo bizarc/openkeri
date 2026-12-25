@@ -175,6 +175,9 @@ Decided by the owner on 6 December 2026.
 - **The rules of the vLEI are a sibling crate too.** `openkeri-vlei` holds GLEIF's
   governance framework, so this crate stays free of any one ecosystem. Decided on
   16 December 2026.
+- **The C interface is a sibling crate.** C is reached only with unsafe code, and this
+  crate forbids it, so `openkeri-c` holds the three functions that need it. Each other
+  language calls those.
 - **New primitives come from vetted crates.** The other curves and hashes,
   CBOR, MessagePack, Argon2 and JSON Schema validation are not written here.
   Each heavy piece sits behind a feature that is on by default, so a plain

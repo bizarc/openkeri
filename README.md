@@ -434,6 +434,10 @@ with:
 cargo build --release --target wasm32-unknown-unknown --features wasm
 ```
 
+From C, and from each language that calls C, the sibling crate `openkeri-c`
+gives the same function as a shared library, a static library and a header. See
+[`openkeri-c/README.md`](openkeri-c/README.md).
+
 A controller works from the command line with the sibling crate
 `openkeri-cli`, whose binary is `openkeri`: it makes and rotates
 identifiers with keys sealed under a passcode, and gives out and takes in

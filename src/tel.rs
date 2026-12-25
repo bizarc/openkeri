@@ -977,6 +977,12 @@ impl Registries {
         self.escrows.iter().map(|(w, m)| (*w, m))
     }
 
+    /// Drops the waiting events `keep` does not keep: the caller's timeout. Nothing that was
+    /// accepted goes.
+    pub fn retain_escrowed(&mut self, mut keep: impl FnMut(Wait, &Message) -> bool) {
+        self.escrows.retain(|(why, message)| keep(*why, message));
+    }
+
     /// Takes in one registry event, when the issuer's key event log in `log` anchors it. An event already held is accepted again.
     pub fn process(&mut self, event: Event, log: &Log) -> Result<()> {
         self.process_message(&Message::new(event, vec![]), log)

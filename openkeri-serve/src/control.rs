@@ -1,10 +1,11 @@
-//! What the operator asks of a running service from its own host: a backup of its store, and
-//! a listing of it.
+//! What the operator asks of a running service from its own host: a backup of its store, a
+//! listing of it, and what it holds waiting.
 //!
 //! A store is held by one process, so a second one cannot read it while the service runs. The
 //! service listens on a Unix socket beside its store, the name with `.control` added, which
-//! only the user it runs as can open, and reads its store itself. `openkeri-serve backup` and
-//! `openkeri-serve store` ask there, and where no service runs they open the store.
+//! only the user it runs as can open, and reads its store itself. `openkeri-serve backup`,
+//! `openkeri-serve store` and `openkeri-serve escrow` ask there, and where no service runs
+//! they open the store.
 
 use std::path::{Path, PathBuf};
 
@@ -45,7 +46,7 @@ fn unread() -> Error {
 
 /// Asks the service that runs on the store for `request`, or answers it here from the store
 /// where no service runs.
-fn asked(config: &Config, request: &Value) -> Result<Value> {
+pub(crate) fn asked(config: &Config, request: &Value) -> Result<Value> {
     #[cfg(unix)]
     if let Some(answer) = unix::ask(&control_path(&config.store), request)? {
         return Ok(answer);
@@ -56,8 +57,14 @@ fn asked(config: &Config, request: &Value) -> Result<Value> {
             config.store.display()
         )));
     }
+    if crate::escrow::is_asked(request) {
+        return crate::escrow::stopped(config, request);
+    }
     answer(&File::open(&config.store)?, request)
 }
+
+/// What a running service answers about its escrow: it reads and changes its own party.
+pub(crate) type Escrows = std::sync::Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;
 
 /// What a store answers to a request of the operator's.
 fn answer(file: &File, request: &Value) -> Result<Value> {
@@ -164,8 +171,9 @@ mod unix {
     const PATIENCE: Duration = Duration::from_secs(5);
 
     /// The most of a request or an answer that is read: one line. A listing has about 100
-    /// bytes for each table.
-    const LINE: u64 = 4 * 1024 * 1024;
+    /// bytes for each table, and about 250 for each waiting message: an escrow at its limit
+    /// of 10,000 messages is about 2.5 MB.
+    const LINE: u64 = 16 * 1024 * 1024;
 
     /// Removes the socket when the service stops.
     struct Bound(PathBuf);
@@ -185,7 +193,11 @@ mod unix {
 
     /// Listens at `path` for the store `file`. The caller holds the store, so a socket left
     /// there is no running service's, and is removed.
-    pub(crate) fn listen(path: PathBuf, file: File) -> Result<JoinHandle<()>> {
+    pub(crate) fn listen(
+        path: PathBuf,
+        file: File,
+        escrows: super::Escrows,
+    ) -> Result<JoinHandle<()>> {
         let unusable = |e| failed(&format!("{} could not be listened on", path.display()), e);
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(unusable(e)),
@@ -202,24 +214,32 @@ mod unix {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let file = file.clone();
+                let (file, escrows) = (file.clone(), escrows.clone());
                 // A backup reads the whole store: it has a thread of its own.
                 tokio::task::spawn_blocking(move || {
                     let Ok(stream) = stream.into_std() else {
                         return;
                     };
-                    let _ = answer(&stream, &file);
+                    let _ = answer(&stream, &file, &escrows);
                 });
             }
         }))
     }
 
-    fn answer(mut stream: &UnixStream, file: &File) -> std::io::Result<()> {
+    fn answer(
+        mut stream: &UnixStream,
+        file: &File,
+        escrows: &super::Escrows,
+    ) -> std::io::Result<()> {
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let request: Value = serde_json::from_str(&line(stream)?).unwrap_or(Value::Null);
-        let answer = match super::answer(file, &request) {
+        let answered = match crate::escrow::is_asked(&request) {
+            true => escrows(&request),
+            false => super::answer(file, &request),
+        };
+        let answer = match answered {
             Ok(answer) => answer,
             Err(error) => json!({"error": error.0}),
         };

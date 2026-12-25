@@ -392,6 +392,19 @@ fn a_full_registry_escrow_refuses_the_next_event() {
         "the escrow is full",
     );
     assert_eq!(registries.escrowed().count(), 100);
+
+    // The caller drops one that waits, and there is room for the next. The rest still wait.
+    let first = issuance(0).event.said().to_string();
+    registries.retain_escrowed(|wait, message| {
+        assert_eq!(wait, tel::Wait::Registry);
+        message.event.said() != first
+    });
+    assert_eq!(registries.escrowed().count(), 99);
+    assert!(registries.escrowed().all(|(_, m)| m.event.said() != first));
+    assert!(matches!(
+        registries.receive(issuance(100), &log).expect("waits"),
+        tel::Outcome::Waits(_)
+    ));
 }
 
 #[test]

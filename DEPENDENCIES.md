@@ -1,6 +1,6 @@
 # Dependencies
 
-Each crate that a lock file of this repository names: the workspace (openkeri, the five crates beside it and two tools), the fuzz targets and the Rust samples of the site. The npm lock files of the site and of `tools/same-keys` are not listed here, since no crate contains what they name. There are 236, counted by crate and version line: 214 that a published crate can build, 9 that only tests and tools build, and 13 that a lock file names and nothing builds. A row carries the recommendation, and the maintainer decides.
+Each crate that a lock file of this repository names: the workspace (openkeri, the five crates beside it and two tools), the fuzz targets and the Rust samples of the site. The npm lock files of the site and of `tools/same-keys` are not listed here, since no crate contains what they name. There are 246, counted by crate and version line: 225 that a published crate can build, 8 that only tests and tools build, and 13 that a lock file names and nothing builds. A row carries the recommendation, and the maintainer decides.
 
 **Decided by the maintainer on 24 December 2026:** every recommendation here is accepted. The flagged crates have one decision each, and the rest are kept.
 
@@ -18,6 +18,7 @@ Each crate that a lock file of this repository names: the workspace (openkeri, t
 | `p256` and `k256` | Sign and verify on the two ECDSA curves (features `secp256r1`, `secp256k1`). The README of `p256` says it was never independently audited. | keep | The RustCrypto team owns both, and both are written to run in constant time. The measurement saw no difference when signing. | keep |
 | `aws-lc-rs`, with `aws-lc-sys` | TLS (openkeri-net). `aws-lc-sys` compiles C and assembly with a build script. | keep | It is the default of `rustls` and has an organization behind it. The other choice, `ring`, has one owner and its last release is from March 2025. `ring` is in the lock file and nothing builds it. | keep |
 | `blake3` | The digest of each event. One owner on crates.io, 242 uses of `unsafe`, and a build script that compiles C and assembly. | keep | It is the reference implementation, from the authors of BLAKE3. | keep |
+| `hpke` | Seals and opens HPKE base-mode ciphers (feature `hpke`). One owner on crates.io. With it come 9 crates that nothing else here builds, all of RustCrypto or dalek-cryptography teams: `chacha20poly1305`, `hkdf`, `x25519-dalek` and what they need. | keep | It is the construction of RFC 9180 and ships that RFC's test vectors; the other Rust implementation of the Trust Spanning Protocol rests on it too. Its last release is from December 2026, it has no `unsafe` and no build script, and the features for system randomness and the post-quantum suites are off. The other choice is to write the key schedule here over the same primitives, which is new cryptographic code. `tests/hpke.rs` holds it to the vector of RFC 9180 for the suite. Look again if a year passes without a release. | recommended on 25 December 2026; not yet decided by the maintainer |
 | `subtle` | Compares secrets in constant time, and most of the cryptographic crates here use it. No release since June 2024. | keep | It is small and finished, and a team owns it. | keep |
 
 ## The packages for other languages
@@ -77,7 +78,8 @@ crates was not read.
 
 | Crate | Version line | Brought in by | Owners on crates.io | Last release | Downloads, 90 days | `unsafe` | Runs when building | Recommended |
 |---|---|---|---|---|---|---|---|---|
-| `aead` | 0.5 | openkeri: x25519 | team RustCrypto/traits | 2026-06-17 | 138 M | forbidden |  | keep |
+| `aead` | 0.5 | openkeri: x25519 | team RustCrypto/traits | 2026-06-17 | 140 M | forbidden |  | keep |
+| `aead` | 0.6 | openkeri: hpke | team RustCrypto/traits | 2026-06-17 | 140 M | forbidden |  | keep |
 | `ahash` | 0.8 | openkeri: schema | one person: tkaitchuck | 2026-12-10 | 250 M | 22 | build script | keep |
 | `aho-corasick` | 1 | openkeri: schema | one person: BurntSushi | 2026-08-03 | 447 M | 213 |  | keep |
 | `allocator-api2` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: zakarumych | 2026-11-26 | 249 M | 214 |  | keep |
@@ -104,10 +106,13 @@ crates was not read.
 | `bytes` | 1 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team tokio-rs/core | 2026-11-17 | 435 M | 141 |  | keep |
 | `cc` | 1 | openkeri: always; openkeri-net: always | the Rust project | 2026-12-18 | 516 M | 34 |  | keep |
 | `cfg-if` | 1 | openkeri: always; openkeri-net: always | the Rust project | 2026-09-16 | 597 M | none |  | keep |
+| `chacha20` | 0.10 | openkeri: hpke | team RustCrypto/stream-ciphers | 2026-08-27 | 312 M | 59 |  | keep |
+| `chacha20poly1305` | 0.11 | openkeri: hpke | team RustCrypto/aeads | 2026-06-28 | 64.8 M | none |  | keep |
 | `ciborium` | 0.2 | openkeri: cbor | team enarx/owners | 2024-01-24 | 107 M | none |  | see flagged |
 | `ciborium-io` | 0.2 | openkeri: cbor | team enarx/owners | 2024-01-24 | 107 M | none |  | see flagged |
 | `ciborium-ll` | 0.2 | openkeri: cbor | team enarx/owners | 2024-01-24 | 107 M | none |  | see flagged |
-| `cipher` | 0.4 | openkeri: x25519 | team RustCrypto/traits | 2026-12-21 | 207 M | 2 |  | keep |
+| `cipher` | 0.4 | openkeri: x25519 | team RustCrypto/traits | 2026-12-21 | 210 M | 2 |  | keep |
+| `cipher` | 0.5 | openkeri: hpke | team RustCrypto/traits | 2026-12-21 | 210 M | forbidden |  | keep |
 | `clap` | 4 | openkeri-cli: always | team rust-cli/maintainers, clap-rs/admins | 2026-11-24 | 349 M | forbidden |  | keep |
 | `clap_builder` | 4 | openkeri-cli: always | team rust-cli/maintainers, clap-rs/admins | 2026-11-24 | 312 M | forbidden |  | keep |
 | `clap_derive` | 4 | openkeri-cli: always | team clap-rs/admins | 2026-11-20 | 280 M | forbidden | macro | keep |
@@ -163,7 +168,9 @@ crates was not read.
 | `hash2curve` | 0.14 | openkeri: ed448 | tarcieri, mikelodder7 | 2026-06-24 | 1.9 M | forbidden |  | keep |
 | `hashbrown` | 0.17 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | the Rust project | 2026-11-22 | 1178 M | 442 |  | keep |
 | `heck` | 0.5 | openkeri: schema; openkeri-cli: always | withoutboats, jplatte | 2024-03-12 | 480 M | forbidden |  | keep |
+| `hkdf` | 0.13 | openkeri: hpke | team RustCrypto/kdfs | 2026-03-30 | 169 M | none |  | keep |
 | `hmac` | 0.13 | openkeri: codes, hkdf, secp256k1, secp256r1 | team RustCrypto/macs | 2026-03-29 | 321 M | none |  | keep |
+| `hpke` | 0.15 | openkeri: hpke | one person: rozbb | 2026-12-13 | 21.4 M | none |  | see flagged |
 | `http` | 1 | openkeri-net: always | carllerche, seanmonstar | 2026-12-01 | 432 M | 63 |  | keep |
 | `http-body` | 1 | openkeri-net: always | team hyperium/http-util | 2026-07-13 | 375 M | 2 |  | keep |
 | `http-body-util` | 0.1 | openkeri-net: always | one person: seanmonstar | 2026-08-12 | 294 M | 1 |  | keep |
@@ -173,7 +180,8 @@ crates was not read.
 | `hyper` | 1 | openkeri-net: always | team hyperium/core | 2026-12-07 | 372 M | 57 |  | keep |
 | `hyper-util` | 0.1 | openkeri-net: always | one person: seanmonstar | 2026-12-09 | 297 M | 17 |  | keep |
 | `indexmap` | 2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | bluss, cuviper | 2026-12-12 | 624 M | 12 |  | keep |
-| `inout` | 0.1 | openkeri: x25519 | team RustCrypto/utils | 2026-11-07 | 199 M | 22 |  | keep |
+| `inout` | 0.1 | openkeri: x25519 | team RustCrypto/utils | 2026-11-07 | 202 M | 22 |  | keep |
+| `inout` | 0.2 | openkeri: hpke | team RustCrypto/utils | 2026-11-07 | 202 M | 30 |  | keep |
 | `itoa` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: dtolnay | 2026-11-09 | 568 M | none |  | keep |
 | `jobserver` | 0.1 | openkeri: always; openkeri-net: always | the Rust project | 2026-12-16 | 268 M | 30 |  | keep |
 | `js-sys` | 0.3 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 217 M | 22 |  | keep |
@@ -205,7 +213,8 @@ crates was not read.
 | `pin-project-lite` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always | one person: taiki-e | 2026-12-02 | 437 M | 12 |  | keep |
 | `pkcs8` | 0.11 | openkeri: always | team RustCrypto/formats | 2026-04-27 | 184 M | forbidden |  | keep |
 | `pkg-config` | 0.3 | openkeri-net: always | the Rust project | 2026-08-14 | 352 M | none |  | keep |
-| `poly1305` | 0.8 | openkeri: x25519 | team RustCrypto/macs | 2026-07-08 | 74.7 M | 50 |  | keep |
+| `poly1305` | 0.8 | openkeri: x25519 | team RustCrypto/macs | 2026-07-08 | 75.6 M | 50 |  | keep |
+| `poly1305` | 0.9 | openkeri: hpke | team RustCrypto/macs | 2026-07-08 | 75.6 M | 50 |  | keep |
 | `primefield` | 0.14 | openkeri: secp256k1, secp256r1 | one person: tarcieri | 2026-06-24 | 37.5 M | forbidden |  | keep |
 | `primeorder` | 0.14 | openkeri: secp256k1, secp256r1 | team RustCrypto/elliptic-curves | 2026-07-03 | 103 M | none |  | keep |
 | `proc-macro2` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: dtolnay | 2026-07-19 | 621 M | 4 | build script | keep |
@@ -269,7 +278,8 @@ crates was not read.
 | `typenum` | 1 | openkeri: always | one person: paholg | 2026-05-29 | 419 M | forbidden |  | keep |
 | `unicode-general-category` | 1 | openkeri: schema | team yeslogic/developers-prince | 2025-09-16 | 65.4 M | none | build script | keep |
 | `unicode-ident` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: dtolnay | 2026-10-12 | 615 M | 2 |  | keep |
-| `universal-hash` | 0.5 | openkeri: x25519 | team RustCrypto/traits | 2026-02-27 | 137 M | 1 |  | keep |
+| `universal-hash` | 0.5 | openkeri: x25519 | team RustCrypto/traits | 2026-02-27 | 138 M | 1 |  | keep |
+| `universal-hash` | 0.6 | openkeri: hpke | team RustCrypto/traits | 2026-02-27 | 138 M | forbidden |  | keep |
 | `untrusted` | 0.9 | openkeri-net: always | one person: briansmith | 2021-07-13 | 371 M | none |  | keep |
 | `uuid-simd` | 0.8 | openkeri: schema | one person: Nugine | 2022-12-28 | 53.2 M | 43 |  | keep |
 | `version_check` | 0.9 | openkeri: argon2, blake2, schema, sha3, x25519 | one person: SergioBenitez | 2024-07-25 | 402 M | none |  | keep |
@@ -287,9 +297,11 @@ crates was not read.
 | `wit-bindgen` | 0.57 | openkeri: schema | Bytecode Alliance | 2026-12-11 | 185 M | 244 | build script | keep |
 | `wnaf` | 0.14 | openkeri: secp256k1, secp256r1 | one person: tarcieri | 2026-09-03 | 35.9 M | forbidden |  | keep |
 | `wyz` | 0.5 | openkeri: ed448, secp256k1, secp256r1 | one person: myrrlyn | 2022-11-16 | 83.5 M | 16 |  | keep |
+| `x25519-dalek` | 3 | openkeri: hpke | team dalek-cryptography/x25519-maintainers | 2026-07-06 | 53.9 M | none |  | keep |
 | `zerocopy` | 0.8 | openkeri: cbor, schema | jswrenn, joshlf | 2026-11-25 | 428 M | 495 | build script | keep |
 | `zerocopy-derive` | 0.8 | openkeri: cbor, schema | one person: joshlf | 2026-11-25 | 299 M | 819 | macro | keep |
 | `zeroize` | 1 | openkeri: always; openkeri-c: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
+| `zeroize_derive` | 1 | openkeri: hpke | team RustCrypto/utils | 2026-06-12 | 167 M | forbidden | macro | keep |
 | `zmij` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: dtolnay | 2026-07-13 | 477 M | 4 | build script | keep |
 
 ## Dependencies of tests and tools only
@@ -299,7 +311,6 @@ No published crate contains these.
 | Crate | Version line | Brought in by | Owners on crates.io | Last release | Downloads, 90 days | `unsafe` | Runs when building | Recommended |
 |---|---|---|---|---|---|---|---|---|
 | `arbitrary` | 1 | fuzz | team rust-fuzz/publishers | 2026-10-06 | 67.7 M | 5 |  | keep |
-| `chacha20` | 0.10 | tests | team RustCrypto/stream-ciphers | 2026-08-27 | 309 M | 59 |  | keep |
 | `core_detect` | 1 | tests | one person: thomcc | 2021-05-09 | 98.6 M | 7 |  | keep |
 | `libfuzzer-sys` | 0.4 | fuzz | frewsxcv, fitzgen, nagisa and 2 more | 2026-06-04 | 28.7 M | 4 | build script | keep |
 | `proptest` | 1 | tests | team proptest-rs/publish | 2026-10-10 | 108 M | 5 |  | keep |

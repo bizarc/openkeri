@@ -13,14 +13,15 @@ crates: `ed25519-dalek` for signatures, `blake3` for digests,
 `serde_json` (with field order preserved) for JSON, `ciborium` for CBOR
 and `rmp-serde` for MessagePack. The other algorithms come from `k256`
 and `p256` (ECDSA), `ed448-goldilocks-plus` (Ed448), `blake2`, `sha2` and `sha3` (digests), and
-`crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `argon2`
+`crypto_box` with `curve25519-dalek` (X25519 sealed boxes), `hpke` (HPKE
+base-mode ciphers), `argon2`
 (nonces and keys derived from a salt), `hmac` (HKDF-SHA-256, for keys
 derived from a passkey's secret, and HMAC-SHA-1 with `sha1`, for a
 witness's codes), `jsonschema` (schema validation,
 with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
-`x25519`, `argon2`, `hkdf`, `schema`, `entropy`, `codes`), each on unless a build
+`x25519`, `hpke`, `argon2`, `hkdf`, `schema`, `entropy`, `codes`), each on unless a build
 turns it off.
 
 ## What is built
@@ -40,7 +41,7 @@ turns it off.
 | `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams, with the Merkle proofs of the events that were anchored under a root served beside them |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
 | `keys` | a signer made from a seed the caller supplies, for Ed25519, ECDSA secp256k1, ECDSA secp256r1 and Ed448; verification by the algorithm the key's code names |
-| `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; the caller supplies the once-only bytes |
+| `cipher` | X25519 keys derived from an Ed25519 key pair, and sealed boxes under the cipher codes; HPKE base-mode ciphers under the `4F` family of codes, by the suite the Trust Spanning Protocol names, with the caller's `info` and associated data (feature `hpke`); the caller supplies the once-only bytes |
 | `keep` | key keeping: an identifier's keys stretched from one salt at keripy's paths and tiers, or made at random; keys derived from a passkey's secret or a recovery code with HKDF-SHA-256, the same keys WebCrypto makes, and the rotation a recovery key makes alone, at the end of the log or in place of the interactions since the last rotation; a keeper that makes the keys of an inception and of each rotation, signs with them, erases the seeds a rotation retires and makes any salted key again; every salt and seed held as a sealed box cipher to one key pair, with a stored form that opens only with that pair's seed; the pair a passcode gives |
 | `threshold` | simple and weighted signing thresholds, summed exactly; a weight may stand over a list of weights, one layer deep |
 | `seal` | the seven kinds of seal, each held to its labels in order, as a map an event anchors or as an attachment under its count code |
@@ -130,12 +131,19 @@ built behave: what is left to whoever deploys the crate, what keripy has
 no counterpart for, and what a specification leaves to another party.
 None of it is owed work. Neither list changes what is here.
 
-- **The Ed448 seed code, X448 and HPKE.** Their codes are carried. An
+- **The Ed448 seed code and X448.** Their codes are carried. An
   Ed448 signer is made from the 57 bytes of RFC 8032, not from the seed
-  code `K`, which holds 56. The crate does not derive X448 keys or open an
-  HPKE cipher: no reference names the HPKE suite. Post-quantum algorithms
-  have no codes in the tables.
+  code `K`, which holds 56. The crate does not derive X448 keys.
+  Post-quantum algorithms have no codes in the tables.
   Roadmap: "Waiting on others".
+- **HPKE is one suite, to X25519 keys.** CESR gives the `4F` family of
+  codes to HPKE base-mode ciphers and names no suite. `cipher` computes the
+  one the Trust Spanning Protocol (Release 1.0) names for those codes:
+  DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20Poly1305, sealed and
+  opened in one call, with `info` and the associated data given by the
+  caller. A cipher made with another suite under the same codes does not
+  open. That protocol's second suite, to MLKEM768-X25519 keys, is not
+  built: those keys have no CESR code. Roadmap: row K24.
 - **Sparse Merkle trees.** `merkle` builds one tree, that of RFC 6962.
   The ACDC specification also describes a sparse tree that an issuer keeps
   over every registry event; it names no construction, and none is built.

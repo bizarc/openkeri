@@ -564,6 +564,23 @@ impl Message {
     }
 }
 
+/// The list at the head of `text`: what its count code counts, and the characters it took
+/// with its code.
+pub(crate) fn list_field<'a>(text: &'a str, what: &str) -> Result<(&'a str, usize)> {
+    let (counter, used) = Counter::parse_text(text)?;
+    if counter.is_genus_version() || counter.letter() != 'J' {
+        return err(format!("{what} starts with the count code -J"));
+    }
+    let end = usize::try_from(counter.count)
+        .ok()
+        .and_then(|groups| groups.checked_mul(4))
+        .and_then(|chars| chars.checked_add(used));
+    match end.and_then(|end| text.get(used..end).map(|inner| (inner, end))) {
+        Some(found) => Ok(found),
+        None => err(format!("{what} ends before what its count code counts")),
+    }
+}
+
 /// Whether `written` is the long form of a `did:peer:4` whose document resolves to `vid`.
 fn introduces(written: &Vid, vid: &Vid) -> bool {
     written.as_str().starts_with("did:peer:4")

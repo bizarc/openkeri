@@ -34,7 +34,7 @@ use openkeri::digest;
 use zeroize::Zeroizing;
 
 use crate::message::{
-    bytes_field, field, group, head_text, payload_group, seal_payload, signatures_of,
+    bytes_field, field, group, head_text, list_field, payload_group, seal_payload, signatures_of,
     signatures_text, verified, vid_field, vid_text,
 };
 use crate::{err, Keys, Kind, Payload, Result, Sender, Suite, Vid};
@@ -286,23 +286,6 @@ fn nonce_field(text: &str) -> Result<([u8; 16], usize)> {
     }
 }
 
-/// The list at the head of `text`: what its count code counts, and the characters it took
-/// with its code.
-fn list_field<'a>(text: &'a str, what: &str) -> Result<(&'a str, usize)> {
-    let (counter, used) = cesr::Counter::parse_text(text)?;
-    if counter.is_genus_version() || counter.letter() != 'J' {
-        return err(format!("{what} starts with the count code -J"));
-    }
-    let end = usize::try_from(counter.count)
-        .ok()
-        .and_then(|groups| groups.checked_mul(4))
-        .and_then(|chars| chars.checked_add(used));
-    match end.and_then(|end| text.get(used..end).map(|inner| (inner, end))) {
-        Some(found) => Ok(found),
-        None => err(format!("{what} ends before what its count code counts")),
-    }
-}
-
 /// The padding field, which must end the payload. Its bytes are dropped unread.
 fn last_padding(text: &str) -> Result<()> {
     let (_, used) = bytes_field('B', text, "the padding field")?;
@@ -389,18 +372,10 @@ impl Payload {
         let (nonce, used) = nonce_field(&fields[at..])?;
         let nonce_text = &fields[at..at + used];
         at += used;
-        let (mut hops, used) = list_field(&fields[at..], "the reply path")?;
+        let (hops, used) = list_field(&fields[at..], "the reply path")?;
         let path_text = &fields[at..at + used];
         at += used;
-        let mut reply_path = Vec::new();
-        while !hops.is_empty() {
-            let (vid, used) = vid_field(hops, "an identifier of the reply path")?;
-            let Some(vid) = vid else {
-                return err("the reply path has an empty identifier");
-            };
-            reply_path.push(vid);
-            hops = &hops[used..];
-        }
+        let reply_path = crate::hop::hops_of(hops, "the reply path")?;
         let (inner, used) = list_field(&fields[at..], "the referral")?;
         at += used;
         last_padding(&fields[at..])?;

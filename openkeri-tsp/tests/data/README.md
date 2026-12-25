@@ -13,3 +13,31 @@ message it gives the 32 bytes its one-time key was made from, so a message can b
 only opened. `tests/vectors.rs` reads it.
 
 The private keys in it are published. They are for checking these vectors and nothing else.
+
+### The inner messages of `nested-direct` and `routed`
+
+For these two the file gives the 32 bytes of the outer message alone. The inner message of each
+was made from its own 32 bytes, which the generator drew from a seed it does not publish as a
+key: the first 32 bytes of `rand`'s `StdRng` seeded with 32 bytes that are zero but for the
+first, which is 4 for `nested-direct` and 6 for `routed`
+(`tsp_sdk/examples/generate_test_vectors.rs` at that commit). `tests/vectors.rs` has the two
+values as `INNER_IKM`. They were printed by this program, run as an example inside a checkout of
+`tsp_sdk` at that commit:
+
+```rust
+use base64ct::{Base64UrlUnpadded, Encoding};
+use rand::{RngCore, SeedableRng};
+
+fn main() {
+    for n in [4_u8, 6] {
+        let mut seed = [0_u8; 32];
+        seed[0] = n;
+        let mut drawn = [0_u8; 32];
+        rand::rngs::StdRng::from_seed(seed).fill_bytes(&mut drawn);
+        println!("{n} {}", Base64UrlUnpadded::encode_string(&drawn));
+    }
+}
+```
+
+Nothing rests on trust in those two values: the test makes each inner message from them and
+compares the whole vector with the file, byte for byte.

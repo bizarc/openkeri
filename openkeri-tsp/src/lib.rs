@@ -39,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 mod control;
+mod hop;
 pub mod keri;
 mod message;
 pub mod peer;
@@ -48,6 +49,7 @@ mod vid;
 pub use control::{
     accept, decline, invite, padding, refer, Accept, Decline, Introduction, Invite, Referral,
 };
+pub use hop::{nest, route, Hop, MAX_HOPS};
 pub use message::{seal, sign, Kind, Message, Payload, Receiver, Sender, Suite};
 pub use openkeri::{Error, Result};
 pub use relationship::{Event, Memory, Pending, Relationships, State, Table};

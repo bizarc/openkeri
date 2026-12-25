@@ -55,7 +55,7 @@ debug assertions on for every crate through `RUSTFLAGS`, which overrides the pro
 
 | Target | What it is given | What fails it |
 | --- | --- | --- |
-| `cesr_primitive` | one primitive, indexed signature or count code, text or binary | a panic; a primitive that does not read back as itself in both domains |
+| `cesr_primitive` | one primitive, indexed signature or count code, text or binary. In a build with the ML-DSA-65 experiment (feature `ml-dsa` and `--cfg openkeri_unstable`; the `unstable` job of `fuzz.yml`), also the bytes as an ML-DSA-65 signature, the text as a key, and the first 32 bytes as a seed that signs the rest | a panic; a primitive that does not read back as itself in both domains; with the experiment, bytes the key never signed that verify, or a signature the seed made that does not |
 | `cesr_stream` | a stream | a panic; frames that do not cover the stream; annotation that does not read back |
 | `event_body` | a field map in JSON, CBOR, MessagePack or CESR | a panic; a body that does not read back in each kind |
 | `cesr_native` | a native field map | a panic; a map that does not read back as itself |

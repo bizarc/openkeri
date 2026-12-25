@@ -258,6 +258,14 @@ pub fn sizes(code: &str) -> Result<Sizes> {
         "1AAH" => plain(100),
         "1AAK" | "1AAL" | "1AAM" | "1AAO" | "1AAP" => plain(4),
         "1AAN" => fixed(4, 8, 0, 12, 0),
+        // The experiment's codes, as keripy's development branch has them: the ML-DSA-65
+        // signature, seed and keys. The specification's table has none of them.
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        "1AAV" => plain(4416),
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        "2AAC" => fixed(4, 0, 0, 48, 1),
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        "2AAD" | "2AAE" => fixed(4, 0, 0, 2608, 1),
         _ => {
             let b = code.as_bytes();
             let kind = |c: u8| matches!(c, b'A'..=b'F' | b'H');
@@ -646,6 +654,11 @@ fn indexed_sizes(code: &str) -> Result<(usize, usize, usize)> {
         "0A" | "0B" => Ok((2, 1, 156)),
         "2A" | "2B" | "2C" | "2D" | "2E" | "2F" => Ok((4, 2, 92)),
         "3A" | "3B" => Ok((6, 3, 160)),
+        // The experiment's codes for ML-DSA-65, as keripy's development branch has them.
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        "0G" | "0H" => Ok((2, 1, 4416)),
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        "3G" | "3H" => Ok((6, 3, 4420)),
         _ => err(format!("'{code}' is not an indexed signature code")),
     }
 }
@@ -653,6 +666,7 @@ fn indexed_sizes(code: &str) -> Result<(usize, usize, usize)> {
 /// Whether an indexed code says the key is in the current list only.
 fn current_only(code: &str) -> bool {
     matches!(code, "B" | "D" | "F" | "0B" | "2B" | "2D" | "2F" | "3B")
+        || (cfg!(all(openkeri_unstable, feature = "ml-dsa")) && matches!(code, "0H" | "3H"))
 }
 
 /// An indexed signature of any algorithm in the table: its code, the index of its key in the

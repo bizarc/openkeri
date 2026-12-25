@@ -20,6 +20,14 @@ openkeri-store = { path = "../openkeri-store" }
 openkeri-tsp = { path = "../openkeri-tsp" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
+# The ML-DSA-65 experiment, fuzzed only where the build is also given `--cfg openkeri_unstable`
+# (the `unstable` job in CI). Without both, the targets are what they were.
+[features]
+ml-dsa = ["openkeri/ml-dsa"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(openkeri_unstable)'] }
+
 [profile.release]
 # Line tables only: enough for a stack trace, and a smaller build.
 debug = 1

@@ -12,6 +12,56 @@ crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESU
 
 These are the checks of the project itself. They are not an independent audit, and there was none.
 
+## ML-DSA-65, an experiment behind a flag
+
+**Result: with the flag, the crate makes NIST's 25 public keys from their seeds and Wycheproof's 40
+signatures from their seeds and messages, byte for byte, and accepts and refuses NIST's and
+Wycheproof's signatures as marked. Without the flag, every build refuses the codes.** 25 December
+2026, with rustc 1.98.0, on the change that added `keys::Algorithm::MlDsa65` (feature `ml-dsa`
+with `--cfg openkeri_unstable`; roadmap row K25). The commands below are run with
+`RUSTFLAGS="--cfg openkeri_unstable"` and `--features ml-dsa`, except the one that says "default".
+
+| Check | Result | Command |
+|---|---|---|
+| FIPS 204 key generation: NIST's ACVP vectors for ML-DSA-65, all 25 | each seed gives the public key of the vector, under both key codes | `cargo test --test ml_dsa a_seed_gives_the_key_nist_gives` |
+| FIPS 204 signing, deterministic, empty context: Wycheproof's vectors from a seed, 40 | each signature is the vector's, and verifies | `cargo test --test ml_dsa a_seed_and_a_message` |
+| NIST's signatures with an empty context, 3 (one deterministic, one hedged, one changed) | the two valid ones verify, the changed one does not | `cargo test --test ml_dsa nists_signatures` |
+| NIST's signatures that are valid under a context of their own, 2 | refused: a signature here has an empty context | `cargo test --test ml_dsa nists_signatures` |
+| Wycheproof's signatures for verifying, 44 | 12 valid ones verify; 29 invalid ones of the right size do not; 3 of another size are an error | `cargo test --test ml_dsa wycheproofs_signatures` |
+| The codes `2AAC`, `2AAD`, `2AAE`, `1AAV`, and the indexed `0G`, `0H`, `3G`, `3H` | each primitive has the size of keripy's table, the shortest indexed code that holds the indices is taken, and each reads back in text and in binary | `cargo test --test ml_dsa codes` and `an_indexed_signature` |
+| A log on ML-DSA-65 keys: two keys with a threshold of two, a witness with an ML-DSA-65 key, a rotation to an ML-DSA-65 key beside an Ed25519 key | accepted, written and read back; one signature of two, a signature by another key, a missing or forged receipt, and keys that were not committed to are each refused | `cargo test --test ml_dsa a_log_runs` |
+| Refusals: a seed, key or signature of another size; a signature of another key, another message or another algorithm; each of 14 single bits of a signature changed; a changed key; a lead byte that is not zero; a key cut short or with text after it; an other index under a current-only code | each is refused | `cargo test --test ml_dsa` |
+| Properties, 24 cases each: what any seed signs verifies, and does not after one bit of the signature or of the message changes; bytes that were never signed do not verify | hold | `cargo test --test ml_dsa` |
+| A default build: the four key and signature codes, the four indexed codes, a seed, a key, a signature, and an event on such a key | each is refused, and the algorithms are the four | `cargo test --test ml_dsa_off` (default) |
+| The crate's whole suite with the experiment built | 994 tests pass, none fail, 11 are ignored (they need a tool or a file that CI gives them) | `cargo test --features ml-dsa` |
+| The fuzz crate with the experiment built: its 9 replays of committed findings | pass | `cargo test --manifest-path fuzz/Cargo.toml --features ml-dsa` |
+| keripy's development branch (2.1.0-dev4, commit `6cef2311b7`), both ways: the key and the seed primitive of a seed, a signature, five indexed signatures, and a log of an inception and a rotation | each side reads all of the other's (CI, 25 December 2026). keripy made the same key and seed primitive, verified this crate's signatures, and its validator accepted this crate's log of two events; this crate did the same with keripy's file, and both derive one identifier from the same keys. keripy's signing is hedged and this crate's is deterministic, so the two signatures over the same bytes differ and each verifies under the other | `tools/ml-dsa/keripy_exchange.py` with `cargo test --test ml_dsa_keripy -- --ignored` (the `unstable` job of CI) |
+| Fuzzing: `cesr_primitive`, built with the experiment, from seeds of its codes | 5,125 runs in 61 seconds, no finding (CI, 25 December 2026); 60 seconds on each change | the `unstable` job of `fuzz.yml` |
+
+### Limits
+
+- **The codes are provisional.** They are those of keripy's development branch. The CESR
+  specification's tables have none of them, and no keripy release does. An event on such a key is
+  read by this crate with the flag and by that branch of keripy, and by nothing else.
+- **It is outside the version guarantees.** A change of the codes, or of anything else behind the
+  flag, is not a breaking change of the crate.
+- **One choice of code differs from keripy's.** For an indexed signature whose two indices differ
+  and are both under 64, this crate writes the short code `0G`, which holds both, as it does for
+  Ed448; keripy writes the long code `3G`. Each reads the other's form (CI, and
+  `an_indexed_signature_takes_the_shortest_code_and_reads_back`).
+- **ML-DSA-65 only**, in the pure form with an empty context. ML-DSA-44 and ML-DSA-87, a context
+  and the prehash form are not built.
+- **Signing is deterministic.** FIPS 204 recommends the hedged variant where a fault or a side
+  channel is a concern; a signer here takes no randomness, as with the other algorithms.
+- **NIST's other signing and verifying vectors were not run.** They use an expanded private key, a
+  context, a prehash or a precomputed `mu`, and the crate has an interface for none of them. The
+  crate `ml-dsa` runs them in its own tests, which were not run here.
+- **The crate `ml-dsa` was never independently audited**, by its README. Its timing was not
+  measured here, and `tools/timing` does not sign with it.
+- **keripy could not run on the machine this was written on**, since it needs libsodium there. The
+  exchange with keripy is CI's.
+- The JSON interface, the WebAssembly export and the language packages do not have the experiment.
+
 ## HPKE base-mode ciphers
 
 **Result: the crate makes the test vector of RFC 9180 for its suite and the Trust Spanning Protocol's

@@ -1,0 +1,230 @@
+//! `did:peer:4`: an identifier that holds its own document, so it resolves with no network.
+//!
+//! The long form is `did:peer:4`, a hash, a colon and the document: the JSON of a DID document
+//! behind the multicodec prefix for JSON, in base58. The hash is the SHA2-256 of that encoded
+//! document as a multihash, in base58, and the short form is the long form without the
+//! document. Two parties exchange the long form once; the short form is the identifier in
+//! every envelope after that. (Decentralized Identity Foundation, did:peer method, numalgo 4.)
+//!
+//! [`resolve`] reads a long form, and refuses it unless the document is the one its hash
+//! names. [`long_form`] writes one, with the document laid out as the protocol's reference
+//! implementation lays it out, so that the same keys give the same identifier in both.
+//!
+//! # This crate's own
+//!
+//! The method gives no order to several keys and no number of signatures, and the protocol
+//! leaves both to the method. So a document is read only when it has exactly one
+//! authentication key and exactly one key agreement key. A long form over 8,192 characters is
+//! refused before it is decoded.
+
+use openkeri::threshold::Threshold;
+use openkeri::{cesr, cipher, digest};
+use serde_json::{json, Value};
+
+use crate::{err, Keys, Result, Vid};
+
+const PREFIX: &str = "did:peer:4";
+/// The multicodec prefix of JSON (0x0200) and the multihash prefix of SHA2-256 (0x12, 32 bytes).
+const JSON: [u8; 2] = [0x80, 0x04];
+const SHA2_256: [u8; 2] = [0x12, 0x20];
+/// The multicodec prefixes of an Ed25519 and of an X25519 public key.
+const ED25519: [u8; 2] = [0xed, 0x01];
+const X25519: [u8; 2] = [0xec, 0x01];
+const LONGEST: usize = 8192;
+
+const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// Bytes in base58 with the Bitcoin alphabet, behind the multibase letter `z`.
+fn base58(bytes: &[u8]) -> String {
+    let zeros = bytes.iter().take_while(|&&b| b == 0).count();
+    // The digits of the number, least significant first.
+    let mut digits: Vec<u8> = Vec::with_capacity(bytes.len() * 138 / 100 + 1);
+    for &byte in &bytes[zeros..] {
+        let mut carry = byte as u32;
+        for digit in digits.iter_mut() {
+            carry += (*digit as u32) << 8;
+            *digit = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut text = String::with_capacity(1 + zeros + digits.len());
+    text.push('z');
+    text.extend(std::iter::repeat_n('1', zeros));
+    text.extend(digits.iter().rev().map(|&d| ALPHABET[d as usize] as char));
+    text
+}
+
+fn unbase58(text: &str) -> Result<Vec<u8>> {
+    let Some(body) = text.strip_prefix('z') else {
+        return err("a did:peer value is base58 behind the letter z");
+    };
+    let zeros = body.bytes().take_while(|&c| c == b'1').count();
+    // The bytes of the number, least significant first.
+    let mut bytes: Vec<u8> = Vec::with_capacity(body.len());
+    for c in body.bytes().skip(zeros) {
+        let Some(value) = ALPHABET.iter().position(|&a| a == c) else {
+            return err("a did:peer value has a character that is not base58");
+        };
+        let mut carry = value as u32;
+        for byte in bytes.iter_mut() {
+            carry += *byte as u32 * 58;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push(carry as u8);
+            carry >>= 8;
+        }
+    }
+    bytes.extend(std::iter::repeat_n(0, zeros));
+    bytes.reverse();
+    Ok(bytes)
+}
+
+fn hash(encoded_document: &str) -> Result<String> {
+    let sha = cesr::decode_as("I", &digest::digest("I", encoded_document.as_bytes())?)?;
+    Ok(base58(&[&SHA2_256[..], &sha].concat()))
+}
+
+/// The long form of a `did:peer:4` whose document names one Ed25519 signing key (`D...` or
+/// `B...`), one X25519 encryption key (`C...`) and one service of type `tsp` at `endpoint`.
+pub fn long_form(signing: &str, encryption: &str, endpoint: &str) -> Result<String> {
+    let (code, sign) = cesr::decode(signing)?;
+    if !matches!(code, "D" | "B") {
+        return err(format!("'{code}' is not an Ed25519 public key code"));
+    }
+    let encrypt = cesr::decode_as(cipher::PUBLIC, encryption)?;
+    let document = json!({
+        "@context": "https://www.w3.org/ns/did/v1",
+        "verificationMethod": [
+            {
+                "id": "#key-1",
+                "type": "Multikey",
+                "publicKeyMultibase": base58(&[&ED25519[..], &sign].concat()),
+            },
+            {
+                "id": "#key-2",
+                "type": "Multikey",
+                "publicKeyMultibase": base58(&[&X25519[..], &encrypt].concat()),
+            },
+        ],
+        "authentication": ["#key-1"],
+        "keyAgreement": ["#key-2"],
+        "service": [{"id": "#tsp", "type": "tsp", "serviceEndpoint": {"uri": endpoint}}],
+    });
+    let encoded = base58(&[&JSON[..], document.to_string().as_bytes()].concat());
+    Ok(format!("{PREFIX}{}:{encoded}", hash(&encoded)?))
+}
+
+/// The short form of a `did:peer:4` in either form: the identifier a message names.
+pub fn short_form(did: &str) -> Result<Vid> {
+    let Some(rest) = did.strip_prefix(PREFIX) else {
+        return err("the identifier is not a did:peer:4");
+    };
+    let hash = rest.split_once(':').map_or(rest, |(hash, _)| hash);
+    Vid::new(&format!("{PREFIX}{hash}"))
+}
+
+/// The keys of the one method a relationship names: `relationship` holds references to
+/// `verificationMethod` entries or whole methods.
+fn method<'a>(document: &'a Value, relationship: &str) -> Result<&'a str> {
+    let methods = document["verificationMethod"].as_array();
+    let Some([entry]) = document[relationship].as_array().map(Vec::as_slice) else {
+        return err(format!(
+            "a did:peer:4 is read with exactly one {relationship} key"
+        ));
+    };
+    let found = match entry {
+        Value::String(id) => methods
+            .and_then(|all| all.iter().find(|m| m["id"].as_str() == Some(id)))
+            .ok_or_else(|| {
+                crate::Error(format!(
+                    "{relationship} names '{id}', which the document does not have"
+                ))
+            })?,
+        whole => whole,
+    };
+    match (found["type"].as_str(), found["publicKeyMultibase"].as_str()) {
+        (Some("Multikey"), Some(key)) => Ok(key),
+        _ => err(format!("the {relationship} key is not a Multikey")),
+    }
+}
+
+/// The 32 bytes of a Multikey of one type.
+fn multikey(text: &str, prefix: [u8; 2], what: &str) -> Result<Vec<u8>> {
+    let bytes = unbase58(text)?;
+    match bytes.strip_prefix(&prefix) {
+        Some(key) if key.len() == 32 => Ok(key.to_vec()),
+        _ => err(format!(
+            "the key is not {what}, the only kind this stage reads"
+        )),
+    }
+}
+
+/// The keys of a `did:peer:4` in its long form, under its short form as the identifier. The
+/// document is checked against the hash in the identifier first.
+pub fn resolve(long_form: &str) -> Result<Keys> {
+    if long_form.len() > LONGEST {
+        return err(format!(
+            "a did:peer:4 over {LONGEST} characters is not read"
+        ));
+    }
+    let Some((given, encoded)) = long_form
+        .strip_prefix(PREFIX)
+        .and_then(|rest| rest.split_once(':'))
+    else {
+        return err("a did:peer:4 resolves from its long form: the hash, a colon and the document");
+    };
+    if hash(encoded)? != given {
+        return err("the document of the did:peer:4 is not the one its hash names");
+    }
+    let bytes = unbase58(encoded)?;
+    let Some(json) = bytes.strip_prefix(&JSON) else {
+        return err("the document of the did:peer:4 is not JSON");
+    };
+    let document: Value = serde_json::from_slice(json)
+        .or_else(|_| err("the document of the did:peer:4 is not JSON"))?;
+    let sign = multikey(
+        method(&document, "authentication")?,
+        ED25519,
+        "an Ed25519 key",
+    )?;
+    let encrypt = multikey(method(&document, "keyAgreement")?, X25519, "an X25519 key")?;
+    let keys = Keys {
+        vid: short_form(long_form)?,
+        signing: vec![cesr::encode(cesr::KEY, &sign)?],
+        threshold: Threshold::Simple(1),
+        encryption: Some(cesr::encode(cipher::PUBLIC, &encrypt)?),
+    };
+    keys.check()?;
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base58_reads_back_with_its_leading_zeros() {
+        for bytes in [
+            &b""[..],
+            &[0][..],
+            &[0, 0, 1][..],
+            &[255; 40][..],
+            b"hello world",
+        ] {
+            let text = base58(bytes);
+            assert_eq!(unbase58(&text).unwrap(), bytes, "{text}");
+        }
+        // The Bitcoin alphabet: the known text of known bytes.
+        assert_eq!(base58(b"hello world"), "zStV1DL6CwTryKyV");
+        assert_eq!(base58(&[0, 0, 0x28, 0x7f, 0xb4, 0xcd]), "z11233QC4");
+        assert!(unbase58("StV1DL6CwTryKyV").is_err());
+        assert!(unbase58("z0").is_err());
+        assert!(unbase58("zl").is_err());
+    }
+}

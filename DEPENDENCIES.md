@@ -279,7 +279,7 @@ crates was not read.
 | `wyz` | 0.5 | openkeri: ed448, secp256k1, secp256r1 | one person: myrrlyn | 2022-11-16 | 83.5 M | 16 |  | keep |
 | `zerocopy` | 0.8 | openkeri: cbor, schema | jswrenn, joshlf | 2026-11-25 | 428 M | 495 | build script | keep |
 | `zerocopy-derive` | 0.8 | openkeri: cbor, schema | one person: joshlf | 2026-11-25 | 299 M | 819 | macro | keep |
-| `zeroize` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
+| `zeroize` | 1 | openkeri: always; openkeri-c: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
 | `zmij` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-vlei: always | one person: dtolnay | 2026-07-13 | 477 M | 4 | build script | keep |
 
 ## Dependencies of tests and tools only

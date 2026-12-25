@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 
@@ -85,8 +86,12 @@ impl Drop for Party {
     }
 }
 
+/// The number of the last party opened, on any thread. One count for all of them, so that a number
+/// used on another thread names no party, and never one that thread opened.
+static LAST: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
-    static PARTIES: RefCell<(u64, BTreeMap<u64, Party>)> = const { RefCell::new((0, BTreeMap::new())) };
+    static PARTIES: RefCell<BTreeMap<u64, Party>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 const CREDENTIALS: &str = "api/credential";
@@ -440,13 +445,8 @@ fn open(args: &Args) -> Result<Value> {
         pending.iter_mut().for_each(Change::wipe);
         pending.clear();
     }
-    let handle = PARTIES.with(|parties| {
-        let mut parties = parties.borrow_mut();
-        parties.0 += 1;
-        let handle = parties.0;
-        parties.1.insert(handle, party);
-        handle
-    });
+    let handle = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+    PARTIES.with(|parties| parties.borrow_mut().insert(handle, party));
     Ok(json!({ "party": handle, "pre": pre }))
 }
 
@@ -1301,7 +1301,7 @@ fn with(args: &Args, run: impl FnOnce(&mut Party) -> Result<Value>) -> Result<Va
     let handle = number(args, "party", None)?;
     PARTIES.with(|parties| {
         let mut parties = parties.borrow_mut();
-        let Some(party) = parties.1.get_mut(&handle) else {
+        let Some(party) = parties.get_mut(&handle) else {
             return err(format!("no party {handle} is open"));
         };
         let answer = run(party);
@@ -1325,7 +1325,7 @@ fn poll(args: &Args) -> Result<Value> {
         let parties = parties.borrow();
         let mut watchers = Vec::new();
         for handle in &handles {
-            match parties.1.get(handle).map(|p| &p.kind) {
+            match parties.get(handle).map(|p| &p.kind) {
                 Some(Kind::Watcher(w)) => watchers.push(w.as_ref()),
                 _ => return err(format!("the party {handle} is not an open watcher")),
             }
@@ -1353,7 +1353,7 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
     Some(match operation {
         "open" => open(args),
         "close" => number(args, "party", None).map(|handle| {
-            let closed = PARTIES.with(|parties| parties.borrow_mut().1.remove(&handle).is_some());
+            let closed = PARTIES.with(|parties| parties.borrow_mut().remove(&handle).is_some());
             json!({ "closed": closed })
         }),
         "poll" => poll(args),

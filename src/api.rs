@@ -152,8 +152,9 @@
 //! records holds what `party.export` would give, and asks after each call or
 //! now and then. A party opened without `changes` keeps none.
 //!
-//! Handles belong to the thread that opened them. The WebAssembly build has
-//! one thread.
+//! Handles belong to the thread that opened them, and end with it. A number is
+//! given once in a process, so on another thread it names no party. The
+//! WebAssembly build has one thread.
 //!
 //! | operation | arguments | answer |
 //! |---|---|---|

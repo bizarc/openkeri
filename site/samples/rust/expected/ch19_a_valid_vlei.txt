@@ -1,0 +1,21 @@
+the role credential   valid: oor for the LEI 875500ELOZEL05BVXV37, role "Chief Executive Officer"
+its chain             qvi > le > oor-auth > oor
+rules checked         68
+not checked           8 things:
+  - When the registry EM0RMfw5IH8eTjIOB6dVbf51DtFWzhOMQh3PUaDGnJlm was last asked for is not known: a later revocation would not show.
+  - When the registry EI3zu4SUhh_l-maPXDsxqmFUCcjLiYmC9w2feaXGH_5v was last asked for is not known: a later revocation would not show.
+  - When the registry ECSCo9VOsOVHE0SL0XwhCLf1Zcv6KBfll5YZXeUyOAfb was last asked for is not known: a later revocation would not show.
+  - Whether the one who presents the credential controls its holder's identifier EAXHJ-KZKraOxMYl8i6Z4vZWutAsWxzYD3LXKYHm7jjz.
+  - Whether the LEI is registered and active: GLEIF's register of LEIs was not asked.
+  - When the key event logs were last asked for: a later rotation or a second version of an event would not show.
+  - What the framework asks of the issuers outside their logs, such as how a person's identity was checked.
+  - The age of the registries' state: the policy sets no limit.
+a chief executive?    valid: oor for the LEI 875500ELOZEL05BVXV37, role "Chief Executive Officer"
+a finance chief?      refused by `accepted-role`: The policy does not accept its role.
+under another root    refused by `external-issuer`: Its issuer EDrCqmvOxMk65Qwy366RweENVcJfJ3fVGlMnLV3x4abk is no external identifier that the policy names.
+asked 30 minutes ago  valid: oor for the LEI 875500ELOZEL05BVXV37, role "Chief Executive Officer"
+its state is as of    2026-12-24T10:00:00.000000+00:00
+asked, time unknown   refused by `state-age`: When its registry was last asked for is not known.
+after a revocation    refused by `not-revoked`: Its issuer revoked it, at 2026-12-25T10:00:00.000000+00:00.
+revoked in the chain  1
+the QVI's credential  valid: qvi for the LEI 254900OPPU84GM83MG36, role "none"

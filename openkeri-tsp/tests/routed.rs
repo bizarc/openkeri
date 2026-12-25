@@ -120,7 +120,7 @@ fn arrived(event: openkeri_tsp::Result<Event>) -> Nested {
 impl World {
     /// Carries `message`, which Alice sent to `p1`, through P and Q to Bob: what Bob finds
     /// inside it. Neither intermediary's table is changed by it.
-    fn carry_to_bob(&mut self, message: &[u8]) -> Nested {
+    fn deliver_to_bob(&mut self, message: &[u8]) -> Nested {
         let (p, q) = (self.p.records.clone(), self.q.records.clone());
         let forward = forwarded(take(&mut self.p, message, &self.a1, &self.p1));
         assert_eq!(
@@ -144,7 +144,7 @@ impl World {
     }
 
     /// The way back: `message`, which Bob sent to `q1`, through Q and P to Alice.
-    fn carry_to_alice(&mut self, message: &[u8]) -> Nested {
+    fn deliver_to_alice(&mut self, message: &[u8]) -> Nested {
         let forward = forwarded(take(&mut self.q, message, &self.b1, &self.q1));
         assert_eq!(
             (&forward.next, &forward.hops),
@@ -189,7 +189,7 @@ impl World {
                 .route(&inner, via, &self.p1.keys, 0, Suite::Hpke, &[6; 32])
         })
         .unwrap();
-        let nested = self.carry_to_bob(&message);
+        let nested = self.deliver_to_bob(&message);
         let from = peer::resolve(nested.message().unwrap().sender().as_str()).unwrap();
         let event = self
             .bob
@@ -212,7 +212,7 @@ impl World {
                 .route(&inner, via, &self.q1.keys, 0, Suite::Hpke, &[8; 32])
         })
         .unwrap();
-        let nested = self.carry_to_alice(&message);
+        let nested = self.deliver_to_alice(&message);
         let event = self
             .alice
             .receive_nested(&nested, &self.b2.keys, Some(&self.a2.receiver()));
@@ -279,7 +279,7 @@ fn a_relationship_is_formed_over_a_route_and_answered_over_the_reply_path() {
     );
 
     // P and Q each take one hop off and send it on; Bob gets it from Q as a nested message.
-    let nested = w.carry_to_bob(&message);
+    let nested = w.deliver_to_bob(&message);
     assert_eq!(nested.outer(), (&w.b1.keys.vid, &w.q1.keys.vid));
     assert_eq!(nested.bytes(), &invite[..]);
 
@@ -323,7 +323,7 @@ fn a_relationship_is_formed_over_a_route_and_answered_over_the_reply_path() {
             .route(&accept, via, &w.q1.keys, 0, Suite::Hpke, &[8; 32])
     })
     .unwrap();
-    let nested = w.carry_to_alice(&message);
+    let nested = w.deliver_to_alice(&message);
     assert_eq!(nested.outer(), (&w.a1.keys.vid, &w.p1.keys.vid));
     let event = w
         .alice
@@ -356,7 +356,7 @@ fn a_relationship_is_formed_over_a_route_and_answered_over_the_reply_path() {
                 .route(inner, via, &w.p1.keys, 0, Suite::Hpke, &[9; 32])
         })
         .unwrap();
-        let nested = w.carry_to_bob(&message);
+        let nested = w.deliver_to_bob(&message);
         let event = w
             .bob
             .receive_nested(&nested, &w.a2.keys, Some(&w.b2.receiver()));
@@ -372,7 +372,7 @@ fn a_relationship_is_formed_over_a_route_and_answered_over_the_reply_path() {
             .route(&inner, via, &w.q1.keys, 0, Suite::Hpke, &[9; 32])
     })
     .unwrap();
-    let nested = w.carry_to_alice(&message);
+    let nested = w.deliver_to_alice(&message);
     let event = w
         .alice
         .receive_nested(&nested, &w.b2.keys, Some(&w.a2.receiver()));
@@ -399,7 +399,7 @@ fn a_nested_relationship_over_a_route_is_hidden_from_the_intermediaries() {
             .route(&inner, via, &w.p1.keys, 0, Suite::Hpke, &[6; 32])
     })
     .unwrap();
-    let first = w.carry_to_bob(&message);
+    let first = w.deliver_to_bob(&message);
     let read = first.message().unwrap();
     assert_eq!(
         (read.sender(), read.receiver()),
@@ -437,7 +437,7 @@ fn a_nested_relationship_over_a_route_is_hidden_from_the_intermediaries() {
             .route(&inner, via, &w.q1.keys, 0, Suite::Hpke, &[8; 32])
     })
     .unwrap();
-    let first = w.carry_to_alice(&message);
+    let first = w.deliver_to_alice(&message);
     let second = arrived(
         w.alice
             .receive_nested(&first, &w.b2.keys, Some(&w.a2.receiver())),
@@ -463,7 +463,7 @@ fn a_nested_relationship_over_a_route_is_hidden_from_the_intermediaries() {
             .route(&inner, via, &w.p1.keys, 0, Suite::Hpke, &[9; 32])
     })
     .unwrap();
-    let first = w.carry_to_bob(&message);
+    let first = w.deliver_to_bob(&message);
     let second = arrived(
         w.bob
             .receive_nested(&first, &w.a2.keys, Some(&w.b2.receiver())),
@@ -721,7 +721,7 @@ fn an_intermediary_sends_on_only_to_a_neighbour_and_keeps_nothing() {
 }
 
 #[test]
-fn the_destination_takes_nothing_on_the_word_of_its_intermediary() {
+fn the_destination_verifies_the_inner_sender_whoever_its_intermediary_is() {
     let mut w = world();
     w.related();
     let held = w.bob.records.clone();

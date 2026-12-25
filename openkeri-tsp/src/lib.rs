@@ -1,4 +1,5 @@
-//! Messages of the Trust Spanning Protocol between identifiers: made and opened.
+//! Messages of the Trust Spanning Protocol between identifiers: made and opened, alone,
+//! nested and routed.
 //!
 //! The protocol (Trust over IP, Release 1.0; "the text" below) gives a message three parts,
 //! each written in CESR: an envelope that names the sender and the receiver, a payload that is
@@ -7,7 +8,7 @@
 //! kinds: a KERI identifier, with as many signing keys and the threshold its log gives it
 //! ([`keri`]), and a `did:peer:4`, whose document is in the identifier itself ([`peer`]).
 //!
-//! Two stages are built:
+//! Three stages are built:
 //!
 //! - **Direct messages**, from one identifier straight to another. [`seal`] makes a
 //!   confidential message, [`sign`] a signed-only one, and [`Message`] reads either, under
@@ -17,13 +18,16 @@
 //!   relationship, and [`padding`] a message of padding alone. [`Table`] keeps an endpoint's
 //!   relationships and holds each arriving message to them: an application message is taken
 //!   only from a sender whose invite was taken.
+//! - **Nested and routed messages.** [`nest`] seals a whole message inside another, and
+//!   [`route`] does so with the rest of a path through intermediaries. [`Table`] forms a
+//!   relationship nested inside another, keeps the route to a destination, takes the inner
+//!   message of what arrives, and makes the message an intermediary sends on.
 //!
 //! # What is not built
 //!
-//! - **No nested or routed messages**, no generic control message and no transport. A message
-//!   of one of those types is read as far as its signature, its cipher and its sender field,
-//!   and its type is named. An invite that asks for its accept over a route is read and not
-//!   taken.
+//! - **No generic control message and no transport.** A generic control message is read as
+//!   far as its signature, its cipher and its sender field, and its type is named. A route
+//!   is given by the caller: finding one is not built.
 //! - **Ed25519 and X25519 only.** The text also requires ML-DSA-65 signatures and the
 //!   MLKEM768-X25519 key encapsulation. Neither is built, and an identifier with such a key is
 //!   refused.

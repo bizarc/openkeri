@@ -4,14 +4,15 @@ What was checked in openkeri-tsp, with the command for each result and what the 
 December 2026. These are the checks of the project itself, and not an independent audit.
 
 The crate makes and opens direct messages of the Trust Spanning Protocol (Trust over IP, Release 1.0), and
-forms and ends the relationships they are sent in. These are its first two stages. The
+forms and ends the relationships they are sent in. It nests a message inside another, sends one through
+intermediaries, and is the intermediary for others. These are its three stages. The
 [guide](README.md#what-is-not-built) lists what is not built.
 
 ## The protocol's own test vectors
 
-**Result: each of the three direct messages and the five relationship messages of Appendix A is made again
-byte for byte, and each of the ten messages signed with Ed25519 verifies and opens to the payload the appendix
-gives.** The vectors are read from
+**Result: each of the ten messages of Appendix A that are signed with Ed25519 is made again byte for byte,
+verifies, and opens to the payload the appendix gives: three direct messages, five relationship messages, a
+nested and a routed message.** The vectors are read from
 the file the reference implementation generates them into ([`tests/data/README.md`](tests/data/README.md)).
 
 | What | Result | Command |
@@ -20,6 +21,7 @@ the file the reference implementation generates them into ([`tests/data/README.m
 | The three direct messages: under the sealed box, under HPKE, signed only | made again from the keys and the 32 bytes of the one-time key, each is the appendix's message byte for byte | the same |
 | The ten messages signed with Ed25519: those three, five relationship messages, a nested and a routed message | the signature verifies, the cipher opens, and the payload is the one the file gives | the same |
 | The five relationship messages: an invite under each cipher, a referral, an accept, a decline | made again from the keys, the nonce and the 32 bytes of the one-time key, each is the appendix's message byte for byte. Read, each gives the digest, the nonce and the new identifier the file gives, and the referral's signature verifies under the new identifier's keys | the same |
+| The nested and the routed message | made again from the keys and the two one-time keys of each, the outer one and the inner one, each is the appendix's message byte for byte. Read, the nested one has no hops and the routed one the hop the file gives, and the inner message of each verifies under its own sender and opens to the bytes the file gives | the same |
 | The seven of those ten that are not application messages | the type is named and `Payload::application` refuses it | the same |
 | The message and the two identifiers with ML-DSA-65 and MLKEM768-X25519 keys | refused: those algorithms are not built | the same |
 
@@ -27,9 +29,13 @@ the file the reference implementation generates them into ([`tests/data/README.m
 
 - The vectors of the appendix come from the reference implementation. They show that this crate and that
   implementation agree, and not that either is right where the text could be read two ways.
-- The nested and the routed message are opened as far as the payload group. Their fields are not read.
-- The appendix has no accept of a referral, no padding message and no invite with a reply path. Those are
-  checked against the text and, for the padding message, in the exchange below.
+- The appendix gives the one-time key of the outer message of the nested and the routed vector and not of
+  the inner one. The two inner keys were printed from the reference implementation's generator, which
+  draws them from a seeded source ([`tests/data/README.md`](tests/data/README.md) has the program). With
+  them the whole message comes out byte for byte, which no other key would give.
+- The appendix has no accept of a referral, no padding message, no invite with a reply path, and no invite
+  or accept of a nested relationship. Those are checked against the text and, for the padding message and
+  the nested relationship, in the exchange below.
 
 ## The exchange with tsp_sdk
 
@@ -47,11 +53,17 @@ repository's lock files.
 | The end of that relationship, made by `tsp_sdk` | this crate's table removes the relationship, names the digest to answer with, and takes no further application message | the first command |
 | A second invite from a `tsp_sdk` store, declined by this crate | `tsp_sdk` takes the decline and holds the pair as unrelated | the second command |
 | An invite from this crate to a `tsp_sdk` store that has not seen the sender, whom the invite names by the long form of its `did:peer:4` | `tsp_sdk` resolves the sender, verifies the invite's digest and accepts. This crate's table takes the accept, and the relationship stands in both directions | both commands |
+| An invite of a nested relationship from this crate, inside the first relationship | `tsp_sdk` resolves the new identifier from the invite, finds the digest this crate holds, and accepts from a new identifier of its own. This crate's table resolves that identifier from the accept and holds the nested pair as related in both directions. It then takes `tsp_sdk`'s application message of the nested relationship | both commands |
+| An invite of a nested relationship from a `tsp_sdk` store | this crate's table resolves the new identifier and finds the digest `tsp_sdk` kept, and accepts from a new identifier. `tsp_sdk` takes the accept, and then this crate's application message of the nested relationship, from that identifier | both commands |
+| A routed message from one `tsp_sdk` store to another, through this crate | this crate's table gives the next hop, with no hop after it, and makes the message for it without reading what it passes on. The table is the same after as before. The `tsp_sdk` store at the end takes that message and opens the inner one to the bytes its source sealed | both commands |
+| A routed message from this crate to this crate, through a `tsp_sdk` store | `tsp_sdk` gives the same next hop and sends the message on. This crate's table at the end takes it as a nested message from the intermediary, and the inner one, verified under its source's keys, is the bytes that went in | both commands |
 
-**Result: each side read every message of the other, and each formed and ended a relationship the other
-began.** These rows are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commit `bfd1437`, and
-from a run on macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The job
-repeats the whole exchange on each change.
+**Result: each side read every message of the other, each formed and ended a relationship the other began,
+each accepted a nested relationship the other invited, and each sent the other's routed message on.** The
+rows of the first two stages are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commits
+`bfd1437` and `6519bfa`. The rows of nested and routed messages are from a run on macOS (Apple silicon) with
+`tsp_sdk` built there from the same commit of `tsp_sdk`, at commit `d4398cb`. The job repeats the whole
+exchange on each change.
 
 `tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
 exchange refused that invite, since this crate then read only the short form as a sender. It now reads and
@@ -63,6 +75,15 @@ writes the long form in an invite or an accept ([the guide](README.md#a-didpeer4
   only by this crate's own tests.
 - No referral is exchanged with `tsp_sdk`, and no pair of invites sent at the same time. The appendix's
   referral is made again byte for byte, and the rest is checked only by this crate's own tests.
+- The parties of the nested and the routed exchange are set as related in each store and table, and not by
+  messages: forming a relationship is what the rows above them exchange.
+- No relationship is formed over a route with `tsp_sdk`, and no invite with a reply path is exchanged. At
+  that commit a comment in `tsp_sdk` has its public functions refusing a routed message that forms a
+  relationship. That part is checked against the text and by this crate's own tests.
+- One intermediary is between the two ends in each routed exchange. Two, and a route of the destination's
+  own hops, are checked only by this crate's own tests.
+- No nested relationship inside a nested one is exchanged with `tsp_sdk`, and no decline of a nested invite.
+  The text is silent on that decline ([the guide](README.md#where-the-text-is-silent)).
 - Both sides use `did:peer:4`. `tsp_sdk` at that commit has no KERI identifier, so the form this crate writes
   one in (`urn:keri:`) and the key it seals to are checked against the protocol's text and nothing else.
 
@@ -76,10 +97,12 @@ changes one part of it, and names the reason for the refusal.
 |---|---|
 | 12 tests of the envelope, the payload, the signature group, the receiver, the sender field and the application payload, with the form of an identifier | `cargo test -p openkeri-tsp --test refusals` |
 | 16 tests of relationships: an application message before any invite, an accept that answers no invite that waits, a decline that names no digest of the relationship, a second and a replayed invite, two invites at once, a referral with and without a relationship and with a signature that does not verify, a relationship message in the clear, the layout and the digest of each message, the long form of a `did:peer:4`, and identifiers with three keys | `cargo test -p openkeri-tsp --test relationships` |
+| 6 tests of nested messages: a nested relationship formed inside one that stands and used nowhere else, the form of its invite and its accept, a nested message from a sender with no relationship, nesting inside a nested relationship down to the limit of depth and refused past it, a referral inside a nested relationship, and what an ended nested relationship leaves | `cargo test -p openkeri-tsp --test nested` |
+| 8 tests of routed messages: a relationship formed over a route of two intermediaries and answered over the reply path, a nested relationship over a route that the intermediaries cannot read, one intermediary for both ends, the form of a route, an intermediary that sends on only to a neighbour and keeps nothing, a destination that verifies the inner sender itself, whoever its intermediary is, the layout of a hop list, and a referral with a reply path | `cargo test -p openkeri-tsp --test routed` |
 | 7 tests with a KERI identifier of three keys under a weighted threshold: any two sign, one alone is refused by sender and by receiver, a rotation changes the keys that sign and the key that opens | `cargo test -p openkeri-tsp --test keri` |
 | 4 tests of `did:peer:4`: the hash, the size, and which documents are read | `cargo test -p openkeri-tsp --test peer` |
 | 2 tests inside the crate of base58 and of what follows the hash | `cargo test -p openkeri-tsp --lib` |
-| The four examples of the guide, built and run | `cargo test -p openkeri-tsp --doc` |
+| The five examples of the guide, built and run | `cargo test -p openkeri-tsp --doc` |
 
 One test is the attack the sender field is there for. Mallory lifts Alice's cipher to Bob into an envelope of
 her own and signs it. Under HPKE the cipher does not open, since it is bound to the envelope's sender. Under
@@ -96,7 +119,7 @@ again while it stands, is verified and changes nothing.
 
 | What | Command |
 |---|---|
-| 96 cases for each of eleven properties | `cargo test -p openkeri-tsp --test properties` |
+| 96 cases for each of fifteen properties | `cargo test -p openkeri-tsp --test properties` |
 
 - A message made with one to four keys, any threshold, either cipher or none, any body up to 1,500 bytes and
   any padding up to 700 opens to the same bytes, and the signatures name the keys that signed.
@@ -111,6 +134,13 @@ again while it stands, is verified and changes nothing.
   table. Whole again, it is taken.
 - Any fields after the type and the sender field of a relationship payload, signed and sealed as a good one,
   are read or refused without a panic, and a table takes none of them but a padding message.
+- A nested or routed message with any hops up to the limit, any padding and either cipher on each layer
+  opens to the same hops and the same inner message.
+- A nested message with one bit changed anywhere is refused and changes no table. Whole again, it is taken.
+- Any fields after the type and the sender field of a nested or routed payload, signed and sealed as a good
+  one, are read or refused without a panic, and change no table.
+- A routed message arrives whole through any number of intermediaries from one to six, and no intermediary's
+  table changes.
 
 ## Fuzzing
 
@@ -126,9 +156,18 @@ relationships that takes anything but an invite or a padding message, and on a r
 
 | What | Result | Command |
 |---|---|---|
-| Both targets on their seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
-| `tsp_message`, 61 seconds under libFuzzer, from the seeds | 1,964,852 runs, no finding | the `fuzz.yml` workflow, at commit `bfd1437`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
-| `tsp_payload`, its first run under libFuzzer | one finding after 3 seconds, in the target and not in the crate: the target cut its input inside a character of two bytes. The target is fixed and the input is kept ([finding 11](../fuzz/README.md#findings)). No run of the fixed target is recorded here | the same workflow, at commit `bfd1437` |
+The target `tsp_hop` does the same for a nested or routed payload: its input is the hop list, the padding
+and the message inside. The receiver's table has the sender as a neighbour. The target takes what is inside
+down to the limit of depth. It stops on a panic, on a message taken at the bottom that its world did not
+make, and on any change to the table.
+
+| What | Result | Command |
+|---|---|---|
+| The three targets on their seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
+| `tsp_message`, 61 seconds under libFuzzer, from the seeds | 2,884,225 runs, no finding | the `fuzz.yml` workflow, at commit `6519bfa`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
+| `tsp_payload`, its first run under libFuzzer | one finding after 3 seconds, in the target and not in the crate: the target cut its input inside a character of two bytes. The target is fixed and the input is kept ([finding 11](../fuzz/README.md#findings)) | the same workflow, at commit `bfd1437` |
+| `tsp_payload`, fixed, 61 seconds under libFuzzer, from the seeds | 67,845 runs, no finding | the same workflow, at commit `6519bfa` |
+| `tsp_hop` | no run under libFuzzer is recorded here: its first is on the change that adds the target | the same workflow |
 
 ## Dependencies
 

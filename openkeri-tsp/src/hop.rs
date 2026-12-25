@@ -101,14 +101,14 @@ fn wrap(
 ) -> Result<Vec<u8>> {
     // The inner message is one whole message, as its receiver will hold it to.
     Message::parse(inner)?;
-    carry(sender, receiver, hops, inner, pad, suite, once)
+    pass_on(sender, receiver, hops, inner, pad, suite, once)
 }
 
 /// As `wrap`, for an intermediary: `inner` goes on as it came, and is not looked into. The
 /// text has an intermediary not process the identifiers of the message it passes on.
 // The arguments are those of `route`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn carry(
+pub(crate) fn pass_on(
     sender: &Sender,
     receiver: &Keys,
     hops: &[Vid],

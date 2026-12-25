@@ -13,6 +13,10 @@
 //! | decline | it names a digest of the relationship, or of a referral of ours that waits | the relationship, or the referral, is removed |
 //! | application | their invite was taken, answered or not | its bytes are given |
 //! | padding | always | it is discarded |
+//! | nested | their invite was taken, answered or not | the inner message is given, for [`Table::receive_nested`] |
+//! | routed | their invite was taken, and it did not come inside another message | the next hop and the inner message are given, for [`Table::forward`] |
+//! | invite of a nested relationship | it came inside a relationship that stands in both directions | it waits for an answer |
+//! | accept of a nested relationship | it came inside the relationship our nested invite went inside | the nested relationship stands in both directions, inside that one |
 //!
 //! Anything else is refused, and the table is left as it was. The text has an endpoint drop
 //! such a message without an answer; the error names the reason, for the caller's own log.
@@ -28,8 +32,9 @@
 //!   sides hold.
 //! - **A second invite of ours is not made while the first waits.** The first is taken back
 //!   with a decline, so that the other side does not go on holding it.
-//! - **A relationship message in the clear is refused.** The text has control messages
-//!   encoded as ciphertext. A signed-only one is for a nested message, which is not built.
+//! - **A relationship message in the clear is refused**, but for the invite and the accept
+//!   of a nested relationship inside a sealed nested message. The text has control messages
+//!   encoded as ciphertext, and the invite of a nested relationship names no receiver.
 //! - **A referral is taken only over a relationship that stands in both directions**, and a
 //!   decline of it comes back over that relationship with the referral's digest.
 //! - **An application message is made only once our own invite is out.** The text forbids
@@ -45,8 +50,23 @@
 //! relationship under the short form. It writes the long form where the caller gives the
 //! sender's keys that form as their identifier.
 //!
-//! Not built: an invite that asks for its accept over a route, and relationships formed
-//! inside a nested message. Both need nested and routed messages.
+//! # Nested relationships and routes
+//!
+//! A [`Path`] is how the messages of a pair travel where they do not go straight from the
+//! one identifier to the other: inside the messages of an outer relationship, or over a
+//! route of intermediaries. These are this crate's own too:
+//!
+//! - **The relationship a message came inside is no evidence of its inner sender.** The inner
+//!   sender is verified from its own keys. The text has the same of a neighbour relationship
+//!   with an intermediary; a nested message from an endpoint looks no different.
+//! - **Messages are taken [`MAX_DEPTH`] deep**, and a hop list has at most
+//!   [`crate::MAX_HOPS`] identifiers.
+//! - **A routed message is taken from a neighbour**, not from inside another message, and
+//!   an intermediary passes the inner message on unread.
+//! - **The invite of a nested relationship is declined over the outer relationship**, by its
+//!   digest, as a referral is.
+//! - **A path outlives its relationship**, so that the decline that answers the end of one
+//!   still goes by it. A new invite between the pair replaces it.
 
 use std::collections::BTreeMap;
 
@@ -772,7 +792,7 @@ impl<R: Relationships> Table<R> {
             ));
         }
         self.sends(own(sender)?, &receiver.vid)?;
-        hop::carry(
+        hop::pass_on(
             sender,
             receiver,
             &forward.hops,
@@ -796,9 +816,9 @@ impl<R: Relationships> Table<R> {
     /// and holds it to the table as [`Table::receive`] does. `local` is `None` for the
     /// invite of a nested relationship, which names no receiver.
     ///
-    /// The sender is verified from nothing: its keys are the caller's to find, and nothing
-    /// is taken on the word of the relationship the message came inside. That one may be
-    /// with an intermediary, which only passed the message on.
+    /// The sender is verified from nothing: its keys are the caller's to find, and the
+    /// relationship the message came inside is no evidence of them. That one may be with an
+    /// intermediary, which only passed the message on.
     pub fn receive_nested(
         &mut self,
         nested: &Nested,

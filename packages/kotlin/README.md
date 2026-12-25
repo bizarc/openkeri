@@ -53,8 +53,8 @@ native library on both systems, and on `kotlinx-serialization-json`.
 From Maven Central, in Gradle:
 
 ```kotlin
-implementation("io.github.bizarc:openkeri:0.1.0") // the JVM
-implementation("io.github.bizarc:openkeri-android:0.1.0") // Android
+implementation("io.github.bizarc:openkeri:0.1.1") // the JVM
+implementation("io.github.bizarc:openkeri-android:0.1.1") // Android
 ```
 
 The JVM package holds the native library for Linux with glibc (x86-64 and ARM),

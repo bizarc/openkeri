@@ -48,7 +48,7 @@ let state = try await party.call("state", ["pre": JSON(pre)])
 For iOS and macOS, in Xcode or in a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/bizarc/openkeri-swift", from: "0.1.0")
+.package(url: "https://github.com/bizarc/openkeri-swift", from: "0.1.1")
 ```
 
 ## Build

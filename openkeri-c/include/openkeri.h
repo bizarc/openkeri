@@ -36,7 +36,7 @@ const char *openkeri_call(const char *operation, const char *arguments);
  * allowed, and does nothing. */
 void openkeri_free(const char *answer);
 
-/* The version of this library, such as "0.1.0". It is not freed. */
+/* The version of this library, such as "0.1.1". It is not freed. */
 const char *openkeri_version(void);
 
 #ifdef __cplusplus

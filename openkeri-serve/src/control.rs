@@ -113,7 +113,9 @@ mod unix {
                 let file = file.clone();
                 // A backup reads the whole store: it has a thread of its own.
                 tokio::task::spawn_blocking(move || {
-                    let Ok(stream) = stream.into_std() else { return };
+                    let Ok(stream) = stream.into_std() else {
+                        return;
+                    };
                     let _ = answer(&stream, &file);
                 });
             }
@@ -144,9 +146,9 @@ mod unix {
             Err(e) => return Err(failed(&format!("no connection to {}", socket.display()), e)),
         };
         let lost = |e| failed("the service did not answer", e);
-        let to = to.to_str().ok_or_else(|| {
-            Error(format!("{} is not a path in UTF-8", to.display()))
-        })?;
+        let to = to
+            .to_str()
+            .ok_or_else(|| Error(format!("{} is not a path in UTF-8", to.display())))?;
         stream
             .write_all(format!("{}\n", json!({"backup": to})).as_bytes())
             .map_err(lost)?;

@@ -202,6 +202,59 @@ pub fn seal(global: &crate::Global) -> Result<()> {
     Ok(())
 }
 
+/// Writes a backup of the store file ([`File::backup`]), and says at how many commits.
+pub fn backup(global: &crate::Global, to: &Path) -> Result<()> {
+    if !global.store.exists() {
+        return fail(format!("there is no store at {}", global.store.display()));
+    }
+    let commits = File::open(&global.store)?.backup(to)?;
+    let mut answer = Map::new();
+    answer.insert("store".into(), json!(global.store.display().to_string()));
+    answer.insert("backup".into(), json!(to.display().to_string()));
+    answer.insert("commits".into(), json!(commits));
+    crate::out::print(global.json, answer, |_| {
+        format!(
+            "backed up {} at {commits} commits: {}",
+            global.store.display(),
+            to.display()
+        )
+    });
+    Ok(())
+}
+
+/// Puts a backup back as the store file ([`openkeri_store::restore`]).
+pub fn restore(global: &crate::Global, from: &Path, forget: bool) -> Result<()> {
+    let done = openkeri_store::restore(from, &global.store, None, forget)?;
+    let mut answer = Map::new();
+    answer.insert("store".into(), json!(global.store.display().to_string()));
+    answer.insert("backup".into(), json!(from.display().to_string()));
+    answer.insert("commits".into(), json!(done.commits));
+    answer.insert("held".into(), json!(done.backup));
+    answer.insert("latest".into(), json!(done.latest));
+    answer.insert("forgotten".into(), json!(done.forgotten));
+    crate::out::print(global.json, answer, |_| {
+        let mut text = format!(
+            "restored {} from {}: the backup held {} commits, and the store is at {}",
+            global.store.display(),
+            from.display(),
+            done.backup,
+            done.commits
+        );
+        if !done.latest {
+            text.push_str(&match done.forgotten {
+                Some(forgotten) => {
+                    format!("\n{forgotten} commits made after the backup are forgotten")
+                }
+                None => "\nnothing showed how far the store had come: what it took after the \
+                         backup is forgotten"
+                    .to_string(),
+            });
+        }
+        text
+    });
+    Ok(())
+}
+
 /// The keeper's stored form, where the file holds a keeper.
 pub fn stored_keeper(file: &File) -> Result<Option<wipe::Json>> {
     match file.get(KEEPER, b"keeper")? {

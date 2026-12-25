@@ -730,3 +730,55 @@ fn a_closed_pipe_is_no_crash() {
     let shown = json(&openkeri(&store, &["id", "show", "alice", "--json"]));
     assert_eq!(shown["sn"], 1, "{shown}");
 }
+
+/// Step 11, item 1: the store is backed up to a file and put back. A backup behind the store
+/// is put back only with `--forget`, and the identifier is then as the backup held it.
+#[test]
+fn a_store_is_backed_up_and_put_back() {
+    let dir = dir();
+    let store = dir.join("controller.redb");
+    let kept = dir.join("kept.backup");
+    let kept = kept.to_str().unwrap();
+    openkeri(&store, &["keeper", "new", "--tier", "test"]);
+    let made = json(&openkeri(&store, &["id", "new", "alice", "--json"]));
+    let backed = json(&run(&store, None, &["backup", kept, "--json"], None));
+    assert_eq!(backed["backup"], kept);
+    let held = backed["commits"].as_u64().unwrap();
+
+    // Put back at once, it is the latest: nothing is forgotten.
+    let same = json(&run(&store, None, &["restore", kept, "--json"], None));
+    assert_eq!(same["latest"], true);
+    assert_eq!(same["commits"], held);
+
+    json(&openkeri(&store, &["id", "rotate", "alice", "--json"]));
+    let behind = refused(&run(&store, None, &["restore", kept], None));
+    assert!(behind.contains("--forget"), "{behind}");
+    let shown = json(&run(&store, None, &["id", "show", "alice", "--json"], None));
+    assert_eq!(shown["sn"], 1);
+
+    let back = json(&run(
+        &store,
+        None,
+        &["restore", kept, "--forget", "--json"],
+        None,
+    ));
+    assert_eq!(back["latest"], false);
+    assert_eq!(back["held"], held);
+    assert!(back["commits"].as_u64().unwrap() > held);
+    assert!(back["forgotten"].as_u64().unwrap() > 0);
+    let shown = json(&run(&store, None, &["id", "show", "alice", "--json"], None));
+    assert_eq!(shown["pre"], made["pre"]);
+    assert_eq!(shown["sn"], 0);
+    // The keeper came back with it: the identifier rotates again.
+    let rotated = json(&openkeri(&store, &["id", "rotate", "alice", "--json"]));
+    assert_eq!(rotated["outcome"], "accepted");
+
+    // A backup is not a store.
+    let not = refused(&run(
+        std::path::Path::new(kept),
+        None,
+        &["id", "show", "alice"],
+        None,
+    ));
+    assert!(not.contains("is a backup"), "{not}");
+}

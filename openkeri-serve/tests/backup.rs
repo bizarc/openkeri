@@ -145,9 +145,19 @@ async fn a_running_witness_is_backed_up_and_put_back() {
     assert_eq!(counter(&running, "openkeri_store_restores{").await, 0);
 
     // Nothing is put back under a running service.
-    let held = binary(vec!["restore".into(), file.clone(), kept.clone(), "--forget".into()]).await;
+    let held = binary(vec![
+        "restore".into(),
+        file.clone(),
+        kept.clone(),
+        "--forget".into(),
+    ])
+    .await;
     assert!(!held.status.success());
-    assert!(text(&held.stderr).contains("held by a process"), "{}", text(&held.stderr));
+    assert!(
+        text(&held.stderr).contains("held by a process"),
+        "{}",
+        text(&held.stderr)
+    );
     running.stop().await;
     assert!(!socket.exists(), "a stopped service leaves no socket");
 
@@ -156,10 +166,19 @@ async fn a_running_witness_is_backed_up_and_put_back() {
     assert!(!refused.status.success());
     let why = text(&refused.stderr);
     assert!(why.contains("forgets") && why.contains("--forget"), "{why}");
-    let done = binary(vec!["restore".into(), file.clone(), kept.clone(), "--forget".into()]).await;
+    let done = binary(vec![
+        "restore".into(),
+        file.clone(),
+        kept.clone(),
+        "--forget".into(),
+    ])
+    .await;
     assert!(done.status.success(), "{}", text(&done.stderr));
     let said = text(&done.stdout);
-    assert!(said.contains("are forgotten") && said.contains("tell the controllers"), "{said}");
+    assert!(
+        said.contains("are forgotten") && said.contains("tell the controllers"),
+        "{said}"
+    );
 
     // It starts even at the position known before: the count went on past it.
     let mut settings = settings;
@@ -193,7 +212,10 @@ async fn a_stopped_service_is_backed_up_from_its_file() {
     // The store is damaged: the backup is at the seal's count, so it is the latest.
     let bytes = std::fs::read(&settings.store).unwrap();
     std::fs::write(&settings.store, &bytes[..bytes.len() / 2]).unwrap();
-    run(Kind::Witness, &settings).await.err().expect("a store cut short");
+    run(Kind::Witness, &settings)
+        .await
+        .err()
+        .expect("a store cut short");
     let done = restore(&settings, &kept, false).unwrap();
     assert!(done.latest);
     assert_eq!(done.commits, position.commits);
@@ -215,7 +237,10 @@ async fn an_older_copy_is_refused_at_a_known_position() {
     let running = run(Kind::Witness, &settings).await.unwrap();
     post(&running, &icp).await;
     running.stop().await;
-    let older = (std::fs::read(&settings.store).unwrap(), std::fs::read(&seal).unwrap());
+    let older = (
+        std::fs::read(&settings.store).unwrap(),
+        std::fs::read(&seal).unwrap(),
+    );
 
     let running = run(Kind::Witness, &settings).await.unwrap();
     post(&running, &one).await;

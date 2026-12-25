@@ -239,6 +239,81 @@
       "expect": {
         "signatures": "${rotSigned.signatures}"
       }
+    },
+    {
+      "id": "passcode2",
+      "title": "A key pair from a new passcode",
+      "note": "The holder changes the passcode.",
+      "operation": "keep.passcode",
+      "arguments": {
+        "passcode": "zyxwvutsrqponmlkjihgf",
+        "tier": "test"
+      }
+    },
+    {
+      "id": "protectAgain",
+      "title": "Put the keeper under the new passcode",
+      "note": "Every secret is sealed again, to the new pair's key.",
+      "operation": "party.keeper.protect",
+      "arguments": {
+        "party": "${reopened.party}",
+        "keeper_seed": "${passcode2.seed}"
+      },
+      "expect": {
+        "aeid": "${passcode2.key}"
+      }
+    },
+    {
+      "id": "recordsAgain",
+      "title": "The party as it is stored now",
+      "note": "The records after the change.",
+      "operation": "party.export",
+      "arguments": {
+        "party": "${reopened.party}"
+      }
+    },
+    {
+      "id": "oldPasscode",
+      "title": "Open the new records with the old passcode",
+      "note": "The old passcode no longer opens them.",
+      "operation": "party.open",
+      "arguments": {
+        "records": "${recordsAgain.records}",
+        "own": [
+          "${icp.pre}"
+        ],
+        "keeper_seed": "${passcode.seed}"
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "id": "newPasscode",
+      "title": "Open the new records with the new passcode",
+      "note": "The keeper gives the same signature as before.",
+      "operation": "party.open",
+      "arguments": {
+        "records": "${recordsAgain.records}",
+        "own": [
+          "${icp.pre}"
+        ],
+        "keeper_seed": "${passcode2.seed}"
+      }
+    },
+    {
+      "id": "signsStill",
+      "title": "The keeper signs under the new passcode",
+      "note": "The keys did not change. Only what seals them did.",
+      "operation": "party.keeper.sign",
+      "arguments": {
+        "party": "${newPasscode.party}",
+        "pre": "${icp.pre}",
+        "text": "${rot.event}"
+      },
+      "expect": {
+        "signatures": "${rotSigned.signatures}"
+      }
     }
   ]
 }

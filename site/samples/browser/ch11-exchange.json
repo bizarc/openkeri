@@ -760,14 +760,16 @@
     {
       "id": "grantTaken",
       "title": "The employer takes the grant",
-      "note": "Checked against the holder's log.",
+      "note": "The degree that the grant embeds is taken first, and held. The grant is then checked against the holder's log.",
       "operation": "party.take",
       "arguments": {
         "party": "${employer.party}",
         "stream": "${grantSigned.message}"
       },
       "expect": {
-        "taken.0.outcome": "checked"
+        "taken.0.outcome": "held",
+        "taken.0.part_of": "${grant.said}",
+        "taken.1.outcome": "checked"
       }
     },
     {

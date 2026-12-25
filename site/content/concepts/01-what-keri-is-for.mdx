@@ -74,7 +74,7 @@ The regulator asks four questions.
 3. Does the company's own credential come from an issuer the regulator accepts?
 4. Has any credential in the chain been withdrawn?
 
-The verifiable LEI (vLEI) of the Global Legal Entity Identifier Foundation works this way. Approved issuers give credentials to registered companies, and further credentials name the people who act for each company. Chapters [7](/chapters/issue-a-credential/), [8](/chapters/registries/) and [9](/chapters/verify-a-chain/) build a chain like this and break it in each of these ways.
+The verifiable LEI (vLEI) of the Global Legal Entity Identifier Foundation works this way. Approved issuers give credentials to registered companies, and further credentials name the people who act for each company. The sibling crate `openkeri-vlei` decides whether a credential is a valid vLEI by the rules of that framework, and says which rule failed. Chapters [7](/chapters/issue-a-credential/), [8](/chapters/registries/) and [9](/chapters/verify-a-chain/) build a chain like this and break it in each of these ways.
 
 ### A department signs for an organization
 

@@ -67,13 +67,15 @@ In the JSON interface a keeper belongs to a party. The steps give a party a keep
 
 "Open the records with no passcode" is refused: `the keeper is under protection and needs the seed of its aeid`. With the passcode's seed the records open, and the keeper gives the same signature as before.
 
-Unlike the Rust sample, the page puts the keeper under protection in the call that makes it, because `party.keeper` makes a new keeper each time it is called.
+The page puts the keeper under protection in the call that makes it. `party.keeper.protect` does what `Keeper::protect` does for a keeper that already holds keys, and the last six steps use it to change the passcode. Every secret is sealed again to the new pair's key, and `aeid` is that key. The records then open with the new passcode only, and the keeper gives the same signature as before: the keys did not change.
 
 Try a change. In the step "A key pair from a passcode", change one character of the passcode and run all the steps again. Every identifier and signature is the same, since they come from the salt. The `aeid` differs, and so does every cipher in the records.
 
 ## What is Rust only
 
-In release 0.9.5 the JSON interface does not put a keeper that already holds keys under protection: that is `Keeper::protect`. It also has no call that asks whether a retired key is still held.
+In release <Release /> the JSON interface has no call that asks whether a retired key is still held.
+
+The sibling crate `openkeri-cli` keeps keys this way from the command line. Its binary, `openkeri`, makes and rotates identifiers with a keeper sealed under a passcode. The [crates page](/reference/crates/) lists it.
 
 ## What you ran
 
@@ -81,5 +83,6 @@ In release 0.9.5 the JSON interface does not put a keeper that already holds key
 - An old key that is erased and then made again from the salt.
 - A stored keeper with every secret encrypted, opened only with its passcode.
 - A keeper in the browser that makes, rotates and signs, and records that open only with the passcode.
+- A change of passcode, after which the old one opens nothing.
 
 Next: [Store logs: the storage trait and `openkeri-store`](/chapters/store-logs/).

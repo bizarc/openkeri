@@ -18,6 +18,7 @@ export interface NavSection {
 
 export const REFERENCE: NavItem[] = [
   { href: "/reference/modules/", title: "Modules and features" },
+  { href: "/reference/crates/", title: "The crates" },
   { href: "/reference/json-interface/", title: "The JSON interface" },
   { href: "/reference/conformance/", title: "Conformance" },
   ...SPECIFICATIONS.map((slug) => ({

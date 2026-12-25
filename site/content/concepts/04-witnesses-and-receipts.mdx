@@ -25,7 +25,7 @@ openkeri also holds the two roles the specification names for that evidence. A j
 
 ## What openkeri does and does not do
 
-openkeri holds each of these parts as a state machine. A witness, a watcher or a controller is given a message and says what follows. The core crate opens no connection and runs no service. The [roadmap](/reference/roadmap/) says where transport and the services that run stand.
+openkeri holds each of these parts as a state machine. A witness, a watcher or a controller is given a message and says what follows. The core crate opens no connection and runs no service. The sibling crate `openkeri-net` carries the messages over HTTP, HTTPS and TCP, and `openkeri-serve` runs a witness and a watcher as services. The [crates page](/reference/crates/) lists them.
 
 - `kel` counts receipts against the witness threshold.
 - `witness` holds the witness's part.

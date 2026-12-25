@@ -62,7 +62,7 @@ A message is answered once, so a second `admit` for the same grant is refused.
 
 The steps run the same three parts. The employer is a party: it keeps the four logs, the endpoint records and the exchange between calls. The other three parties are played by their seeds, as in earlier chapters.
 
-Most of the 71 steps come in threes: write a message, sign it, attach the signature.
+Most of the 70 steps come in threes: write a message, sign it, attach the signature.
 
 <Run sample="ch11-exchange" />
 
@@ -74,6 +74,8 @@ Most of the 71 steps come in threes: write a message, sign it, attach the signat
 
 "The employer checks the reply" gives the outcome `checked`, and `by` names the holder.
 
+"The employer takes the grant" lists two outcomes. The degree that the grant embeds is taken first, with the outcome `held` and the grant's digest in `part_of`. The grant itself is then `checked`.
+
 "The employer verifies what it was granted" gives a report that is ok.
 
 "The exchange, in order" lists five messages, and `step` is `/ipex/admit`.
@@ -84,7 +86,7 @@ Try a change. In the step "The employer holds the other three logs", take `${hol
 
 ## What is Rust only
 
-In release 0.9.5 the JSON interface has no operation that makes the metadata form of a credential, so an offer that hides the credential's digest is shown as Rust.
+In release <Release /> the JSON interface has no operation that makes the metadata form of a credential, so an offer that hides the credential's digest is shown as Rust.
 
 ## What you ran
 

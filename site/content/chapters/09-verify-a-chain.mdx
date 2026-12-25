@@ -75,6 +75,20 @@ Read four answers.
 
 "The chain after the fork" has `issuer_duplicitous` true in the degree's report and false in the position's. The employer's log is sound. The position fails because of the log it depends on.
 
+### Whose chain it is
+
+A report that is ok says that the chain holds. It does not say that the issuer is one you rely on: anyone can make an identifier, a registry and a chain of their own. In "One call verifies the chain", read `unchecked`. Its first line says that no trusted root was checked.
+
+The next two steps give `verify` the argument `trusted`: the identifiers of the issuers that this verifier trusts.
+
+"The chain, with the employer trusted" is ok, and `trusted` in the report names the employer. The employer issued the position.
+
+"The chain, with the college trusted" is not ok: `The credential does not lead back to a trusted issuer.` The report on the degree, under the edge, names the college in `trusted`. The position does not lead back to it. This degree names no recipient, so the edge only points at it, and anyone can point at a credential of another party. An edge gives the issuer authority when the far credential was issued to that issuer.
+
+`unchecked` also says that no schemas were given, and that the verifier does not say when it last asked for each registry. The argument `asked` gives those times, and the report then says how old its word on revocation is.
+
+In Rust, `verify::credential_under` takes the same two things in a `Policy`.
+
 Try a change. In the step "The position, with an edge to the degree", add `"o": "NOT"` beside `"n"` in the edge. The first check then fails, and the check after the revocation passes.
 
 ## What is Rust only
@@ -87,5 +101,6 @@ The JSON interface verifies chains, forks and revocations, so most of this chapt
 - One call that verifies the chain with no keys.
 - Four ways the chain fails: a credential not handed over, a revocation, a fork, and a forged issuance with a key that was rotated away.
 - An edge with `NOT`, which holds when the far credential fails.
+- The same chain with a trusted issuer named, once ok and once not.
 
 Next: [Disclose less: compact, partial and selective disclosure, bulk issuance](/chapters/disclose-less/).

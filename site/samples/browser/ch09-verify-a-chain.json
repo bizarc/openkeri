@@ -406,6 +406,65 @@
       }
     },
     {
+      "id": "trustedEmployer",
+      "title": "The chain, with the employer trusted",
+      "note": "The verifier names the issuer it trusts. The employer issued the position, so the position leads back to it.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}"
+        ],
+        "credentials": [
+          "${degree.credential}",
+          "${position.credential}"
+        ],
+        "check": [
+          "${position.said}"
+        ],
+        "trusted": [
+          "${employerIcp.pre}"
+        ]
+      },
+      "expect": {
+        "reports.0.ok": true,
+        "reports.0.trusted": "${employerIcp.pre}"
+      }
+    },
+    {
+      "id": "trustedCollege",
+      "title": "The chain, with the college trusted",
+      "note": "The degree leads back to the college. The position does not: its edge points at the degree, which gives the employer no authority.",
+      "operation": "verify",
+      "arguments": {
+        "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
+        "registry_events": [
+          "${collegeRegistry.event}",
+          "${degreeIssue.event}",
+          "${employerRegistry.event}",
+          "${positionIssue.event}"
+        ],
+        "credentials": [
+          "${degree.credential}",
+          "${position.credential}"
+        ],
+        "check": [
+          "${position.said}"
+        ],
+        "trusted": [
+          "${collegeIcp.pre}"
+        ]
+      },
+      "expect": {
+        "reports.0.ok": false,
+        "reports.0.problems.0": "The credential does not lead back to a trusted issuer.",
+        "reports.0.edges.0.report.trusted": "${collegeIcp.pre}"
+      }
+    },
+    {
       "id": "missing",
       "title": "The degree is not handed over",
       "note": "The verifier cannot follow the edge, and the position fails.",

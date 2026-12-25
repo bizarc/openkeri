@@ -1,0 +1,68 @@
+---
+title: "Send messages over a network"
+description: "Serve three witnesses over HTTP, find them by URL, gather their receipts, and read the log back from one of them."
+---
+
+## From data to connections
+
+The core crate opens no connection. In chapter 5 the controller's round named each visit, and the sample made the visit as a function call. In chapter 11 an introduction was a URL that the sample never fetched.
+
+The sibling crate `openkeri-net` makes those visits. It has a client, servers for HTTP, HTTPS and TCP, and hosts that put a witness or a watcher behind a server. The core crate still decides what to send and what an answer means, and it verifies every answer before it takes it.
+
+This chapter runs the round of chapter 5 again, with each witness a server on this machine.
+
+## In Rust
+
+The sample needs two more crates: `openkeri-net`, and `tokio` for the runtime that the connections run on.
+
+```toml
+[dependencies]
+openkeri = "0.14"
+openkeri-net = "0.12"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+```
+
+<Sample name="ch16_over_a_network" />
+
+### A witness behind a server
+
+`start` binds a port that the system picks, on the loopback address. `WitnessHost` holds the witness of chapter 5 and its endpoint records, and `serve` answers HTTP requests on the listener through it.
+
+The witness then signs a reply that says where it is: its identifier, the scheme `http` and its URL. Chapter 11 called this a signed address. The host keeps it in its endpoint records and gives it out when it is asked for an introduction.
+
+### An introduction is fetched
+
+The controller is given one URL for each witness, of the form `/oobi/{witness}/controller`. `Client::introduce` fetches it. The answer is the witness's signed reply, and `introduce` verifies it before the endpoint records take it.
+
+The sample prints, for each witness, that one endpoint was found and that its URL is the one the witness was served at. From here on the controller reaches a witness by its identifier, and the endpoint records give the URL.
+
+### The round, over HTTP
+
+`Promulgation::start` plans the round as before. `Client::promulgate` makes every visit: it sends each request, hands the answer back to the round, and takes each receipt into the controller's log.
+
+The round takes five visits for three witnesses, as in chapter 5. After it, `witnessed` is true and the controller holds three receipts.
+
+### A validator asks a witness
+
+A validator that knows a witness's URL asks it for the identifier's log with `Client::log`. The witness sends one message: the inception with its three receipts.
+
+The client hands the messages over as they came. The validator's own log verifies each one with `receive`, so the validator does not rely on the witness that sent them. Its tally reads three receipts against a threshold of two.
+
+`Client::receipts` asks for every receipt a witness holds for one event. For event 0 the answer carries three. For event 7, which the log does not have, the answer is `None`.
+
+The last line asks for a log that the witness does not hold. The witness answers with the status 404, and the client gives that as an error.
+
+## Other transports
+
+`serve` speaks HTTPS when it is given a TLS configuration, and a client trusts the roots of Mozilla's program unless it is given others. `tcp::serve` takes a plain stream and answers on the same connection. A URL's scheme says which one a client uses.
+
+A server keeps to limits: the size of a body, the number of connections at once, and how long a slow peer may take. The [page of `openkeri-net`](/reference/crates/openkeri-net/) lists them.
+
+## What you ran
+
+- Three witnesses, each behind an HTTP server on this machine.
+- An introduction fetched from a URL and verified.
+- The controller's round in five visits, each an HTTP request.
+- A validator that reads the log from one witness and verifies it for itself.
+
+Next: [Work from the command line](/chapters/the-command-line/).

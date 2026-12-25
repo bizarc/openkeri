@@ -1,0 +1,12 @@
+witnesses served      3
+introduced to 0       1 endpoint, the URL it was served at: true
+introduced to 1       1 endpoint, the URL it was served at: true
+introduced to 2       1 endpoint, the URL it was served at: true
+visits made           5
+witnessed             true
+the controller holds  3 receipts of 3
+messages in the log   1
+the validator holds   3 receipts, threshold 2
+receipts for event 0  3
+receipts for event 7  None
+a stranger's log      the answer is status 404: no log of DP0XJDhaoMdbZPt4zWAvodmR_ev3axPFjtcC6sg16fYY is held from sequence number 0

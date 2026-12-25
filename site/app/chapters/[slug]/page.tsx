@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { DocShell } from "@/components/DocShell";
 import { page, pages } from "@/lib/content";
 import { render } from "@/lib/mdx";
+import { partOf } from "@/lib/nav";
 import { extractToc } from "@/lib/toc";
 
 type Params = { slug: string };
@@ -25,7 +26,7 @@ export default async function ChapterPage({ params }: { params: Promise<Params> 
   return (
     <DocShell
       href={found.href}
-      eyebrow={`Step by step · Chapter ${found.order} of ${all.length}${found.status === "planned" ? " · Planned" : ""}`}
+      eyebrow={`${partOf(found.order).title} · Chapter ${found.order} of ${all.length}${found.status === "planned" ? " · Planned" : ""}`}
       title={found.title}
       lead={found.description}
       toc={extractToc(found.body)}

@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { DocShell } from "@/components/DocShell";
 import { Rendered } from "@/components/Rendered";
 import { mdxComponents as M } from "@/components/docs/mdx-components";
-import { crates } from "@/lib/crates";
-import { sourceUrl } from "@/lib/repo";
+import Link from "next/link";
+import { crateHref, crates } from "@/lib/crates";
 
 export const metadata: Metadata = {
   title: "The crates",
@@ -32,9 +32,9 @@ export default function CratesPage() {
           {all.map((crate) => (
             <tr key={crate.name}>
               <M.td>
-                <M.a href={sourceUrl(crate.readme)}>
+                <Link href={crateHref(crate)} className="font-medium text-accent-text underline underline-offset-2">
                   <M.code>{crate.name}</M.code>
-                </M.a>
+                </Link>
               </M.td>
               <M.td className="font-mono whitespace-nowrap">{crate.version}</M.td>
               <M.td>
@@ -51,9 +51,8 @@ export default function CratesPage() {
         </tbody>
       </M.table>
       <M.p>
-        Each name leads to the README of the crate, which says how to use it. The versions are those of the commit this
-        site is built from. The chapters of this site teach the core crate, and chapter 14 uses{" "}
-        <M.code>openkeri-store</M.code>.
+        Each sibling crate has a page here, rendered from its README. The versions are those of the commit this site is
+        built from.
       </M.p>
     </DocShell>
   );

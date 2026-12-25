@@ -1,0 +1,91 @@
+---
+title: "Decide whether a credential is a valid vLEI"
+description: "Hold a chain of credentials to the rules of GLEIF's governance framework with `openkeri-vlei`, and read which rule failed."
+---
+
+## A chain, and what it is for
+
+Chapter 9 verified a chain of credentials: the signatures, the digests, the registries and the edges. The core crate does not ask what the chain is for.
+
+A verifiable LEI (vLEI) is a chain with a meaning. It says that a person holds a role at a legal entity, and that the entity has a registered identifier, its LEI. GLEIF's governance framework states the rules: which credential may hang from which, who may issue each, what the fields must agree on, and how the issuers keep their keys.
+
+The sibling crate `openkeri-vlei` holds a credential to those rules. It takes openkeri's verification and adds the framework, and the policy of whoever relies on the credential. The answer is a verdict that names each rule and the first that failed.
+
+## In Rust
+
+The sample needs one more crate:
+
+```toml
+[dependencies]
+openkeri = "0.14"
+openkeri-vlei = "0.1"
+```
+
+<Sample name="ch19_a_valid_vlei" />
+
+### The chain
+
+A vLEI chain has five parties. GLEIF's root delegates an external identifier. That identifier issues a credential to a qualified issuer, the QVI. The QVI issues one to a legal entity. For a person's official role, the legal entity issues an authorization to the QVI, and the QVI issues the role credential to the person.
+
+The sample does not build this chain step by step. It takes the chain that the tests of `openkeri-vlei` make in memory, which keeps every rule. Chapters 6 to 9 run each step that makes it: delegation, groups, registries, credentials and edges.
+
+### The verifier names the root
+
+`Policy::new` takes the roots that the verifier trusts. A root is two things: the root identifier, and the external identifiers under it that may issue a QVI's credential. The verifier names both. The root delegates other identifiers too, and a log does not show which is which. The crate holds no list of trusted identifiers.
+
+### The verdict
+
+`judge` is given the role credential, what the verifier holds, and the policy. The first line of the output is the verdict: valid, of the type `oor`, for the LEI of the legal entity, with the role.
+
+`facts` holds what a valid vLEI says. Where the verdict is not valid, `facts` is empty, so a program cannot use what a refused credential says.
+
+The second line is the chain that the verdict found, from the QVI's credential down. The third is the count of checks: each rule against each credential of the chain.
+
+The lines after that are `unchecked`: what the verdict does not vouch for, in words. No one said when the registries were last asked. No one showed that the party that presents the credential controls the holder's identifier. GLEIF's register was not asked whether the LEI is active.
+
+### A policy that asks for more
+
+A policy can narrow what the verifier accepts: the types, the roles, the LEIs.
+
+The policy `chief` accepts the type `oor` with the role `Chief Executive Officer`, and the credential is valid under it. The policy `finance` asks for another role, and the verdict is refused by the rule `accepted-role`. The chain is sound. The credential is not the one this verifier asked for.
+
+### Another root
+
+The next policy names other identifiers as its root. The chain is the same, and the verdict is refused by the rule `external-issuer`: the issuer of the QVI's credential is no external identifier that the policy names.
+
+Chapter 9 showed the same idea with `trusted`. A chain that holds says nothing about whose chain it is.
+
+### How old the word on revocation is
+
+A verifier holds a copy of each registry. A copy does not say that it is the latest one, and a revocation made since does not show in it.
+
+`max_age` sets how old that copy may be. The verifier says when it last asked each registry, and what the time is now. The crate reads no clock. With the registries asked 30 minutes ago and a limit of one hour, the credential is valid, and `state_as_of` gives the time of the oldest answer. With no time given, the rule `state-age` refuses it.
+
+### A revocation in the chain
+
+The QVI then revokes the legal entity's credential. The role credential below it is still issued in its own registry, and it is no longer a valid vLEI: the rule `not-revoked` refuses it, with the date that the revocation states. `revoked` lists the one revoked credential.
+
+The QVI's own credential is above the revocation, and it is still valid.
+
+## From the command line
+
+`openkeri vlei verify` does the same with the command line of chapter 17. The verifier takes in the root's log, then names the root and the external identifier:
+
+```sh
+openkeri log import root.cesr
+openkeri vlei verify oor.cesr --root <GLEIF root> --external <GEDA>
+```
+
+## What a production vLEI must have
+
+The crate applies the framework strictly, whoever issued the credential. The [page of `openkeri-vlei`](/reference/crates/openkeri-vlei/#what-a-production-vlei-must-have) lists what a credential must have to be valid, each rule, and what the crate leaves to the caller.
+
+## What you ran
+
+- A role credential judged as a valid vLEI, with its type, LEI and role.
+- Two policies that ask for a role: one that the credential meets, and one that it does not.
+- The same chain refused under another root.
+- A limit on the age of a registry's state, met and not met.
+- A revocation above the credential, which refuses it.
+
+Next: [Call openkeri from other languages](/chapters/from-other-languages/).

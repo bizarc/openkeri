@@ -17,6 +17,11 @@ static files (`next build` writes `out/`), so any static host serves it.
   `samples/rust/examples/`, and the output beside it is the file of the same
   name in `samples/rust/expected/`. CI compiles each sample against the crate
   at the commit and holds its output to that file.
+- **Every shell session ran.** A chapter's session is a file in
+  `samples/shell/`, and the page shows the file of the same name in
+  `samples/shell/expected/`: the commands and what each answered. CI runs
+  each file with `openkeri` and `openkeri-serve` built at the commit and
+  holds the session to that text.
 - **Every browser step ran.** A chapter's browser steps are a file in
   `samples/browser/`: a list of calls to the JSON interface, with what each
   must answer. CI runs each file in Node against the released WebAssembly
@@ -33,12 +38,16 @@ static files (`next build` writes `out/`), so any static host serves it.
 | path | holds |
 |---|---|
 | `content/concepts/`, `content/chapters/` | the pages, as MDX named `NN-slug.mdx`. A file is in the navigation by existing. `status: planned` in the front matter marks a chapter that has a title and one paragraph |
+| `lib/nav.ts` | the navigation. `PARTS` puts each chapter in a part by its number: the core, "Run it" and "Build on it". Only the chapters of the first part have browser steps |
+| `lib/crates.ts`, `lib/packages.ts`, `lib/readme.ts` | the sibling crates and the packages for other languages, each with a page rendered from its README. A package is listed by having a directory in `../packages/` |
 | `samples/rust/` | a Cargo package of its own, outside the crate's workspace, with the crate as a path dependency |
+| `samples/shell/` | the shell sessions, as blocks of commands with an empty line between them. `scripts/run-shell-samples.sh` says how a block is shown and run |
 | `samples/browser/` | the browser steps, and the first call from Node |
 | `app/`, `components/`, `lib/` | the pages and what renders them. `lib/repo.ts` reads the repository's files |
 | `scripts/` | the fetch, the sample runners and the checks |
 
 In MDX, `<Sample name="..."/>` shows a Rust sample with its output,
+`<Session name="..."/>` shows a shell session,
 `<Run sample="..."/>` shows browser steps a reader can change and run,
 `<File path="..."/>` shows a file of the site, `<Install kind="..."/>`
 shows the install lines, and `<Release />` writes the release in
@@ -52,6 +61,7 @@ npm ci
 npm run dev                      # http://localhost:3210
 npm run build                    # writes out/
 scripts/run-rust-samples.sh      # the Rust samples against the crate here
+scripts/run-shell-samples.sh     # the shell sessions with the binaries built here
 npm run samples:browser          # the browser steps against the release
 node scripts/check-install.mjs   # the install lines
 npm run check:prose && npm run lint

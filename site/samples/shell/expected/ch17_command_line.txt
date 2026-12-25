@@ -1,0 +1,94 @@
+# The store file, and the passcode that seals its keeper.
+$ export OPENKERI_STORE=controller.redb
+  printf '0123456789abcdefghijk\n' > passcode
+  export OPENKERI_PASSCODE_FILE=passcode
+
+# A keeper. The salt is fixed here so that the page shows the same keys each time.
+$ openkeri keeper new --salt 0AAwMTIzNDU2Nzg5YWJjZGVm
+store   controller.redb
+sealed  true
+tier    low
+aeid    BMbZTXzB7LmWPT2TXLGV88PQz5vDEM2L2flUs2yxn3U9
+
+# An identifier, by an alias.
+$ openkeri id new alice
+alias       alice
+identifier  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+sn          0
+event       EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+keys        DBwrIqj7Lz2AaX2L1mJoBUw-DDU_-aMvYC4Px8p4hQlX
+next        EL4ZSUMENj1txshJyxryaOH9AbQsBqKzK0tZG6iuQBR5
+outcome     accepted
+
+# Rotate its keys, then anchor a digest in its log.
+$ openkeri id rotate alice
+alias       alice
+identifier  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+sn          1
+event       EHZ_RvY2HDMvdhd0KxMXAxuSIKuicOqq5Po4EqIp4MTh
+keys        DOtc_nNM8SP1S9LjJROrpSwqen35pFdA5z4zHEWtIKQ2
+next        EEsrfAVsyEWPNl3Woeb5E0E9Ke04yGXL0f4OzkjHGtdq
+outcome     accepted
+
+$ openkeri id interact alice --data '[{"d":"EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1"}]'
+alias       alice
+identifier  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+sn          2
+event       EPlsCEwAAre2kUVM-NUWIbI9eguBmWVRQDMa6_NXl0Rs
+outcome     accepted
+
+$ openkeri id show alice
+identifier         EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+alias              alice
+sn                 2
+keys               DOtc_nNM8SP1S9LjJROrpSwqen35pFdA5z4zHEWtIKQ2
+witnesses          none
+witness threshold  0
+delegator          none
+duplicitous        false
+events
+     0  icp  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+     1  rot  EHZ_RvY2HDMvdhd0KxMXAxuSIKuicOqq5Po4EqIp4MTh
+     2  ixn  EPlsCEwAAre2kUVM-NUWIbI9eguBmWVRQDMa6_NXl0Rs
+
+$ openkeri keeper show
+store        controller.redb
+sealed       true
+tier         low
+aeid         BMbZTXzB7LmWPT2TXLGV88PQz5vDEM2L2flUs2yxn3U9
+identifiers  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+
+# Give the log out as a stream.
+$ openkeri log export alice --out alice.cesr
+
+$ openkeri stream annotate alice.cesr | head -n 12
+
+{"v":"KERI10JSON00012b_","t":"icp","d":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","i":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","s":"0","kt":"1","k":["DBwrIqj7Lz2AaX2L1mJoBUw-DDU_-aMvYC4Px8p4hQlX"],"nt":"1","n":["EL4ZSUMENj1txshJyxryaOH9AbQsBqKzK0tZG6iuQBR5"],"bt":"0","b":[],"c":[],"a":[]}
+-AAB  # controller indexed signatures, count 1
+  AADTy550oY8QOyHfpHQmCPEy5pbyvXs-tf_DdtKfM6Gz6RsnlzuARhgs1siJVxWSQnFpF27JxvL65Kov_2mVeWwD  # code A, index 0
+{"v":"KERI10JSON000160_","t":"rot","d":"EHZ_RvY2HDMvdhd0KxMXAxuSIKuicOqq5Po4EqIp4MTh","i":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","s":"1","p":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","kt":"1","k":["DOtc_nNM8SP1S9LjJROrpSwqen35pFdA5z4zHEWtIKQ2"],"nt":"1","n":["EEsrfAVsyEWPNl3Woeb5E0E9Ke04yGXL0f4OzkjHGtdq"],"bt":"0","br":[],"ba":[],"a":[]}
+-AAB  # controller indexed signatures, count 1
+  AABUjqXHz3av8YttF5Lew9UzLHqeItCpuyJa1xSiqkhJOvOfZgtIMxoCiSiz0eBlhvqUbMvJqxoFKYlqIdhq77QN  # code A, index 0
+{"v":"KERI10JSON0000ff_","t":"ixn","d":"EPlsCEwAAre2kUVM-NUWIbI9eguBmWVRQDMa6_NXl0Rs","i":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","s":"2","p":"EHZ_RvY2HDMvdhd0KxMXAxuSIKuicOqq5Po4EqIp4MTh","a":[{"d":"EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1"}]}
+-AAB  # controller indexed signatures, count 1
+  AABA533rb6kpsmHL8PfFRTAIhCtYHk74GMXX2vasMLpiaxKK35lBPO25lX-kD8p5H3QR_cl86Ok_RRKSVZ2vXJsE  # code A, index 0
+
+# A verifier has a store of its own, with no keeper and no passcode.
+$ unset OPENKERI_PASSCODE_FILE
+  openkeri --store verifier.redb log import alice.cesr
+accepted   icp  EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU
+accepted   rot  EHZ_RvY2HDMvdhd0KxMXAxuSIKuicOqq5Po4EqIp4MTh
+accepted   ixn  EPlsCEwAAre2kUVM-NUWIbI9eguBmWVRQDMa6_NXl0Rs
+
+$ openkeri --store verifier.redb id list
+EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU  sn 2
+
+# One character of the stream is changed. The import is refused.
+$ sed 's/"s":"1"/"s":"3"/' alice.cesr > altered.cesr
+  openkeri --store other.redb log import altered.cesr || echo "exit status $?"
+openkeri: the event's digest is not the digest of the event
+exit status 1
+
+# The same answer as JSON, for a script.
+$ openkeri --store verifier.redb --json id list
+{"ok":true,"identifiers":[{"pre":"EFQ2Qt_okgVSxVzzzFzFVhvz3pFmxLMehiyxyqJmTUBU","alias":null,"sn":2,"own":false}]}

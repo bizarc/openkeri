@@ -49,3 +49,8 @@ export function crates(): Crate[] {
 export function siblings(): Crate[] {
   return crates().filter((crate) => crate.dir);
 }
+
+/** The page of this site that renders a sibling crate's README. */
+export function crateHref(crate: Crate): string {
+  return crate.dir ? `/reference/crates/${crate.name}/` : "/reference/modules/";
+}

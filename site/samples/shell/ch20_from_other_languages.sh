@@ -30,8 +30,8 @@ cc call.c -I $OPENKERI/openkeri-c/include -L $OPENKERI/target/debug -lopenkeri_c
 # A refusal is an answer too.
 ./call incept '{"keys":[]}'
 
-# Python. The package is not published yet. This puts its source and the
-# library in one directory, as `python -m pip install` of the package does.
+# Python. This puts the source of the package and the library in one
+# directory, as an install of the package does.
 cp -r $OPENKERI/packages/python/src/openkeri .
 cp $OPENKERI/target/debug/libopenkeri_c.[sd][oy]* openkeri
 

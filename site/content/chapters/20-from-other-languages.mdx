@@ -7,11 +7,9 @@ description: "One function, the name of an operation and its arguments as JSON, 
 
 The browser steps of the first part call one function: `call(operation, arguments)`. Each operation takes JSON and answers in JSON, so a language needs to bind one function and no types.
 
-The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python and Swift hold that library. The package for Node holds the WebAssembly build that the browser steps run.
+The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python, Swift, and Kotlin and Java hold that library. The package for Node holds the WebAssembly build that the browser steps run.
 
-<Note>
-`openkeri-c` and the packages are in the repository, and **none of them is published yet**. This chapter builds from a clone. The [packages page](/reference/packages/) says where each one stands.
-</Note>
+This chapter builds the library from a clone of the repository. The [packages](/reference/packages/) page links to the install lines of each package.
 
 ## The session
 
@@ -35,9 +33,9 @@ The program makes the same calls from the same salt, and prints the same identif
 
 A `Party` keeps state, as the parties of the browser steps do. The one here is a verifier. It takes in the signed inception, and then holds the identifier at sequence number 0.
 
-## Node and Swift
+## Node, Swift and Kotlin
 
-The packages for Node and Swift have the same two parts: `call`, and a `Party`. The session does not run them. In Node:
+The packages for Node, Swift and Kotlin have the same two parts: `call`, and a `Party`. The session does not run them. In Node:
 
 ```js
 import { call } from "openkeri";
@@ -55,7 +53,7 @@ let salt = try OpenKERI.call("salt.new")["salt"]!
 let first = try OpenKERI.call("keep.key", ["salt": salt])
 ```
 
-The pages of the packages give the rest: [Python](/reference/packages/python/), [Node](/reference/packages/node/) and [Swift](/reference/packages/swift/). A package for Kotlin is not in the repository yet.
+The rest is on the page of each package: [Python](/reference/packages/python/), [Node](/reference/packages/node/), [Swift](/reference/packages/swift/), and [Kotlin and Java](/reference/packages/kotlin/).
 
 ## The same answers in each language
 

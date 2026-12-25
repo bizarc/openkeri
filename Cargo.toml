@@ -12,7 +12,7 @@ categories = ["cryptography", "authentication"]
 # ACDC vectors keripy makes (tests/data/acdc-v2-keripy/), the same-keys vectors
 # (tests/data/same-keys/), and the tests that read them stay in
 # the repository.
-exclude = ["site/", ".github/", "tools/", "Dockerfile", ".dockerignore", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs"]
+exclude = ["site/", "packages/", ".github/", "tools/", "Dockerfile", ".dockerignore", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs"]
 
 [workspace]
 members = ["openkeri-c", "openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "openkeri-vlei", "tools/stress", "tools/timing"]

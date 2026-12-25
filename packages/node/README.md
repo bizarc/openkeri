@@ -1,0 +1,56 @@
+# openkeri for Node
+
+KERI, ACDC and CESR in Node 20 or later: identifiers whose keys rotate, the
+credentials they issue, and the checks of both. The package is
+[`openkeri`](https://github.com/bizarc/openkeri) in WebAssembly, so one package
+serves each system, and it has no dependencies.
+
+```js
+import { call } from "openkeri";
+
+const { salt } = call("salt.new");
+const first = call("keep.key", { salt });
+const after = call("keep.key", { salt, ridx: 1 });
+const { digest } = call("key", { seed: after.seed });
+const { pre } = call("incept", { keys: [first.key], next: [digest] });
+console.log(pre);
+```
+
+`call` takes the name of an operation and its arguments, and gives an object. The
+operations are listed at
+[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/). A refusal
+throws an `OpenkeriError`. `callJson` takes and gives JSON text. The types are in
+the package.
+
+A party keeps state: a controller, a witness, a watcher or a registrar.
+
+```js
+import { Party } from "openkeri";
+
+const party = new Party();
+party.call("take", { stream });
+console.log(party.call("state", { pre }).identifier);
+party.close();
+```
+
+- **Order.** A digest is taken over the fields in their order. JavaScript puts
+  names that are whole numbers first, and writes `1.0` as `1`. For data that has
+  either, use `callJson`.
+- **Close each party.** One that is not closed stays in memory.
+- **Threads.** A call blocks the event loop. A worker has the library to itself,
+  and its own parties: a party's number means nothing in another thread.
+- **Secrets.** JavaScript cannot wipe a string, so a seed that a call takes or
+  gives stays in memory until it is collected.
+
+In a browser, use the WebAssembly package of a
+[release](https://github.com/bizarc/openkeri/releases).
+
+## Build
+
+Not published yet. With Rust, the `wasm32-unknown-unknown` target and wasm-pack
+0.13.1, from this directory:
+
+```sh
+npm run build
+npm pack
+```

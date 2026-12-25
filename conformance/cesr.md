@@ -163,7 +163,7 @@ the Ed25519 and Blake3-256 codes and the 128-bit number.
 | Variable: Base64 text (6 codes) | `4A`, `5A`, `6A`, `7AAA`, `8AAA`, `9AAA`. Also the encoding of a SAD path. | MUST | done | `Primitive::base64_text`; `k2.rs sad_paths_resolve_and_encode_as_the_specification_shows`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Variable: bytes (6 codes) | `4B`, `5B`, `6B`, `7AAB`, `8AAB`, `9AAB`. | MUST | done | `k2.rs primitives_match_keripy_in_both_domains`; `k2.rs every_primitive_code_is_carried_in_text_and_in_binary` | - |
 | Variable: X25519 sealed box ciphers (18 codes) | Types `C` (sniffable plaintext), `D` (text-domain plaintext), `E` (binary-domain plaintext), six codes each. | MUST | done | `k3.rs a_sealed_box_opens_only_with_the_private_key`: the three families are sealed and opened | - |
-| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | partial | Carried. Neither the specification nor keripy names the HPKE suite, so there is nothing to compute against. Left as a stated limit by the owner's decision of 7 December 2026 | - |
+| Variable: HPKE base cipher (6 codes) | `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF`. | MUST | done | `hpke.rs each_of_the_six_codes_is_computed_and_read_back`, `sealing_and_opening_match_rfc_9180`. The specification names no suite; the one computed is the Trust Spanning Protocol's for these codes, to X25519 keys (`the_trust_spanning_protocols_vector_is_made_again_and_opens`). By the owner's decision of 16 December 2026 | K24 |
 | Variable: decimal number text (6 codes) | `4H`, `5H`, `6H`, `7AAH`, `8AAH`, `9AAH`. | MUST | done | `k2.rs every_primitive_code_is_carried_in_text_and_in_binary`. The crate reads and writes the bytes; it does not convert to and from a number | - |
 
 ## Annex A: KERI/ACDC genus, indexed signature codes
@@ -224,16 +224,16 @@ Counted over the 113 rows above.
 
 | status | rows |
 |---|---|
-| done | 110 |
-| partial | 3 |
+| done | 111 |
+| partial | 2 |
 | missing | 0 |
 
 By code count in the KERI/ACDC 2.00 tables: all 104 primitive codes, all 12
 indexed signature codes and all 60 count codes (10 universal and 19 genus
 codes, each small and large, plus 2 genus/version codes) are framed in text
 and in binary. The crate computes with the Ed25519, ECDSA, Ed448 and X25519 key codes, every
-digest code and the sealed box cipher codes; the Ed448 seed, the X448 key and the HPKE
-ciphers are carried. It and acts on 5 count codes of the 2.00 table (`-C`, `-K`, `-L`, `-M`,
+digest code, the sealed box cipher codes and the HPKE cipher codes; the Ed448 seed and the
+X448 key are carried. It and acts on 5 count codes of the 2.00 table (`-C`, `-K`, `-L`, `-M`,
 `-S`); the rest are carried.
 
 A row that is `partial` with a `-` in the last column is one where this

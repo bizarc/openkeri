@@ -12,6 +12,31 @@ crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESU
 
 These are the checks of the project itself. They are not an independent audit, and there was none.
 
+## HPKE base-mode ciphers
+
+**Result: the crate makes the test vector of RFC 9180 for its suite and the Trust Spanning Protocol's
+own vector, byte for byte, and opens both.** 25 December 2026, with rustc 1.98.0, on the change that
+added `cipher::seal_base`, `open_base`, `encrypt_hpke` and `decrypt_hpke` (feature `hpke`).
+
+| Check | Result | Command |
+|---|---|---|
+| RFC 9180, appendix A.2.1 (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, base mode), the first encryption | the encapsulated key and the ciphertext are the vector's, and it opens with the vector's private key | `cargo test --test hpke sealing_and_opening_match_rfc_9180` |
+| Trust Spanning Protocol, Release 1.0, appendix A, `direct-hpke-base` | the cipher of the message is made again from the keying material given there, and opens to the payload given there | `cargo test --test hpke the_trust_spanning_protocols_vector` |
+| The six codes `4F`, `5F`, `6F`, `7AAF`, `8AAF`, `9AAF` | each is computed from the size, and reads back in text and in binary | `cargo test --test hpke each_of_the_six_codes` |
+| Refusals: another key, `info` or associated data; each single bit of a cipher changed; fewer than 48 bytes; another code; text after the primitive; a key under another code; a key of small order | each is refused | `cargo test --test hpke` |
+| Properties, 64 cases each: what is sealed opens; one bit changed in the cipher, the `info` or the associated data does not; bytes that were never sealed do not open | hold | `cargo test --test hpke` |
+| Fuzzing: `small_parsers` gives its text to `decrypt_hpke` and its bytes to `open_base` | runs with the scheduled fuzzing; no long run was made for this change | `cargo fuzz run small_parsers` |
+
+### Limits
+
+- One suite, to X25519 keys. The protocol's second suite (MLKEM768-X25519) is not built, and neither
+  are the other modes and suites of RFC 9180.
+- CESR names no suite for these codes. The suite is the Trust Spanning Protocol's, so a cipher that
+  another program made with another suite under the same codes is refused here.
+- The protocol's vector was checked for the cipher alone: its envelope and its signature are not
+  read by this crate.
+- The construction is the crate `hpke`'s. Its timing was not measured here.
+
 ## Leaving for another wallet
 
 **Result: after an exit rotation, a real KERI wallet controls the identifier.** It takes the log from

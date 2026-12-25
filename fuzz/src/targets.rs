@@ -1131,7 +1131,11 @@ pub fn small_parsers(data: &[u8]) {
     let json = serde_json::from_slice::<Value>(rest).ok();
     match first % 9 {
         0 => {
-            let _ = openkeri::cipher::decrypt(t, &private_key());
+            let key = private_key();
+            let _ = openkeri::cipher::decrypt(t, &key);
+            // The same text as an HPKE cipher, and the bytes as what such a code holds.
+            let _ = openkeri::cipher::decrypt_hpke(t, &key, b"info", b"aad");
+            let _ = openkeri::cipher::open_base(&key, b"info", b"aad", rest);
         }
         1 => {
             if let Ok(o) = Oobi::parse(t) {

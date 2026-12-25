@@ -10,11 +10,30 @@
 //! | `P` | the cipher of a seed primitive (44 characters) |
 //! | `1AAH` | the cipher of a salt primitive (24 characters) |
 //! | `4C`, `4D`, `4E` families | the cipher of a stream, of text-domain material, of binary-domain material |
+//! | `4F` family | an HPKE base-mode cipher (feature `hpke`) |
 //!
 //! Sealing needs 32 bytes that are used once: the caller of this module
 //! supplies them. (`keep` draws them from the operating system.) The
-//! X448 key (`L`) and the HPKE cipher codes (`4F` family) are carried and
-//! not computed: no reference names the HPKE suite.
+//! X448 key (`L`) is carried and not computed: no reference defines what
+//! an X448 key is derived from.
+//!
+//! # HPKE
+//!
+//! CESR gives the `4F` family to "HPKE Base cipher bytes" and names no
+//! suite. The Trust Spanning Protocol (Trust over IP, Release 1.0) does,
+//! for the same codes, and this module computes that one for X25519 keys:
+//! base mode (0x00) of RFC 9180 with DHKEM(X25519, HKDF-SHA256) (0x0020),
+//! HKDF-SHA256 (0x0001) and ChaCha20Poly1305 (0x0003), sealed and opened
+//! in one call. The bytes under the code are the encapsulated key (32
+//! bytes) and then the ciphertext, whose last 16 bytes are the tag.
+//!
+//! The caller gives the two inputs HPKE binds a cipher to, `info` and
+//! `aad`, and a cipher opens only under the same two. In a message of
+//! that protocol `info` is the five bytes `YTSP-` and `aad` is the
+//! version and the two identifiers as the envelope holds them; anywhere
+//! else they are the caller's choice. The protocol's second suite, with
+//! the key encapsulation MLKEM768-X25519 (0x647a), is not built: its keys
+//! have no CESR code. Neither is any other mode or suite of RFC 9180.
 
 use crypto_box::aead::rand_core::{CryptoRng, RngCore};
 use crypto_box::{PublicKey, SecretKey};
@@ -149,6 +168,152 @@ pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
         .unseal(&primitive.raw)
         .map(Zeroizing::new)
         .or_else(|_| err("the cipher does not open with this key"))
+}
+
+/// The caller's 32 bytes as the generator HPKE draws the encapsulation's keying material from
+/// (`ikmE` in RFC 9180). `drawn` counts what was asked for: sealing refuses unless it is 32.
+#[cfg(feature = "hpke")]
+struct OnceIkm {
+    bytes: Zeroizing<[u8; 32]>,
+    drawn: usize,
+}
+
+#[cfg(feature = "hpke")]
+impl hpke::rand_core::TryRng for OnceIkm {
+    type Error = std::convert::Infallible;
+    fn try_next_u32(&mut self) -> std::result::Result<u32, Self::Error> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+    fn try_next_u64(&mut self) -> std::result::Result<u64, Self::Error> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), Self::Error> {
+        for slot in dest.iter_mut() {
+            *slot = self.bytes[self.drawn % 32];
+            self.drawn += 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "hpke")]
+impl hpke::rand_core::TryCryptoRng for OnceIkm {}
+
+#[cfg(feature = "hpke")]
+type HpkeKem = hpke::kem::X25519HkdfSha256;
+#[cfg(feature = "hpke")]
+type HpkeKdf = hpke::kdf::HkdfSha256;
+#[cfg(feature = "hpke")]
+type HpkeAead = hpke::aead::ChaCha20Poly1305;
+
+/// The size of the encapsulated key of DHKEM(X25519, HKDF-SHA256), and of the tag of
+/// ChaCha20Poly1305.
+#[cfg(feature = "hpke")]
+const HPKE_ENC: usize = 32;
+#[cfg(feature = "hpke")]
+const HPKE_TAG: usize = 16;
+
+/// HPKE's `SealBase` to an X25519 public key (`C...`), in one call: the encapsulated key (32
+/// bytes) and then the ciphertext with its tag, as the `4F` family of codes holds them. `info`
+/// and `aad` are the caller's, and the cipher opens only under the same two. `once` is 32 bytes
+/// never used before: the keying material of the encapsulation (`ikmE`).
+#[cfg(feature = "hpke")]
+pub fn seal_base(
+    public: &str,
+    info: &[u8],
+    aad: &[u8],
+    plain: &[u8],
+    once: &[u8; 32],
+) -> Result<Vec<u8>> {
+    use hpke::{Deserializable as _, Serializable as _};
+    let key = cesr::decode_as(PUBLIC, public)?;
+    let key = <HpkeKem as hpke::Kem>::PublicKey::from_bytes(&key)
+        .or_else(|_| err("the bytes are not an X25519 public key"))?;
+    let mut ikm = OnceIkm {
+        bytes: Zeroizing::new(*once),
+        drawn: 0,
+    };
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<HpkeAead, HpkeKdf, HpkeKem>(
+        &hpke::OpModeS::Base,
+        &key,
+        info,
+        plain,
+        aad,
+        &mut ikm,
+    )
+    .or_else(|_| err("the plaintext could not be sealed to this key"))?;
+    if ikm.drawn != 32 {
+        return err("the encapsulation did not draw the 32 bytes once");
+    }
+    let mut sealed = enc.to_bytes().to_vec();
+    sealed.extend_from_slice(&ct);
+    Ok(sealed)
+}
+
+/// HPKE's `OpenBase` with an X25519 private key (`O...`): the plaintext of what [`seal_base`]
+/// made, under the same `info` and `aad`. It is wiped when dropped.
+#[cfg(feature = "hpke")]
+pub fn open_base(
+    private: &str,
+    info: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    use hpke::Deserializable as _;
+    if sealed.len() < HPKE_ENC + HPKE_TAG {
+        return err("an HPKE cipher is at least an encapsulated key and a tag: 48 bytes");
+    }
+    let raw = Zeroizing::new(cesr::decode_as(PRIVATE, private)?);
+    let key = <HpkeKem as hpke::Kem>::PrivateKey::from_bytes(&raw)
+        .or_else(|_| err("the bytes are not an X25519 private key"))?;
+    let (enc, ct) = sealed.split_at(HPKE_ENC);
+    let enc = <HpkeKem as hpke::Kem>::EncappedKey::from_bytes(enc)
+        .or_else(|_| err("the bytes are not an encapsulated key"))?;
+    hpke::single_shot_open::<HpkeAead, HpkeKdf, HpkeKem>(
+        &hpke::OpModeR::Base,
+        &key,
+        &enc,
+        info,
+        ct,
+        aad,
+    )
+    .map(Zeroizing::new)
+    .or_else(|_| err("the cipher does not open with this key, info and associated data"))
+}
+
+/// An HPKE base-mode cipher as a primitive of the `F` family (`4F`, `5F`, `6F`, `7AAF`,
+/// `8AAF`, `9AAF`, by size): [`seal_base`] under its code.
+#[cfg(feature = "hpke")]
+pub fn encrypt_hpke(
+    public: &str,
+    info: &[u8],
+    aad: &[u8],
+    plain: &[u8],
+    once: &[u8; 32],
+) -> Result<String> {
+    Primitive::variable('F', &seal_base(public, info, aad, plain, once)?)?.text()
+}
+
+/// The plaintext of a primitive of the `F` family, opened with an X25519 private key (`O...`)
+/// under the `info` and `aad` it was sealed with. Any other code is refused, as is anything
+/// after the primitive.
+#[cfg(feature = "hpke")]
+pub fn decrypt_hpke(
+    cipher: &str,
+    private: &str,
+    info: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (primitive, used) = Primitive::parse_text(cipher)?;
+    let code = primitive.code.as_str();
+    if cesr::sizes(code)?.full.is_some() || !code.ends_with('F') || used != cipher.len() {
+        return err(format!("'{code}' is not an HPKE base cipher code"));
+    }
+    open_base(private, info, aad, &primitive.raw)
 }
 
 /// The sealed box asks [`Once`] only to fill its 32-byte ephemeral key; the rest of the

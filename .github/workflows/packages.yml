@@ -91,3 +91,42 @@ jobs:
           node-version: 24
       - name: Test on Node 24
         run: cd "$RUNNER_TEMP/project" && node --test packages/node/test/openkeri.test.js
+
+  swift:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build the framework
+        run: swift --version && packages/swift/build-xcframework.sh
+      - name: Test on the Mac
+        working-directory: packages/swift
+        run: swift test
+      - name: Test in an iPhone simulator
+        working-directory: packages/swift
+        run: |
+          phone="$(xcrun simctl list devices available -j \
+            | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          xcodebuild test -scheme OpenKERI -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/xcode" | tee "$RUNNER_TEMP/log" | tail -n 60
+          # A run that found no test would pass too.
+          grep -q 'aPartyTakesALogAndShowsIt.* passed' "$RUNNER_TEMP/log"
+      # A phone cannot be had here: that it links is what is shown.
+      - name: Build for a phone
+        working-directory: packages/swift
+        run: xcodebuild build -quiet -scheme OpenKERI -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/xcode" CODE_SIGNING_ALLOWED=NO
+
+  swift-linux:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what Rust needs
+        run: apt-get update -q && apt-get install -yq curl build-essential
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the library
+        run: cargo build --locked --release -p openkeri-c
+      - name: Test
+        working-directory: packages/swift
+        run: OPENKERI_LIBRARY_DIR="$PWD/../../target/release" swift test

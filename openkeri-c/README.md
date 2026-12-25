@@ -87,6 +87,6 @@ function.
 - The interface is version 0: a function may change with a minor release, and
   the notes of that release say so. The operations change with `openkeri`.
 - CI builds it for Linux on x86-64 and ARM, macOS on ARM, and Windows on x86-64.
-  iOS and Android were not tried.
+  The Swift package is tested in an iPhone simulator. Android was not tried.
 
 What was checked: [`RESULTS.md`](RESULTS.md).

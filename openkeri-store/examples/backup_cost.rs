@@ -75,14 +75,7 @@ fn main() -> openkeri::Result<()> {
                 })
             });
             let began = Instant::now();
-            let commits = match rest.contains(&"copy") {
-                true => {
-                    let (commits, held) = file.backup_by_copy(to)?;
-                    println!("writes were held for {held:?}");
-                    commits
-                }
-                false => file.backup(to)?,
-            };
+            let commits = file.backup(to)?;
             let took = began.elapsed();
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let size = |path: &str| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -96,20 +89,12 @@ fn main() -> openkeri::Result<()> {
                 println!("meanwhile {writes} writes, the slowest {worst:?}");
             }
         }
-        ["copy", store, to] => {
-            let began = Instant::now();
-            std::fs::copy(store, to).expect("a copy");
-            std::fs::File::open(to)
-                .and_then(|f| f.sync_all())
-                .expect("a sync");
-            println!("plain copy in {:?}", began.elapsed());
-        }
         ["open", store] => {
             let began = Instant::now();
             File::open(store)?;
             println!("opened in {:?}", began.elapsed());
         }
-        _ => eprintln!("backup_cost fill|backup|copy|open"),
+        _ => eprintln!("backup_cost fill|backup|open"),
     }
     Ok(())
 }

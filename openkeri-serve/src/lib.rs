@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod control;
 mod health;
 mod ledger;
 mod probe;
@@ -51,7 +52,7 @@ use openkeri_net::{
     open_registrar, open_registrar_through, AdmissionHost, Client, Follow, Handler, Host,
     RegistrarHost, Shelf, WitnessHost,
 };
-use openkeri_store::File;
+use openkeri_store::{File, Position};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -59,6 +60,7 @@ use health::{goes_on, writes, Admission, Check, Measure, Metrics, Observed, Size
 use ledger::Shared;
 
 pub use config::{Config, Kind, Source};
+pub use control::{backup, control_path, restore};
 pub use ledger::FileLedger;
 pub use probe::probe;
 
@@ -123,9 +125,17 @@ pub struct Running {
     /// What answers its requests: the same handler its servers call.
     pub handler: Arc<dyn Handler>,
     tasks: Vec<JoinHandle<()>>,
+    store: File,
 }
 
 impl Running {
+    /// Where the service's store is now: its identifier and its count of commits. A program
+    /// that keeps this off the host, and starts the service with it in [`Config::known`], has
+    /// an older copy of the store and its seal refused ([`File::open_at`]).
+    pub fn position(&self) -> Result<Position> {
+        self.store.position()
+    }
+
     /// Stops the servers and the rounds of fetching, and waits until nothing of the service
     /// holds its store, so that the store can be opened again at once. A connection a peer
     /// keeps open is waited for two seconds at most. What was written to the store stays.
@@ -756,7 +766,22 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
             "'controllers' is for a witness that uses codes, whose operators they are".into(),
         ));
     }
-    let file = File::open(&config.store)?;
+    let file = match &config.known {
+        Some(known) => File::open_at(&config.store, known)?,
+        None => File::open(&config.store)?,
+    };
+    if let Some(mark) = file.restored()? {
+        eprintln!(
+            "the store {} was put back {} from a backup that was not shown to be the latest, \
+             last from one at {} commits: what it took after that backup was forgotten",
+            config.store.display(),
+            match mark.times {
+                1 => "once".to_string(),
+                times => format!("{times} times"),
+            },
+            mark.from
+        );
+    }
     let store = || -> Shelf { Box::new(file.clone()) };
     let client = Client::new();
     let tls = tls_of(config)?;
@@ -1018,6 +1043,14 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         checks.push(goes_on(&trimming, "trimming its mailbox"));
         tasks.push(trimming);
     }
+    // The operator's socket. A service that cannot listen there runs all the same, as one
+    // whose store is too deep in directories for a socket's name: its backup is then made
+    // while it is stopped.
+    #[cfg(unix)]
+    match control::listen(control_path(&config.store), file.clone()) {
+        Ok(listening) => tasks.push(listening),
+        Err(why) => eprintln!("no backup is taken while the service runs: {why}"),
+    }
     let follows = matches!(kind, Kind::Watcher | Kind::Registrar | Kind::Observer);
     let service = Arc::new(Observed::new(
         kind,
@@ -1025,6 +1058,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         checks,
         measure,
         follows.then_some(rounds),
+        file.clone(),
     ));
     let handler: Arc<dyn Handler> = service.clone();
 
@@ -1083,5 +1117,6 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         identifier,
         handler,
         tasks,
+        store: file,
     })
 }

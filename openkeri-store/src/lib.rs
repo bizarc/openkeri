@@ -754,6 +754,12 @@ impl File {
     /// not shrink after it.
     pub fn backup(&self, to: impl AsRef<Path>) -> Result<u64> {
         let to = to.as_ref();
+        if [self.path.clone(), seal_path(&self.path)].iter().any(|own| own == to) {
+            return Err(Error(format!(
+                "{} is the store itself: a backup goes to another file",
+                to.display()
+            )));
+        }
         let new = beside(to, ".new");
         match std::fs::remove_file(&new) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

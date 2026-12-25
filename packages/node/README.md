@@ -45,9 +45,13 @@ party.close();
 In a browser, use the WebAssembly package of a
 [release](https://github.com/bizarc/openkeri/releases).
 
-## Build
+## Install
 
-Not published yet. With Rust, the `wasm32-unknown-unknown` target and wasm-pack
+```sh
+npm install openkeri
+```
+
+To build it, with Rust, the `wasm32-unknown-unknown` target and wasm-pack
 0.13.1, from this directory:
 
 ```sh

@@ -1,15 +1,16 @@
 name: packages
 
 # The packages for other languages: each is built, installed as a user installs it, and tested.
-# Nothing is published here.
+# Each keeps what it tested, and publish-packages.yml publishes that and nothing else.
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 concurrency:
-  group: packages-${{ github.ref }}
+  group: packages-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -58,6 +59,12 @@ jobs:
             "$bin/python" -m pip install --quiet pytest wheel/*.whl
             "$bin/python" -m pytest -q packages/python/tests
           done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: wheel/*.whl
+          if-no-files-found: error
+          retention-days: 7
 
   node:
     runs-on: ubuntu-latest
@@ -71,6 +78,12 @@ jobs:
       - name: Build
         working-directory: packages/node
         run: npm run build && npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node
+          path: packages/node/openkeri-*.tgz
+          if-no-files-found: error
+          retention-days: 7
       # From the tarball, in a project of its own, so that a file it lacks is missed.
       - name: Install it in a project
         run: |
@@ -100,7 +113,15 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build the framework
-        run: swift --version && packages/swift/build-xcframework.sh
+        run: |
+          swift --version && packages/swift/build-xcframework.sh
+          cd packages/swift && ditto -c -k --keepParent OpenKERIC.xcframework "$RUNNER_TEMP/OpenKERIC.xcframework.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swift
+          path: ${{ runner.temp }}/OpenKERIC.xcframework.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Test on the Mac
         working-directory: packages/swift
         run: swift test
@@ -130,3 +151,115 @@ jobs:
       - name: Test
         working-directory: packages/swift
         run: OPENKERI_LIBRARY_DIR="$PWD/../../target/release" swift test
+
+  kotlin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Build the library
+        run: packages/kotlin/native.sh
+      # The Android library has a job of its own.
+      - name: Test
+        run: unset ANDROID_HOME && gradle -p packages/kotlin :openkeri:test :openkeri:jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: packages/kotlin/openkeri/build/native
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Build the library for each ABI
+        run: packages/kotlin/native-android.sh
+      - name: Each library is aligned for pages of 16 KB
+        run: |
+          for one in packages/kotlin/openkeri-android/build/native/*/libopenkeri_c.so; do
+            echo "$one $(readelf -lW "$one" | awk '$1 == "LOAD" { print $NF }' | sort -u | xargs)"
+            readelf -lW "$one" | awk '$1 == "LOAD" && $NF != "0x4000" { bad = 1 } END { exit bad }'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: packages/kotlin/openkeri-android/build/native
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the package
+        run: |
+          gradle -p packages/kotlin :openkeri-android:assembleRelease
+          unzip -l packages/kotlin/openkeri-android/build/outputs/aar/*-release.aar
+      - name: The test app has the shared cases
+        run: |
+          gradle -q -p packages/kotlin :openkeri-android:assembleDebugAndroidTest
+          unzip -l packages/kotlin/openkeri-android/build/outputs/apk/androidTest/debug/*.apk | grep -w cases.json
+      - name: Let the emulator use the processor's virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: gradle -p packages/kotlin :openkeri-android:connectedDebugAndroidTest
+      - name: The tests ran
+        run: |
+          cd packages/kotlin/openkeri-android/build/outputs/androidTest-results
+          grep -rhoE '<testsuite [^>]*' . | tee suites
+          grep -q 'tests="9" failures="0" errors="0"' suites
+
+  # The jar with the library of each platform, and the Android package, as they are published.
+  kotlin-whole:
+    needs: [kotlin, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: packages/kotlin/openkeri/build/native
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: android
+          path: packages/kotlin/openkeri-android/build/native
+      - name: Put them together
+        run: packages/kotlin/whole.sh publishToMavenLocal
+      - name: Use it from another project
+        run: packages/kotlin/try.sh

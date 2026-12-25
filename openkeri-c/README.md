@@ -78,8 +78,8 @@ def call(operation, **arguments):
 print(call("salt.new"))
 ```
 
-Packages for some languages are in [`packages`](../packages/README.md). None is
-published yet. In a browser, the WebAssembly build of `openkeri` has the same
+Packages for Python, Node, Swift and Kotlin are in
+[`packages`](../packages/README.md). In a browser, the WebAssembly build of `openkeri` has the same
 function.
 
 ## Limits
@@ -87,6 +87,7 @@ function.
 - The interface is version 0: a function may change with a minor release, and
   the notes of that release say so. The operations change with `openkeri`.
 - CI builds it for Linux on x86-64 and ARM, macOS on ARM, and Windows on x86-64.
-  The Swift package is tested in an iPhone simulator. Android was not tried.
+  The Swift package is tested in an iPhone simulator, and the Kotlin
+  package in an Android emulator.
 
 What was checked: [`RESULTS.md`](RESULTS.md).

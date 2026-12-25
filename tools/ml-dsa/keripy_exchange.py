@@ -36,6 +36,7 @@ SEEDS = [bytes([n]) * 32 for n in (41, 42, 43, 44, 45)]
 MESSAGE = b"openkeri and keripy sign the same bytes with ML-DSA-65"
 # index, other index (None: current only)
 INDICES = [(0, 0), (3, 5), (1, None), (64, 64), (70, None)]
+# The codes this crate writes: the shortest that holds the indices.
 CODES = {(0, 0): "0G", (3, 5): "0G", (1, None): "0H", (64, 64): "3G", (70, None): "3H"}
 
 
@@ -159,13 +160,17 @@ def check(path):
             fail(f"an indexed signature of {at} reads as {(siger.index, siger.ondex)}")
         if not verfer.verify(sig=siger.raw, ser=MESSAGE):
             fail(f"the indexed signature of {at} does not verify")
-        # keripy chooses the same code and writes the same text around the signature.
+        # keripy writes the same text around the signature under the same code. The code it
+        # would choose itself may be another: where the two indices differ, keripy takes the
+        # long code and this crate the short one, which holds both. Each reads the other's.
         if at[1] is None:
             ours = signer.sign(MESSAGE, index=at[0], only=True)
         else:
             ours = signer.sign(MESSAGE, index=at[0], ondex=at[1])
         if ours.code != siger.code:
-            fail(f"keripy puts the indices {at} under {ours.code}")
+            if at[0] == at[1] or at[1] is None:
+                fail(f"keripy puts the indices {at} under {ours.code}")
+            print(f"keripy read the indices {at} under {siger.code}; it writes them under {ours.code}")
         again = indexing.Siger(raw=siger.raw, code=siger.code, index=siger.index, ondex=siger.ondex)
         if again.qb64 != entry["text"]:
             fail(f"keripy writes the indexed signature of {at} differently")

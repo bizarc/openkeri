@@ -45,6 +45,10 @@ with `--cfg openkeri_unstable`; roadmap row K25). The commands below are run wit
   read by this crate with the flag and by that branch of keripy, and by nothing else.
 - **It is outside the version guarantees.** A change of the codes, or of anything else behind the
   flag, is not a breaking change of the crate.
+- **One choice of code differs from keripy's.** For an indexed signature whose two indices differ
+  and are both under 64, this crate writes the short code `0G`, which holds both, as it does for
+  Ed448; keripy writes the long code `3G`. Each reads the other's form (CI, and
+  `an_indexed_signature_takes_the_shortest_code_and_reads_back`).
 - **ML-DSA-65 only**, in the pure form with an empty context. ML-DSA-44 and ML-DSA-87, a context
   and the prehash form are not built.
 - **Signing is deterministic.** FIPS 204 recommends the hedged variant where a fault or a side

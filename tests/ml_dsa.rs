@@ -246,6 +246,22 @@ fn an_indexed_signature_takes_the_shortest_code_and_reads_back() {
             (indexed, binary.len())
         );
     }
+    // keripy takes the long code wherever the two indices differ, small ones too. That form
+    // is read, and written back as it was under its code; this crate's own choice for the
+    // same indices is the short code.
+    let long = Indexed {
+        code: "3G".into(),
+        index: 3,
+        ondex: Some(5),
+        raw: raw.clone(),
+    };
+    let text = long.text().unwrap();
+    assert!(text.starts_with("3GAADAAF"), "{}", &text[..8]);
+    let (read, used) = IndexedSignature::parse(&text).unwrap();
+    assert_eq!((read.index, read.ondex, used), (3, Some(5), 4420));
+    assert_eq!(Indexed::parse_text(&text).unwrap().0, long);
+    assert!(read.encode().unwrap().starts_with("0GDF"));
+
     // What `sign_indexed` gives is of the algorithm of the key.
     let signed = made.sign_indexed(b"abc", 4);
     assert_eq!(signed.algorithm, Algorithm::MlDsa65);

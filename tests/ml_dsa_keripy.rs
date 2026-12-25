@@ -5,7 +5,7 @@
 //! in CI runs them with keripy between them, and names the two files in the environment.
 #![cfg(all(openkeri_unstable, feature = "ml-dsa"))]
 
-use openkeri::cesr::{self, IndexedSignature};
+use openkeri::cesr::{self, Indexed, IndexedSignature};
 use openkeri::event::{incept, rotate, Inception, Message, Rotation};
 use openkeri::kel::{Log, Outcome};
 use openkeri::keys::{self, key_digest, Algorithm, Signer};
@@ -166,14 +166,23 @@ fn this_crate_reads_keripys_file() {
         assert_eq!(entry["index"], json!(index));
         assert_eq!(entry["ondex"], json!(ondex));
         let text = entry["text"].as_str().unwrap();
-        assert!(text.starts_with(code), "{index} {ondex:?}");
         let (read, used) = IndexedSignature::parse(text).unwrap();
         assert_eq!(used, text.len());
         assert_eq!((read.index, read.ondex), (index, ondex));
         assert_eq!(read.algorithm, Algorithm::MlDsa65);
         assert!(keys::verify(&key, MESSAGE, &read.raw).unwrap());
-        // This crate writes the same text around the same signature.
-        assert_eq!(read.encode().unwrap(), text);
+        // Under keripy's code, this crate writes the same text around the same signature.
+        let (indexed, _) = Indexed::parse_text(text).unwrap();
+        assert_eq!(indexed.text().unwrap(), text);
+        // keripy's code is this crate's, except where the two indices differ: there keripy
+        // takes the long code and this crate the short one, which holds both.
+        if ondex.is_some_and(|o| o != index) {
+            assert_eq!(indexed.code, "3G", "{index} {ondex:?}");
+            assert!(read.encode().unwrap().starts_with(code));
+        } else {
+            assert_eq!(indexed.code, code, "{index} {ondex:?}");
+            assert_eq!(read.encode().unwrap(), text);
+        }
     }
 
     let mut validator = Log::new();

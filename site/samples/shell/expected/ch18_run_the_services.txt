@@ -82,6 +82,10 @@ toad        1
 outcome     accepted
 receipts    1 of 1 (threshold 1)
 
+# A backup of the witness's store, taken while the witness runs.
+$ openkeri-serve backup witness.json witness.backup
+backed up witness.redb at 5 commits: witness.backup
+
 # A watcher that follows the identifier, by the introduction its witness gives.
 $ printf 'AAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\n' > watcher.key
   chmod 600 watcher.key

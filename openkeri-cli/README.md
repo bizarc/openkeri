@@ -541,11 +541,29 @@ does not verify. A copy of a set, exported with its proof, is read as
 | command | does |
 |---|---|
 | `seal` | seals the store file as it is, beside it as `<store>.seal` |
+| `backup <file>` | writes a backup of the store to `<file>`: every table, in one file |
+| `restore <file> [--forget]` | puts a backup back as the store, with its seal |
 
 The store file is sealed after every write, and a file older than its
 seal is refused as rolled back (see `openkeri-store`). `seal` is for a
 store made by 0.1.1 or before, which is refused until it is sealed once,
 and for a copy put back on purpose. Seal only the latest copy.
+
+A backup holds what the store holds, the keeper among it, sealed or not as
+the store has it, and has the permissions of the store's file. Keep it as
+you keep the store. `restore` puts a backup back where it is at the count of
+the store and its seal, or after it. A backup that is behind them, or one
+put back where there is no store and no seal, needs `--forget`: the events
+made after the backup are then no longer in the store, though witnesses and
+others may hold them. The store counts on from after its highest count, so
+the next backup is told from this one.
+
+An identifier that had events after the backup is behind its witnesses
+once the backup is put back. A new event made from it has a sequence number
+the witnesses hold already, with another digest: a second version, which
+witnesses do not sign and watchers keep as evidence. Take a backup after
+each rotation, and use `--forget` for a store whose identifiers made no
+event since.
 
 ## Tests
 

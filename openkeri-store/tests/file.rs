@@ -474,3 +474,296 @@ fn a_store_that_was_removed_fails_its_check() {
         assert!(why.contains(gone.to_str().unwrap()), "{why}");
     }
 }
+
+/// A place for a backup, removed when the test ends.
+struct Kept(std::path::PathBuf);
+
+impl Kept {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "openkeri-store-{name}-{}.backup",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        Self(path)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn put(store: &mut File, key: &str, value: &str) {
+    store
+        .apply(&[Change::put("t", key.into(), value.into())])
+        .unwrap();
+}
+
+/// Step 11, item 1 (25 December 2026): a backup is taken from a store that is open and
+/// written. It holds every table as one commit left it, and nothing written after.
+#[test]
+#[cfg_attr(miri, ignore = "20 MiB of records take hours under Miri")]
+fn a_backup_holds_the_store_as_one_commit_left_it() {
+    let (temp, kept, back) = (
+        Temp::new("backup"),
+        Kept::new("backup"),
+        Temp::new("backup-back"),
+    );
+    let mut store = File::open(&temp.0).unwrap();
+    // More than one batch of the backup's writes, in two tables.
+    let value = vec![7u8; 1024 * 1024];
+    for n in 0..20u8 {
+        store
+            .apply(&[
+                Change::put("large", vec![n], value.clone()),
+                Change::put("small", vec![n], vec![n]),
+            ])
+            .unwrap();
+    }
+    assert_eq!(store.backup(&kept.0).unwrap(), 20);
+    put(&mut store, "after", "the backup");
+    assert_eq!(store.position().unwrap().commits, 21);
+
+    let position = openkeri_store::backup_position(&kept.0).unwrap();
+    assert_eq!(position.id, store.position().unwrap().id);
+    assert_eq!(position.commits, 20);
+    // A backup is not opened as a store, with or without a seal, and is not sealed.
+    let refused = File::open(&kept.0).unwrap_err().0;
+    assert!(refused.contains("is a backup"), "{refused}");
+    assert!(File::seal(&kept.0).unwrap_err().0.contains("is a backup"));
+    assert!(!seal_path(&kept.0).exists());
+
+    // Put back where there was no store: nothing there shows it is the latest.
+    let refused = openkeri_store::restore(&kept.0, &back.0, None, false)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("nothing at"), "{refused}");
+    assert!(!back.0.exists());
+    let done = openkeri_store::restore(&kept.0, &back.0, Some(&position), false).unwrap();
+    assert!(done.latest);
+    assert_eq!((done.commits, done.forgotten), (20, Some(0)));
+    let restored = File::open(&back.0).unwrap();
+    assert_eq!(restored.restored().unwrap(), None);
+    assert_eq!(restored.tables().unwrap(), ["large", "small"]);
+    for n in 0..20u8 {
+        assert_eq!(restored.get("large", &[n]).unwrap(), Some(value.clone()));
+        assert_eq!(restored.get("small", &[n]).unwrap(), Some(vec![n]));
+    }
+    assert_eq!(restored.get("t", b"after").unwrap(), None);
+    // The backup is still one, and can be put back again.
+    openkeri_store::backup_position(&kept.0).unwrap();
+}
+
+/// A backup taken while another thread writes is one state of the store: each commit there
+/// writes a pair of keys, and the backup never holds half a pair.
+#[test]
+fn a_backup_taken_during_writes_is_one_state() {
+    let (temp, kept, back) = (Temp::new("busy"), Kept::new("busy"), Temp::new("busy-back"));
+    let store = File::open(&temp.0).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let (mut store, stop) = (store.clone(), stop.clone());
+        move || {
+            let mut n = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) || n < 8 {
+                store
+                    .apply(&[
+                        Change::put("left", n.to_be_bytes().to_vec(), vec![1; 512]),
+                        Change::put("right", n.to_be_bytes().to_vec(), vec![2; 512]),
+                    ])
+                    .unwrap();
+                n += 1;
+            }
+        }
+    });
+    while store.position().unwrap().commits < 4 {
+        std::thread::yield_now();
+    }
+    let commits = store.backup(&kept.0).unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(commits >= 4 && commits <= store.position().unwrap().commits);
+
+    let position = openkeri_store::backup_position(&kept.0).unwrap();
+    openkeri_store::restore(&kept.0, &back.0, Some(&position), false).unwrap();
+    let restored = File::open(&back.0).unwrap();
+    let (left, right) = (
+        restored.range("left", &[]).unwrap(),
+        restored.range("right", &[]).unwrap(),
+    );
+    assert_eq!(left.len() as u64, commits);
+    assert_eq!(right.len() as u64, commits);
+}
+
+/// A backup is an earlier state. It is put back over a store that went on only when the caller
+/// gives up what came after; the store then keeps a mark, and counts on from after the highest
+/// count it was shown, so no count is given twice.
+#[test]
+fn an_older_backup_is_put_back_only_by_forgetting() {
+    let (temp, kept) = (Temp::new("forget"), Kept::new("forget"));
+    let mut store = File::open(&temp.0).unwrap();
+    put(&mut store, "a", "1");
+    store.backup(&kept.0).unwrap();
+    put(&mut store, "b", "2");
+    put(&mut store, "c", "3");
+    let known = store.position().unwrap();
+    assert_eq!(known.commits, 3);
+
+    // While a process holds the store, nothing is put back.
+    let held = openkeri_store::restore(&kept.0, &temp.0, None, true)
+        .unwrap_err()
+        .0;
+    assert!(held.contains("held by a process"), "{held}");
+    drop(store);
+
+    // The backup is at the count it had: before the store and its seal.
+    let refused = openkeri_store::restore(&kept.0, &temp.0, None, false)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("forgets 2 commits"), "{refused}");
+    assert_eq!(
+        File::open(&temp.0).unwrap().get("t", b"c").unwrap(),
+        Some(b"3".to_vec())
+    );
+
+    let done = openkeri_store::restore(&kept.0, &temp.0, None, true).unwrap();
+    assert!(!done.latest);
+    assert_eq!((done.backup, done.commits, done.forgotten), (1, 4, Some(2)));
+    // It opens at the position known before, which an older copy does not.
+    let mut store = File::open_at(&temp.0, &known).unwrap();
+    assert_eq!(store.get("t", b"a").unwrap(), Some(b"1".to_vec()));
+    assert_eq!(store.get("t", b"c").unwrap(), None);
+    let mark = store.restored().unwrap().unwrap();
+    assert_eq!((mark.times, mark.from), (1, 1));
+    put(&mut store, "d", "4");
+    assert_eq!(store.position().unwrap().commits, 5);
+
+    // A second backup holds the mark, and a second forgetting counts it.
+    store.backup(&kept.0).unwrap();
+    put(&mut store, "e", "5");
+    drop(store);
+    let done = openkeri_store::restore(&kept.0, &temp.0, None, true).unwrap();
+    assert_eq!((done.backup, done.commits), (5, 7));
+    let mark = File::open(&temp.0).unwrap().restored().unwrap().unwrap();
+    assert_eq!((mark.times, mark.from), (2, 5));
+}
+
+/// A position kept elsewhere shows a backup to be behind where the seal is gone with the disk,
+/// and one from another store is refused whatever is asked.
+#[test]
+fn a_known_position_counts_as_the_seal_does() {
+    let (temp, kept, new) = (
+        Temp::new("known"),
+        Kept::new("known"),
+        Temp::new("known-new"),
+    );
+    let mut store = File::open(&temp.0).unwrap();
+    put(&mut store, "a", "1");
+    store.backup(&kept.0).unwrap();
+    put(&mut store, "b", "2");
+    let known = store.position().unwrap();
+
+    let refused = openkeri_store::restore(&kept.0, &new.0, Some(&known), false)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("forgets 1 commits"), "{refused}");
+    let done = openkeri_store::restore(&kept.0, &new.0, Some(&known), true).unwrap();
+    assert_eq!((done.commits, done.forgotten), (3, Some(1)));
+
+    // Another store's seal, file and position each refuse it.
+    let other = Temp::new("known-other");
+    let mut another = File::open(&other.0).unwrap();
+    put(&mut another, "x", "y");
+    let position = another.position().unwrap();
+    drop(another);
+    for forget in [false, true] {
+        let refused = openkeri_store::restore(&kept.0, &other.0, None, forget)
+            .unwrap_err()
+            .0;
+        assert!(refused.contains("of another store"), "{refused}");
+        let refused = openkeri_store::restore(&kept.0, &new.0, Some(&position), forget)
+            .unwrap_err()
+            .0;
+        assert!(refused.contains("of another store"), "{refused}");
+    }
+    assert_eq!(
+        File::open(&other.0).unwrap().get("t", b"x").unwrap(),
+        Some(b"y".to_vec())
+    );
+    // A store is not a backup.
+    let refused = openkeri_store::restore(&other.0, &new.0, None, true)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("is not a backup"), "{refused}");
+}
+
+/// Step 11, item 2 (25 December 2026): an older copy of both the store and its seal, put back
+/// together, opens by the files alone. A position kept elsewhere refuses it.
+#[test]
+fn an_older_copy_with_its_seal_is_refused_at_a_known_position() {
+    let (first, first_seal, second, second_seal) = two_commits("position");
+    let latest = Temp::holding("position-latest", &second, &second_seal);
+    let known = File::open(&latest.0).unwrap().position().unwrap();
+    assert_eq!(known.commits, 2);
+    File::open_at(&latest.0, &known).unwrap();
+
+    let both = Temp::holding("position-both", &first, &first_seal);
+    File::open(&both.0).expect("the files alone show nothing");
+    let refused = File::open_at(&both.0, &known).unwrap_err().0;
+    assert!(refused.contains("rolled back with its seal"), "{refused}");
+
+    // Another store, and no store, are refused too, and none is made.
+    let other = Temp::new("position-other");
+    drop(File::open(&other.0).unwrap());
+    let refused = File::open_at(&other.0, &known).unwrap_err().0;
+    assert!(refused.contains("another store"), "{refused}");
+    let none = Temp::new("position-none");
+    let refused = File::open_at(&none.0, &known).unwrap_err().0;
+    assert!(refused.contains("there is no store"), "{refused}");
+    assert!(!none.0.exists());
+}
+
+/// A backup that was damaged is refused, and the store in place stays.
+#[test]
+fn a_damaged_backup_is_not_put_back() {
+    let (temp, kept) = (Temp::new("damaged-backup"), Kept::new("damaged-backup"));
+    let mut store = File::open(&temp.0).unwrap();
+    for n in 0..50u8 {
+        store
+            .apply(&[Change::put("t", vec![n], vec![n; 4096])])
+            .unwrap();
+    }
+    store.backup(&kept.0).unwrap();
+    drop(store);
+    let mut bytes = std::fs::read(&kept.0).unwrap();
+    let middle = bytes.len() / 2;
+    for byte in &mut bytes[middle..middle + 4096] {
+        *byte ^= 0x55;
+    }
+    std::fs::write(&kept.0, &bytes).unwrap();
+    openkeri_store::restore(&kept.0, &temp.0, None, true).expect_err("a damaged backup");
+    assert_eq!(File::open(&temp.0).unwrap().position().unwrap().commits, 50);
+    // Cut short, and no file at all.
+    std::fs::write(&kept.0, &bytes[..middle]).unwrap();
+    openkeri_store::restore(&kept.0, &temp.0, None, true).expect_err("a backup cut short");
+    std::fs::remove_file(&kept.0).unwrap();
+    let refused = openkeri_store::restore(&kept.0, &temp.0, None, true)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("there is no backup"), "{refused}");
+}
+
+/// A backup is as private as its store.
+#[test]
+#[cfg(unix)]
+fn a_backup_has_the_permissions_of_its_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, kept) = (Temp::new("private"), Kept::new("private"));
+    let store = File::open(&temp.0).unwrap();
+    std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o600)).unwrap();
+    store.backup(&kept.0).unwrap();
+    let mode = std::fs::metadata(&kept.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

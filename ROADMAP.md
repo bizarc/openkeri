@@ -280,6 +280,24 @@ Decided by the owner on 7 December 2026.
   sits in redb's checksummed commit, and the identifier ties the seal to
   its store. An older copy of both the store and its seal is not told from
   the latest on one host; that takes a record kept elsewhere.
+- **A store's position is given, and the record of it is the deployer's.**
+  The owner decided on 25 December 2026 that openkeri keeps no record off
+  the host. `File::position` gives a store's identifier and its count of
+  commits, `File::open_at` refuses a store before a position, and
+  `openkeri-serve` gives the count among its counters. Where the position
+  is kept is for the program that runs the store, which knows what is off
+  its host. The alternatives were a record file on a mount from another
+  host, written by the service, and a record held by another service over
+  the network. No other KERI implementation that was read (keripy, KERIA,
+  witness-hk) has a guard against an older database.
+- **A backup is read in one transaction.** `File::backup` copies every
+  table from one read transaction into a new file, as redb's maintainer
+  advises and as LMDB's `mdb_env_copy2` does, so writes are not held. The
+  cost is that the store's file grows by what is written during a backup.
+  `restore` puts a backup back only where it is shown to be the latest, or
+  with `forget`; it then counts on past the highest count shown and leaves
+  a mark, as etcd's restore raises its revision. No command undoes a local
+  event.
 - **What is read back from a store is held to a digest in memory.** At
   first a log read back was replayed and verified whole, and a whole log was
   the least that was kept in memory, so memory and the time of a request

@@ -57,6 +57,9 @@ for _ in $(seq 100); do openkeri-serve health witness.json > /dev/null 2>&1 && b
 # It still holds the inception, so it signs the rotation that follows it.
 openkeri id rotate alice
 
+# A backup of the witness's store, taken while the witness runs.
+openkeri-serve backup witness.json witness.backup
+
 # A watcher that follows the identifier, by the introduction its witness gives.
 printf 'AAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\n' > watcher.key
 chmod 600 watcher.key

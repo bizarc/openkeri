@@ -47,6 +47,12 @@ The counters are plain text, one number to a line. After the inception the witne
 
 The witness then starts again from the same settings, and opens from its store. `id rotate` shows that the records are there. A witness signs a rotation only where it holds the events before it, and the rotation has its receipt.
 
+### Back it up
+
+`openkeri-serve backup` writes the witness's store to one file while the witness runs. The witness makes the backup itself, from one state of its store, and answers requests meanwhile. The line gives the count of commits that the backup holds.
+
+`openkeri-serve restore witness.json witness.backup` puts a backup back, with the witness stopped. A backup is an earlier state of the store. The command puts back one that is behind the store only with `--forget`, and the witness's controllers are told first. The [page of `openkeri-serve`](/reference/crates/openkeri-serve/#backup-and-restore) has the rules.
+
 ### A watcher
 
 A watcher is chosen by a verifier, as in chapter 12. The setting `watch` lists the introductions of the identifiers it follows. The one here asks the witness for the identifier's log. `every` is the number of seconds between its rounds of fetching.
@@ -64,6 +70,7 @@ The session runs both services on the loopback address, over HTTP. A service tha
 - A witness started from a settings file, and asked whether it is healthy.
 - An identifier made from the command line, with the witness's receipt.
 - The witness stopped and started again from its store, and a rotation that it signed.
+- A backup of the witness's store, taken while it ran.
 - A watcher that follows the identifier and holds the same log as its controller.
 
 Next: [Decide whether a credential is a valid vLEI](/chapters/a-valid-vlei/).

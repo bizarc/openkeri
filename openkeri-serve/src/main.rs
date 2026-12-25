@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use openkeri_serve::{new_key, probe, run, Config, Kind};
+use openkeri_serve::{backup, new_key, probe, restore, run, Config, Kind};
 
 const USAGE: &str = "\
 openkeri-serve: runnable KERI services
@@ -15,6 +15,18 @@ openkeri-serve: runnable KERI services
       Seals the store the configuration names, as it is: once for a store
       made before stores were sealed, or after putting back a copy on
       purpose. Seal only the latest copy, with no service running on it.
+
+  openkeri-serve backup <configuration.json> <file>
+      Writes a backup of the store to <file>: every table, as one commit left
+      it. The service that runs from the configuration on this host makes it,
+      without stopping. Where none runs, the store is read here.
+
+  openkeri-serve restore <configuration.json> <file> [--forget]
+      Puts the backup in <file> back as the store, with its seal. Stop the
+      service first. A backup that is behind the store or its seal, or that
+      nothing here shows to be the latest, is put back only with --forget:
+      what the store took after the backup is given up. Tell a witness's
+      controllers before that.
 
   openkeri-serve health <configuration.json>
       Asks the service that runs from the configuration on this host whether it
@@ -41,6 +53,11 @@ async fn main() -> ExitCode {
     let outcome = match arguments.as_slice() {
         ["key", path] => new_key(path).map(|identifier| println!("{identifier}")),
         ["seal", path] => seal(path),
+        ["backup", path, to] => back_up(path, to),
+        ["restore", path, from] => put_back(path, from, false),
+        ["restore", path, from, "--forget"] | ["restore", "--forget", path, from] => {
+            put_back(path, from, true)
+        }
         ["health", path] => Config::read(path).and_then(|config| probe(&config)),
         [service, path] => match Kind::named(service) {
             Some(kind) => serve(kind, path).await,
@@ -76,6 +93,43 @@ fn seal(path: &str) -> openkeri::Result<()> {
         config.store.display(),
         openkeri_store::seal_path(&config.store).display()
     );
+    Ok(())
+}
+
+/// Backs up the store a configuration names.
+fn back_up(path: &str, to: &str) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    let commits = backup(&config, to)?;
+    println!(
+        "backed up {} at {commits} commits: {to}",
+        config.store.display()
+    );
+    Ok(())
+}
+
+/// Puts a backup back as the store a configuration names.
+fn put_back(path: &str, from: &str, forget: bool) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    let done = restore(&config, from, forget)?;
+    println!(
+        "restored {} from {from}: the backup held {} commits, and the store is at {}",
+        config.store.display(),
+        done.backup,
+        done.commits
+    );
+    if !done.latest {
+        match done.forgotten {
+            Some(forgotten) => println!("{forgotten} commits made after the backup are forgotten"),
+            None => println!(
+                "nothing showed how far the store had come: what it took after the backup is \
+                 forgotten"
+            ),
+        }
+        println!(
+            "tell the controllers a witness serves: they send their events again, and a receipt \
+             given after the backup may be given again for another version"
+        );
+    }
     Ok(())
 }
 

@@ -155,6 +155,22 @@ enum Command {
     /// putting back a copy on purpose. Seal only the latest copy: a seal is how an older copy is
     /// told from the latest.
     Seal,
+    /// Write a backup of the store to a file: every table, as the last command left it. The
+    /// backup holds the keeper as the store does, sealed or not: keep it as you keep the store.
+    Backup {
+        /// The file the backup is written to.
+        file: PathBuf,
+    },
+    /// Put a backup back as the store, with its seal. A backup that is behind the store or its
+    /// seal, or that nothing shows to be the latest, is put back only with --forget.
+    Restore {
+        /// The backup, as `backup` wrote it.
+        file: PathBuf,
+        /// Give up what the store took after the backup: events made since are no longer
+        /// here, though witnesses and others may hold them.
+        #[arg(long)]
+        forget: bool,
+    },
 }
 
 /// What a command needs from the command line as a whole.
@@ -208,6 +224,8 @@ fn run(command: Command, global: &Global) -> Result<()> {
         Command::Offline(c) => offline::run(c, global),
         Command::Stream(c) => stream::run(c, global),
         Command::Seal => party::seal(global),
+        Command::Backup { file } => party::backup(global, &file),
+        Command::Restore { file, forget } => party::restore(global, &file, forget),
     }
 }
 

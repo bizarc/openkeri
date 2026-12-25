@@ -121,6 +121,12 @@ pub struct Config {
     /// each is read back and verified again when it is asked for. With none, every log is kept
     /// in memory.
     pub cache: Option<usize>,
+    /// Where the store was last known to be, from a record kept off the host. With one, the
+    /// service does not start on a store before it: an older copy put back with its seal
+    /// ([`openkeri_store::File::open_at`]). It is not a setting of the configuration file,
+    /// which does not change as the store does: a program that starts the service sets it,
+    /// from [`crate::Running::position`] as it last kept it.
+    pub known: Option<openkeri_store::Position>,
 }
 
 /// How many key event logs a service keeps in memory, unless the configuration says.
@@ -360,6 +366,7 @@ impl Config {
                     None => return Err(wrong("'cache' is a count of logs, or 0 to keep them all")),
                 },
             },
+            known: None,
         })
     }
 }

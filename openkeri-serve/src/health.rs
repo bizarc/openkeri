@@ -18,6 +18,7 @@ use openkeri::http::{Request, Response};
 use openkeri::kel::Log;
 use openkeri::{Error, Result};
 use openkeri_net::{Follow, Handler, Host, Service};
+use openkeri_store::File;
 use tokio::task::JoinHandle;
 
 use crate::Kind;
@@ -98,6 +99,7 @@ pub(crate) struct Observed {
     http: Answers,
     admission: Answers,
     streams: AtomicU64,
+    store: File,
 }
 
 /// Whether a request asks for `route`, to read it or, with `HEAD`, only its status.
@@ -112,6 +114,7 @@ impl Observed {
         checks: Vec<Check>,
         measure: Measure,
         rounds: Option<Arc<AtomicU64>>,
+        store: File,
     ) -> Self {
         Self {
             kind,
@@ -122,6 +125,7 @@ impl Observed {
             http: Answers::default(),
             admission: Answers::default(),
             streams: AtomicU64::new(0),
+            store,
         }
     }
 
@@ -239,6 +243,23 @@ impl Observed {
                 "gauge",
                 "Entries the ledger does not hold for good yet.",
                 one(due as u64),
+            );
+        }
+        // A store that does not read gives no count: `openkeri_healthy` is then 0.
+        if let Ok(position) = self.store.position() {
+            family(
+                "store_commits",
+                "gauge",
+                "Commits the store holds, by the store's identifier. It never falls: a lower count is an older copy of the store.",
+                vec![(format!(",store=\"{}\"", position.id), position.commits)],
+            );
+        }
+        if let Ok(mark) = self.store.restored() {
+            family(
+                "store_restores",
+                "gauge",
+                "Times the store was put back from a backup that was not shown to be the latest.",
+                one(mark.map_or(0, |mark| mark.times)),
             );
         }
         page

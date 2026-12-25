@@ -33,7 +33,7 @@ export default async function ChapterPage({ params }: { params: Promise<Params> 
     >
       {found.status === "planned" && (
         <p className="mt-6 rounded-lg border border-default bg-surface-sunken px-4 py-3 text-sm text-secondary">
-          This chapter is planned. The paragraph below says what it will teach. Its steps are not written yet.
+          This chapter is planned. The paragraph below lists what it will teach. Its steps are not written yet.
         </p>
       )}
       {await render(found.body, "mdx")}

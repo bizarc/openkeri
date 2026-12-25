@@ -57,7 +57,7 @@ cargo build --locked --release -p openkeri-timing --bin openkeri-timing --target
 node tools/timing/wasi.mjs target/wasm32-wasip1/release/openkeri-timing.wasm 2 "" 7
 ```
 
-The two classes of one run differ where abs(t) is above 4.5. A row says
+The two classes of one run differ where abs(t) is above 4.5. A row has
 "differs" where most of its runs are above that. A row that does not differ is
 not a proof. It says that this many measurements on this machine saw nothing.
 

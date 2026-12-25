@@ -1,11 +1,11 @@
 ---
 title: "Work from the command line"
-description: "Make an identifier, rotate its keys, and give its log to a verifier, with the `openkeri` binary."
+description: "Make an identifier, rotate its keys, and give its log to a verifier, with the openkeri command line."
 ---
 
 ## A controller with no program to write
 
-The chapters so far are programs. The sibling crate `openkeri-cli` is a controller that is already written. Its binary, `openkeri`, makes identifiers, rotates their keys, and gives out and takes in their logs, one command at a time.
+Each chapter so far is a program that you write. The sibling crate `openkeri-cli` is a controller that is already written. Its binary, `openkeri`, makes identifiers, rotates their keys, and gives out and takes in their logs, one command at a time.
 
 Each command is a call, or a few calls, to the JSON interface that the browser steps of the first part use. The command line holds no rules of its own.
 
@@ -15,7 +15,7 @@ Each command is a call, or a few calls, to the JSON interface that the browser s
 cargo install openkeri-cli --locked
 ```
 
-Each release also has a binary for Linux and macOS. The [page of `openkeri-cli`](/reference/crates/openkeri-cli/#install) gives the lines that fetch and check one.
+Each release also has a binary for Linux and macOS. The lines that fetch and check one are on the [page of `openkeri-cli`](/reference/crates/openkeri-cli/#install).
 
 ## The session
 
@@ -35,9 +35,9 @@ The salt in the session is fixed so that the page shows the same keys each time.
 
 ### An identifier
 
-`id new alice` does the four steps of chapter 2 in one command. The keeper makes the keys, and the command writes the inception, signs it and hands it to the controller's log. The answer gives the identifier, its key and the digest of its next key.
+`id new alice` does the four steps of chapter 2 in one command. The keeper makes the keys, and the command writes the inception, signs it and adds it to the controller's log. The answer gives the identifier, its key and the digest of its next key.
 
-`alice` is an alias. It stands for the identifier in later commands, and it is the controller's own name for it: a log does not hold it.
+`alice` is an alias. Later commands take it in place of the identifier, and it is the controller's own name for it: a log does not hold it.
 
 `id rotate` is chapter 4. The key in `keys` is now the one whose digest the inception committed to, and `next` is a new commitment.
 
@@ -45,7 +45,7 @@ The salt in the session is fixed so that the page shows the same keys each time.
 
 `id show` reads the log: three events, and the key now in force. `keeper show` lists the identifier among those the keeper holds keys for.
 
-### The log goes to a verifier
+### Give the log to a verifier
 
 `log export` writes the log as a stream: each event with its signatures. `stream annotate` names each code in it, as in chapter 15. The first 12 lines show the three events, each followed by one group of controller signatures.
 
@@ -59,7 +59,7 @@ The session then changes one character of the stream and gives it to a third sto
 
 ## What else it does
 
-The command line also names witnesses and gathers their receipts, which [chapter 18](/chapters/run-the-services/) runs. It takes introductions, delegates, forms groups, issues and verifies credentials, exchanges them, and decides whether a credential is a valid vLEI. The [page of `openkeri-cli`](/reference/crates/openkeri-cli/#commands) lists every command.
+The command line also names witnesses and gathers their receipts. You run that in [chapter 18](/chapters/run-the-services/). It takes introductions, delegates, forms groups, issues and verifies credentials, exchanges them, and decides whether a credential is a valid vLEI. The [page of `openkeri-cli`](/reference/crates/openkeri-cli/#commands) lists every command.
 
 ## What you ran
 

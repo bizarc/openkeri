@@ -7,7 +7,7 @@ description: "Name witnesses at inception, gather their receipts, and see a log 
 
 A controller alone could sign two versions of one event and show each to a different verifier. A witness is a service that the controller names in its own log. The witness signs the first version of an event that it sees, and it signs no other version. That signature is a receipt.
 
-The controller also sets a number: how many receipts an event needs before a verifier accepts it. The crate calls this number the tally. [Witnesses and receipts](/concepts/witnesses-and-receipts/) gives the reasoning. This chapter runs it.
+The controller also sets a number: how many receipts an event needs before a verifier accepts it. The crate calls this number the tally. [Witnesses and receipts](/concepts/witnesses-and-receipts/) gives the reasoning. You run it in this chapter.
 
 ## In Rust
 
@@ -21,9 +21,9 @@ The inception lists three witnesses and sets the tally to two. Both are fields o
 
 ### A receipt
 
-`witness` gives the event to one witness. The witness verifies the controller's signature first. It then signs the event, stores it and answers with a receipt: a message of type `rct` that carries the witness's signature and its place in the list.
+`witness` gives the event to one witness. The witness verifies the controller's signature first. It then signs the event, stores it and answers with a receipt: a message of type `rct` that holds the witness's signature and its place in the list.
 
-`Source::Local` says that the event came over a channel the witness's operator protects. A witness signs no event from a remote source.
+`Source::Local` marks that the event came over a channel the witness's operator protects. A witness signs no event from a remote source.
 
 ### A validator counts
 
@@ -47,7 +47,7 @@ The new witness first needs the log so far, since it cannot check a rotation wit
 
 The last line asks which tallies keep agreement safe for four witnesses when one of them is faulty. The answer is three, and only three.
 
-With that tally, two versions of one event cannot both gather enough receipts, and one version still can when the faulty witness does not answer. The sample above uses three witnesses and a tally of two, which is safe only while every witness is honest. The [modules page](/reference/modules/) describes `witness`, which holds this arithmetic.
+With that tally, two versions of one event cannot both gather enough receipts, and one version still can when the faulty witness does not answer. The sample above uses three witnesses and a tally of two, which is safe only while every witness is honest. The module `witness` holds this arithmetic. It is listed on the [modules page](/reference/modules/).
 
 ### A backer on a ledger
 
@@ -73,25 +73,25 @@ The verifier with one receipt refuses the inception, with the reason `the event 
 
 The verifier with two receipts accepts the same event. `witness_threshold` is 2 and `witnesses` has three entries.
 
-After the rotation, entry 2 of `witnesses` is the fourth witness. Its receipt carries the index 2, its place in the new list.
+After the rotation, entry 2 of `witnesses` is the fourth witness. Its receipt has the index 2, its place in the new list.
 
 Try a change. In the step "Witness 3 signs the rotation", set `index` to 3. The signature is then checked against a place that the list does not have, and the verifier refuses the rotation.
 
 ### Witnesses as parties
 
-The steps so far play each witness by signing with its seed. From the step "The inception with no receipts" on, each witness is a party: a state machine that the page opens with `party.open` and that keeps its log between calls.
+In the steps so far, the page signs for each witness with its seed. From the step "The inception with no receipts" on, each witness is a party: a state machine that the page opens with `party.open` and that keeps its log between calls.
 
-The controller is a party too, and its `party.promulgate` starts the round and gives the first visit: a request for one witness, with a method, a path, headers and a body. The page hands that request to the witness with `party.request`, and hands the answer back with `party.visited`, which gives the next visit. The page passes every request itself, where a host with a network would send each visit as an HTTP request.
+The controller is a party too, and its `party.promulgate` starts the round and gives the first visit: a request for one witness, with a method, a path, headers and a body. The page gives that request to the witness with `party.request`, and gives the answer back with `party.visited`, which returns the next visit. The page passes every request itself, where a host with a network would send each visit as an HTTP request.
 
-The round takes five visits for three witnesses, as in the Rust sample. The first three answers carry a receipt each. The last two visits bring the first two witnesses the receipts they have not seen, and their answers are empty, with the status 204.
+The round takes five visits for three witnesses, as in the Rust sample. The first three answers hold a receipt each. The last two visits give the first two witnesses the receipts that they do not hold yet, and their answers are empty, with the status 204.
 
 After the round, `party.tally` gives three receipts at the controller and three at witness 2.
 
 ### A registrar as a backer
 
-The steps from "A ledger registrar's key" on incept an identifier with the trait `RB` and one registrar for its backer. The event seals the registrar: its identifier, and the digest of a block that describes it.
+The steps from "A ledger registrar's key" on incept an identifier with the trait `RB` and one registrar for its backer. The event seals the registrar: its identifier, and the digest of a block of data about it.
 
-The validator holds the event back, and `party.wanted` lists the entry it waits on. The interface reads no ledger. The page plays the part of a host that read the registrar's ledger and found the entry final, and it reports that with `party.anchored`. The answer gives `wanted` as 0, and `party.state` then has the event.
+The validator holds the event back, and `party.wanted` lists the entry it waits on. The interface reads no ledger. The page acts as a host that read the registrar's ledger and found the entry final, and it reports that with `party.anchored`. The answer gives `wanted` as 0, and `party.state` then has the event.
 
 ## A witness in service
 

@@ -149,8 +149,8 @@ with `id rotate --next-digest`.
 Each rotation is the KERI specification's custodial rotation. Its signing
 keys are the new online key and the offline key it reveals, with the
 threshold `["1", "0"]`: the online key signs alone from then on, and the
-revealed key has no say. It commits to the following offline key, and
-carries both signatures.
+revealed key has no weight. It commits to the following offline key, and
+has both signatures.
 
 The online machine may be the stolen one, so the offline side takes
 nothing on its word. It reads the log as a validator does, refuses one
@@ -278,11 +278,11 @@ watcher is trusted for it.
 | `delegation finish <id> [--from FILE] [--wait S]` | takes in the delegator's log, from its introduction or a file, and gives it to the delegate's witnesses |
 
 The delegate's witnesses receipt a delegated event while it waits. The
-delegator approves only an event its operator handed it: the request is a
+delegator approves only an event its operator gave it: the request is a
 file, and `delegation approve` checks the delegate's signatures and the
 witness receipts against their thresholds before it anchors anything. It
 refuses a rotation that changes as many witnesses as the prior witness
-threshold, or more, unless `--any-witness-change` says the change was
+threshold, or more, unless `--any-witness-change` states that the change was
 checked by other means: someone holding the delegate's next keys could
 otherwise move the identifier to witnesses of their own. Once the
 delegator's log anchors the event, `delegation finish` takes that log in
@@ -314,17 +314,17 @@ names it.
 
 A group's keys are one current key of each member, and its next keys are
 the next key digests each member committed to; the threshold is every
-member unless `--threshold` says otherwise. A group that would have the
+member unless `--threshold` gives another. A group that would have the
 identifier of one the controller holds already is refused: a group of
 one member with that member's own witnesses and thresholds is the member
 itself, and the same members with the same settings are the same group.
 The coordination is keripy's: a member proposes an event in an exchange
 message (`/multisig/icp`, `/multisig/rot` or `/multisig/ixn`) that
-carries its own signature on the event, signed under the member's latest
+has its own signature on the event, signed under the member's latest
 establishment event, and sends it to each other member's mailbox under
 the topic `multisig`, wrapped in a forwarding message as for a
 delegation request. `mailbox read` keeps the proposal for `group list`
-and gives the signatures it carries to the log, which gathers them. Each
+and gives the signatures it holds to the log, which gathers them. Each
 member that agrees joins, which sends its own signature on the same
 event. Once the signatures meet the threshold, the member that holds
 them finishes: the event goes into the log and to the group's witnesses.
@@ -339,7 +339,7 @@ signature on a rotation names where its key was committed, or that it was
 not. The group's record takes the new members once the rotation is
 complete. The group is one of the controller's own identifiers, so its
 events are taken only from a local source: a member whose log of the group
-is behind, one a rotation brings back say, is handed the group's log by
+is behind, such as one a rotation brings back, is given the group's log by
 another member (`log export`) and joins with `--log`.
 
 A group with `--delegator` waits, once its inception is complete, for its
@@ -378,7 +378,7 @@ A registry made with `--backer` has each event signed by its backers:
 witnesses, named by alias or prefix, whose introductions are held. Once the anchor
 holds, the event goes to each backer with the issuer's log and the
 registry's events; a backer signs it, and it counts when the signatures
-reach the threshold. Until then it waits: `pending` says so, and
+reach the threshold. Until then it waits: `pending` lists it, and
 `receipts gather <id>` asks the backers again. While a registry's
 rotation waits, no other event of the registry is made, since each names
 the management event in force. keripy 1.3.6 has no service that signs as
@@ -398,13 +398,13 @@ published. The block's nonce comes from a salt the registry keeps, at
 the update's sequence number. Where the controller holds the
 recipient's log, the block is bound to the recipient's latest key event.
 Whoever is given a block reads the state it hides: a credential's export
-carries the blocks of its registry, and a holder's export passes on the
+holds the blocks of its registry, and a holder's export passes on the
 blocks it holds. `registry refresh` publishes the same state under a new
 blind, so that neither the first use of the registry nor its disuse
 shows. The salt is kept in the store file with the registry's record,
 sealed to the key the keeper holds for witness codes, so the passcode
 guards it. The blocks the store holds are not sealed: the file still shows
-the states they carry. An earlier version kept the salt in the clear. Such
+the states they hold. An earlier version kept the salt in the clear. Such
 a store works as before, and the next command that changes the registry,
 such as `registry refresh`, seals the salt. A copy of the old record may
 stay in unused parts of the file, and in any backup.
@@ -443,8 +443,8 @@ issued by one, or lead back to one through edges that give its issuer
 authority. An `NI2I` edge gives none. A delegator does not vouch for what
 its delegate issues, so name the issuer itself: for a vLEI, the GLEIF
 External Delegated AID that issues the QVI's credential. Without `--trust`
-the answer says that no trusted root was checked. It lists, too, each
-schema that was not run, and each registry whose last word is of an
+the answer states that no trusted root was checked. It lists, too, each
+schema that was not run, and each registry whose latest state is of an
 unknown age, since a later revocation would not show.
 
 ### vLEIs
@@ -456,10 +456,10 @@ unknown age, since a later revocation would not show.
 | `... --max-age SECONDS --asked TIME` | refuses where the registries were last asked for longer ago |
 | `... --report-key-rules` | reports a broken rule on how issuers keep their keys, and does not refuse for it |
 
-`credential verify` says that a chain holds. `vlei verify` says that it is a
+`credential verify` shows that a chain holds. `vlei verify` shows that it is a
 vLEI, by the rules of [`openkeri-vlei`](../openkeri-vlei/README.md). `--root` is
 GLEIF's root identifier and `--external` the GLEIF External Delegated AID that
-issues QVI credentials. The command knows neither, so take both from GLEIF. The
+issues QVI credentials. The command holds neither, so take both from GLEIF. The
 root's log is taken in first, with `log import` or `oobi resolve`.
 
 The answer names each rule that failed, with its place in the governance
@@ -493,7 +493,7 @@ is answered once.
 
 A credential of a blindable registry is granted without the blocks that
 open its state, since they would pass through the other party's mailbox
-host, which would then learn the state. Instead, the grant carries the
+host, which would then learn the state. Instead, the grant holds the
 registry's salt in its attribute `salt`, sealed to the other party's
 current key. This attribute is openkeri's own addition to keripy's grant.
 `exchange admit` opens the salt with the keeper and reads the state with
@@ -517,7 +517,7 @@ read`. Messages to the group arrive when a member runs `mailbox read`
 with the group's alias.
 
 A keripy member's grant comes without the credential's registry. `exchange
-join` signs it all the same, as keripy does, and says that the credential
+join` signs it all the same, as keripy does, and reports that the credential
 could not be verified here. To verify it first, import the credential's
 stream (`credential import`) before you join.
 
@@ -530,7 +530,7 @@ stream (`credential import`) before you join.
 
 A stream is read from a file, or from standard input where the file is
 `-`. `stream verify` takes the stream in for the length of the command
-only, alongside what the controller holds (a schema, say), and writes
+only, alongside what the controller holds, such as a schema, and writes
 nothing. It lists what became of each event, and each credential's
 report and state. It fails if any event is refused or any credential
 does not verify. A copy of a set, exported with its proof, is read as

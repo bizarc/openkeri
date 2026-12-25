@@ -23,7 +23,7 @@ export default function ReferenceIndex() {
       href="/reference/"
       eyebrow="Reference"
       title="Reference"
-      lead="Each page here is rendered from a file of the repository when the site is built. The repository is the source of truth."
+      lead="Each page here is rendered from a file of the repository when the site is built. A page changes when its file changes."
     >
       <ul className="mt-8 grid gap-4 sm:grid-cols-2">
         {REFERENCE.filter((item) => !item.nested).map((item) => (

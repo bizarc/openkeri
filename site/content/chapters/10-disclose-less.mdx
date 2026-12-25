@@ -9,7 +9,7 @@ A college issues a certificate with a name, a course and a grade. An employer as
 
 A credential allows this because each of its sections has a digest of its own. A section can be replaced by its digest, and the digest of the whole credential does not change. The verifier checks the same digest whichever form it is shown.
 
-This chapter shows one credential in four forms, and then issues one credential as a set of copies.
+In this chapter you show one credential in four forms, and then issue one credential as a set of copies.
 
 ## In Rust
 
@@ -25,9 +25,9 @@ This credential is private. It has a nonce in the field `u` at the top and anoth
 
 ### Partial disclosure
 
-`disclose(&["r"])` gives the credential with the rules in full and the attributes still a digest. The holder shows this first. The other party reads the rules and agrees to them before it sees any attribute. Chapter 11 runs that exchange.
+`disclose(&["r"])` gives the credential with the rules in full and the attributes still a digest. The holder shows this first. The other party reads the rules and agrees to them before it sees any attribute. You run that exchange in chapter 11.
 
-Later the holder hands over the blocks, and `expand` puts them in. The function checks each block against the digest in its place. The sample then offers a block with the grade changed to 99, and it is refused: the digest of the block is not the digest the credential holds.
+Later the holder gives the blocks, and `expand` puts them in. The function checks each block against the digest in its place. The sample then offers a block with the grade changed to 99, and it is refused: the digest of the block is not the digest the credential holds.
 
 ### Selective disclosure
 
@@ -35,7 +35,7 @@ Partial disclosure shows a whole section or none of it. Selective disclosure sho
 
 The second credential has an aggregate section, `A`, in place of the attribute section. It is a list of three blocks: the name, the course and the grade. Each block has a nonce and a digest of its own, and the section is identified by one value made from the three digests.
 
-`disclose(&["A", "A.3"])` gives the list with the third block in full and the other two as digests. The verifier sees `86` and two digests. It can make the value of the section again from the three, so it knows that the grade belongs to this credential. The digest of the credential is the same.
+`disclose(&["A", "A.3"])` gives the list with the third block in full and the other two as digests. The verifier sees `86` and two digests. It can make the value of the section again from the three, so it has proof that the grade belongs to this credential. The digest of the credential is the same.
 
 ### Bulk issuance
 
@@ -43,7 +43,7 @@ A holder that shows one credential to two verifiers shows them the same digest. 
 
 Bulk issuance removes that link. The issuer makes several copies of one credential from a template and a salt. The copies have the same attributes and different nonces, so each has a digest of its own. The sample makes three.
 
-The issuer anchors one value for the whole set, in one seal. The holder uses each copy once. With a copy it hands over a proof: the list of the blinded digests of the set, and what is needed to find this copy in the list.
+The issuer anchors one value for the whole set, in one seal. The holder uses each copy once. With a copy it gives a proof: the list of the blinded digests of the set, and what is needed to find this copy in the list.
 
 The sample checks copy 1 in three states:
 
@@ -63,7 +63,7 @@ In "Three copies of one credential", `copies` has three entries. Each has a cred
 
 "Copy 1, before the seal" is refused: `the issuer's key event log holds no seal of the aggregate of the set`.
 
-"Copy 1, after the seal" gives `anchored_at` 1. The verifier was handed the copy, its factor and the list.
+"Copy 1, after the seal" gives `anchored_at` 1. The verifier was given the copy, its factor and the list.
 
 "Copy 2 with copy 1's factor" is refused: `the credential's blinded digest is not in the list of the set`.
 

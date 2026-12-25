@@ -5,13 +5,20 @@
  */
 export function Logo() {
   return (
-    <svg
-      width="118"
-      height="22"
-      viewBox="0 0 257 48"
-      aria-hidden
-      className="block text-primary"
-    >
+    <>
+      {/* On a narrow screen the symbol alone, so that the three sections fit beside it. */}
+      <svg width="22" height="22" viewBox="0 0 48 48" aria-hidden className="block text-accent sm:hidden">
+        <rect x="4.5" y="4.5" width="17" height="17" rx="5" fill="none" stroke="currentColor" strokeWidth="5"/>
+        <rect x="26.5" y="26.5" width="17" height="17" rx="5" fill="none" stroke="currentColor" strokeWidth="5"/>
+        <rect x="12" y="12" width="24" height="24" rx="6" fill="currentColor"/>
+      </svg>
+      <svg
+        width="118"
+        height="22"
+        viewBox="0 0 257 48"
+        aria-hidden
+        className="hidden text-primary sm:block"
+      >
       {/* The heavier cut of the symbol, for sizes under 24 px. */}
       <g className="text-accent">
         <rect x="4.5" y="4.5" width="17" height="17" rx="5" fill="none" stroke="currentColor" strokeWidth="5"/>
@@ -34,6 +41,7 @@ export function Logo() {
           <rect x="148.25" y="-9.6" width="4.5" height="4.5" rx="1.125" fill="currentColor"/>
         </g>
       </svg>
-    </svg>
+      </svg>
+    </>
   );
 }

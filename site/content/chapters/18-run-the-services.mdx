@@ -1,13 +1,13 @@
 ---
 title: "Run a witness and a watcher"
-description: "Start a witness and a watcher from settings files with `openkeri-serve`, and use them from the command line."
+description: "Start a witness and a watcher from settings files with openkeri-serve, and use them from the command line."
 ---
 
 ## Services that run
 
-Chapter 5 made a witness as a value in a program, and chapter 16 put one behind a server for as long as the sample ran. A witness in service runs for months, keeps its records in a file, and starts again from them.
+In chapter 5 a witness was a value in a program. In chapter 16 it was behind a server for as long as the sample ran. A witness in service runs for months, keeps its records in a file, and starts again from them.
 
-The sibling crate `openkeri-serve` is that program. Its one binary runs a witness, a watcher, a registrar or an observer of credential registries, or a ledger registrar, each from a settings file. This chapter runs a witness and a watcher on this machine, with the command line of chapter 17 as the controller.
+The sibling crate `openkeri-serve` is that program. Its one binary runs a witness, a watcher, a registrar or an observer of credential registries, or a ledger registrar, each from a settings file. In this chapter you run a witness and a watcher on this machine, with the command line of chapter 17 as the controller.
 
 ## Install it
 
@@ -15,7 +15,7 @@ The sibling crate `openkeri-serve` is that program. Its one binary runs a witnes
 cargo install openkeri-serve --locked
 ```
 
-Each release also has a binary for Linux and macOS, and a container image. The [page of `openkeri-serve`](/reference/crates/openkeri-serve/#get-it) gives the lines for each.
+Each release also has a binary for Linux and macOS, and a container image. The lines for each are on the [page of `openkeri-serve`](/reference/crates/openkeri-serve/#get-it).
 
 ## The session
 
@@ -29,7 +29,7 @@ The settings are one JSON object. `store` is the file that the witness keeps its
 
 ### Start it, and ask whether it is healthy
 
-`openkeri-serve witness witness.json` runs until it is stopped. Its first lines say where it listens and what its identifier is.
+`openkeri-serve witness witness.json` runs until it is stopped. Its first lines give the addresses it listens on and its identifier.
 
 `openkeri-serve health` asks the service that runs from the same settings whether it can do its work. Its exit status is 0 where it can. A container's health check runs this command, and the service answers `GET /health` for a monitor that asks over HTTP.
 
@@ -37,13 +37,13 @@ The settings are one JSON object. `store` is the file that the witness keeps its
 
 The controller is given the witness's introduction, a URL. `oobi resolve` fetches it and verifies the answer, as `Client::introduce` did in chapter 16. The controller now holds the witness's URL under its identifier.
 
-`id new` with `--witness` names the witness in the inception, and `--toad` sets the threshold of receipts. The command sends the event to the witness and takes its receipt: the last line reads `1 of 1 (threshold 1)`.
+`id new` with `--witness` names the witness in the inception, and `--toad` sets the threshold of receipts. The command sends the event to the witness and takes its receipt: the last line is `1 of 1 (threshold 1)`.
 
 The counters are plain text, one number to a line. After the inception the witness holds one log and has accepted one key event.
 
 ### Stop it and start it again
 
-`kill -TERM` stops the witness, and its last line says so. It closes its store before it ends.
+`kill -TERM` stops the witness, and its last line is `interrupted: stopping`. It closes its store before it ends.
 
 The witness then starts again from the same settings, and opens from its store. `id rotate` shows that the records are there. A witness signs a rotation only where it holds the events before it, and the rotation has its receipt.
 

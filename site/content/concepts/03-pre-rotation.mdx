@@ -5,7 +5,7 @@ description: "Each event commits to the next keys by digest, so a thief who hold
 
 ## The weak point of a signing key
 
-A signing key is used often. It sits in memory on a device that is connected to a network. Of all the keys a controller has, it is the one most likely to be copied.
+A signing key is used often. It is in memory on a device that is connected to a network. Of all the keys a controller has, it is the one most likely to be copied.
 
 If the current signing key could also authorize the next keys, then a thief with a copy could rotate the identifier to keys of its own. The controller would lose the identifier for good.
 
@@ -18,15 +18,15 @@ A rotation event must do two things:
 1. It reveals keys whose digests match the commitment in the last establishment event.
 2. Signatures by those revealed keys cover it.
 
-The same rotation makes a new commitment, to the keys after it. The chain goes on at each rotation.
+The same rotation makes a new commitment, to the keys after it. The chain continues at each rotation.
 
 ## What a thief can and cannot do
 
 A thief who copies the current signing key can sign interaction events and statements. That damage stops when the controller rotates.
 
-The thief cannot rotate. A rotation needs the next keys, and the log shows only their digests. A digest does not give the key. The controller rotates, the stolen key goes out of force, and the identifier stays with the controller.
+The thief cannot rotate. A rotation needs the next keys, and the log shows only their digests. A digest does not give the key. The controller rotates, the stolen key is no longer in force, and the identifier stays with the controller.
 
-[Chapter 4](/chapters/rotate-keys/) plays the thief and reads the reason that the log gives for its refusal.
+In [chapter 4](/chapters/rotate-keys/) you act as the thief, and you read the reason that the log gives for its refusal.
 
 ## Why a digest
 

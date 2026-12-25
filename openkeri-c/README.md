@@ -85,7 +85,7 @@ function.
 ## Limits
 
 - The interface is version 0: a function may change with a minor release, and
-  the notes of that release say so. The operations change with `openkeri`.
+  the notes of that release list the change. The operations change with `openkeri`.
 - CI builds it for Linux on x86-64 and ARM, macOS on ARM, and Windows on x86-64.
   The Swift package is tested in an iPhone simulator, and the Kotlin
   package in an Android emulator.

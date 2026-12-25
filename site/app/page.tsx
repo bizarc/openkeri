@@ -67,29 +67,30 @@ export default function Home() {
           <h2 id="install" className="text-2xl font-semibold tracking-tight text-primary">
             Install
           </h2>
-          <div className="mt-6 grid gap-6 lg:grid-cols-2">
-            <div className="min-w-0">
+          {/* One grid of three rows, so that the two headings, the two paragraphs and the two blocks line up. */}
+          <div className="mt-6 grid gap-x-6 gap-y-8 lg:grid-cols-2 lg:grid-rows-[auto_auto_1fr] lg:gap-y-0">
+            <div className="grid min-w-0 lg:row-span-3 lg:grid-rows-subgrid">
               <h3 className="text-sm font-semibold text-primary">Rust</h3>
               <p className="mt-1 mb-3 text-sm text-secondary">
                 The crate is on crates.io. The repository is at version {crateVersion()}.
               </p>
               <Shell lines={RUST_INSTALL_LINES} />
             </div>
-            <div className="min-w-0">
+            <div className="grid min-w-0 lg:row-span-3 lg:grid-rows-subgrid">
               <h3 className="text-sm font-semibold text-primary">WebAssembly</h3>
               <p className="mt-1 mb-3 text-sm text-secondary">
-                Each release carries the crate compiled to WebAssembly, with its checksum. This site runs release{" "}
+                Each release has the crate compiled to WebAssembly, with its checksum. This site runs release{" "}
                 {OPENKERI_VERSION}.
               </p>
               <Shell lines={wasmInstallLines()} />
             </div>
           </div>
-          <p className="mt-4 max-w-3xl text-secondary">
-            The crate is licensed Apache-2.0.{" "}
+          <p className="mt-6 max-w-3xl text-secondary">
+            Next, make the first call in Rust and in the browser:{" "}
             <Link href={chapters[0].href} className="font-medium text-accent-text underline underline-offset-2">
-              Chapter 1
-            </Link>{" "}
-            makes the first call both ways.
+              chapter 1, {chapters[0].title}
+            </Link>
+            .
           </p>
         </section>
 
@@ -98,16 +99,17 @@ export default function Home() {
             What is built
           </h2>
           <p className="mt-2 max-w-3xl text-secondary">
-            The crate validates what a caller hands it. It holds no network code, and it keeps storage behind a trait.
-            Each protocol is a state machine: it takes messages in and says what follows.
+            The crate validates each message that a caller gives it. It holds no network code, and it keeps storage
+            behind a trait. Each protocol is a state machine: it takes a message in, and its answer lists what to do
+            next.
           </p>
           <p className="mt-3 max-w-3xl text-secondary">
-            The sibling crates carry the rest: a store in one file, transport, the services, a command line,
-            the rules of a vLEI, and the JSON interface for C.{" "}
+            Six sibling crates add the rest: a store in one file, transport, the services, a command line, the rules
+            of a vLEI, and the JSON interface for C. Each is listed with its version on the page{" "}
             <Link href="/reference/crates/" className="font-medium text-accent-text underline underline-offset-2">
               The crates
-            </Link>{" "}
-            lists each with its version.
+            </Link>
+            .
           </p>
           <ul className="mt-4 flex max-w-3xl flex-wrap gap-1.5">
             {others.map((crate) => (
@@ -120,12 +122,12 @@ export default function Home() {
           </ul>
           {languages.length > 0 && (
             <p className="mt-4 max-w-3xl text-secondary">
-              From another language, the crate is one function over JSON.{" "}
+              From another language, the crate is one function over JSON. There is a package for each of these:{" "}
+              {languages.map((pkg) => pkg.title.replace(/^openkeri for /, "")).join(", ")}. The page{" "}
               <Link href="/reference/packages/" className="font-medium text-accent-text underline underline-offset-2">
                 Packages for other languages
               </Link>{" "}
-              lists a package for each of {languages.map((pkg) => pkg.title.replace(/^openkeri for /, "")).join(", ")}, and
-              says which are published.
+              links to each one.
             </p>
           )}
           <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -147,14 +149,15 @@ export default function Home() {
             ))}
           </ul>
           <p className="mt-4 max-w-3xl text-secondary">
+            What each module holds is on the page{" "}
             <Link href="/reference/modules/" className="font-medium text-accent-text underline underline-offset-2">
               Modules and features
-            </Link>{" "}
-            says what each module holds. The main branch can be ahead of the latest release; the{" "}
+            </Link>
+            . The main branch can be ahead of the latest release. The{" "}
             <Link href="/reference/roadmap/" className="font-medium text-accent-text underline underline-offset-2">
               roadmap
             </Link>{" "}
-            says which rows are in a release.
+            marks the rows that are in a release.
           </p>
         </section>
 

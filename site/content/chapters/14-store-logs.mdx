@@ -5,7 +5,7 @@ description: "Put a store behind a log, close it, open it again, and see every s
 
 ## A log that outlasts the program
 
-The logs in earlier chapters live in memory. When the program ends, they are gone. A witness, a watcher or a verifier that runs for months needs its logs on disk.
+The logs in earlier chapters are in memory. When the program ends, they are gone. A witness, a watcher or a verifier that runs for months needs its logs on disk.
 
 Events are checked when they arrive. If they are then written to a file, and someone changes the file, is the changed log accepted the next time the program starts?
 
@@ -19,7 +19,7 @@ In this crate it is refused. Every event in a store is verified again when the s
 
 The trait `Store` is small: named tables of keys, each key with one value, and a batch of changes that is written whole or not at all. `Memory` is a store in memory. `Stored` puts a log and a store together.
 
-Every change goes through `update`. After the change, the wrapper writes what the change touched. The sample prints the number of records after each step:
+Every change is made through `update`. After the change, the wrapper writes what the change touched. The sample prints the number of records after each step:
 
 - The inception is accepted, and the store has one event.
 - The same event again is a duplicate. Nothing is written.
@@ -44,7 +44,7 @@ A party that can write to the file can stop the log from opening. It cannot make
 
 ### The same log in a file
 
-`openkeri-store` is a sibling crate. Its type `File` is a store in one file, a database on `redb`. It implements the same trait, so the code does not change: `File::open(path)` goes where `Memory::new()` was.
+`openkeri-store` is a sibling crate. Its type `File` is a store in one file, a database on `redb`. It implements the same trait, so the code does not change: `File::open(path)` takes the place of `Memory::new()`.
 
 The sample writes two events, closes the file, and opens it again. The log is at sequence number 1. The next event is accepted and written.
 
@@ -60,7 +60,7 @@ openkeri-store = "0.13"
 
 Registries, endpoint records, exchanges, a juror's evidence, a witness and a keeper are stored in the same way. Each writes what a change touched, and each opens again from a store. The keeper is one record, and under protection every secret in it is a cipher, as in chapter 13.
 
-A log opened with `Log::open` holds every log in memory while the program runs, and the store is its record. A log opened with `Log::open_through(&store, limit)` keeps the latest event of at most `limit` logs in memory. Every other event is read from the store when it is asked for, and checked against a digest of what the log verified and wrote, so a record that was changed is an error. The registries, signed replies and a mailbox read through their store in the same way. The services of `openkeri-serve` read through their store, with 10,000 logs in memory unless the setting `cache` says otherwise.
+A log opened with `Log::open` holds every log in memory while the program runs, and the store is its record. A log opened with `Log::open_through(&store, limit)` keeps the latest event of at most `limit` logs in memory. Every other event is read from the store when it is asked for, and checked against a digest of what the log verified and wrote, so a record that was changed is an error. The registries, signed replies and a mailbox read through their store in the same way. The services of `openkeri-serve` read through their store, with 10,000 logs in memory unless the setting `cache` gives another number.
 
 ## In the browser
 
@@ -84,7 +84,7 @@ Try a change. Run the steps, copy the records from the answer of "The records, w
 
 ## What is Rust only
 
-The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release <Release /> the JSON interface keeps a party's records behind the same trait and hands them over as JSON: whole with `party.export`, or write by write with `party.changes`.
+The trait `Store`, the store in memory and the file store `openkeri-store` are Rust. In release <Release /> the JSON interface keeps a party's records behind the same trait and gives them as JSON: whole with `party.export`, or write by write with `party.changes`.
 
 ## What you ran
 
@@ -95,4 +95,4 @@ The trait `Store`, the store in memory and the file store `openkeri-store` are R
 - A party's records exported in the browser, and a second party opened from them.
 - A party that gives each write as it happens, and an event in CBOR passed as bytes.
 
-Next: [Read a CESR stream by hand](/chapters/read-a-cesr-stream/).
+Next: [Read a CESR stream code by code](/chapters/read-a-cesr-stream/).

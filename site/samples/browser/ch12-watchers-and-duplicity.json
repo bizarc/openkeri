@@ -52,7 +52,7 @@
     {
       "id": "icp",
       "title": "Inception with three witnesses and a tally of one",
-      "note": "One receipt is enough for each event. A tally this low is what lets the controller do what follows.",
+      "note": "One receipt is enough for each event. With a tally this low, the controller can do what follows.",
       "operation": "incept",
       "arguments": {
         "keys": [
@@ -460,7 +460,7 @@
     {
       "id": "reportRead",
       "title": "A verifier reads the evidence",
-      "note": "The verifier holds the inception and is handed the watcher's answer. It finds the fork without trusting the watcher.",
+      "note": "The verifier holds the inception and is given the watcher's answer. It finds the fork without trusting the watcher.",
       "operation": "verify",
       "arguments": {
         "messages": "${icpMessage.message}${report.body}"
@@ -541,7 +541,7 @@
     {
       "id": "unproven",
       "title": "The same event given twice",
-      "note": "Two copies of one event are not two versions. The answer says why.",
+      "note": "Two copies of one event are not two versions. The answer gives the reason.",
       "operation": "party.judge",
       "arguments": {
         "party": "${judge.party}",

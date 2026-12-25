@@ -9,8 +9,8 @@
 | Revision string on the page | "Specification Status: v1.1"; DOI `https://doi.org/10.5281/zenodo.18792085` |
 | Date | The page shows no date. HTTP `Last-Modified`: 28 August 2026 09:28 GMT. Head of `main` in the source repository: commit `f0bd097de318`, 28 August 2026 |
 | URL read | `https://trustoverip.github.io/kswg-acdc-specification/` (the URL `https://trustoverip.github.io/tswg-acdc-specification/` returns 404) |
-| Source checked against it | `https://raw.githubusercontent.com/trustoverip/kswg-acdc-specification/main/spec/spec-body.md`, fetched 6 December 2026. Its normative sentences were compared with the page. The source holds a few sentences the page does not; rows that rest on them say "source only" |
-| Protocol version the document defines | ACDC 2.0 on CESR 2.0. Every current example carries a version string of the form `ACDCCAACAAJSON....`; one older example carries `ACDC10JSON......_` |
+| Source checked against it | `https://raw.githubusercontent.com/trustoverip/kswg-acdc-specification/main/spec/spec-body.md`, fetched 6 December 2026. Its normative sentences were compared with the page. The source holds a few sentences the page does not; rows that rest on them are marked "source only" |
+| Protocol version the document defines | ACDC 2.0 on CESR 2.0. Every current example has a version string of the form `ACDCCAACAAJSON....`; one older example has `ACDC10JSON......_` |
 | Read in full | All body sections and the annex (performance, cryptographic strength, selective disclosure, bulk issuance, extensibility, protocol message types, working examples) |
 
 ### Separate documents
@@ -22,7 +22,7 @@
 
 ### Not read
 
-- The CESR and KERI specifications, which this document cites for the version string format, the SAID protocol, the count codes (`-T`, `-a`, `-b`, `-F`, `-G`, `-I`, `-J`), the `exn` message and seals. Rows that depend on them say so; the sibling tables `cesr.md` and `keri.md` cover them.
+- The CESR and KERI specifications, which this document cites for the version string format, the SAID protocol, the count codes (`-T`, `-a`, `-b`, `-F`, `-G`, `-I`, `-J`), the `exn` message and seals. Rows that depend on them are marked; the sibling tables `cesr.md` and `keri.md` cover them.
 - JSON Schema 2020-12, RFC 3339, the SPAC and TSP documents, and the informative references.
 - The Zenodo record behind the DOI.
 - No requirement in this table was filled in from memory. One row in the PTEL table is marked `unverified` because the draft states the idea without a rule.
@@ -75,7 +75,7 @@
 | Public ACDC | An ACDC without a top-level `u` is treated as public | SHOULD | all | done | `Terms.nonce: None` in `src/acdc.rs`; `KC::a_credential_with_a_registry_and_a_source_matches_byte_for_byte` | - |
 | Private ACDC | A top-level `u` with enough entropy makes the ACDC private | MAY | issuer | done | `k6.rs the_specifications_credentials_compact_and_expand_block_by_block`; `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::is_private`; the compact form hides what the nonce blinds | - |
 | Metadata ACDC | An empty top-level `u` marks a metadata ACDC; its `a` or `A` may be empty or absent | definition | all | done | `k6.rs a_metadata_credential_commits_without_the_digest_of_the_real_one`: `Credential::metadata` and `is_metadata` | - |
-| Metadata ACDC | A metadata ACDC is presented with the discloser's commitments only, never the issuer's | definition | holder | done | `Ipex::accept` refuses an offer of a metadata credential that embeds the issuer's events or carries another's signature on the credential (`k8.rs an_exchange_holds_each_message_to_its_place`) | - |
+| Metadata ACDC | A metadata ACDC is presented with the discloser's commitments only, never the issuer's | definition | holder | done | `Ipex::accept` refuses an offer of a metadata credential that embeds the issuer's events or has another's signature on the credential (`k8.rs an_exchange_holds_each_message_to_its_place`) | - |
 
 ## Schema section
 
@@ -91,7 +91,7 @@
 | Schema dialect | `$schema`, when present, is `https://json-schema.org/draft/2020-12/schema`; it is an identifier and is never fetched | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::check_issued` holds a schema to be published to 2020-12, and nothing is fetched. A verifier also reads JSON Schema draft-07, which every published vLEI schema states: `k6.rs a_draft_07_schema_is_read_as_draft_07_and_not_published` | - |
 | Schema dialect | The validator controls the validation code; a mismatch with `$schema` fails validation | SHOULD | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: the validator is built for the dialect the schema states, one of the two this crate validates (2020-12 and draft-07), or for 2020-12 where it states none, and `check` fails a schema that names any other | - |
 | Schema Versioning | A schema has a top-level `version` in `major.minor.patch` form; a new `$id` has a new `version`; a backward-incompatible schema has a higher major number | MUST | issuer | done | `k15.rs an_issuer_publishes_a_schema_with_a_version_and_the_compact_variant_first`: `schema::issue` refuses a schema with no `version` or one that is not `major.minor.patch`, and `schema::follows` holds a new schema to the rule (`k6.rs a_credential_validates_against_its_schema_in_every_form`). A verifier reads a schema with no `version`, as the examples of the specification have none | K15 |
-| Schema Availability | An ACDC is verifiable when its schema is available; caches are available enough for the use | SHOULD | issuer | done | The verifier hands over the schemas it holds (`verify::Held.schemas`); a schema that is not held is reported and the credential is not passed as validated (`k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`) | - |
+| Schema Availability | An ACDC is verifiable when its schema is available; caches are available enough for the use | SHOULD | issuer | done | The verifier gives the schemas it holds (`verify::Held.schemas`); a schema that is not held is reported and the credential is not passed as validated (`k6.rs a_chain_verifies_with_registries_schemas_and_groups_together`) | - |
 | Composable JSON Schema | `a`, `e` and `r` are described by `oneOf` with a compact and an expanded variant, and the ACDC validates against an allowed combination | MUST | all | done | `k6.rs a_credential_validates_against_its_schema_in_every_form` | - |
 | Composable JSON Schema | The schema itself verifies against its SAID and against one of its `oneOf` variants | MUST | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::said` and `schema::validate` | - |
 | Composable JSON Schema | The validator checks the schema SAID it expects, and validates against the schema with the compact variant removed after full disclosure | SHOULD | verifier | done | `k6.rs a_credential_validates_against_its_schema_in_every_form`: `schema::validate_full` removes the compact variants; `verify::credential_with` checks the digest it was given | - |
@@ -164,7 +164,7 @@
 | Rule | A rule has `l`, may have `d` and `u`, has no other field, in the order `d, u, l` | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses` | - |
 | Rule, SAID | A `d` in a rule or rule group is first and is the SAID of its block | MUST | all | done | `k6.rs rules_are_a_tree_of_clauses` | - |
 | Rule, UUID | A `u` in a rule or rule group follows `d` and has about 128 bits of entropy | MUST | issuer | done | `k6.rs rules_are_a_tree_of_clauses`; `k6.rs a_credential_with_no_registry_is_issued_by_a_seal_of_its_digest`: `salt::is_nonce` on every `u` | - |
-| Compact Rule | A rule with `d` can be given by its SAID; the schema says so with `oneOf` | MAY | holder | done | `k6.rs rules_are_a_tree_of_clauses` | - |
+| Compact Rule | A rule with `d` can be given by its SAID; the schema allows this with `oneOf` | MAY | holder | done | `k6.rs rules_are_a_tree_of_clauses` | - |
 | Simple Compact Rule | A rule with only `l` may be written as the legal text alone | MAY | issuer | done | `k6.rs rules_are_a_tree_of_clauses`: `Credential::rules` reads it as a rule | - |
 | Rule Discovery | A rule section or rule can be found by its SAID through an OOBI, or attached at issuance | MAY | issuer | done | `k7.rs an_introduction_is_data_until_it_is_proven`: `endpoint::fetched` checks a rule block fetched by its digest; attaching at issuance is `acdc` | - |
 
@@ -184,7 +184,7 @@
 
 ## Issuance and Presentation Exchange (IPEX)
 
-The section says it is non-normative, and normative only "in the sense that it specifies the message types and routes that SHOULD be used".
+The section states that it is non-normative, and normative only "in the sense that it specifies the message types and routes that SHOULD be used".
 
 | § | requirement | level | binds | status | evidence | row |
 |---|---|---|---|---|---|---|
@@ -211,7 +211,7 @@ The specification defines one registry: `rip`, `upd` and `bup` events with ACDC 
 |---|---|---|---|---|---|---|
 | Overview | A transaction event is anchored in a key event log by a seal whose JSON form is `{"s", "d"}`; the CESR form is a couple under count code `-T` | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again`; `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: `Transaction::seal` and `anchor`; the couple is `Seal::Source` of `src/event.rs` | - |
 | Validating transaction events | A registry has a unique identifier and belongs to the identifier whose log seals its events | definition | all | done | `k6.rs a_registry_states_a_credential_issued_and_revoked_in_the_open`: a registry is its `rip` digest and belongs to the `i` of that event | - |
-| Validating transaction events | Registry events carry no signature; the seal in the signed log stands for one | definition | all | done | `src/tel.rs`; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
+| Validating transaction events | Registry events have no signature; the seal in the signed log takes the place of one | definition | all | done | `src/tel.rs`; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
 | Validating transaction events | The verifier confirms the state by finding the seal in the issuer's log | definition | verifier | done | `Registries::process` refuses an event the log does not anchor; `AP::after_a_rotation_an_issuance_signed_by_the_old_key_is_refused` | - |
 | Registry Message Types and Fields | The event types are `rip` (inception), `upd` (update) and `bup` (blindable update) | definition | all | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
 | Registry Inception event fields | `rip` has exactly `v, t, d, u, i, n, dt` in that order, with `n` equal to 0 | MUST | issuer | done | `k6.rs the_specifications_registry_events_read_and_are_made_again` | - |
@@ -286,11 +286,11 @@ These come from `draft-pfeairheller-ptel` (read) and from keripy version 1. The 
 |---|---|---|---|---|---|---|
 | Configuration | A registry inception `vcp` with `NB` in `c` has no backers, and its credentials use `iss` and `rev` | definition | issuer | done | `tel::registry_incept`, `Registries::process`; `KC::registry_events_match_byte_for_byte` | - |
 | Simple Credential Issuance, Revocation | `iss` at sequence number 0, then `rev` at 1 naming the issuance as prior | definition | issuer | done | `src/tel.rs`; `RU::a_credential_verifies_when_issued_and_fails_when_revoked` | - |
-| Transaction Event Log | A registry event carries an attachment naming the key event that anchors it, as a sequence number and digest couple | definition | issuer | done | `Registries::process_message` checks the event at the place the couple names: its digest, and that it anchors the registry event; without the couple the issuer's log is searched. `k9.rs a_registry_with_backers_takes_events_its_backers_sign`, `registry_events_travel_with_their_attachments` | - |
+| Transaction Event Log | A registry event has an attachment naming the key event that anchors it, as a sequence number and digest couple | definition | issuer | done | `Registries::process_message` checks the event at the place the couple names: its digest, and that it anchors the registry event; without the couple the issuer's log is searched. `k9.rs a_registry_with_backers_takes_events_its_backers_sign`, `registry_events_travel_with_their_attachments` | - |
 | Registry Inception Event | A `vcp` without `NB` lists backers in `b` (keripy adds the threshold `bt`) | definition | issuer | done | `tel::registry_incept_backed`; keripy's bytes in `k9.rs registry_events_with_backers_are_keripys_byte_for_byte` | - |
 | Registry Rotation Event | `vrt` adds backers with `ba` and removes them with `br`, chained by `p` | definition | issuer | done | `tel::registry_rotate`, `Registries` (`vrt`); keripy's bytes, and `k9.rs registry_rotation_and_backed_events_keep_their_rules` | - |
 | Credential Issuance, Revocation Event | `bis` and `brv` name the management event in force in `ra` (`i, s, d`) | definition | issuer | done | `tel::backed_issue`, `tel::backed_revoke`; keripy's bytes, and `k9.rs a_registry_with_backers_takes_events_its_backers_sign`: `ra` must name a management event the registry holds | - |
-| Verifiable Credential TELs | `iis`, `irv`, `ibs`, `ibr` carry the credential's digest in `vi` when its identifier is not its SAID | definition | issuer | done | `tel::with_digest`; `k9.rs a_credential_named_by_another_identifier_carries_its_digest`. keripy does not build these four and the draft gives no example: `vi` is placed after `i` | - |
+| Verifiable Credential TELs | `iis`, `irv`, `ibs`, `ibr` hold the credential's digest in `vi` when its identifier is not its SAID | definition | issuer | done | `tel::with_digest`; `k9.rs a_credential_named_by_another_identifier_carries_its_digest`. keripy does not build these four and the draft gives no example: `vi` is placed after `i` | - |
 | Self-Addressing Identifiers in a TEL | Backers sign each credential event, indexed into the backer list at that point (the draft states this in one sentence and gives no rule for thresholds or receipts) | `unverified` | verifier | done | keripy's rule: the signatures, each indexed into the list of the management event `ra` names, reach that event's `bt`, or the event waits (`Wait::Backers`). `k9.rs a_registry_with_backers_takes_events_its_backers_sign` | - |
 | Self-Addressing Identifiers in a TEL | A backer signs each event, indexed into the backer list at that point (the draft names no backer service; keripy 1.3.6 has none) | `unverified` | witness | done | A witness named as a backer signs, at its place, an event its issuer's log anchors and that lacks nothing else, and answers the issuer with the event and its signature (`Witness::back_registry`); it signs nothing before the anchor, and backs only issuers it would sign key events for. `k9.rs a_witness_backs_a_registry_that_names_it`, `k18.rs a_witness_answers_a_registry_event_it_backs_with_its_signature` | - |
 

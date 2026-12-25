@@ -57,16 +57,15 @@ openkeri vlei verify oor.cesr --root <GLEIF root> --external <GEDA>
 | `types` | one of these types | every type |
 | `roles` | one of these roles, letter for letter | every role |
 | `leis` | one of these LEIs | every LEI |
-| `max_age` | each registry in the chain was asked for its state no longer ago than this | not checked, and the verdict says so |
+| `max_age` | each registry in the chain was asked for its state no longer ago than this | not checked, and the verdict lists that |
 | `key_rules` | whether a broken rule on how issuers keep their keys refuses the vLEI, or is only reported | it refuses |
 
 **The caller names the root and the GEDA.** The root delegates other
-identifiers too, and GLEIF's internal one may issue no QVI credential. No log
-tells the two apart. The crate holds no list of trusted identifiers.
+identifiers too, and GLEIF's internal one may issue no QVI credential. A log does not show which is which. The crate holds no list of trusted identifiers.
 
 ## The verdict
 
-`Verdict` has the answer (`ok`), what the vLEI says where it is valid
+`Verdict` has the answer (`ok`), what the vLEI states where it is valid
 (`facts`: the type, the LEI, the role, the holder, the QVI, the GEDA and the
 root), and the evidence:
 
@@ -88,7 +87,7 @@ lists each rule with the test that breaks it alone.
 |---|---|
 | One credential | `type`, `disclosed`, `schema`, `digests`, `rules` |
 | The chain | `chain`, `external-issuer`, `root-delegation`, `qvi-delegation`, `issuer`, `authorization-recipient` |
-| What it says | `lei`, `lei-chain`, `grace-period`, `holder`, `named`, `authorized-holder`, `authorized-name`, `authorized-role` |
+| What it states | `lei`, `lei-chain`, `grace-period`, `holder`, `named`, `authorized-holder`, `authorized-name`, `authorized-role` |
 | Its state | `not-revoked`, `verifies`, `state-age` |
 | The caller's policy | `accepted-type`, `accepted-role`, `accepted-lei` |
 | Issuers' keys | `gleif-keys`, `gleif-witnesses`, `qvi-keys`, `qvi-witnesses`, `qvi-delegates`, `le-keys`, `signing-keys` |
@@ -132,7 +131,7 @@ valid here. For one to be valid, all of these must be true:
 2. **It uses the six published schemas**, by the digests in
    [`Kind::schema`](https://docs.rs/openkeri-vlei). An earlier version of a
    schema is another type.
-3. **The chain says one thing.** Each issuer is the holder of the credential
+3. **The chain is consistent.** Each issuer is the holder of the credential
    above. The LEI, the person's identifier and name, and the role agree from the
    authorization to the role credential.
 4. **The issuers keep their keys as the EGF asks**, or the caller sets
@@ -156,7 +155,7 @@ valid here. For one to be valid, all of these must be true:
   not verify (QVI framework, 9.3), and elsewhere gives a QVI 90 days. The crate
   follows the first, which is the stricter.
 - **The authorization of a role the legal entity issues itself.** The EGF asks for
-  one, and the schema has no edge to name it. `unchecked` says so.
+  one, and the schema has no edge to name it. `unchecked` lists it.
 
 ## The schemas
 
@@ -169,5 +168,5 @@ names, were the same on 24 December 2026.
 ## Tests
 
 `cargo test -p openkeri-vlei` makes a chain that keeps every rule, and then
-breaks each rule alone. [`RESULTS.md`](RESULTS.md) says what was run and what it
+breaks each rule alone. [`RESULTS.md`](RESULTS.md) lists what was run and what it
 does not show.

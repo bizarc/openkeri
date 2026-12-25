@@ -5,7 +5,7 @@ description: "Replace an identifier's keys with a rotation event, and see why a 
 
 ## The rule
 
-The inception event committed to the next key by digest. A rotation event must reveal that key, and that key must sign it. The current signing key cannot rotate. [Pre-rotation](/concepts/pre-rotation/) says why the rule is there.
+The inception event committed to the next key by digest. A rotation event must reveal that key, and that key must sign it. The current signing key cannot rotate. [Pre-rotation](/concepts/pre-rotation/) gives the reason for the rule.
 
 This chapter breaks the rule on purpose, twice, then follows it.
 
@@ -52,7 +52,7 @@ Try a change. In step 12, commit to the thief's digest in `next`. The log accept
 
 ## After a theft
 
-A controller that learns its signing key was copied rotates. The stolen key goes out of force at once.
+A controller that learns its signing key was copied rotates. After the rotation, the stolen key is no longer in force.
 
 A thief could also sign an interaction event before the controller rotates. A rotation at the same sequence number supersedes that interaction event and every event after it. The crate holds this recovery rule in `kel`, and the [modules page](/reference/modules/) states it with the other rules of a log.
 

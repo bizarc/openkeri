@@ -3,7 +3,7 @@
 Transport for [`openkeri`](https://crates.io/crates/openkeri): KERI
 messages over HTTP, HTTPS and TCP.
 
-The core crate says what to send and what an answer means, and opens no
+The core crate gives what to send and what an answer means, and opens no
 connection. This crate opens them, on `tokio`, `hyper` and `rustls`.
 
 ```rust
@@ -50,10 +50,10 @@ assert!(round.witnessed());
   thirty seconds unless the host is told another time. `Client::mailbox`
   reads one, and `Client::key_state_by_mailbox` reads a key state the way
   a keripy witness gives it. `Client::mailbox_stream` asks for the
-  messages as a plain stream, which carries those that are not text.
+  messages as a plain stream, which holds those that are not text.
   `Host::trim` removes what the host no longer keeps, from the mailbox and
   from its store. `Client::deliver` sends a message to a recipient the way
-  its records say it is reached: to its own endpoints, to its mailbox, or
+  its records give: to its own endpoints, to its mailbox, or
   wrapped for one of its witnesses.
 - **Duplicity.** `Client::duplicity` asks a watcher for the evidence it
   holds against an identifier.
@@ -89,7 +89,7 @@ client gives up on one in a bounded time. `serve` and `tcp::serve` keep to
 
 | limit | unless told | when it is reached |
 |---|---|---|
-| a body or a stream (`MAX_BODY`) | 16 MiB | HTTP: `413`, before any of the body is read where its length says so. TCP: the connection is closed |
+| a body or a stream (`MAX_BODY`) | 16 MiB | HTTP: `413`, before any of the body is read where its stated length is over. TCP: the connection is closed |
 | connections at once (`connections`) | 1,024 | HTTP: `503` with `Retry-After: 1`, sent after the request's head, and the connection closed; at most 64 are answered so at once, and past that, or over HTTPS, the connection is closed unanswered. TCP: closed at once |
 | a request's head (`head`) | 30 seconds | the connection is closed. The time runs from when it opens, or from when the last answer on it went out, so a connection kept open with nothing on it is closed too. It bounds a TLS handshake as well |
 | a request's body (`body`) | 60 seconds | `408`, and the connection closed. Over TCP, a message that is not whole this long after its first byte (or after the message before it was taken) has its connection closed |
@@ -104,7 +104,7 @@ that runs out of file descriptors does not stop: the connection waits in
 the listener's backlog until one is free.
 
 The client's `timeout` (thirty seconds unless set) bounds a whole request:
-connecting, sending and the answer. An answer said to be over `MAX_BODY`
+connecting, sending and the answer. An answer whose stated length is over `MAX_BODY`
 is refused before it is read, and one cut short is an error, never a
 shorter answer. `tcp::exchange` ends within its wait and three quiet
 spells more (`tcp::QUIET`), or within `tcp::SEND` to connect and send

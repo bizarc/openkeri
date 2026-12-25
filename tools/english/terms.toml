@@ -190,6 +190,9 @@ subjects = [
   "key", "seed", "salt", "signature", "digest", "identifier", "prefix",
   "seal", "receipt", "threshold", "credential", "schema", "registry", "edge",
   "rule", "report", "store", "table", "file", "page", "chapter", "step",
+  "release", "roadmap", "document", "section", "paragraph", "line", "note",
+  "answer", "reply", "command", "setting", "argument", "verdict", "policy",
+  "package", "header", "list", "row", "column", "scheme", "address",
   "sample", "test", "check", "gate", "tool", "program", "system", "field",
   "value", "number", "state", "rotation", "inception", "commitment",
 ]
@@ -204,6 +207,9 @@ verbs = [
   "notice", "complains", "complain", "cheats", "cheat", "forgives", "forgive",
   "promises", "promise", "confesses", "confess", "wonders", "wonder",
   "misbehaves", "misbehave", "tells", "tell",
+  "says", "say", "speaks", "speak", "talks", "talk", "explains",
+  "explain", "sees", "saw", "hands", "handed", "carries", "carry",
+  "plays", "play", "lives", "live", "sits", "sit",
   "happily", "patiently", "eagerly", "politely", "cheerfully", "quietly",
   "secretly", "stubbornly", "innocently", "honestly",
 ]
@@ -231,6 +237,10 @@ terms = [
   "at its core", "boils down to", "heavy lifting", "silver bullet",
   "rule of thumb", "low-hanging", "moving parts", "sanity check",
   "happy path",
+  "hands it", "hands them", "hands over", "hand over", "handed over",
+  "hands back", "hand it", "by hand", "word on", "the word of",
+  "carry the rest", "comes in with", "goes out of force", "at work",
+  "source of truth",
 ]
 use_instead = "State the fact in plain words."
 

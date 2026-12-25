@@ -108,7 +108,7 @@
     {
       "id": "rotKeys",
       "title": "The keeper rotates",
-      "note": "The next key comes into use and a new next key is made.",
+      "note": "The next key is now in use, and a new next key is made.",
       "operation": "party.keeper.rotate",
       "arguments": {
         "party": "${party.party}",

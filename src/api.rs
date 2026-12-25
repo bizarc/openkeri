@@ -42,7 +42,7 @@
 //!
 //! # Bytes that are not text
 //!
-//! An argument or an answer that carries a message, a stream, an event, a
+//! An argument or an answer that holds a message, a stream, an event, a
 //! credential or the body of a request is text where its bytes are UTF-8: a
 //! message in JSON, or in the CESR text domain. Other bytes, such as an event
 //! in CBOR or MessagePack or a stream in the binary domain, are a map with
@@ -214,7 +214,7 @@
 //! that holds more than `bytes`. A watcher answers the path
 //! `/duplicity?pre=` of `party.request` with the evidence its juror holds.
 //!
-//! A report says that a credential's chain holds. Whose chain it is, only the caller can
+//! A report shows that a credential's chain holds. Whose chain it is, only the caller can
 //! say: `trusted` lists the identifiers of the issuers it trusts, and a credential that leads
 //! back to none of them is then not `ok`. `asked` says when each registry was last asked for: a
 //! map from its identifier to a date and time. What a report could not check for want of either,

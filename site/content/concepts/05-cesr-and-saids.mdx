@@ -1,11 +1,11 @@
 ---
 title: "CESR encoding and self-addressing identifiers"
-description: "Every key, digest and signature carries a code that says what it is, and data can hold its own digest."
+description: "Every key, digest and signature starts with a code that names its type, and data can hold its own digest."
 ---
 
-## Primitives that say what they are
+## Primitives that name their own type
 
-A raw public key is 32 bytes that say nothing about themselves. CESR (Composable Event Streaming Representation) puts a short code in front of the bytes. The code names the type and the algorithm, and so it also gives the length.
+A raw public key is 32 bytes. Nothing in the bytes names their type. CESR (Composable Event Streaming Representation) puts a short code in front of the bytes. The code names the type and the algorithm, and so it also gives the length.
 
 The result is a **primitive**. In text it uses the 64 characters of URL-safe Base64.
 
@@ -17,7 +17,7 @@ The result is a **primitive**. In text it uses the 64 characters of URL-safe Bas
 | `E` | a Blake3 digest of 256 bits | `EAtcm1XZeUrmIv8mIiw5xdXOJ_0IFpIRLbKFU71sTXf1` |
 | `0B` | an Ed25519 signature | 88 characters |
 
-openkeri reads and writes every code of the KERI and ACDC tables. The [CESR table](/reference/conformance/cesr/) says which algorithms it computes and which it only carries.
+openkeri reads and writes every code of the KERI and ACDC tables. The [CESR table](/reference/conformance/cesr/) lists the algorithms that it computes, and those whose codes it reads and writes without computing them.
 
 ## Text and binary
 
@@ -25,7 +25,7 @@ Each primitive has a text form and a binary form, and the two convert with no lo
 
 ## Streams and groups
 
-A stream is a sequence of messages. A message is a map (in JSON, CBOR or MessagePack) followed by its attachments. A **count code** starts each group of attachments and says how many items follow.
+A stream is a sequence of messages. A message is a map (in JSON, CBOR or MessagePack) followed by its attachments. A **count code** starts each group of attachments and gives the number of items that follow.
 
 This is the end of a signed event from chapter 2:
 
@@ -33,9 +33,9 @@ This is the end of a signed event from chapter 2:
 ..."c":[],"a":[]}-AABAAB...
 ```
 
-`-AAB` is a count code: one indexed signature of the controller follows. `AA` starts the signature and carries the index of the key that made it, key 0.
+`-AAB` is a count code: one indexed signature of the controller follows. `AA` starts the signature and holds the index of the key that made it, key 0.
 
-A reader needs no outer framing. Each code gives the length of what follows. [Chapter 15](/chapters/read-a-cesr-stream/) reads a stream by hand.
+A reader needs no outer framing. Each code gives the length of what follows. You read a stream code by code in [chapter 15](/chapters/read-a-cesr-stream/).
 
 ## Self-addressing identifiers
 
@@ -51,7 +51,7 @@ To verify it, do the same and compare. If one character of the data changes, the
 
 SAIDs are how the parts of KERI and ACDC name each other. An event names the event before it by SAID. An identifier is the SAID of its inception event. A credential names its schema, and the credentials it builds on, by SAID. A name of this kind cannot point at altered data.
 
-[Chapter 1](/chapters/install-and-first-call/) computes a SAID as the first call.
+You compute a SAID as the first call of [chapter 1](/chapters/install-and-first-call/).
 
 ## In openkeri
 

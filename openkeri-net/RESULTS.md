@@ -7,7 +7,7 @@ independent audit.
 
 ## Secrets
 
-**Result: nothing to fix, by reading the code.** The crate carries a secret for witness codes in the body
+**Result: nothing to fix, by reading the code.** The crate holds a secret for witness codes in the body
 of a request, and does not compare it. Nothing was measured here.
 
 ### Limits

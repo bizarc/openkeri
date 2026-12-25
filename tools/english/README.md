@@ -89,7 +89,7 @@ check. A file in two scopes stops it too.
 
 ## The waiver
 
-A line that must break a rule carries a comment at its end with the rule and
+A line that must break a rule has a comment at its end with the rule and
 the reason:
 
 ```

@@ -134,7 +134,7 @@ an error.
 | `ledger` | ledger | the ledger file |
 | `peers` | watcher | the URLs of the other watchers it compares what it holds with, on each round |
 | `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
-| `limits` | all | `{"connections", "head", "body", "send", "idle"}`: how many connections each server takes at once, and the seconds a request's head, a request's body, a write to a peer that takes nothing, and a direct connection with nothing on it may take. 1,024 connections, 30, 60, 30 and 300 seconds unless set. `openkeri_net::Limits` says what each does when it is reached |
+| `limits` | all | `{"connections", "head", "body", "send", "idle"}`: how many connections each server takes at once, and the seconds a request's head, a request's body, a write to a peer that takes nothing, and a direct connection with nothing on it may take. 1,024 connections, 30, 60, 30 and 300 seconds unless set. `openkeri_net::Limits` lists what each does when it is reached |
 | `cache` | all | how many key event logs, and how many registries of each kind, have their latest event in memory. Everything else stays in the store and is read, and checked, when it is asked for: earlier events, receipts, credentials, signed replies, evidence and a mailbox's messages. The memory a log takes does not grow with its length. 10,000 unless set; 0 keeps everything in memory |
 | `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
 
@@ -286,7 +286,7 @@ PKCS#11 module, which CI runs with SoftHSM.
   `openkeri_net::RegistrarHost`; this binary runs the file ledger only.
 - **Who may send events.** A witness signs for the identifiers that name
   it, or for its list, or, with `codes`, for the controllers its operator
-  admitted, when their events carry a code. A code can be used again for
+  admitted, when their events have a code. A code can be used again for
   ten minutes after the time it names, as in witopnet. A registrar takes a registry from anyone, and
   keeps only what the issuer's own log anchors. Anything more, such as
   accounts or a charge, is for a proxy in front of the service.
@@ -318,7 +318,7 @@ PKCS#11 module, which CI runs with SoftHSM.
   seal, put back together, is a sound store and seal of an earlier state:
   the service opens it and serves that state, without what it took since,
   and a witness so started may receipt another version of an event it had
-  receipted. Nothing on one host tells that from the latest; that takes a
+  receipted. Nothing on one host shows that it is not the latest; that takes a
   record kept off it, which is not built. Put back a copy of a witness's
   store only with its controllers told, and seal it then with
   `openkeri-serve seal`.

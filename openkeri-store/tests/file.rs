@@ -803,3 +803,110 @@ fn a_store_lists_its_tables_and_their_sizes() {
     assert!(store.bytes().unwrap() >= empty);
     assert!(store.bytes().unwrap() >= listing.iter().map(|t| t.bytes).sum::<u64>());
 }
+
+/// Writes a key of a store's own record, as another version of the crate would.
+fn own(path: &std::path::Path, key: &[u8], value: Option<&[u8]>) {
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let definition: redb::TableDefinition<&[u8], &[u8]> =
+            redb::TableDefinition::new("openkeri-store");
+        let mut table = write.open_table(definition).unwrap();
+        match value {
+            Some(value) => table.insert(key, value).unwrap(),
+            None => table.remove(key).unwrap(),
+        };
+    }
+    write.commit().unwrap();
+}
+
+/// Step 11, item 5 (25 December 2026): a store has the number of its format. `migrate` is the
+/// one step that brings a store up: here from format 0, a store made before stores were
+/// sealed, with a copy of it as it was. A store at this version's format is left as it is.
+#[test]
+fn a_store_is_migrated_by_an_explicit_step() {
+    let temp = Temp::new("migrate");
+    let copy = temp.0.with_file_name(format!(
+        "{}.format-0",
+        temp.0.file_name().unwrap().to_str().unwrap()
+    ));
+    {
+        let database = redb::Database::create(&temp.0).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let definition: redb::TableDefinition<&[u8], &[u8]> = redb::TableDefinition::new("t");
+            let mut table = write.open_table(definition).unwrap();
+            table.insert(b"a".as_slice(), b"old".as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+    }
+    File::open(&temp.0).expect_err("of format 0");
+    let done = openkeri_store::migrate(&temp.0).unwrap();
+    assert_eq!((done.from, done.to), (0, openkeri_store::FORMAT));
+    assert_eq!(done.copy.as_deref(), Some(copy.as_path()));
+    // The copy is the store as it was: with no own record.
+    assert!(File::open(&copy)
+        .unwrap_err()
+        .0
+        .contains("made before stores were sealed"));
+    let _ = std::fs::remove_file(&copy);
+
+    let mut file = File::open(&temp.0).unwrap();
+    assert_eq!(file.get("t", b"a").unwrap(), Some(b"old".to_vec()));
+    put(&mut file, "b", "new");
+    let position = file.position().unwrap();
+
+    // While a process holds it, and once it is up to date, nothing is done.
+    let held = openkeri_store::migrate(&temp.0).unwrap_err().0;
+    assert!(held.contains("held by a process"), "{held}");
+    drop(file);
+    let seal = std::fs::read(temp.seal()).unwrap();
+    let again = openkeri_store::migrate(&temp.0).unwrap();
+    assert_eq!((again.from, again.to, again.copy), (done.to, done.to, None));
+    assert_eq!(std::fs::read(temp.seal()).unwrap(), seal);
+    assert_eq!(File::open(&temp.0).unwrap().position().unwrap(), position);
+}
+
+/// A store written by a later version is not opened, not migrated and not put back; a store
+/// that its seal does not take is not migrated either.
+#[test]
+fn a_later_format_and_an_unsealed_store_are_not_migrated() {
+    let (temp, kept) = (Temp::new("later"), Kept::new("later"));
+    let mut file = File::open(&temp.0).unwrap();
+    put(&mut file, "a", "1");
+    file.backup(&kept.0).unwrap();
+    drop(file);
+
+    let later = (openkeri_store::FORMAT + 1).to_be_bytes();
+    own(&temp.0, b"format", Some(&later));
+    for refused in [
+        File::open(&temp.0).unwrap_err().0,
+        openkeri_store::migrate(&temp.0).unwrap_err().0,
+    ] {
+        assert!(refused.contains("a later version"), "{refused}");
+    }
+    own(&kept.0, b"format", Some(&later));
+    let refused = openkeri_store::restore(&kept.0, &temp.0, None, true)
+        .unwrap_err()
+        .0;
+    assert!(refused.contains("a later version"), "{refused}");
+
+    // At this version's format again, it opens: the format is all that kept it shut.
+    own(
+        &temp.0,
+        b"format",
+        Some(&openkeri_store::FORMAT.to_be_bytes()),
+    );
+    drop(File::open(&temp.0).unwrap());
+
+    let seal = std::fs::read(temp.seal()).unwrap();
+    std::fs::remove_file(temp.seal()).unwrap();
+    let unsealed = openkeri_store::migrate(&temp.0).unwrap_err().0;
+    assert!(unsealed.contains("has no seal"), "{unsealed}");
+    std::fs::write(temp.seal(), seal).unwrap();
+    let none = Temp::new("later-none");
+    assert!(openkeri_store::migrate(&none.0)
+        .unwrap_err()
+        .0
+        .contains("there is no store"));
+}

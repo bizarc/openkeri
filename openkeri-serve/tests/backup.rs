@@ -315,3 +315,32 @@ async fn a_service_lists_its_store_and_counts_its_size() {
     assert_eq!(names, sorted);
     assert!(listed.file >= listed.tables.iter().map(|table| table.bytes).sum::<u64>());
 }
+
+/// Item 5: the binary brings a store up to its format, and not under a service that runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_binary_migrates_a_stopped_services_store() {
+    let dir = scratch();
+    let settings = config(&dir);
+    let file = dir.join("config.json").to_str().unwrap().to_string();
+    let running = run(Kind::Witness, &settings).await.unwrap();
+    let held = binary(vec!["migrate".into(), file.clone()]).await;
+    assert!(!held.status.success());
+    assert!(
+        text(&held.stderr).contains("held by a process"),
+        "{}",
+        text(&held.stderr)
+    );
+    let position = running.position().unwrap();
+    running.stop().await;
+
+    let done = binary(vec!["migrate".into(), file.clone()]).await;
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert!(
+        text(&done.stdout).contains("nothing to do"),
+        "{}",
+        text(&done.stdout)
+    );
+    let running = run(Kind::Witness, &settings).await.unwrap();
+    assert_eq!(running.position().unwrap(), position);
+    running.stop().await;
+}

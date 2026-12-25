@@ -155,6 +155,9 @@ enum Command {
     /// putting back a copy on purpose. Seal only the latest copy: a seal is how an older copy is
     /// told from the latest.
     Seal,
+    /// Bring the store file up to the format of this version, with a copy of it as it was
+    /// beside it. A store of an earlier format is refused until this is run once.
+    Migrate,
     /// Write a backup of the store to a file: every table, as the last command left it. The
     /// backup holds the keeper as the store does, sealed or not: keep it as you keep the store.
     Backup {
@@ -224,6 +227,7 @@ fn run(command: Command, global: &Global) -> Result<()> {
         Command::Offline(c) => offline::run(c, global),
         Command::Stream(c) => stream::run(c, global),
         Command::Seal => party::seal(global),
+        Command::Migrate => party::migrate(global),
         Command::Backup { file } => party::backup(global, &file),
         Command::Restore { file, forget } => party::restore(global, &file, forget),
     }

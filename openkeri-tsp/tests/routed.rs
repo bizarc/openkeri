@@ -783,3 +783,124 @@ fn the_destination_takes_nothing_on_the_word_of_its_intermediary() {
     ));
     assert_eq!(w.bob.records, held);
 }
+
+#[test]
+fn a_hop_list_is_held_to_its_layout() {
+    let mut w = world();
+    let held = w.p.records.clone();
+    let head = head(w.a1.keys.vid.as_str(), w.p1.keys.vid.as_str());
+    let field = bytes(w.a1.keys.vid.as_str().as_bytes());
+    let hop = bytes(w.q0.keys.vid.as_str().as_bytes());
+    let inner = "-EAA";
+    let seventeen = group('J', &hop.repeat(MAX_HOPS + 1));
+    let cases = [
+        // No list at all, another group in its place, and a list that counts more than the
+        // payload has.
+        (
+            format!("4BAA{inner}"),
+            "the text does not start with a count code",
+        ),
+        (
+            format!("-AAA4BAA{inner}"),
+            "the hop list starts with the count code -J",
+        ),
+        (
+            format!("-JAZ{hop}4BAA{inner}"),
+            "the hop list ends before what its count code counts",
+        ),
+        // What the list counts is identifiers and nothing else.
+        (
+            format!("{}4BAA{inner}", group('J', "4BAA")),
+            "the hop list has an empty identifier",
+        ),
+        (
+            format!("{}4BAA{inner}", group('J', "0AAAAAAAAAAAAAAAAAAAAAAA")),
+            "",
+        ),
+        (
+            format!("{}4BAA{inner}", group('J', &bytes(b"not an identifier"))),
+            "",
+        ),
+        (
+            format!("{seventeen}4BAA{inner}"),
+            "the hop list has more than 16 identifiers",
+        ),
+        // The padding field is there, and a message after it.
+        (format!("{}{inner}", group('J', &hop)), ""),
+        (
+            format!("{}4BAA", group('J', &hop)),
+            "has a message inside it, and this one has none",
+        ),
+    ];
+    for (fields, why) in cases {
+        let payload = group('Z', &format!("XHOP{field}{fields}"));
+        let text = signed(
+            &format!("{head}{}", hpke(&head, &payload, &w.p1)),
+            &w.a1.signer,
+        );
+        let message = Message::parse_text(&text).unwrap();
+        refused(w.p.receive(&message, &w.a1.keys, &w.p1.receiver()), why);
+        let opened = message.open(&w.a1.keys, Some(&w.p1.receiver())).unwrap();
+        refused(opened.hop().map(|_| ()), why);
+    }
+    assert_eq!(w.p.records, held);
+
+    // The longest list is taken.
+    let sixteen = group('J', &hop.repeat(MAX_HOPS));
+    let payload = group('Z', &format!("XHOP{field}{sixteen}4BAA{inner}"));
+    let text = signed(
+        &format!("{head}{}", hpke(&head, &payload, &w.p1)),
+        &w.a1.signer,
+    );
+    let message = Message::parse_text(&text).unwrap();
+    let forward = forwarded(w.p.receive(&message, &w.a1.keys, &w.p1.receiver()));
+    assert_eq!(forward.hops.len(), MAX_HOPS - 1);
+}
+
+#[test]
+fn a_referral_may_ask_for_its_accept_over_a_reply_path() {
+    let (a1, a2, b1) = (party(1), party(2), party(3));
+    let (mut alice, mut bob) = (Ends::default(), Ends::default());
+    relate(&mut alice, &a1, &mut bob, &b1);
+    let back = vids(&[&party(10), &a1]);
+    let written = long(&a2).vid;
+    let message = as_sender(&a1, |from| {
+        as_sender(&a2, |new| {
+            let new = openkeri_tsp::Introduction {
+                signer: new,
+                written: &written,
+            };
+            alice.refer_routed(
+                from,
+                &new,
+                &b1.keys,
+                &back,
+                &[5; 16],
+                0,
+                Suite::Hpke,
+                &[5; 32],
+            )
+        })
+    })
+    .unwrap();
+    let Event::Referred {
+        digest,
+        new,
+        reply_path,
+    } = take(&mut bob, &message, &a1, &b1).unwrap()
+    else {
+        panic!("a referral");
+    };
+    assert_eq!((new, &reply_path), (a2.keys.vid.clone(), &back));
+    // The path waits with the referral, and its signature is over it.
+    let Some(openkeri_tsp::Pending::Received {
+        reply_path,
+        referral,
+        ..
+    }) = bob.records.referral(&digest).unwrap()
+    else {
+        panic!("a referral that waits");
+    };
+    assert_eq!(reply_path, back);
+    referral.verify(&a2.keys).unwrap();
+}

@@ -822,3 +822,106 @@ fn a_nested_message_is_taken_only_from_a_sender_whose_invite_was_taken() {
     assert_eq!(bob.records, held);
     let _ = seal;
 }
+
+#[test]
+fn what_is_nested_names_a_relationship_and_a_new_one_replaces_what_an_ended_one_left() {
+    let (a0, a1, b0, b1) = (party(1), party(2), party(3), party(4));
+    let (mut alice, mut bob, digest) = nested_pair(&a0, &a1, &b0, &b1);
+
+    // The table nests a message of a relationship: one that names its receiver.
+    let to_no_one = as_sender(&a1, |from| sign(from, None, b"x", 0)).unwrap();
+    let unnamed = as_sender(&a0, |outer| {
+        alice.nest(&to_no_one, outer, &b0.keys, 0, Suite::Hpke, &[5; 32])
+    });
+    refused(
+        unnamed,
+        "names no receiver, so no relationship it could be of",
+    );
+    let nothing = as_sender(&a0, |outer| {
+        alice.nest(b"\xf8\x40\x00", outer, &b0.keys, 0, Suite::Hpke, &[5; 32])
+    });
+    assert!(nothing.is_err());
+    // Without a table, what is nested is a whole message all the same.
+    let nothing = as_sender(&a0, |outer| {
+        nest(outer, &b0.keys, b"\xf8\x40\x00", 0, Suite::Hpke, &[5; 32])
+    });
+    assert!(nothing.is_err());
+
+    // A second nested invite between identifiers that already have a relationship is not
+    // accepted.
+    let message = introduced(&a1, |new| {
+        as_sender(&a0, |outer| {
+            alice.invite_nested(new, outer, &b0.keys, &[9; 16], 0, Suite::Hpke, &[9; 32])
+        })
+    })
+    .unwrap();
+    let arrived = unwrap(&mut bob, &message, &a0, &b0);
+    let Event::NestedInvited {
+        digest: second,
+        new,
+    } = bob.receive_nested(&arrived, &long_keys(&a1), None).unwrap()
+    else {
+        panic!("the invite of a nested relationship");
+    };
+    let again = introduced(&b1, |ours| {
+        as_sender(&b0, |outer| {
+            bob.accept_nested(
+                &second,
+                ours,
+                &new,
+                outer,
+                &a0.keys,
+                0,
+                Suite::Hpke,
+                &[4; 32],
+            )
+        })
+    });
+    refused(again, "already have a relationship");
+
+    // Alice ends the nested relationship. The path is left, so that Bob's answer still goes
+    // inside the outer one.
+    let inner = as_sender(&a1, |from| {
+        alice.decline(from, &b1.keys, 0, Suite::Hpke, &[7; 32])
+    })
+    .unwrap();
+    let message = as_sender(&a0, |outer| {
+        alice.nest(&inner, outer, &b0.keys, 0, Suite::Hpke, &[7; 32])
+    })
+    .unwrap();
+    let arrived = unwrap(&mut bob, &message, &a0, &b0);
+    let ended = bob
+        .receive_nested(&arrived, &a1.keys, Some(&b1.receiver()))
+        .unwrap();
+    assert_eq!(
+        ended,
+        Event::Ended {
+            answer: Some(digest)
+        }
+    );
+    assert!(matches!(
+        bob.records.path(&b1.keys.vid, &a1.keys.vid).unwrap(),
+        Some(Path::Nested { .. })
+    ));
+
+    // The same two identifiers then form a relationship of their own, with no outer one:
+    // the path the ended one left goes, on both sides, and messages come alone.
+    let message = as_sender(&a1, |from| {
+        alice.invite(from, &b1.keys, &[8; 16], 0, Suite::Hpke, &[8; 32])
+    })
+    .unwrap();
+    assert_eq!(
+        alice.records.path(&a1.keys.vid, &b1.keys.vid).unwrap(),
+        None
+    );
+    assert!(matches!(
+        take(&mut bob, &message, &a1, &b1).unwrap(),
+        Event::Invited { .. }
+    ));
+    assert_eq!(bob.records.path(&b1.keys.vid, &a1.keys.vid).unwrap(), None);
+    let message = as_sender(&a1, |from| {
+        alice.seal(from, &b1.keys, b"alone", 0, Suite::Hpke, &[8; 32])
+    })
+    .unwrap();
+    assert_eq!(application(take(&mut bob, &message, &a1, &b1)), b"alone");
+}

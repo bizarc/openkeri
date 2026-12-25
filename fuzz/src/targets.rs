@@ -1504,7 +1504,7 @@ pub fn tsp_payload(data: &[u8]) {
     let mut table = Table::<Memory>::default();
     match table.receive(&message, &world.alice, &bob) {
         Ok(Event::Padding) => assert!(read && payload.kind == Kind::Padding),
-        Ok(Event::Invited { digest }) => {
+        Ok(Event::Invited { digest, .. }) => {
             assert_eq!(payload.invite().expect("an invite").digest, digest);
             let state = table.records.state(&world.bob.vid, &world.alice.vid);
             assert_eq!(state.ok().flatten(), Some(State::Received { digest }));
@@ -1547,6 +1547,135 @@ pub fn tsp_payload_seeds() -> Vec<Vec<u8>> {
     .into_iter()
     .map(|(first, fields)| [&[first][..], fields.as_bytes()].concat())
     .collect()
+}
+
+/// The fields of a nested or routed payload of the Trust Spanning Protocol, as its receiver
+/// reads them after the signature has verified and the cipher has opened: the input is the
+/// text after the sender field, so the hop list, the padding and the message inside. The
+/// receiver's table has the sender as a neighbour. The table gives what the reader read: the
+/// inner message of a nested payload, or the next hop of a routed one. What is inside is
+/// taken down to the limit of depth and no further, a message taken at the bottom is one of
+/// the world's own, and nothing here changes the table.
+pub fn tsp_hop(data: &[u8]) {
+    use openkeri_tsp::{Event, Memory, Message, Receiver, Table, MAX_DEPTH, MAX_HOPS};
+    let Some(fields) = text(data) else {
+        return;
+    };
+    if !fields
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return;
+    }
+    let fields = &fields[..fields.len() / 4 * 4];
+    let world = tsp_world();
+    let Some(message) = tsp_sealed("XHOP", fields) else {
+        return;
+    };
+    let bob = Receiver {
+        keys: &world.bob,
+        private: &world.bob_private,
+    };
+    let message = Message::parse_text(&message).expect("a message made here is whole");
+    let payload = message
+        .open(&world.alice, Some(&bob))
+        .expect("signed by Alice and sealed to Bob");
+    let read = payload.hop();
+    assert!(!tsp_read(&payload), "read as another type");
+
+    // Bob took Alice's invite, so he takes a nested or a routed message from her.
+    let mut table = Table::<Memory>::default();
+    let invite = Message::parse(&world.messages[4]).expect("the world's invite");
+    table
+        .receive(&invite, &world.alice, &bob)
+        .expect("an invite to a table with no relationships");
+    let before = table.records.clone();
+    match table.receive(&message, &world.alice, &bob) {
+        Ok(Event::Nested(mut nested)) => {
+            let read = read.expect("what the table took, the reader read");
+            assert!(read.hops.is_empty());
+            assert_eq!(nested.bytes(), &read.bytes[..]);
+            let mut depth = 1;
+            loop {
+                let _ = table.receive_nested(&nested, &world.alice, None);
+                match table.receive_nested(&nested, &world.alice, Some(&bob)) {
+                    Ok(Event::Nested(next)) => {
+                        depth += 1;
+                        assert!(depth <= MAX_DEPTH, "taken {depth} deep");
+                        nested = next;
+                    }
+                    Ok(Event::Application(_) | Event::Padding | Event::InviteIgnored { .. }) => {
+                        assert!(
+                            world.messages.iter().any(|m| m == nested.bytes()),
+                            "a message the world did not sign was taken"
+                        );
+                        break;
+                    }
+                    Ok(event) => panic!("taken from inside a nested message: {event:?}"),
+                    Err(_) => break,
+                }
+            }
+        }
+        Ok(Event::Forward(forward)) => {
+            let read = read.expect("what the table took, the reader read");
+            assert_eq!(Some(&forward.next), read.hops.first());
+            assert_eq!(forward.hops[..], read.hops[1..]);
+            assert!(forward.hops.len() < MAX_HOPS);
+            assert_eq!(forward.bytes, read.bytes);
+        }
+        Ok(event) => panic!("a nested or routed payload was taken as {event:?}"),
+        Err(_) => assert!(read.is_err(), "read and not taken"),
+    }
+    assert_eq!(table.records, before);
+}
+
+/// Seeds for [`tsp_hop`]: a nested payload around each of the world's messages, one nested
+/// twice, a routed one with one hop and with two, and the least of each field.
+pub fn tsp_hop_seeds() -> Vec<Vec<u8>> {
+    use openkeri_tsp::{nest, Sender, Suite};
+    let world = tsp_world();
+    let field = |vid: &openkeri_tsp::Vid| {
+        cesr::Primitive::variable('B', vid.as_str().as_bytes())
+            .and_then(|p| p.text())
+            .expect("an identifier in a field")
+    };
+    let inside = |message: &[u8]| cesr::to_text(message).expect("whole groups");
+    let signers = [(0, &world.alice_signer)];
+    let sender = Sender {
+        keys: &world.alice,
+        signers: &signers,
+    };
+    let twice = nest(
+        &sender,
+        &world.bob,
+        &world.messages[0],
+        1,
+        Suite::Hpke,
+        &[8; 32],
+    )
+    .expect("a nested message");
+    let hop = field(&world.bob.vid);
+    let two = format!("{hop}{}", field(&world.alice.vid));
+    let list = |hops: &str| {
+        format!(
+            "{}{hops}",
+            cesr::counter('J', hops.len() / 4).expect("a count")
+        )
+    };
+    let mut seeds: Vec<String> = world
+        .messages
+        .iter()
+        .map(|message| format!("-JAA4BAA{}", inside(message)))
+        .collect();
+    seeds.extend([
+        format!("-JAA4BAA{}", inside(&twice)),
+        format!("{}4BAA{}", list(&hop), inside(&world.messages[0])),
+        format!("{}5BAAAA{}", list(&two), inside(&world.messages[1])),
+        "-JAA4BAA".to_string(),
+        "-JAA4BAA-EAA".to_string(),
+        String::new(),
+    ]);
+    seeds.into_iter().map(String::into_bytes).collect()
 }
 
 /// Seeds for [`tsp_message`]: the world's messages, one of them as text, and a long form.

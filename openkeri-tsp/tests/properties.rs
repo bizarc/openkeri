@@ -7,8 +7,8 @@ use common::*;
 use openkeri::keys::Signer;
 use openkeri::threshold::Threshold;
 use openkeri_tsp::{
-    accept, decline, invite, padding, peer, seal, sign, Event, Keys, Memory, Message,
-    Relationships, Sender, State, Suite, Table, Vid,
+    accept, decline, invite, invite_nested, nest, padding, peer, route, seal, sign, Event, Keys,
+    Kind, Memory, Message, Relationships, Sender, State, Suite, Table, Vid, MAX_HOPS,
 };
 use proptest::prelude::*;
 
@@ -356,6 +356,277 @@ proptest! {
         if long[at..=at] != other {
             let changed = format!("{}{other}{}", &long[..at], &long[at + 1..]);
             prop_assert!(peer::resolve(&changed).is_err(), "{}", at);
+        }
+    }
+}
+
+/// Alice and Bob with a relationship that stands in both directions in Bob's table, by
+/// which Bob takes a nested or a routed message from her.
+fn neighbours() -> (Party, Party, Table<Memory>) {
+    let (alice, bob) = (party(1), party(2));
+    let mut table = Table::<Memory>::default();
+    let signers = [(0, &alice.signer)];
+    let (message, digest) = invite(
+        &sender(&alice, &signers),
+        &bob.keys,
+        &[3; 16],
+        0,
+        Suite::Hpke,
+        &[9; 32],
+    )
+    .unwrap();
+    takes(&mut table, &message, &alice, &bob).unwrap();
+    let signers = [(0, &bob.signer)];
+    table
+        .accept(
+            &sender(&bob, &signers),
+            &alice.keys,
+            0,
+            Suite::Hpke,
+            &[8; 32],
+        )
+        .unwrap();
+    assert!(matches!(
+        table.records.state(&bob.keys.vid, &alice.keys.vid).unwrap(),
+        Some(State::Both { digest: held, .. }) if held == digest
+    ));
+    (alice, bob, table)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// A nested or a routed message opens to the hops and the inner message it was made
+    /// with, whatever the hops, the padding and the two ciphers, and the padding is all
+    /// that its size depends on beside them.
+    #[test]
+    fn a_nested_or_routed_message_opens_to_its_hops_and_its_inner_message(
+        hops in proptest::collection::vec("did:example:[a-z0-9]{1,40}", 0..=MAX_HOPS),
+        body in proptest::collection::vec(any::<u8>(), 0..200),
+        pad in 0usize..300,
+        inner_how in 0u8..3,
+        sealed_box in any::<bool>(),
+        once in any::<[u8; 32]>(),
+    ) {
+        let (alice, bob, carol) = (party(1), party(2), party(3));
+        let signers = [(0, &carol.signer)];
+        let inner = make(&sender(&carol, &signers), &bob, &body, 0, inner_how, &[7; 32]);
+        let hops: Vec<Vid> = hops.iter().map(|hop| Vid::new(hop).unwrap()).collect();
+        let suite = if sealed_box { Suite::SealedBox } else { Suite::Hpke };
+        let signers = [(0, &alice.signer)];
+        let from = sender(&alice, &signers);
+        let message = if hops.is_empty() {
+            prop_assert!(route(&from, &bob.keys, &hops, &inner, pad, suite, &once).is_err());
+            nest(&from, &bob.keys, &inner, pad, suite, &once)
+        } else {
+            route(&from, &bob.keys, &hops, &inner, pad, suite, &once)
+        }
+        .unwrap();
+        let opened = Message::parse(&message)
+            .unwrap()
+            .open(&alice.keys, Some(&bob.receiver()))
+            .unwrap();
+        prop_assert_eq!(opened.kind, Kind::Hop);
+        let read = opened.hop().unwrap();
+        prop_assert_eq!(&read.hops, &hops);
+        prop_assert_eq!(&read.bytes, &inner);
+        prop_assert!(opened.application().is_err() && opened.invite().is_err());
+        // The inner message is whole, and opens as it would alone.
+        let payload = read.open(&carol.keys, Some(&bob.receiver())).unwrap();
+        prop_assert_eq!(&payload.application().unwrap()[..], &body[..]);
+
+        // A table gives the same: the inner message of a nested one, and of a routed one the
+        // next hop and the hops after it. Neither changes the table.
+        let (_, _, mut table) = neighbours();
+        let before = table.records.clone();
+        match takes(&mut table, &message, &alice, &bob).unwrap() {
+            Event::Nested(nested) => {
+                prop_assert!(hops.is_empty());
+                prop_assert_eq!(nested.bytes(), &inner[..]);
+            }
+            Event::Forward(forward) => {
+                prop_assert_eq!(Some(&forward.next), hops.first());
+                prop_assert_eq!(&forward.hops[..], &hops[1..]);
+                prop_assert_eq!(&forward.bytes, &inner);
+            }
+            other => prop_assert!(false, "{:?}", other),
+        }
+        prop_assert_eq!(&table.records, &before);
+    }
+
+    /// One bit changed anywhere in a nested message, outside or inside, and nothing of it
+    /// is taken: no table changes. Whole again, it is taken.
+    #[test]
+    fn a_nested_message_with_one_bit_changed_changes_no_table(
+        invites in any::<bool>(),
+        inside in any::<bool>(),
+        at in any::<prop::sample::Index>(),
+        bit in 0u8..8,
+    ) {
+        let (alice, bob, mut table) = neighbours();
+        let new = party(3);
+        let signers = [(0, &new.signer)];
+        let from_new = sender(&new, &signers);
+        // The inner message: the invite of a nested relationship, or a message to Bob from
+        // a sender he has no relationship with, which is refused whole and changed.
+        let mut inner = if invites {
+            invite_nested(&from_new, &[4; 16], 0, Suite::Hpke).unwrap().0
+        } else {
+            sign(&from_new, Some(&bob.keys.vid), b"from a stranger", 0).unwrap()
+        };
+        let signers = [(0, &alice.signer)];
+        let from = sender(&alice, &signers);
+        let wrap = |inner: &[u8]| {
+            // The inner message is put in as it is, whole or not.
+            let text = openkeri::cesr::to_text(inner).unwrap();
+            let head = head(alice.keys.vid.as_str(), bob.keys.vid.as_str());
+            let field = bytes(alice.keys.vid.as_str().as_bytes());
+            let payload = common::group('Z', &format!("XHOP{field}-JAA4BAA{text}"));
+            let whole = signed(&format!("{head}{}", hpke(&head, &payload, &bob)), &alice.signer);
+            openkeri::cesr::to_binary(&whole).unwrap()
+        };
+        let before = table.records.clone();
+        let local = if invites { None } else { Some(bob.receiver()) };
+        let whole = |table: &mut Table<Memory>, message: &[u8]| -> openkeri_tsp::Result<Event> {
+            match takes(table, message, &alice, &bob)? {
+                Event::Nested(nested) => table.receive_nested(&nested, &new.keys, local.as_ref()),
+                other => Ok(other),
+            }
+        };
+        if inside {
+            let at = at.index(inner.len());
+            inner[at] ^= 1 << bit;
+            prop_assert!(whole(&mut table, &wrap(&inner)).is_err(), "byte {} bit {}", at, bit);
+            inner[at] ^= 1 << bit;
+        } else {
+            let mut message = nest(&from, &bob.keys, &inner, 0, Suite::Hpke, &[5; 32]).unwrap();
+            let at = at.index(message.len());
+            message[at] ^= 1 << bit;
+            prop_assert!(whole(&mut table, &message).is_err(), "byte {} bit {}", at, bit);
+        }
+        prop_assert_eq!(&table.records, &before);
+        let taken = whole(&mut table, &wrap(&inner));
+        prop_assert_eq!(taken.is_ok(), invites);
+        prop_assert_eq!(table.records != before, invites);
+    }
+
+    /// Any fields after the type and the sender of a nested or routed payload, sealed and
+    /// signed by a neighbour, are read or refused without a panic, and change no table.
+    #[test]
+    fn any_fields_of_a_nested_or_routed_payload_are_read_or_refused(
+        quads in proptest::collection::vec("[A-Za-z0-9_-]{4}", 0..60),
+        starts in prop::sample::select(vec![
+            "", "-JAA", "-JAA4BAA", "-JAA4BAA-EAA", "-JAB", "-JAC4BAA", "-JAA4BAA-EAB", "4BAA", "-J-A",
+        ]),
+    ) {
+        let (alice, bob, mut table) = neighbours();
+        let before = table.records.clone();
+        let head = head(alice.keys.vid.as_str(), bob.keys.vid.as_str());
+        let field = bytes(alice.keys.vid.as_str().as_bytes());
+        let fields = format!("{starts}{}", quads.concat());
+        let payload = common::group('Z', &format!("XHOP{field}{fields}"));
+        let text = signed(&format!("{head}{}", hpke(&head, &payload, &bob)), &alice.signer);
+        let message = Message::parse_text(&text).unwrap();
+        let opened = message.open(&alice.keys, Some(&bob.receiver())).unwrap();
+        let read = opened.hop();
+        match table.receive(&message, &alice.keys, &bob.receiver()) {
+            Ok(Event::Nested(nested)) => {
+                let read = read.unwrap();
+                prop_assert!(read.hops.is_empty());
+                prop_assert_eq!(nested.bytes(), &read.bytes[..]);
+                // What is inside is a message or is refused, with or without an identifier
+                // of ours to take it.
+                let _ = nested.message();
+                for local in [None, Some(bob.receiver())] {
+                    let event = table.receive_nested(&nested, &alice.keys, local.as_ref());
+                    prop_assert!(event.is_err(), "taken: {:?}", event);
+                }
+            }
+            Ok(Event::Forward(forward)) => {
+                let read = read.unwrap();
+                prop_assert_eq!(Some(&forward.next), read.hops.first());
+                prop_assert!(forward.hops.len() < MAX_HOPS);
+            }
+            Ok(event) => prop_assert!(false, "taken: {:?}", event),
+            Err(_) => prop_assert!(read.is_err()),
+        }
+        prop_assert_eq!(&table.records, &before);
+    }
+
+    /// A routed message arrives whole through any number of intermediaries: each takes one
+    /// hop off, none changes its table, and the destination gets the inner message as a
+    /// nested one from the last.
+    #[test]
+    fn a_routed_message_arrives_whole_through_any_number_of_intermediaries(
+        count in 1usize..=6,
+        body in proptest::collection::vec(any::<u8>(), 0..100),
+        pad in 0usize..40,
+    ) {
+        // The source, the intermediaries in order, and the destination: each is the
+        // neighbour of the next, under one identifier each.
+        let parties: Vec<Party> = (0..count + 2).map(|n| party(10 + n as u8)).collect();
+        let mut tables: Vec<Table<Memory>> = (0..count + 2).map(|_| Table::default()).collect();
+        for n in 0..count + 1 {
+            let (a, b) = (&parties[n], &parties[n + 1]);
+            let signers = [(0, &a.signer)];
+            let message = tables[n]
+                .invite(&sender(a, &signers), &b.keys, &[1; 16], 0, Suite::Hpke, &[1; 32])
+                .unwrap();
+            takes(&mut tables[n + 1], &message, a, b).unwrap();
+            let signers = [(0, &b.signer)];
+            let message = tables[n + 1]
+                .accept(&sender(b, &signers), &a.keys, 0, Suite::Hpke, &[2; 32])
+                .unwrap();
+            takes(&mut tables[n], &message, b, a).unwrap();
+        }
+        let before = tables.clone();
+
+        // The end-to-end message is between two other identifiers.
+        let (from, to) = (party(1), party(2));
+        let signers = [(0, &from.signer)];
+        let inner = seal(&sender(&from, &signers), &to.keys, &body, 0, Suite::Hpke, &[3; 32]).unwrap();
+        let hops: Vec<Vid> = parties[2..].iter().map(|p| p.keys.vid.clone()).collect();
+        let signers = [(0, &parties[0].signer)];
+        let mut message = route(
+            &sender(&parties[0], &signers),
+            &parties[1].keys,
+            &hops,
+            &inner,
+            pad,
+            Suite::Hpke,
+            &[4; 32],
+        )
+        .unwrap();
+        for n in 1..=count {
+            let event = takes(&mut tables[n], &message, &parties[n - 1], &parties[n]).unwrap();
+            let Event::Forward(forward) = event else {
+                panic!("a routed message");
+            };
+            prop_assert_eq!(&forward.next, &parties[n + 1].keys.vid);
+            prop_assert_eq!(forward.hops.len(), count - n);
+            prop_assert_eq!(&forward.bytes, &inner);
+            let signers = [(0, &parties[n].signer)];
+            message = tables[n]
+                .forward(
+                    &forward,
+                    &sender(&parties[n], &signers),
+                    &parties[n + 1].keys,
+                    pad,
+                    Suite::Hpke,
+                    &[5; 32],
+                )
+                .unwrap();
+        }
+        let last = count + 1;
+        let event = takes(&mut tables[last], &message, &parties[count], &parties[last]).unwrap();
+        let Event::Nested(nested) = event else {
+            panic!("a nested message");
+        };
+        prop_assert_eq!(nested.bytes(), &inner[..]);
+        let payload = nested.message().unwrap().open(&from.keys, Some(&to.receiver())).unwrap();
+        prop_assert_eq!(&payload.application().unwrap()[..], &body[..]);
+        for (table, before) in tables.iter().zip(&before) {
+            prop_assert_eq!(&table.records, &before.records);
         }
     }
 }

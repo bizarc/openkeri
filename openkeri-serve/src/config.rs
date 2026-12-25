@@ -112,8 +112,13 @@ pub struct Config {
     /// How many bytes of messages the mailbox keeps for one recipient: the oldest go first.
     /// With none, a recipient's messages are not removed for their size.
     pub mailbox_bytes: Option<usize>,
-    /// Whether each request is written to standard error with its answer.
+    /// Whether each request is written to the log with its answer: the level `requests`.
     pub log: bool,
+    /// How much the service writes to its log.
+    pub level: crate::Level,
+    /// The file the log is added to, with the time before each line. With none, the log is
+    /// standard error.
+    pub log_file: Option<PathBuf>,
     /// What its servers keep to: how many connections at once, and how long each part of a
     /// request may take ([`openkeri_net::Limits`]).
     pub limits: Limits,
@@ -196,7 +201,7 @@ impl Config {
         let Some(fields) = value.as_object() else {
             return Err(wrong("it is one JSON object"));
         };
-        const KNOWN: [&str; 22] = [
+        const KNOWN: [&str; 23] = [
             "store",
             "key",
             "http",
@@ -217,6 +222,7 @@ impl Config {
             "peers",
             "mailbox",
             "log",
+            "log_file",
             "cache",
             "limits",
         ];
@@ -312,6 +318,18 @@ impl Config {
                 .collect::<Result<_>>()?,
             _ => return Err(wrong("'follow' is a list")),
         };
+        let level = match &value["log"] {
+            Value::Null | Value::Bool(false) => crate::Level::Service,
+            Value::Bool(true) => crate::Level::Requests,
+            Value::String(name) => crate::Level::named(name).ok_or_else(|| {
+                wrong("'log' is \"errors\", \"service\" or \"requests\", or true or false")
+            })?,
+            _ => {
+                return Err(wrong(
+                    "'log' is \"errors\", \"service\" or \"requests\", or true or false",
+                ))
+            }
+        };
         Ok(Self {
             store: text("store")?
                 .map(|t| path(&t))
@@ -352,11 +370,9 @@ impl Config {
                 .map(|days| Duration::from_secs_f64(days * 86_400.0)),
             mailbox_bytes: limit(&value, "megabytes", MAILBOX_MEGABYTES)?
                 .map(|megabytes| (megabytes * 1_048_576.0) as usize),
-            log: match &value["log"] {
-                Value::Null => false,
-                Value::Bool(log) => *log,
-                _ => return Err(wrong("'log' is true or false")),
-            },
+            log: level == crate::Level::Requests,
+            level,
+            log_file: text("log_file")?.map(|t| path(&t)),
             limits,
             cache: match &value["cache"] {
                 Value::Null => Some(CACHE),

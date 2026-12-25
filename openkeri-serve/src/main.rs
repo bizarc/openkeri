@@ -204,19 +204,38 @@ async fn serve(kind: Kind, path: &str) -> openkeri::Result<()> {
     // stops it as any other does, and does not end the process by the signal's default.
     let interrupted = interrupted()?;
     let running = run(kind, &config).await?;
-    eprintln!("{} listening on http://{}", kind.name(), running.http);
+    let log = running.log.clone();
+    log.service(&format!(
+        "{} listening on http://{}",
+        kind.name(),
+        running.http
+    ));
     if let Some(tcp) = running.tcp {
-        eprintln!("{} listening on tcp://{tcp}", kind.name());
+        log.service(&format!("{} listening on tcp://{tcp}", kind.name()));
     }
     if let Some(metrics) = running.metrics {
-        eprintln!("{} counters on http://{metrics}/metrics", kind.name());
+        log.service(&format!(
+            "{} counters on http://{metrics}/metrics",
+            kind.name()
+        ));
     }
     if let Some(identifier) = &running.identifier {
-        eprintln!("identifier {identifier}");
+        log.service(&format!("identifier {identifier}"));
     }
-    tokio::select! {
-        _ = interrupted => eprintln!("interrupted: stopping"),
-        _ = running.wait() => eprintln!("a server ended: stopping"),
+    let ended = running.wait();
+    tokio::pin!(interrupted, ended);
+    let mut hangup = hangup()?;
+    loop {
+        tokio::select! {
+            _ = &mut interrupted => break log.service("interrupted: stopping"),
+            _ = &mut ended => break log.service("a server ended: stopping"),
+            // The log's file was moved away: the lines that follow go to a new one.
+            _ = hangup.recv() => {
+                if let Err(why) = log.reopen() {
+                    eprintln!("openkeri-serve: {why}");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -248,4 +267,29 @@ fn interrupted() -> openkeri::Result<impl std::future::Future<Output = ()>> {
     Ok(async {
         let _ = tokio::signal::ctrl_c().await;
     })
+}
+
+/// What comes each time the process is told to open its log again (SIGHUP), as `logrotate`
+/// tells a service after it moved the log's file away.
+#[cfg(unix)]
+fn hangup() -> openkeri::Result<tokio::signal::unix::Signal> {
+    use tokio::signal::unix::{signal, SignalKind};
+    signal(SignalKind::hangup())
+        .map_err(|e| openkeri::Error(format!("the hangup signal could not be caught: {e}")))
+}
+
+/// Windows has no such signal: nothing ever comes.
+#[cfg(not(unix))]
+fn hangup() -> openkeri::Result<Never> {
+    Ok(Never)
+}
+
+#[cfg(not(unix))]
+struct Never;
+
+#[cfg(not(unix))]
+impl Never {
+    async fn recv(&mut self) -> Option<()> {
+        std::future::pending().await
+    }
 }

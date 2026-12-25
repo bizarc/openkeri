@@ -25,6 +25,7 @@ mod config;
 mod control;
 mod health;
 mod ledger;
+mod log;
 mod probe;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +63,7 @@ use ledger::Shared;
 pub use config::{Config, Kind, Source};
 pub use control::{backup, control_path, listing, restore, Listing};
 pub use ledger::FileLedger;
+pub use log::{Level, Log};
 pub use probe::probe;
 
 /// What removes from one host's mailbox: given the age and the size it keeps.
@@ -126,6 +128,8 @@ pub struct Running {
     pub handler: Arc<dyn Handler>,
     tasks: Vec<JoinHandle<()>>,
     store: File,
+    /// The service's log: what starts it writes its own lines there too.
+    pub log: Log,
 }
 
 impl Running {
@@ -291,11 +295,13 @@ fn targets(
     targets
 }
 
-/// Notes on standard error that a round of a service left something out, since its store did
+/// Notes in the service's log that a round of a service left something out, since its store did
 /// not give back what it holds. Requests for the same are answered with the error.
 fn unread<T: Default>(read: openkeri::Result<T>) -> T {
     read.unwrap_or_else(|e| {
-        eprintln!("openkeri-serve: what is held could not be read: {e}");
+        log::error(&format!(
+            "openkeri-serve: what is held could not be read: {e}"
+        ));
         T::default()
     })
 }
@@ -658,10 +664,11 @@ async fn follow_round(
     }
 }
 
-/// A handler that writes each request and its answer to standard error: one line with the
-/// method, the path, the type and the route of each message in the body, the status, and the
-/// reason where the request is refused. It writes no body and no header.
-struct Logged(Arc<dyn Handler>);
+/// A handler that writes to the service's log. At the level `requests`: each request and its
+/// answer, as one line with the method, the path, the type and the route of each message in
+/// the body, the status, and the reason where the request is refused. At every level: a request
+/// answered with a status of 500 or more, with the reason. It writes no body and no header.
+struct Logged(Arc<dyn Handler>, Log);
 
 /// The values of the field `label` in a stream of JSON messages, in the order they appear.
 fn fields(body: &[u8], label: &str) -> Vec<String> {
@@ -695,18 +702,32 @@ impl Logged {
 
 impl Handler for Logged {
     fn request(&self, request: Request) -> Response {
-        let response = self.0.request(request.clone());
-        eprintln!("{}", Self::line(&request, &response));
+        if self.1.level() == Level::Requests {
+            let response = self.0.request(request.clone());
+            self.1.request(&Self::line(&request, &response));
+            return response;
+        }
+        let asked = format!("{} {}", request.method, request.path);
+        let response = self.0.request(request);
+        if response.status >= 500 {
+            self.1.error(&format!(
+                "{asked} -> {} {}",
+                response.status,
+                String::from_utf8_lossy(&response.body)
+            ));
+        }
         response
     }
 
     fn stream(&self, bytes: &[u8]) -> Vec<u8> {
         let answer = self.0.stream(bytes);
-        eprintln!(
-            "stream [{}] -> {} bytes",
-            fields(bytes, "t").join(" "),
-            answer.len()
-        );
+        if self.1.level() == Level::Requests {
+            self.1.request(&format!(
+                "stream [{}] -> {} bytes",
+                fields(bytes, "t").join(" "),
+                answer.len()
+            ));
+        }
         answer
     }
 
@@ -766,12 +787,13 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
             "'controllers' is for a witness that uses codes, whose operators they are".into(),
         ));
     }
+    let log = Log::open(config)?;
     let file = match &config.known {
         Some(known) => File::open_at(&config.store, known)?,
         None => File::open(&config.store)?,
     };
     if let Some(mark) = file.restored()? {
-        eprintln!(
+        log.service(&format!(
             "the store {} was put back {} from a backup that was not shown to be the latest, \
              last from one at {} commits: what it took after that backup was forgotten",
             config.store.display(),
@@ -780,7 +802,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                 times => format!("{times} times"),
             },
             mark.from
-        );
+        ));
     }
     let store = || -> Shelf { Box::new(file.clone()) };
     let client = Client::new();
@@ -902,7 +924,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                     pre.clone(),
                     rounds.clone(),
                 );
-                let following = tokio::spawn(async move {
+                let following = tokio::spawn(log::LOG.scope(log.clone(), async move {
                     loop {
                         let watch = targets(&host, &watch, own.as_deref(), &by);
                         watch_round(&client, &host, &handler, &watch).await;
@@ -911,7 +933,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                         rounds.fetch_add(1, Ordering::Relaxed);
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
-                });
+                }));
                 checks.push(goes_on(&following, "following what it watches"));
                 tasks.push(following);
             }
@@ -951,7 +973,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                     rounds.clone(),
                 );
                 let fixed = config.follow.clone();
-                let following = tokio::spawn(async move {
+                let following = tokio::spawn(log::LOG.scope(log.clone(), async move {
                     let mut following = Following::default();
                     loop {
                         // The `follow` setting, then what the controllers it takes requests
@@ -974,7 +996,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                         rounds.fetch_add(1, Ordering::Relaxed);
                         tokio::time::sleep(every.max(Duration::from_millis(50))).await;
                     }
-                });
+                }));
                 checks.push(goes_on(&following, "following its registrars"));
                 tasks.push(following);
             }
@@ -1025,21 +1047,18 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         }
     };
 
-    let handler: Arc<dyn Handler> = match config.log {
-        true => Arc::new(Logged(handler)),
-        false => handler,
-    };
+    let handler: Arc<dyn Handler> = Arc::new(Logged(handler, log.clone()));
 
     if config.mailbox_age.is_some() || config.mailbox_bytes.is_some() {
         let (age, bytes, every) = (config.mailbox_age, config.mailbox_bytes, config.every);
-        let trimming = tokio::spawn(async move {
+        let trimming = tokio::spawn(log::LOG.scope(log.clone(), async move {
             loop {
                 for trim in &trims {
                     unread(trim(age, bytes));
                 }
                 tokio::time::sleep(every.clamp(Duration::from_millis(50), TRIM)).await;
             }
-        });
+        }));
         checks.push(goes_on(&trimming, "trimming its mailbox"));
         tasks.push(trimming);
     }
@@ -1049,7 +1068,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
     #[cfg(unix)]
     match control::listen(control_path(&config.store), file.clone()) {
         Ok(listening) => tasks.push(listening),
-        Err(why) => eprintln!("no backup is taken while the service runs: {why}"),
+        Err(why) => log.service(&format!("no backup is taken while the service runs: {why}")),
     }
     let follows = matches!(kind, Kind::Watcher | Kind::Registrar | Kind::Observer);
     let service = Arc::new(Observed::new(
@@ -1118,5 +1137,6 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         handler,
         tasks,
         store: file,
+        log,
     })
 }

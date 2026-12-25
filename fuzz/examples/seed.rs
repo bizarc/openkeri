@@ -69,6 +69,32 @@ fn http_request(party: u8, method: u8, path: &str, body: &[u8], direct: bool) ->
     })
 }
 
+/// Seeds for the ML-DSA-65 experiment, in a build that has it: a key, a signature and indexed
+/// signatures in text and in binary, and a seed with a message after it.
+#[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+fn ml_dsa() -> Vec<Vec<u8>> {
+    use openkeri::cesr;
+    use openkeri::keys::{Algorithm, Signer};
+    let signer = Signer::new(Algorithm::MlDsa65, &[1; 32], true).expect("a seed");
+    let mut texts = vec![
+        signer.public_key(),
+        signer.sign_qb64(b"abc"),
+        cesr::encode("2AAC", &[1; 32]).expect("a seed primitive"),
+    ];
+    for (index, ondex) in [(0, Some(0)), (1, None), (64, Some(64)), (70, None)] {
+        let signature = cesr::IndexedSignature {
+            ondex,
+            ..signer.sign_indexed(b"abc", index)
+        };
+        texts.push(signature.encode().expect("an indexed signature writes"));
+    }
+    let mut seeds: Vec<Vec<u8>> = texts.iter().map(|t| t.as_bytes().to_vec()).collect();
+    seeds.extend(texts.iter().filter_map(|t| cesr::to_binary(t).ok()));
+    seeds.push(signer.sign(b"abc"));
+    seeds.push([&[1u8; 32][..], b"abc"].concat());
+    seeds
+}
+
 fn main() {
     let corpus = Corpus { root: "corpus" };
     let world = the_world();
@@ -85,6 +111,8 @@ fn main() {
         .map(|s| s.as_bytes().to_vec())
         .collect();
     vectors.extend(vector_strings.iter().filter_map(|s| hex(s)));
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    vectors.extend(ml_dsa());
 
     let kel = world.kel_stream();
     let replies = world.reply_stream();

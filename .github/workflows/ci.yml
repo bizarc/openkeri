@@ -169,6 +169,63 @@ jobs:
       - name: The vectors are what keripy makes
         run: python tools/acdc-vectors/acdc_v2_keripy.py --check
 
+  # The ML-DSA-65 experiment (roadmap row K25). No other job builds it: it needs the feature
+  # `ml-dsa` and `--cfg openkeri_unstable` together. Here the crate's whole suite runs with the
+  # experiment built, the fuzz crate replays its findings with it, and keys, signatures and a
+  # log are exchanged both ways with keripy's development branch, at the commit that
+  # tools/ml-dsa/requirements.in names. No release of keripy has the codes.
+  unstable:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: --cfg openkeri_unstable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets --features ml-dsa -- -D warnings
+
+      # tests/ml_dsa.rs holds the known answers; the rest of the suite shows that a fifth
+      # algorithm changes nothing else.
+      - name: Test
+        run: cargo test --locked --features ml-dsa
+
+      - name: Lint the fuzz crate and replay its findings
+        run: |
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features ml-dsa -- -D warnings
+          cargo test --locked --manifest-path fuzz/Cargo.toml --features ml-dsa
+
+      # keripy 2.1.0.dev4 asks for Python 3.14.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      # What keripy depends on comes by hash; keripy itself by the commit, with nothing more.
+      - name: Install keripy at the pinned commit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium23
+          pip install --require-hashes -r tools/ml-dsa/requirements.txt
+          pip install --no-deps "$(grep -v '^#' tools/ml-dsa/requirements.in)"
+          pip show keri | grep -E "^(Name|Version):"
+
+      - name: keripy reads what this crate writes
+        run: |
+          export OPENKERI_ML_DSA_OURS="$RUNNER_TEMP/ours.json"
+          cargo test --locked --features ml-dsa --test ml_dsa_keripy -- --ignored --nocapture this_crate_writes
+          python tools/ml-dsa/keripy_exchange.py check "$OPENKERI_ML_DSA_OURS"
+
+      - name: This crate reads what keripy writes
+        run: |
+          export OPENKERI_ML_DSA_KERIPYS="$RUNNER_TEMP/keripys.json"
+          python tools/ml-dsa/keripy_exchange.py make "$OPENKERI_ML_DSA_KERIPYS"
+          cargo test --locked --features ml-dsa --test ml_dsa_keripy -- --ignored --nocapture this_crate_reads
+
   # Test plan item 6.1, the same keys everywhere. tests/same_keys.rs makes every vector in
   # tests/data/same-keys/ again, the costly Argon2id tiers too. Then the crate's WebAssembly,
   # built as the release builds it, and WebCrypto make the same keys in Node and in

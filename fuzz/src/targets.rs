@@ -64,7 +64,48 @@ fn is_key_event(ilk: &str) -> bool {
 /// One primitive, indexed signature or count code at the head of the input, in either domain.
 /// What is read must write back as the characters it was read from, and read the same in the
 /// other domain.
+/// The ML-DSA-65 experiment, in a build that has it: the bytes as a signature of a fixed key,
+/// which never verifies; the text as a key that a fixed signature is checked against; and the
+/// first 32 bytes as a seed that signs the rest, which verifies.
+#[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+fn ml_dsa(data: &[u8]) {
+    use openkeri::keys::{self, Algorithm, Signer};
+    thread_local! {
+        static FIXED: (String, Vec<u8>) = {
+            let signer = Signer::new(Algorithm::MlDsa65, &[1; 32], true).expect("a seed");
+            (signer.public_key(), signer.sign(b"abc"))
+        };
+    }
+    FIXED.with(|(key, signature)| {
+        assert!(
+            !matches!(keys::verify(key, b"abc", data), Ok(true)) || data == signature,
+            "bytes that the key never signed verify"
+        );
+        if let Some(t) = text(data) {
+            if matches!(Algorithm::of_key(t), Ok((Algorithm::MlDsa65, _))) {
+                let _ = keys::verify(t, b"abc", signature);
+            }
+        }
+    });
+    if let Some((seed, message)) = data.split_at_checked(32) {
+        let signer = Signer::new(Algorithm::MlDsa65, seed, false).expect("32 bytes are a seed");
+        let signature = signer.sign(message);
+        assert_eq!(
+            keys::verify(&signer.public_key(), message, &signature),
+            Ok(true)
+        );
+        let indexed = signer.sign_indexed(message, u32::from(seed[0]));
+        let written = indexed.encode().expect("an indexed signature writes");
+        assert_eq!(
+            cesr::IndexedSignature::parse(&written).expect("and reads back"),
+            (indexed, written.len())
+        );
+    }
+}
+
 pub fn cesr_primitive(data: &[u8]) {
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    ml_dsa(data);
     if let Ok((p, used)) = Primitive::parse_binary(data) {
         assert!(used <= data.len());
         primitive_round_trip(&p);

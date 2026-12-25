@@ -22,7 +22,9 @@ with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
 `x25519`, `hpke`, `argon2`, `hkdf`, `schema`, `entropy`, `codes`), each on unless a build
-turns it off.
+turns it off. One more feature, `ml-dsa`, is off unless asked for and does nothing alone: it
+is an experiment that also needs `--cfg openkeri_unstable`, and it brings in the crate `ml-dsa`
+(the limits below, and roadmap row K25).
 
 ## What is built
 
@@ -134,8 +136,19 @@ None of it is owed work. Neither list changes what is here.
 - **The Ed448 seed code and X448.** Their codes are carried. An
   Ed448 signer is made from the 57 bytes of RFC 8032, not from the seed
   code `K`, which holds 56. The crate does not derive X448 keys.
-  Post-quantum algorithms have no codes in the tables.
+  Post-quantum algorithms have no codes in the specification's tables.
   Roadmap: "Waiting on others".
+- **ML-DSA-65 is an experiment behind a flag.** A build given the feature
+  `ml-dsa` and `--cfg openkeri_unstable` together makes, signs with and
+  verifies ML-DSA-65 keys (FIPS 204) wherever a key is read, under the
+  codes of keripy's development branch. No released specification and no
+  keripy release has those codes, so they may change, the flag is outside
+  this crate's version guarantees, and every other build refuses them. Only
+  whoever builds the final program can give the flag
+  (`RUSTFLAGS="--cfg openkeri_unstable"`); a dependency cannot turn it on.
+  An identifier that is meant to last should not be made with such a key.
+  The JSON interface and the language packages do not have it.
+  Roadmap: row K25.
 - **HPKE is one suite, to X25519 keys.** CESR gives the `4F` family of
   codes to HPKE base-mode ciphers and names no suite. `cipher` computes the
   one the Trust Spanning Protocol (Release 1.0) names for those codes:

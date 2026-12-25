@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("com.android.library")
     kotlin("android")
+    id("com.vanniktech.maven.publish")
 }
 
 // The code and the tests are those of the JVM library.
@@ -54,4 +55,31 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     androidTestImplementation(kotlin("test-junit"))
     androidTestImplementation("androidx.test:runner:1.6.2")
+}
+
+mavenPublishing {
+    publishToMavenCentral(automaticRelease = true)
+    // Maven Central asks for a signature. A trial on this machine has no key.
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()
+    pom {
+        name = "openkeri-android"
+        description = "KERI, ACDC and CESR for Android: the JSON interface of the openkeri library."
+        url = "https://github.com/bizarc/openkeri"
+        licenses {
+            license {
+                name = "Apache-2.0"
+                url = "https://www.apache.org/licenses/LICENSE-2.0"
+            }
+        }
+        developers {
+            developer {
+                id = "bizarc"
+                url = "https://github.com/bizarc"
+            }
+        }
+        scm {
+            url = "https://github.com/bizarc/openkeri"
+            connection = "scm:git:https://github.com/bizarc/openkeri.git"
+        }
+    }
 }

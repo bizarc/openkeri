@@ -43,9 +43,17 @@ let state = try await party.call("state", ["pre": JSON(pre)])
   stays in memory until that memory is used again. The library does not use the
   Keychain or the Secure Enclave.
 
+## Install
+
+For iOS and macOS, in Xcode or in a `Package.swift`:
+
+```swift
+.package(url: "https://github.com/bizarc/openkeri-swift", from: "0.1.0")
+```
+
 ## Build
 
-Not published yet. On a Mac with Xcode and Rust, `./build-xcframework.sh` builds
+In [the repository](https://github.com/bizarc/openkeri), in `packages/swift`. On a Mac with Xcode and Rust, `./build-xcframework.sh` builds
 the native library for iPhone, the simulator and the Mac. Then add this directory
 to an Xcode project or a `Package.swift` as a local package.
 

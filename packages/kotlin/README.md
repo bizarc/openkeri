@@ -48,9 +48,22 @@ Party().use { party ->
 It depends on [JNA](https://github.com/java-native-access/jna), which calls the
 native library on both systems, and on `kotlinx-serialization-json`.
 
+## Install
+
+From Maven Central, in Gradle:
+
+```kotlin
+implementation("io.github.bizarc:openkeri:0.1.0") // the JVM
+implementation("io.github.bizarc:openkeri-android:0.1.0") // Android
+```
+
+The JVM package holds the native library for Linux with glibc (x86-64 and ARM),
+macOS 11 or later (Intel and ARM) and Windows (x86-64). The Android package holds
+it for `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`.
+
 ## Build
 
-Not published yet. With Rust, Java 17 and Gradle 8.14, from this directory:
+With Rust, Java 17 and Gradle 8.14, from this directory:
 
 ```sh
 ./native.sh

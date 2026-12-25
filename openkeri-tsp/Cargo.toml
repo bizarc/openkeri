@@ -12,7 +12,7 @@ categories = ["authentication", "cryptography"]
 exclude = ["tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.14.4", default-features = false, features = ["hpke", "sha2"] }
+openkeri = { path = "..", version = "0.14.4", default-features = false, features = ["hpke", "sha2", "blake2"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 

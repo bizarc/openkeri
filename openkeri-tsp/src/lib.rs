@@ -33,11 +33,13 @@
 
 #![forbid(unsafe_code)]
 
+mod control;
 pub mod keri;
 mod message;
 pub mod peer;
 mod vid;
 
+pub use control::{accept, decline, invite, padding, refer, Accept, Decline, Invite, Referral};
 pub use message::{seal, sign, Kind, Message, Payload, Receiver, Sender, Suite};
 pub use openkeri::{Error, Result};
 pub use vid::{Keys, Vid};

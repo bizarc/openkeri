@@ -4,7 +4,10 @@
 
 use openkeri::cesr;
 use openkeri::keys::Signer;
-use openkeri_tsp::{peer, seal, sign, Keys, Kind, Message, Receiver, Sender, Suite, Vid};
+use openkeri_tsp::{
+    accept, decline, invite, peer, refer, seal, sign, Keys, Kind, Message, Receiver, Sender, Suite,
+    Vid,
+};
 use serde_json::Value;
 
 fn vectors() -> Value {
@@ -150,7 +153,7 @@ fn each_message_verifies_and_opens_to_the_payload_the_file_gives() {
             None => {
                 let refused = payload.application().err().unwrap().0;
                 assert!(
-                    refused.contains("is not read in this stage"),
+                    refused.contains("is not the application's"),
                     "{name}: {refused}"
                 );
                 assert!(refused.contains(&payload.kind.code()), "{name}: {refused}");
@@ -227,6 +230,116 @@ fn each_direct_message_is_made_again_byte_for_byte() {
         made += 1;
     }
     assert_eq!(made, 3);
+}
+
+/// 16 bytes from the unpadded Base64 the file writes a nonce in.
+fn bytes16(value: &Value) -> [u8; 16] {
+    let text = value.as_str().unwrap();
+    assert_eq!(text.len(), 22, "{text}");
+    cesr::b64_decode(&format!("{text}AA")).unwrap()[..16]
+        .try_into()
+        .unwrap()
+}
+
+/// A digest as a message writes it, from the 32 bytes the file gives and the cipher.
+fn digest_text(value: &Value, suite: Suite) -> String {
+    let code = match suite {
+        Suite::Hpke => "I",
+        Suite::SealedBox => "F",
+    };
+    cesr::encode(code, &bytes32(value)).unwrap()
+}
+
+#[test]
+fn each_relationship_message_is_made_again_byte_for_byte_and_its_fields_are_read() {
+    let file = vectors();
+    let mut made = 0;
+    for vector in file["vectors"].as_array().unwrap() {
+        let name = vector["name"].as_str().unwrap();
+        let kind = expected_kind(vector);
+        if !matches!(kind, Kind::Invite | Kind::Accept | Kind::Decline) {
+            continue;
+        }
+        let from = party(&file["vids"], vector["sender"].as_str().unwrap());
+        let to = party(&file["vids"], vector["receiver"].as_str().unwrap());
+        let signers = [(0, &from.signer)];
+        let sender = Sender {
+            keys: &from.keys,
+            signers: &signers,
+        };
+        let suite = suite(vector).unwrap();
+        let once = match suite {
+            Suite::Hpke => bytes32(&vector["ephemeral"]["ikmE"]),
+            Suite::SealedBox => bytes32(&vector["ephemeral"]["secret"]),
+        };
+        let expect = &vector["expect"]["payload"];
+        let receiver = Receiver {
+            keys: &to.keys,
+            private: &to.private,
+        };
+        let read = Message::parse_text(vector["message"].as_str().unwrap()).unwrap();
+        let payload = read.open(&from.keys, Some(&receiver)).unwrap();
+
+        let message = match kind {
+            Kind::Invite => {
+                let expect = &expect["request_relationship"];
+                let nonce = bytes16(&vector["nonce"]);
+                let digest = digest_text(&expect["thread_id"], suite);
+                let fields = payload.invite().unwrap();
+                assert_eq!(fields.digest, digest, "{name}");
+                assert_eq!(fields.nonce, nonce, "{name}");
+                assert!(fields.reply_path.is_empty(), "{name}");
+                let (message, made) = if expect["referral"].is_null() {
+                    assert!(fields.referral.is_none(), "{name}");
+                    invite(&sender, &to.keys, &nonce, 0, suite, &once).unwrap()
+                } else {
+                    // The new identifier signs too, and the referral writes its long form.
+                    let new = party(&file["vids"], "alice_referred");
+                    let written = Vid::new(expect["referral"]["new_vid"].as_str().unwrap());
+                    let written = written.unwrap();
+                    let referral = fields.referral.unwrap();
+                    assert_eq!(referral.vid, written, "{name}");
+                    assert_eq!(referral.identifier().unwrap(), new.keys.vid, "{name}");
+                    assert_eq!(referral.verify(&new.keys).unwrap(), [0], "{name}");
+                    // It is the new identifier's signature and no one else's.
+                    assert!(referral.verify(&from.keys).is_err(), "{name}");
+                    let signers = [(0, &new.signer)];
+                    let new = Sender {
+                        keys: &new.keys,
+                        signers: &signers,
+                    };
+                    refer(&sender, &new, &written, &to.keys, &nonce, 0, suite, &once).unwrap()
+                };
+                assert_eq!(made, digest, "{name}");
+                message
+            }
+            Kind::Accept => {
+                let expect = &expect["accept_relationship"];
+                let digest = digest_text(&expect["thread_id"], suite);
+                let reply = digest_text(&expect["reply_thread_id"], suite);
+                let fields = payload.accept().unwrap();
+                assert_eq!((&fields.digest, &fields.reply_digest), (&digest, &reply));
+                let (message, made) = accept(&sender, &to.keys, &digest, 0, suite, &once).unwrap();
+                assert_eq!(made, reply, "{name}");
+                message
+            }
+            _ => {
+                let digest = digest_text(&expect["cancel_relationship"]["thread_id"], suite);
+                assert_eq!(payload.decline().unwrap().digest, digest, "{name}");
+                decline(&sender, &to.keys, &digest, 0, suite, &once).unwrap()
+            }
+        };
+        assert_eq!(
+            cesr::to_text(&message).unwrap(),
+            vector["message"].as_str().unwrap(),
+            "{name}"
+        );
+        // A payload of one type is not read as another.
+        assert!(payload.application().is_err(), "{name}");
+        assert!(payload.padding().is_err(), "{name}");
+        made += 1;
+    }
+    assert_eq!(made, 5);
 }
 
 #[test]

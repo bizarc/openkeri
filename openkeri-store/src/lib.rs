@@ -47,6 +47,12 @@ const OWN: &str = "openkeri-store";
 /// operating system keeps the file's pages too, so a page not here is seldom read from the disk.
 const PAGES: usize = 8 * 1024 * 1024;
 
+/// How many bytes of keys and values a backup writes in one commit of its file.
+const BACKUP_BATCH: usize = 16 * 1024 * 1024;
+
+/// The format of a backup, as its own record says it.
+const BACKUP_FORMAT: &[u8] = b"1";
+
 /// A store in one file. A clone is the same file.
 #[derive(Clone)]
 pub struct File {
@@ -263,6 +269,274 @@ fn write_own_record(database: &Database, id: &str, commits: u64) -> Result<()> {
     write.commit().map_err(|e| failed("commit a write", e))
 }
 
+/// One value of the store's own record.
+fn own_value(database: &Database, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    let read = database
+        .begin_read()
+        .map_err(|e| failed("begin a read", e))?;
+    let held = match read.open_table(table(OWN)) {
+        Ok(held) => held,
+        Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(failed("open a table", e)),
+    };
+    let found = held
+        .get(key)
+        .map_err(|e| failed("read a key", e))?
+        .map(|v| v.value().to_vec());
+    Ok(found)
+}
+
+/// A count in the store's own record: 8 bytes.
+fn own_count(database: &Database, key: &[u8]) -> Result<Option<u64>> {
+    own_value(database, key)?
+        .map(|bytes| {
+            <[u8; 8]>::try_from(bytes)
+                .map(u64::from_be_bytes)
+                .map_err(|_| Error("a count in the store's own record is not 8 bytes".into()))
+        })
+        .transpose()
+}
+
+/// Whether the file is a backup, by its own record. A format this crate does not know is an
+/// error.
+fn is_backup(database: &Database) -> Result<bool> {
+    match own_value(database, b"backup")? {
+        None => Ok(false),
+        Some(format) if format == BACKUP_FORMAT => Ok(true),
+        Some(_) => Err(Error(
+            "the backup is of a format this version does not know".into(),
+        )),
+    }
+}
+
+fn restored(database: &Database) -> Result<Option<Restored>> {
+    match (
+        own_count(database, b"restores")?,
+        own_count(database, b"restored-from")?,
+    ) {
+        (Some(times), Some(from)) => Ok(Some(Restored { times, from })),
+        (None, None) => Ok(None),
+        _ => Err(Error(
+            "the store's record of its restores is incomplete".into(),
+        )),
+    }
+}
+
+/// A store's identifier and its count of commits: where the store is, for a record of it kept
+/// elsewhere ([`File::position`], [`File::open_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    /// The store's identifier: 32 hexadecimal digits, made with the store. Not a secret.
+    pub id: String,
+    /// How many commits the store holds.
+    pub commits: u64,
+}
+
+/// What a store keeps of having been put back from a backup that was not shown to be the
+/// latest ([`File::restored`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// How many times it was put back so.
+    pub times: u64,
+    /// The count of commits of the backup it was last put back from.
+    pub from: u64,
+}
+
+/// What [`restore`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBack {
+    /// The count of commits the store has now.
+    pub commits: u64,
+    /// The count of commits the backup held.
+    pub backup: u64,
+    /// Whether the backup was shown to be the latest state of the store. Where it was not, the
+    /// store keeps a mark of it ([`File::restored`]).
+    pub latest: bool,
+    /// How many commits are known to be forgotten: those between the backup and the highest
+    /// count that was shown. `None` where nothing showed a count.
+    pub forgotten: Option<u64>,
+}
+
+/// The position of the backup at `path`: its store's identifier, and the count of commits it
+/// holds. The whole file is checked as it is read. A file that is not a backup is an error.
+pub fn backup_position(path: impl AsRef<Path>) -> Result<Position> {
+    let path = path.as_ref();
+    if !path.exists() {
+        return Err(Error(format!("there is no backup at {}", path.display())));
+    }
+    let database = open_database(path)?;
+    read_backup(&database, path)
+}
+
+fn read_backup(database: &Database, path: &Path) -> Result<Position> {
+    let not_one = || Error(format!("{} is not a backup of a store", path.display()));
+    let (id, commits) = own_record(database)?.ok_or_else(not_one)?;
+    match is_backup(database)? {
+        true => Ok(Position { id, commits }),
+        false => Err(not_one()),
+    }
+}
+
+/// Puts the backup at `backup` back as the store at `path`, with its seal, in place of what is
+/// there. No process may hold the store.
+///
+/// A backup is an earlier state of its store, and a service started on one serves that state
+/// without what it took since: a witness may then receipt another version of an event it had
+/// receipted. So the backup is put back only where it is shown to be the latest state, and
+/// otherwise only when `forget` says that what came after it is given up.
+///
+/// What shows the latest count: the seal at `path`, the store at `path` where it still opens,
+/// and `known`, a position kept elsewhere. A backup at the highest of those counts, or after
+/// it, is the latest. One before it, or one with none of the three to show anything, is put
+/// back only with `forget`; the store then counts on from one after the highest count shown,
+/// so that no count is given twice and [`File::open_at`] takes it, and it keeps a mark
+/// ([`File::restored`]). A backup of another store than the seal's, the file's or `known`'s is
+/// refused.
+///
+/// Before a witness's store is put back with `forget`, tell its controllers: they send their
+/// events again, and learn that receipts it gave after the backup may be given again for
+/// another version.
+pub fn restore(
+    backup: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+    known: Option<&Position>,
+    forget: bool,
+) -> Result<PutBack> {
+    let (backup, path) = (backup.as_ref(), path.as_ref());
+    let from = backup_position(backup)?;
+    let other = |what: &str| {
+        Error(format!(
+            "the backup {} is of another store than {what}: it is not put back",
+            backup.display()
+        ))
+    };
+    // The counts that show how far the store had come.
+    let mut shown: Vec<u64> = Vec::new();
+    let seal = Seal::read(&seal_path(path))?;
+    if let Some(seal) = &seal {
+        if seal.id != from.id {
+            return Err(other(&format!("the seal {}", seal.path.display())));
+        }
+        shown.push(seal.commits);
+    }
+    if let Some(known) = known {
+        if known.id != from.id {
+            return Err(other("the one known here"));
+        }
+        shown.push(known.commits);
+    }
+    // The store in place is held until its file is replaced. One that does not open is
+    // damaged, and shows nothing.
+    let in_place = match path.exists() {
+        false => None,
+        true => match Builder::new()
+            .set_cache_size(PAGES)
+            .set_check_integrity_on_open(true)
+            .open(path)
+        {
+            Ok(database) => Some(database),
+            Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
+                return Err(Error(format!(
+                    "the store {} is held by a process: stop it first",
+                    path.display()
+                )))
+            }
+            Err(_) => None,
+        },
+    };
+    if let Some(database) = &in_place {
+        if let Ok(Some((id, commits))) = own_record(database) {
+            if id != from.id {
+                return Err(other(&format!("the store {}", path.display())));
+            }
+            shown.push(commits);
+        }
+    }
+    let highest = shown.iter().copied().max();
+    let latest = highest.is_some_and(|highest| from.commits >= highest);
+    if !latest && !forget {
+        return Err(Error(match highest {
+            Some(highest) => format!(
+                "the backup {} holds {} commits and the store had {highest}: putting it back \
+                 forgets {} commits. Where that is meant, say so (`--forget`, or `forget`), \
+                 with a witness's controllers told first",
+                backup.display(),
+                from.commits,
+                highest - from.commits
+            ),
+            None => format!(
+                "nothing at {} shows that the backup {} is the latest state of the store: \
+                 what the store took after it, if anything, would be forgotten. Where that is \
+                 meant, say so (`--forget`, or `forget`), with a witness's controllers told \
+                 first",
+                path.display(),
+                backup.display()
+            ),
+        }));
+    }
+    let commits = match latest {
+        true => from.commits,
+        false => highest.unwrap_or(0).max(from.commits) + 1,
+    };
+
+    let new = beside(path, ".new");
+    match std::fs::remove_file(&new) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failed("remove an unfinished new file", e))
+        }
+        _ => {}
+    }
+    std::fs::copy(backup, &new).map_err(|e| failed("copy the backup", e))?;
+    {
+        let database = open_database(&new)?;
+        let times = restored(&database)?.map_or(0, |restored| restored.times);
+        let write = database
+            .begin_write()
+            .map_err(|e| failed("begin a write", e))?;
+        {
+            let mut own = write
+                .open_table(table(OWN))
+                .map_err(|e| failed("open a table", e))?;
+            let mut put = |key: &[u8], value: &[u8]| {
+                own.insert(key, value)
+                    .map(|_| ())
+                    .map_err(|e| failed("write a key", e))
+            };
+            if !latest {
+                put(b"commits", &commits.to_be_bytes())?;
+                put(b"restores", &(times + 1).to_be_bytes())?;
+                put(b"restored-from", &from.commits.to_be_bytes())?;
+            }
+            own.remove(b"backup".as_slice())
+                .map_err(|e| failed("remove a key", e))?;
+        }
+        write.commit().map_err(|e| failed("commit a write", e))?;
+    }
+    std::fs::File::open(&new)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| failed("sync the store", e))?;
+    // The seal first: a stop between the two leaves the older file behind its seal, which is
+    // refused, and the backup is put back again.
+    Seal {
+        path: seal_path(path),
+        id: from.id,
+        commits,
+    }
+    .make()?;
+    drop(in_place);
+    std::fs::rename(&new, path).map_err(|e| failed("move the store into place", e))?;
+    sync_directory(path)?;
+    Ok(PutBack {
+        commits,
+        backup: from.commits,
+        latest,
+        forgotten: match latest {
+            true => Some(0),
+            false => highest.map(|highest| highest.saturating_sub(from.commits)),
+        },
+    })
+}
+
 /// Makes a new store at `path`: made under another name, with its own record and its seal at
 /// no commits, then moved into place whole. redb makes a new database in an empty file, and a
 /// store that was cut to nothing would otherwise open as a new one, with everything it held
@@ -364,6 +638,13 @@ impl File {
                 path.display()
             )));
         };
+        if is_backup(&database)? {
+            return Err(Error(format!(
+                "{} is a backup of a store, and is not opened as one: put it back with \
+                 `openkeri-serve restore`, `openkeri restore`, or openkeri_store::restore",
+                path.display()
+            )));
+        }
         let Some(seal) = sealed else {
             return Err(Error(format!(
                 "the store {} has no seal beside it ({}), so it cannot be shown to be the \
@@ -410,6 +691,12 @@ impl File {
     pub fn seal(path: impl AsRef<Path>) -> Result<u64> {
         let path = path.as_ref();
         let database = open_database(path)?;
+        if is_backup(&database)? {
+            return Err(Error(format!(
+                "{} is a backup of a store: it is put back with `restore`, not sealed",
+                path.display()
+            )));
+        }
         let (id, commits) = match own_record(&database)? {
             Some(record) => record,
             None => {
@@ -450,6 +737,159 @@ impl File {
             std::fs::metadata(path).map_err(|e| failed(&format!("find {}", path.display()), e))?;
         }
         Ok(())
+    }
+
+    /// Writes a backup of the store to `to`, while the store is open and written, and gives the
+    /// count of commits the backup holds. The backup is the store as one commit left it: it is
+    /// read in one transaction, and writes made meanwhile wait for nothing and are not in it.
+    ///
+    /// The backup is one file, a store of the same identifier with every table, marked as a
+    /// backup in its own record, so it is not opened as a store by mistake: [`restore`] puts it
+    /// back. It is written
+    /// under the name with `.new` added and moved to `to` once it is whole and synced. A file
+    /// already at `to` is replaced then. The backup has the permissions of the store's file.
+    ///
+    /// While a backup is read, the store keeps the pages it had at the start, so each write made
+    /// meanwhile takes new pages: the file grows by what is written during the backup, and does
+    /// not shrink after it.
+    pub fn backup(&self, to: impl AsRef<Path>) -> Result<u64> {
+        let to = to.as_ref();
+        let new = beside(to, ".new");
+        match std::fs::remove_file(&new) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed("remove an unfinished backup", e))
+            }
+            _ => {}
+        }
+        let read = self
+            .database
+            .begin_read()
+            .map_err(|e| failed("begin a read", e))?;
+        let commits = {
+            let copy = Builder::new()
+                .set_cache_size(PAGES)
+                .create(&new)
+                .map_err(|e| failed("make the backup's file", e))?;
+            let mut names: Vec<String> = read
+                .list_tables()
+                .map_err(|e| failed("list its tables", e))?
+                .map(|handle| {
+                    use redb::TableHandle;
+                    handle.name().to_string()
+                })
+                .collect();
+            names.sort();
+            let begin = || copy.begin_write().map_err(|e| failed("begin a write", e));
+            let commit = |write: redb::WriteTransaction| {
+                write.commit().map_err(|e| failed("write the backup", e))
+            };
+            let mut write = begin()?;
+            let mut pending = 0usize;
+            for name in &names {
+                let from = read
+                    .open_table(table(name))
+                    .map_err(|e| failed("open a table", e))?;
+                let mut entries = from.iter().map_err(|e| failed("read a table", e))?;
+                loop {
+                    {
+                        let mut into = write
+                            .open_table(table(name))
+                            .map_err(|e| failed("open a table", e))?;
+                        while pending < BACKUP_BATCH {
+                            let Some(entry) = entries.next() else { break };
+                            let (key, value) = entry.map_err(|e| failed("read a table", e))?;
+                            pending += key.value().len() + value.value().len();
+                            into.insert(key.value(), value.value())
+                                .map_err(|e| failed("write the backup", e))?;
+                        }
+                    }
+                    if pending < BACKUP_BATCH {
+                        break;
+                    }
+                    commit(write)?;
+                    write = begin()?;
+                    pending = 0;
+                }
+            }
+            {
+                let mut own = write
+                    .open_table(table(OWN))
+                    .map_err(|e| failed("open a table", e))?;
+                own.insert(b"backup".as_slice(), BACKUP_FORMAT)
+                    .map_err(|e| failed("write the backup", e))?;
+            }
+            commit(write)?;
+            own_record(&copy)?
+                .ok_or_else(|| Error("the backup has no record of its own".into()))?
+                .1
+        };
+        // A backup is as private as its store.
+        std::fs::metadata(&self.path)
+            .and_then(|store| std::fs::set_permissions(&new, store.permissions()))
+            .map_err(|e| failed("limit the backup as the store is", e))?;
+        std::fs::File::open(&new)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| failed("sync the backup", e))?;
+        std::fs::rename(&new, to).map_err(|e| failed("move the backup into place", e))?;
+        sync_directory(to)?;
+        Ok(commits)
+    }
+
+    /// The store's identifier and how many commits it holds: what a record of the store, kept
+    /// somewhere the file cannot be put back with, holds. The identifier is not a secret.
+    pub fn position(&self) -> Result<Position> {
+        let held = self.seal.lock().map_err(|_| {
+            Error("the store's seal was left broken by a writer that failed".into())
+        })?;
+        Ok(Position {
+            id: held.seal.id.clone(),
+            commits: held.seal.commits,
+        })
+    }
+
+    /// Opens the store at `path` as [`File::open`] does, and refuses one that is not at
+    /// `known` or after it: a store of another identifier, one with fewer commits, or no store.
+    ///
+    /// This is the check against an older copy of both the file and its seal, put back
+    /// together, which the seal cannot see. It needs a position kept where a copy of the file
+    /// does not reach, such as another host or a database: the program that runs the store
+    /// reads [`File::position`] as often as it must, keeps it there, and opens with it. The
+    /// crate keeps no such record itself. A store put back on purpose with [`restore`] counts
+    /// on from the highest count it was shown, so it opens here.
+    pub fn open_at(path: impl AsRef<Path>, known: &Position) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(Error(format!(
+                "there is no store at {}, and one was known there at {} commits",
+                path.display(),
+                known.commits
+            )));
+        }
+        let file = Self::open(path)?;
+        let position = file.position()?;
+        if position.id != known.id {
+            return Err(Error(format!(
+                "the store {} is not the one known here: it is another store",
+                path.display()
+            )));
+        }
+        if position.commits < known.commits {
+            return Err(Error(format!(
+                "the store {} was rolled back with its seal: it holds {} commits and was known \
+                 at {}. It is an older copy, and serving it would forget what was taken since",
+                path.display(),
+                position.commits,
+                known.commits
+            )));
+        }
+        Ok(file)
+    }
+
+    /// How often the store was put back from a backup that was not shown to be the latest
+    /// ([`restore`] with `forget`), and the count of commits of the last such backup. `None`
+    /// for a store that never was.
+    pub fn restored(&self) -> Result<Option<Restored>> {
+        restored(&self.database)
     }
 
     /// The names of the tables the file holds, apart from its own record.

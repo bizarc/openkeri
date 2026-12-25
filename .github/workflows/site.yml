@@ -2,7 +2,8 @@ name: site
 
 # The openkeri.dev site, in site/. Two jobs:
 #   samples  the Rust samples of the chapters, compiled and run against the
-#            crate at this commit, each held to its expected output
+#            crate at this commit, each held to its expected output, and the
+#            shell samples, run with the binaries built at this commit
 #   build    the browser samples against the released WebAssembly build
 #            (fetched and checked against SHA256SUMS.txt), the install lines
 #            the site shows, the controlled English gate, the lint and the static build
@@ -34,7 +35,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: site/samples/rust
+          workspaces: |
+            site/samples/rust
+            .
 
       - name: Format
         working-directory: site/samples/rust
@@ -46,6 +49,9 @@ jobs:
 
       - name: Run the samples and hold each to its expected output
         run: site/scripts/run-rust-samples.sh
+
+      - name: Run the shell samples and hold each session to its expected text
+        run: site/scripts/run-shell-samples.sh
 
   build:
     runs-on: ubuntu-latest

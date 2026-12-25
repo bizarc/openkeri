@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import { mdxComponents } from "@/components/docs/mdx-components";
 import { Run } from "@/components/run/Run";
 import { Sample } from "@/components/docs/Sample";
+import { Session } from "@/components/docs/Session";
 import { Note } from "@/components/docs/Note";
 import { File, Install } from "@/components/docs/File";
 import { SHIKI_OPTIONS, getHighlighter } from "@/lib/shiki";
@@ -23,7 +24,7 @@ export async function render(source: string, format: "mdx" | "md") {
   const highlighter = await getHighlighter();
   const { content } = await compileMDX({
     source,
-    components: { ...mdxComponents, Sample, Run, Note, File, Install, Release },
+    components: { ...mdxComponents, Sample, Session, Run, Note, File, Install, Release },
     options: {
       mdxOptions: {
         format,

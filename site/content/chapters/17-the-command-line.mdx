@@ -1,0 +1,71 @@
+---
+title: "Work from the command line"
+description: "Make an identifier, rotate its keys, and give its log to a verifier, with the `openkeri` binary."
+---
+
+## A controller with no program to write
+
+The chapters so far are programs. The sibling crate `openkeri-cli` is a controller that is already written. Its binary, `openkeri`, makes identifiers, rotates their keys, and gives out and takes in their logs, one command at a time.
+
+Each command is a call, or a few calls, to the JSON interface that the browser steps of the first part use. The command line holds no rules of its own.
+
+## Install it
+
+```sh
+cargo install openkeri-cli --locked
+```
+
+Each release also has a binary for Linux and macOS. The [page of `openkeri-cli`](/reference/crates/openkeri-cli/#install) gives the lines that fetch and check one.
+
+## The session
+
+<Session name="ch17_command_line" />
+
+### One store file
+
+Every command works on one file, a store of `openkeri-store` as in chapter 14. `OPENKERI_STORE` names it here. The file holds the controller's logs and its keeper.
+
+A command writes everything it changed in one transaction, or nothing.
+
+### The keeper and its passcode
+
+`keeper new` makes the keeper of chapter 13. Its secrets are sealed to the key pair that the passcode gives, and `aeid` is the public key of that pair. The passcode is read from a file here. Without one, the command asks for it at the terminal.
+
+The salt in the session is fixed so that the page shows the same keys each time. Without `--salt`, the keeper makes a random salt.
+
+### An identifier
+
+`id new alice` does the four steps of chapter 2 in one command. The keeper makes the keys, and the command writes the inception, signs it and hands it to the controller's log. The answer gives the identifier, its key and the digest of its next key.
+
+`alice` is an alias. It stands for the identifier in later commands, and it is the controller's own name for it: a log does not hold it.
+
+`id rotate` is chapter 4. The key in `keys` is now the one whose digest the inception committed to, and `next` is a new commitment.
+
+`id interact` anchors data in the log, as in chapter 3. The data here is one seal, a digest.
+
+`id show` reads the log: three events, and the key now in force. `keeper show` lists the identifier among those the keeper holds keys for.
+
+### The log goes to a verifier
+
+`log export` writes the log as a stream: each event with its signatures. `stream annotate` names each code in it, as in chapter 15. The first 12 lines show the three events, each followed by one group of controller signatures.
+
+The verifier has another store file, with no keeper. `log import` takes the stream in and verifies every event. It asks for no passcode, since it signs nothing. `id list` then shows the identifier at sequence number 2.
+
+The session then changes one character of the stream and gives it to a third store. The import is refused, with the reason and the exit status 1: the event's digest is no longer the digest of the event.
+
+### Answers for a script
+
+`--json` on any command prints one JSON object in place of text. It has `ok` true and the fields of the interface's answers, or `ok` false and an `error`.
+
+## What else it does
+
+The command line also names witnesses and gathers their receipts, which [chapter 18](/chapters/run-the-services/) runs. It takes introductions, delegates, forms groups, issues and verifies credentials, exchanges them, and decides whether a credential is a valid vLEI. The [page of `openkeri-cli`](/reference/crates/openkeri-cli/#commands) lists every command.
+
+## What you ran
+
+- A keeper sealed under a passcode, in one store file.
+- An identifier made, rotated and given a seal, each in one command.
+- The log exported as a stream and read with its codes named.
+- A verifier with a store of its own that takes the log in, and refuses an altered one.
+
+Next: [Run a witness and a watcher](/chapters/run-the-services/).

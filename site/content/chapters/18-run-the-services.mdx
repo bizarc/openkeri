@@ -1,0 +1,69 @@
+---
+title: "Run a witness and a watcher"
+description: "Start a witness and a watcher from settings files with `openkeri-serve`, and use them from the command line."
+---
+
+## Services that run
+
+Chapter 5 made a witness as a value in a program, and chapter 16 put one behind a server for as long as the sample ran. A witness in service runs for months, keeps its records in a file, and starts again from them.
+
+The sibling crate `openkeri-serve` is that program. Its one binary runs a witness, a watcher, a registrar or an observer of credential registries, or a ledger registrar, each from a settings file. This chapter runs a witness and a watcher on this machine, with the command line of chapter 17 as the controller.
+
+## Install it
+
+```sh
+cargo install openkeri-serve --locked
+```
+
+Each release also has a binary for Linux and macOS, and a container image. The [page of `openkeri-serve`](/reference/crates/openkeri-serve/#get-it) gives the lines for each.
+
+## The session
+
+<Session name="ch18_run_the_services" />
+
+### A key and a settings file
+
+A witness signs with a key that cannot rotate, and that key is its identifier. `openkeri-serve key witness.key` makes one at random, in a file that only its owner can read, and prints the identifier. The session writes a fixed key in its place, so that the page shows the same identifiers each time.
+
+The settings are one JSON object. `store` is the file that the witness keeps its records in. `http` is the address it listens on, and `urls` are the addresses it is reached at from outside, which it signs and gives in its introduction. `metrics` is a second port for its counters.
+
+### Start it, and ask whether it is healthy
+
+`openkeri-serve witness witness.json` runs until it is stopped. Its first lines say where it listens and what its identifier is.
+
+`openkeri-serve health` asks the service that runs from the same settings whether it can do its work. Its exit status is 0 where it can. A container's health check runs this command, and the service answers `GET /health` for a monitor that asks over HTTP.
+
+### A controller uses it
+
+The controller is given the witness's introduction, a URL. `oobi resolve` fetches it and verifies the answer, as `Client::introduce` did in chapter 16. The controller now holds the witness's URL under its identifier.
+
+`id new` with `--witness` names the witness in the inception, and `--toad` sets the threshold of receipts. The command sends the event to the witness and takes its receipt: the last line reads `1 of 1 (threshold 1)`.
+
+The counters are plain text, one number to a line. After the inception the witness holds one log and has accepted one key event.
+
+### Stop it and start it again
+
+`kill -TERM` stops the witness, and its last line says so. It closes its store before it ends.
+
+The witness then starts again from the same settings, and opens from its store. `id rotate` shows that the records are there. A witness signs a rotation only where it holds the events before it, and the rotation has its receipt.
+
+### A watcher
+
+A watcher is chosen by a verifier, as in chapter 12. The setting `watch` lists the introductions of the identifiers it follows. The one here asks the witness for the identifier's log. `every` is the number of seconds between its rounds of fetching.
+
+The controller resolves the watcher's introduction, then asks it what it holds with `watcher ask`. The watcher holds the same log, at sequence number 1, and the agreement is `agreed`. With several watchers, the command compares them as `watch::poll` did in chapter 12.
+
+The last command sends the request of chapter 12 to the watcher: `GET /duplicity?pre=` with the identifier. The status is 204, since the watcher holds no evidence against it.
+
+## In service
+
+The session runs both services on the loopback address, over HTTP. A service that others reach has HTTPS, with the setting `tls`, and keeps its metrics port off the public network. The [page of `openkeri-serve`](/reference/crates/openkeri-serve/#settings) lists every setting, what each service answers, and the limits it keeps.
+
+## What you ran
+
+- A witness started from a settings file, and asked whether it is healthy.
+- An identifier made from the command line, with the witness's receipt.
+- The witness stopped and started again from its store, and a rotation that it signed.
+- A watcher that follows the identifier and holds the same log as its controller.
+
+Next: [Decide whether a credential is a valid vLEI](/chapters/a-valid-vlei/).

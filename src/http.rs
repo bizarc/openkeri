@@ -476,6 +476,19 @@ pub fn log_query_seen(pre: &str, seen: u128) -> Request {
     Request::get(&format!("/query?typ=kel&pre={pre}&fn={seen}"))
 }
 
+/// Asks for a part of a registry of keripy's kind, so that neither side holds a large one whole:
+/// `GET /query?typ=tel` with `limit`, the most credentials whose events are given, and `after`,
+/// the credential to go on from, in the order of their identifiers. The part that begins the
+/// registry, asked for with no `after`, has its management events first. One that gives fewer
+/// credentials than `limit` is the last. A host that does not know `limit`, as keripy's, gives
+/// the whole registry each time.
+pub fn registry_page(registry: &str, after: Option<&str>, limit: usize) -> Request {
+    let after = after.map_or(String::new(), |id| format!("&after={id}"));
+    Request::get(&format!(
+        "/query?typ=tel&reg={registry}&limit={limit}{after}"
+    ))
+}
+
 /// Asks a witness for every receipt it holds for an event: `GET /receipts`.
 pub fn receipt_query(pre: &str, sn: u128) -> Request {
     Request::get(&format!("/receipts?pre={pre}&sn={sn}"))
@@ -1731,9 +1744,7 @@ fn witness_answer(
             witnessed(witness, &pre, sn).unwrap_or_else(unread)
         }
         ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
-            registry_query(request, |registry, credential| {
-                witness.registry_replay(registry, credential)
-            })
+            registry_query(request, &witness.tel, &witness.log)
         }
         _ => serve(witness, endpoints, mailbox, request, now),
     }
@@ -1844,17 +1855,42 @@ pub fn evidence(response: &Response) -> Result<Vec<Evidence>> {
 }
 
 /// The answer to keripy's request for a registry, `GET /query?typ=tel&reg={registry}`, with
-/// `vcid={credential}` for one credential's events.
-fn registry_query(
-    request: &Request,
-    replay: impl FnOnce(&str, Option<&str>) -> Result<Vec<u8>>,
-) -> Response {
+/// `vcid={credential}` for one credential's events, and to [`registry_page`].
+fn registry_query(request: &Request, tel: &tel::Registries, log: &Log) -> Response {
     let Some(registry) = request.param("reg") else {
         return Response::refused(400, "'reg' query param is required");
     };
-    match replay(&registry, request.param("vcid").as_deref()) {
-        Ok(stream) if !stream.is_empty() => Response::stream(stream),
-        Ok(_) => Response::refused(404, format!("no registry {registry} is held")),
+    let limit = match request.param("limit").map(|n| crate::decimal::<usize>(&n)) {
+        Some(Some(limit)) if limit > 0 => Some(limit),
+        Some(_) => return Response::refused(400, "'limit' is not a count in decimal, from 1"),
+        None => None,
+    };
+    let (credential, after) = (request.param("vcid"), request.param("after"));
+    let page = credential.is_none() && (limit.is_some() || after.is_some());
+    let found = match page {
+        true => tel.replay_page(
+            &registry,
+            after.as_deref(),
+            limit.unwrap_or(usize::MAX),
+            log,
+        ),
+        false => tel
+            .replay(&registry, credential.as_deref(), log)
+            .map(|messages| (!messages.is_empty()).then_some(messages)),
+    };
+    let encoded = found.and_then(|messages| {
+        let encode = |messages: Vec<Message>| {
+            let mut out = Vec::new();
+            for message in messages {
+                out.extend(message.encode_bytes()?);
+            }
+            Ok(out)
+        };
+        messages.map(encode).transpose()
+    });
+    match encoded {
+        Ok(Some(stream)) => Response::stream(stream),
+        Ok(None) => Response::refused(404, format!("no registry {registry} is held")),
         Err(e) => unread(e),
     }
 }
@@ -1864,7 +1900,7 @@ fn registry_query(
 ///
 /// - `GET /query?typ=tel&reg={registry}&vcid={credential}`, keripy's request, with the
 ///   registry's events as a stream of messages: those of one credential, or of all where
-///   `vcid` is left out;
+///   `vcid` is left out, or a part at a time ([`registry_page`]);
 /// - `GET /registry/{rd}`, with the events of a registry of the ACDC specification as a stream
 ///   of their bodies, and `PUT /registry` to hand it such a stream;
 /// - `GET /registry/{rd}/proofs`, with the Merkle proofs of the events that were anchored
@@ -1883,9 +1919,7 @@ pub fn observer(
     let route = request.route();
     match (request.method.as_str(), route) {
         ("GET", "/query") if request.param("typ").as_deref() == Some("tel") => {
-            registry_query(request, |registry, credential| {
-                observer.replay(registry, credential)
-            })
+            registry_query(request, &observer.tel, &observer.log)
         }
         ("PUT", "/registry") => match observer.take_stream(&request.body) {
             Ok(_) => Response::status(204),

@@ -642,6 +642,114 @@ async fn an_observer_asks_a_registrar_for_what_is_new_after_its_first_round() {
     registrar.stop().await;
 }
 
+/// A registrar that does not know how to give a part of a registry, and gives it whole.
+struct Unparted(Recorded);
+
+impl openkeri_net::Handler for Unparted {
+    fn request(&self, mut request: Request) -> openkeri::http::Response {
+        if let Some(at) = request.path.find("&limit=") {
+            request.path.truncate(at);
+        }
+        self.0.request(request)
+    }
+
+    fn stream(&self, bytes: &[u8]) -> Vec<u8> {
+        self.0.stream(bytes)
+    }
+}
+
+/// The load run of 25 December 2026: every tenth minute an observer fetched its registries
+/// whole, each in one answer, and the memory of both services grew with the registry. It asks
+/// for 250 credentials at a time, and ends with the same registry, also where the registrar
+/// does not know the question.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_fetches_a_large_registry_in_parts() {
+    // A part and some more; a whole number of parts; and as many as a part, from a registrar
+    // that gives everything each time.
+    for (name, count, parts, knows) in [
+        ("parts", 620, 3, true),
+        ("whole-parts", 500, 3, true),
+        ("unparted", 620, 1, false),
+        ("unparted-equal", 250, 2, false),
+    ] {
+        let registrar = run(Kind::Registrar, &config(&scratch(name), json!({})))
+            .await
+            .unwrap();
+        let mut issuer = Controller::new(1, Controller::terms(1));
+        let vcp = tel::registry_incept(&issuer.pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U")
+            .unwrap();
+        let registry = vcp.pre().to_string();
+        let issued = (0..count).map(|n| {
+            let credential = openkeri::cesr::digest(format!("credential {n}").as_bytes());
+            tel::issue(&credential, &registry, NOW).unwrap()
+        });
+        let events: Vec<Event> = std::iter::once(vcp).chain(issued).collect();
+        let mut messages = Vec::new();
+        for some in events.chunks(50) {
+            let seals = some.iter().map(
+                |e| json!({"i": e.pre(), "s": format!("{:x}", e.sn().unwrap()), "d": e.said()}),
+            );
+            issuer.interact(seals.collect());
+            for event in some {
+                let mut message = Message::new(event.clone(), vec![]);
+                message.seal_source = Some((issuer.sn, issuer.prior.clone()));
+                messages.push(message);
+            }
+        }
+        let sent: Vec<&Message> = issuer.sent.iter().chain(&messages).collect();
+        for some in sent.chunks(100) {
+            let mut stream = Vec::new();
+            for message in some {
+                stream.extend(message.encode_bytes().unwrap());
+            }
+            let answer = registrar.handler.request(openkeri::http::put(&stream, "/"));
+            assert_eq!(answer.status, 204);
+        }
+
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front = format!("http://{}/", listener.local_addr().unwrap());
+        let recorded = Recorded {
+            inner: registrar.handler.clone(),
+            asked: asked.clone(),
+        };
+        let handler: std::sync::Arc<dyn openkeri_net::Handler> = match knows {
+            true => std::sync::Arc::new(recorded),
+            false => std::sync::Arc::new(Unparted(recorded)),
+        };
+        tokio::spawn(openkeri_net::serve(listener, handler, None));
+        let mut settings = config(&scratch(&format!("{name}-observer")), json!({"every": 0.2}));
+        settings.follow = vec![Source {
+            url: front,
+            issuers: vec![issuer.pre.clone()],
+            registries: vec![registry.clone()],
+            specification: vec![],
+        }];
+        let observer = run(Kind::Observer, &settings).await.unwrap();
+        let whole = Request::get(&format!("/query?typ=tel&reg={registry}"));
+        let wanted = registrar.handler.request(whole.clone()).body;
+        let mut same = false;
+        for _ in 0..200 {
+            same = observer.handler.request(whole.clone()).body == wanted;
+            if same {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(same, "{name}");
+        // Rounds after the first ask for nothing more of the registry.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let paths = asked.lock().unwrap().clone();
+        let fetched: Vec<&String> = paths.iter().filter(|p| p.contains("typ=tel")).collect();
+        assert_eq!(fetched.len(), parts, "{name}: {fetched:?}");
+        if knows {
+            assert!(fetched.iter().all(|p| p.contains("&limit=250")), "{name}");
+        }
+        observer.stop().await;
+        registrar.stop().await;
+    }
+}
+
 /// Test plan 5.1 (22 December 2026): an observer that asks only for what is new still comes to
 /// what it would have fetched whole. A revocation that reaches the registrar long after its
 /// anchor, when the observer has stopped asking for it by name, is taken in; and so is a

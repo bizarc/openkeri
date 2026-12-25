@@ -48,7 +48,9 @@ with `--cfg openkeri_unstable`; roadmap row K25). The commands below are run wit
 - **One choice of code differs from keripy's.** For an indexed signature whose two indices differ
   and are both under 64, this crate writes the short code `0G`, which holds both, as it does for
   Ed448; keripy writes the long code `3G`. Each reads the other's form (CI, and
-  `an_indexed_signature_takes_the_shortest_code_and_reads_back`).
+  `an_indexed_signature_takes_the_shortest_code_and_reads_back`). The maintainer decided on
+  25 December 2026 to keep the short code: no digest covers a signature attachment, so no
+  identifier or event digest depends on the choice.
 - **ML-DSA-65 only**, in the pure form with an empty context. ML-DSA-44 and ML-DSA-87, a context
   and the prehash form are not built.
 - **Signing is deterministic.** FIPS 204 recommends the hedged variant where a fault or a side

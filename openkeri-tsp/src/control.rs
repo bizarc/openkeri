@@ -90,7 +90,7 @@ pub fn invite(
 
 /// The identifier a message names, for an identifier as a referral writes it: the short form
 /// of a `did:peer:4` in its long form, and otherwise the identifier itself.
-fn named(written: &Vid) -> Result<Vid> {
+pub(crate) fn named(written: &Vid) -> Result<Vid> {
     if written.as_str().starts_with("did:peer:4") {
         return crate::peer::short_form(written.as_str());
     }

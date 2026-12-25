@@ -42,6 +42,18 @@ use zeroize::Zeroizing;
 use crate::control::{self, digest_raw};
 use crate::{err, Keys, Kind, Message, Receiver, Result, Sender, Suite, Vid};
 
+/// The sender's identifier, where a message does not introduce it: the long form of a
+/// `did:peer:4` is written in the invite or the accept that introduces it and nowhere else.
+fn own<'a>(sender: &'a Sender) -> Result<&'a Vid> {
+    let vid = &sender.keys.vid;
+    if control::named(vid)? != *vid {
+        return err(
+            "the long form of a did:peer:4 names the sender only in the invite or the accept that introduces it",
+        );
+    }
+    Ok(vid)
+}
+
 /// How one of our identifiers stands to one of theirs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -87,7 +99,7 @@ pub trait Relationships {
 }
 
 /// Relationships kept in memory, and gone with the program.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Memory {
     states: BTreeMap<(String, String), State>,
     referrals: BTreeMap<String, Pending>,
@@ -163,11 +175,16 @@ impl<R: Relationships> Table<R> {
         Self { records }
     }
 
-    /// An invite from `sender` to `receiver`, which then waits for its accept. An earlier
-    /// invite of ours that still waits is given up for this one.
+    /// An invite from `sender` to `receiver`, which then waits for its accept.
     ///
-    /// Refused where the relationship already stands, and where their invite waits: that one
-    /// is answered with [`Table::accept`].
+    /// A `did:peer:4` that the receiver has not seen is introduced by its long form: the
+    /// sender's keys then have that form as their identifier, the invite is written with it,
+    /// and the relationship is kept under the short form, which every later message names.
+    ///
+    /// Refused where the relationship already stands, where their invite waits, which
+    /// [`Table::accept`] answers, and where an invite of ours still waits. That one is taken
+    /// back with [`Table::decline`] first, so that the other side does not go on holding it:
+    /// it would ignore the new one.
     pub fn invite(
         &mut self,
         sender: &Sender,
@@ -177,9 +194,15 @@ impl<R: Relationships> Table<R> {
         suite: Suite,
         once: &[u8; 32],
     ) -> Result<Vec<u8>> {
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let local = &control::named(&sender.keys.vid)?;
+        let remote = &receiver.vid;
         match self.records.state(local, remote)? {
-            None | Some(State::Invited { .. }) => {}
+            None => {}
+            Some(State::Invited { .. }) => {
+                return err(format!(
+                "an invite of {local} to {remote} still waits: take it back with a decline first"
+            ))
+            }
             Some(State::Received { .. }) => {
                 return err(format!(
                     "an invite of {remote} waits for {local}: accept or decline it"
@@ -210,7 +233,7 @@ impl<R: Relationships> Table<R> {
         suite: Suite,
         once: &[u8; 32],
     ) -> Result<Vec<u8>> {
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let (local, remote) = (own(sender)?, &receiver.vid);
         self.stands_both_ways(local, remote, "a referral goes over")?;
         let (message, digest) = control::refer(sender, new, receiver, nonce, pad, suite, once)?;
         let pending = Pending::Sent {
@@ -232,7 +255,8 @@ impl<R: Relationships> Table<R> {
         suite: Suite,
         once: &[u8; 32],
     ) -> Result<Vec<u8>> {
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let local = &control::named(&sender.keys.vid)?;
+        let remote = &receiver.vid;
         let Some(State::Received { digest }) = self.records.state(local, remote)? else {
             return err(format!("no invite of {remote} waits for {local}"));
         };
@@ -265,7 +289,8 @@ impl<R: Relationships> Table<R> {
             return err("no referral of theirs waits under that digest");
         };
         referral.verify(receiver)?;
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let local = &control::named(&sender.keys.vid)?;
+        let remote = &receiver.vid;
         if self.records.state(local, remote)?.is_some() {
             return err(format!("{local} and {remote} already have a relationship"));
         }
@@ -290,7 +315,7 @@ impl<R: Relationships> Table<R> {
         suite: Suite,
         once: &[u8; 32],
     ) -> Result<Vec<u8>> {
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let (local, remote) = (own(sender)?, &receiver.vid);
         let digest = match self.records.state(local, remote)? {
             Some(State::Invited { digest })
             | Some(State::Received { digest })
@@ -315,7 +340,7 @@ impl<R: Relationships> Table<R> {
     ) -> Result<Vec<u8>> {
         match self.records.referral(digest)? {
             Some(Pending::Received { local, remote, .. })
-                if local == sender.keys.vid && remote == receiver.vid => {}
+                if local == *own(sender)? && remote == receiver.vid => {}
             _ => return err("no referral of theirs waits under that digest for this pair"),
         }
         let message = control::decline(sender, receiver, digest, pad, suite, once)?;
@@ -335,7 +360,7 @@ impl<R: Relationships> Table<R> {
         suite: Suite,
         once: &[u8; 32],
     ) -> Result<Vec<u8>> {
-        let (local, remote) = (&sender.keys.vid, &receiver.vid);
+        let (local, remote) = (own(sender)?, &receiver.vid);
         match self.records.state(local, remote)? {
             Some(State::Invited { .. }) | Some(State::Both { .. }) => {}
             _ => {

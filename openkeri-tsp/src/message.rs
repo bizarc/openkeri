@@ -491,7 +491,10 @@ impl Message {
     /// and is silent on a field that names someone else. That is refused here.
     pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
         sender.check()?;
-        if sender.vid != self.sender {
+        // The envelope may name the sender by the form that introduces it (the text, 3.1): the
+        // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
+        let introduced = sender.vid != self.sender;
+        if introduced && !introduces(&self.sender, &sender.vid) {
             return err(format!(
                 "the message is from {}, and the keys are those of {}",
                 self.sender, sender.vid
@@ -532,6 +535,11 @@ impl Message {
         let Some((_, kind)) = known.filter(|_| tag.code == "X") else {
             return err("the payload is of no type the protocol defines");
         };
+        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && self.suite().is_some()) {
+            return err(
+                "the long form of a did:peer:4 names the sender only in the invite or the accept that introduces it",
+            );
+        }
         let (named, more) = vid_field(&inner[used..], "the sender field of the payload")?;
         match (named, self.suite()) {
             (Some(named), _) if named == self.sender => {}
@@ -545,7 +553,8 @@ impl Message {
             head: self.head.clone(),
             tag,
             kind: *kind,
-            sender: self.sender.clone(),
+            sender: sender.vid.clone(),
+            written: self.sender.clone(),
             receiver: self.receiver.clone(),
             suite: self.suite(),
             signed_by,
@@ -555,12 +564,21 @@ impl Message {
     }
 }
 
+/// Whether `written` is the long form of a `did:peer:4` whose document resolves to `vid`.
+fn introduces(written: &Vid, vid: &Vid) -> bool {
+    written.as_str().starts_with("did:peer:4")
+        && crate::peer::resolve(written.as_str()).is_ok_and(|keys| keys.vid == *vid)
+}
+
 /// A payload whose message has been verified, and opened if it was sealed.
 pub struct Payload {
     /// The type of the payload.
     pub kind: Kind,
     /// The sender, whose signatures verified.
     pub sender: Vid,
+    /// The sender as the envelope names it. It is another string than `sender` only in an
+    /// invite or an accept that introduces a `did:peer:4` by its long form.
+    pub written: Vid,
     /// The receiver the envelope names, if any.
     pub receiver: Option<Vid>,
     /// How the payload was sealed, or `None` when it came in the clear.

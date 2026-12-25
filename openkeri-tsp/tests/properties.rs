@@ -6,7 +6,10 @@ mod common;
 use common::*;
 use openkeri::keys::Signer;
 use openkeri::threshold::Threshold;
-use openkeri_tsp::{peer, seal, sign, Keys, Message, Sender, Suite, Vid};
+use openkeri_tsp::{
+    accept, decline, invite, padding, peer, seal, sign, Event, Keys, Memory, Message,
+    Relationships, Sender, State, Suite, Table, Vid,
+};
 use proptest::prelude::*;
 
 /// An identifier with `count` keys, of which `need` sign.
@@ -55,8 +58,153 @@ fn opens(message: &[u8], alice: &Party, bob: &Party) -> bool {
         .is_ok()
 }
 
+/// A relationship message from Alice to Bob, by `kind`: an invite, an accept, a decline, a
+/// padding message. Bob's table is as it must be for the message to be taken.
+fn relationship_sample(kind: u8, suite: Suite) -> (Party, Party, Table<Memory>, Vec<u8>) {
+    let (alice, bob) = (party(1), party(2));
+    let mut table = Table::<Memory>::default();
+    let signers = [(0, &alice.signer)];
+    let from_alice = sender(&alice, &signers);
+    let bob_signers = [(0, &bob.signer)];
+    let from_bob = sender(&bob, &bob_signers);
+    let state =
+        |table: &Table<Memory>| table.records.state(&bob.keys.vid, &alice.keys.vid).unwrap();
+    let message = match kind {
+        0 => {
+            invite(&from_alice, &bob.keys, &[3; 16], 4, suite, &[9; 32])
+                .unwrap()
+                .0
+        }
+        1 | 2 => {
+            // Bob invites, and Alice answers.
+            table
+                .invite(&from_bob, &alice.keys, &[3; 16], 0, suite, &[8; 32])
+                .unwrap();
+            let Some(State::Invited { digest }) = state(&table) else {
+                panic!("an invite")
+            };
+            if kind == 1 {
+                accept(&from_alice, &bob.keys, &digest, 4, suite, &[9; 32])
+                    .unwrap()
+                    .0
+            } else {
+                decline(&from_alice, &bob.keys, &digest, 4, suite, &[9; 32]).unwrap()
+            }
+        }
+        _ => padding(&from_alice, &bob.keys, &[3; 16], 4, suite, &[9; 32]).unwrap(),
+    };
+    (alice, bob, table, message)
+}
+
+fn takes(
+    table: &mut Table<Memory>,
+    message: &[u8],
+    alice: &Party,
+    bob: &Party,
+) -> openkeri_tsp::Result<Event> {
+    table.receive(&Message::parse(message)?, &alice.keys, &bob.receiver())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// Whatever the nonce, the padding and the ciphers, the two sides hold the same digests,
+    /// and each reads what the other sends.
+    #[test]
+    fn a_relationship_formed_from_any_invite_stands_the_same_on_both_sides(
+        nonce in any::<[u8; 16]>(),
+        once in any::<[u8; 32]>(),
+        pads in (0usize..300, 0usize..300),
+        sealed in (any::<bool>(), any::<bool>()),
+        body in proptest::collection::vec(any::<u8>(), 0..200),
+    ) {
+        let suite = |sealed| if sealed { Suite::SealedBox } else { Suite::Hpke };
+        let (alice, bob) = (party(1), party(2));
+        let (mut hers, mut his) = (Table::<Memory>::default(), Table::<Memory>::default());
+        let signers = [(0, &alice.signer)];
+        let from_alice = sender(&alice, &signers);
+        let bob_signers = [(0, &bob.signer)];
+        let from_bob = sender(&bob, &bob_signers);
+
+        let message = hers.invite(&from_alice, &bob.keys, &nonce, pads.0, suite(sealed.0), &once).unwrap();
+        prop_assert_eq!(message.len() % 3, 0);
+        let event = takes(&mut his, &message, &alice, &bob).unwrap();
+        let Event::Invited { digest } = event else { panic!("an invite") };
+        prop_assert_eq!(digest.starts_with('F'), sealed.0);
+        let message = his.accept(&from_bob, &alice.keys, pads.1, suite(sealed.1), &once).unwrap();
+        let event = takes(&mut hers, &message, &bob, &alice).unwrap();
+        let Event::Accepted { digest: named, reply_digest } = event else { panic!("an accept") };
+        prop_assert_eq!(&named, &digest);
+        prop_assert_eq!(reply_digest.starts_with('F'), sealed.1);
+        let both = Some(State::Both { digest, reply_digest });
+        prop_assert_eq!(&hers.records.state(&alice.keys.vid, &bob.keys.vid).unwrap(), &both);
+        prop_assert_eq!(&his.records.state(&bob.keys.vid, &alice.keys.vid).unwrap(), &both);
+
+        let message = his.seal(&from_bob, &alice.keys, &body, pads.0, suite(sealed.0), &once).unwrap();
+        let Event::Application(read) = takes(&mut hers, &message, &bob, &alice).unwrap() else {
+            panic!("an application message")
+        };
+        prop_assert_eq!(&read[..], &body[..]);
+
+        // Either side ends it, and the other is left with nothing.
+        let message = hers.decline(&from_alice, &bob.keys, pads.1, suite(sealed.1), &once).unwrap();
+        let ended = takes(&mut his, &message, &alice, &bob).unwrap();
+        let answered = matches!(ended, Event::Ended { answer: Some(_) });
+        prop_assert!(answered);
+        prop_assert_eq!(his.records.clone(), Memory::default());
+        prop_assert_eq!(hers.records.clone(), Memory::default());
+    }
+
+    /// One bit changed anywhere in a relationship message, and the table is what it was.
+    #[test]
+    fn a_relationship_message_with_one_bit_changed_changes_no_table(
+        kind in 0u8..4,
+        sealed in any::<bool>(),
+        at in any::<prop::sample::Index>(),
+        bit in 0u8..8,
+    ) {
+        let suite = if sealed { Suite::SealedBox } else { Suite::Hpke };
+        let (alice, bob, mut table, mut message) = relationship_sample(kind, suite);
+        let before = table.records.clone();
+        let at = at.index(message.len());
+        message[at] ^= 1 << bit;
+        prop_assert!(takes(&mut table, &message, &alice, &bob).is_err(), "byte {} bit {}", at, bit);
+        prop_assert_eq!(&table.records, &before);
+        // Whole again, it is taken.
+        message[at] ^= 1 << bit;
+        prop_assert!(takes(&mut table, &message, &alice, &bob).is_ok());
+        prop_assert_eq!(table.records != before, kind < 3);
+    }
+
+    /// Any fields after the type and the sender of a relationship payload, sealed and signed
+    /// by the right keys, are read or refused without a panic; and nothing a table takes of
+    /// them has a digest that was not verified.
+    #[test]
+    fn any_fields_of_a_relationship_payload_are_read_or_refused(
+        tag in prop::sample::select(vec!["XRFI", "XRFA", "XRFD", "XPAD"]),
+        quads in proptest::collection::vec("[A-Za-z0-9_-]{4}", 0..40),
+        starts in prop::sample::select(vec!["", "-JAA", "-JAB", "4BAA", "0A", "I", "F", "-J-A"]),
+    ) {
+        let (alice, bob) = (party(1), party(2));
+        let head = head(alice.keys.vid.as_str(), bob.keys.vid.as_str());
+        let field = bytes(alice.keys.vid.as_str().as_bytes());
+        let fields = format!("{starts}{}", quads.concat());
+        let fields = &fields[..fields.len() / 4 * 4];
+        let payload = common::group('Z', &format!("{tag}{field}{fields}"));
+        let text = signed(&format!("{head}{}", hpke(&head, &payload, &bob)), &alice.signer);
+        let message = Message::parse_text(&text).unwrap();
+        let opened = message.open(&alice.keys, Some(&bob.receiver())).unwrap();
+        let _ = (opened.invite(), opened.accept(), opened.decline(), opened.padding());
+        prop_assert!(opened.application().is_err());
+
+        let mut table = Table::<Memory>::default();
+        match table.receive(&message, &alice.keys, &bob.receiver()) {
+            Ok(Event::Padding) => prop_assert_eq!(tag, "XPAD"),
+            // An invite whose digest holds: these fields would have to hash to themselves.
+            Ok(event) => prop_assert!(false, "taken: {:?}", event),
+            Err(_) => prop_assert_eq!(&table.records, &Memory::default()),
+        }
+    }
 
     #[test]
     fn what_is_made_opens_to_the_same_bytes(

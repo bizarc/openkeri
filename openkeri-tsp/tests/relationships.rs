@@ -285,9 +285,25 @@ fn an_accept_is_taken_only_for_an_invite_of_ours_that_still_waits() {
     refused(alice.take(&bob, &stray(&some)), why);
     assert_eq!(alice.state(&bob), waiting);
 
-    // The accept of an invite that was given up for a new one.
+    // A second invite is not made while the first waits.
+    let signers = [(0, &alice_party.signer)];
+    refused(
+        alice.table.invite(
+            &sender(&alice_party, &signers),
+            &bob_party.keys,
+            &[2; 16],
+            0,
+            Suite::Hpke,
+            &[2; 32],
+        ),
+        "still waits: take it back with a decline first",
+    );
+    assert_eq!(alice.state(&bob), waiting);
+
+    // The accept of an invite that was taken back, after a new one is out.
     bob.take(&alice, &first).unwrap();
     let old = bob.accept(&alice);
+    alice.decline(&bob).unwrap();
     alice.invite(&bob, 2);
     let waiting = alice.state(&bob);
     refused(alice.take(&bob, &old), why);
@@ -1180,4 +1196,132 @@ fn identifiers_with_several_keys_form_a_relationship_under_their_thresholds() {
         a_table.records.state(&a_keys.vid, &b_keys.vid).unwrap(),
         b_table.records.state(&b_keys.vid, &a_keys.vid).unwrap()
     );
+}
+
+#[test]
+fn a_did_peer_is_introduced_by_its_long_form_and_known_by_its_short_form_after() {
+    let why = "the long form of a did:peer:4 names the sender only in the invite or the accept";
+    let (mut alice, mut bob) = (end(1), end(2));
+    // Alice's keys under her long form, which Bob resolves from the envelope.
+    let encryption = alice.party.keys.encryption.clone().unwrap();
+    let long = peer::long_form(&alice.party.signer.public_key(), &encryption, "tsp://").unwrap();
+    let introduced = Keys {
+        vid: Vid::new(&long).unwrap(),
+        ..alice.party.keys.clone()
+    };
+    let signers = [(0, &alice.party.signer)];
+    let by_long_form = openkeri_tsp::Sender {
+        keys: &introduced,
+        signers: &signers,
+    };
+
+    let message = alice
+        .table
+        .invite(
+            &by_long_form,
+            &bob.party.keys,
+            &[1; 16],
+            0,
+            Suite::Hpke,
+            &[1; 32],
+        )
+        .unwrap();
+    let parsed = Message::parse(&message).unwrap();
+    assert_eq!(parsed.sender(), &introduced.vid);
+    let resolved = peer::resolve(parsed.sender().as_str()).unwrap();
+    assert_eq!(resolved, alice.party.keys);
+
+    // The payload names both: the identifier, and the form the envelope wrote.
+    let opened = parsed.open(&resolved, Some(&bob.party.receiver())).unwrap();
+    assert_eq!(opened.sender, alice.party.keys.vid);
+    assert_eq!(opened.written, introduced.vid);
+    // The digest is over the envelope as it is written.
+    let read = opened.invite().unwrap();
+
+    // Both keep the relationship under the short form.
+    let event = bob.table.receive(&parsed, &resolved, &bob.party.receiver());
+    assert_eq!(
+        event.unwrap(),
+        Event::Invited {
+            digest: read.digest.clone()
+        }
+    );
+    let held = Some(State::Received {
+        digest: read.digest.clone(),
+    });
+    assert_eq!(bob.state(&alice), held);
+    assert_eq!(
+        alice.state(&bob),
+        Some(State::Invited {
+            digest: read.digest
+        })
+    );
+
+    // Another identifier's keys do not open it: the long form resolves to Alice alone.
+    let carol = end(3);
+    refused(
+        parsed
+            .open(&carol.party.keys, Some(&bob.party.receiver()))
+            .map(|_| ()),
+        "and the keys are those of",
+    );
+
+    // No other message is written with the long form, by the table or without it.
+    refused(
+        alice.table.seal(
+            &by_long_form,
+            &bob.party.keys,
+            b"x",
+            0,
+            Suite::Hpke,
+            &[2; 32],
+        ),
+        why,
+    );
+    refused(
+        alice
+            .table
+            .decline(&by_long_form, &bob.party.keys, 0, Suite::Hpke, &[2; 32]),
+        why,
+    );
+    let direct = seal(
+        &by_long_form,
+        &bob.party.keys,
+        b"x",
+        0,
+        Suite::Hpke,
+        &[2; 32],
+    )
+    .unwrap();
+    refused(bob.take(&alice, &direct), why);
+    let direct = decline(&by_long_form, &bob.party.keys, "", 0, Suite::Hpke, &[2; 32]);
+    if let Ok(direct) = direct {
+        refused(bob.take(&alice, &direct), why);
+    }
+    let direct = sign(&by_long_form, Some(bob.vid()), b"x", 0).unwrap();
+    refused(bob.take(&alice, &direct), why);
+    assert_eq!(bob.state(&alice), held);
+
+    // Bob's accept may introduce him the same way, and Alice keeps him under his short form.
+    let encryption = bob.party.keys.encryption.clone().unwrap();
+    let long = peer::long_form(&bob.party.signer.public_key(), &encryption, "tsp://").unwrap();
+    let introduced = Keys {
+        vid: Vid::new(&long).unwrap(),
+        ..bob.party.keys.clone()
+    };
+    let signers = [(0, &bob.party.signer)];
+    let by_long_form = openkeri_tsp::Sender {
+        keys: &introduced,
+        signers: &signers,
+    };
+    let message = bob
+        .table
+        .accept(&by_long_form, &alice.party.keys, 0, Suite::Hpke, &[3; 32])
+        .unwrap();
+    assert!(matches!(
+        alice.take(&bob, &message).unwrap(),
+        Event::Accepted { .. }
+    ));
+    assert_eq!(alice.state(&bob), bob.state(&alice));
+    assert!(matches!(alice.state(&bob), Some(State::Both { .. })));
 }

@@ -31,6 +31,8 @@
 //! written ([`keri`]), a `did:peer:4` with several keys ([`peer`]), and the sender field of a
 //! signed-only payload ([`Message::open`]).
 
+#![forbid(unsafe_code)]
+
 pub mod keri;
 mod message;
 pub mod peer;
@@ -43,3 +45,8 @@ pub use vid::{Keys, Vid};
 pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {
     Err(Error(message.into()))
 }
+
+/// The examples of the guide, built and run as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Guide;

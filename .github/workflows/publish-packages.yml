@@ -4,7 +4,7 @@ name: publish-packages
 # built and tested by packages.yml in the same run, and what was tested is what is published.
 #
 # - Python, to PyPI. PyPI trusts this workflow by name, so there is no token.
-# - Node, to npm, in the same way.
+# - Node, to npm, in the same way. npm holds the version until a maintainer approves it on npmjs.com.
 # - Kotlin, to Maven Central, with a token and a signing key among the secrets of the repository.
 # - Swift: the framework goes on the tag's release, and packages/swift/release.sh writes the package
 #   that names it, for the repository openkeri-swift.
@@ -81,7 +81,7 @@ jobs:
         with:
           name: node
           path: dist
-      - run: npm publish ./dist/bizarc-openkeri-*.tgz --access public
+      - run: npm stage publish ./dist/bizarc-openkeri-*.tgz --access public
 
   kotlin:
     needs: packages

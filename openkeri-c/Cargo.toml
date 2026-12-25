@@ -1,6 +1,6 @@
 [package]
 name = "openkeri-c"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ categories = ["external-ffi-bindings", "cryptography"]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.14.2" }
+openkeri = { path = "..", version = "0.14.3" }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]

@@ -17,7 +17,8 @@ Each README gives the lines that install its package, and those that build it.
 
 The packages have one version, which `version.sh` checks. A tag `packages-v` with
 that version starts `.github/workflows/publish-packages.yml`: it builds and tests
-each package, and publishes what it tested. `swift/release.sh` writes the package
+each package, and publishes what it tested. npm holds the Node package until a
+maintainer approves it on npmjs.com. `swift/release.sh` writes the package
 for [openkeri-swift](https://github.com/bizarc/openkeri-swift) from the framework
 on the release.
 

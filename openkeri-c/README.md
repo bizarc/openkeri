@@ -78,8 +78,9 @@ def call(operation, **arguments):
 print(call("salt.new"))
 ```
 
-There is no package for Swift, Kotlin, Python or Node yet. In Node and in a
-browser, the WebAssembly build of `openkeri` has the same function.
+Packages for some languages are in [`packages`](../packages/README.md). None is
+published yet. In a browser, the WebAssembly build of `openkeri` has the same
+function.
 
 ## Limits
 

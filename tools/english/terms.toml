@@ -41,6 +41,8 @@ globs = [
   "CONFORMANCE.md",
   "conformance/*.md",
   "openkeri-*/README.md",
+  "packages/README.md",
+  "packages/*/README.md",
   "RESULTS.md",
   "openkeri-*/RESULTS.md",
   "tools/timing/README.md",

@@ -1,0 +1,74 @@
+[
+  {
+    "what": "a key from a salt",
+    "operation": "keep.key",
+    "arguments": "{\"salt\":\"0AAwMTIzNDU2Nzg5YWJjZGVm\",\"tier\":\"test\"}",
+    "answer": "{\"seed\":\"AOLmgjs05X3C0YBAZUk2LVCPg3zu_JiYhmrsfU50U4-o\",\"key\":\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\",\"path\":\"00\",\"ok\":true}"
+  },
+  {
+    "what": "the key after it",
+    "operation": "keep.key",
+    "arguments": "{\"salt\":\"0AAwMTIzNDU2Nzg5YWJjZGVm\",\"tier\":\"test\",\"ridx\":1}",
+    "answer": "{\"seed\":\"AA7lcVJYqM5hbEyDxmN7CEYRtZvoSxgNu1JwiUH-lILu\",\"key\":\"DHosl8T2lLObhcOGfr1CPlnhpGBI9NvMoTrn-88IlUfu\",\"path\":\"10\",\"ok\":true}"
+  },
+  {
+    "what": "the digest of a key",
+    "operation": "key",
+    "arguments": "{\"seed\":\"AA7lcVJYqM5hbEyDxmN7CEYRtZvoSxgNu1JwiUH-lILu\"}",
+    "answer": "{\"digest\":\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\",\"key\":\"DHosl8T2lLObhcOGfr1CPlnhpGBI9NvMoTrn-88IlUfu\",\"ok\":true}"
+  },
+  {
+    "what": "an inception",
+    "operation": "incept",
+    "arguments": "{\"keys\":[\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\"],\"next\":[\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\"]}",
+    "answer": "{\"event\":\"{\\\"v\\\":\\\"KERI10JSON00012b_\\\",\\\"t\\\":\\\"icp\\\",\\\"d\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"i\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"s\\\":\\\"0\\\",\\\"kt\\\":\\\"1\\\",\\\"k\\\":[\\\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\\\"],\\\"nt\\\":\\\"1\\\",\\\"n\\\":[\\\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\\\"],\\\"bt\\\":\\\"0\\\",\\\"b\\\":[],\\\"c\\\":[],\\\"a\\\":[]}\",\"pre\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\",\"said\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\",\"ok\":true}"
+  },
+  {
+    "what": "a signature on it",
+    "operation": "sign",
+    "arguments": "{\"seed\":\"AOLmgjs05X3C0YBAZUk2LVCPg3zu_JiYhmrsfU50U4-o\",\"text\":\"{\\\"v\\\":\\\"KERI10JSON00012b_\\\",\\\"t\\\":\\\"icp\\\",\\\"d\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"i\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"s\\\":\\\"0\\\",\\\"kt\\\":\\\"1\\\",\\\"k\\\":[\\\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\\\"],\\\"nt\\\":\\\"1\\\",\\\"n\\\":[\\\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\\\"],\\\"bt\\\":\\\"0\\\",\\\"b\\\":[],\\\"c\\\":[],\\\"a\\\":[]}\",\"index\":0}",
+    "answer": "{\"signature\":\"AAD5vPUK7B8pNHoUt46G6jgAA-p9VVdKGv3ruNGWX0-SSptDP44kQWuJwA-gveapKSlVaw_2hL39Lptw9daLeckH\",\"ok\":true}"
+  },
+  {
+    "what": "the signed message",
+    "operation": "message",
+    "arguments": "{\"event\":\"{\\\"v\\\":\\\"KERI10JSON00012b_\\\",\\\"t\\\":\\\"icp\\\",\\\"d\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"i\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"s\\\":\\\"0\\\",\\\"kt\\\":\\\"1\\\",\\\"k\\\":[\\\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\\\"],\\\"nt\\\":\\\"1\\\",\\\"n\\\":[\\\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\\\"],\\\"bt\\\":\\\"0\\\",\\\"b\\\":[],\\\"c\\\":[],\\\"a\\\":[]}\",\"signatures\":[\"AAD5vPUK7B8pNHoUt46G6jgAA-p9VVdKGv3ruNGWX0-SSptDP44kQWuJwA-gveapKSlVaw_2hL39Lptw9daLeckH\"]}",
+    "answer": "{\"message\":\"{\\\"v\\\":\\\"KERI10JSON00012b_\\\",\\\"t\\\":\\\"icp\\\",\\\"d\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"i\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"s\\\":\\\"0\\\",\\\"kt\\\":\\\"1\\\",\\\"k\\\":[\\\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\\\"],\\\"nt\\\":\\\"1\\\",\\\"n\\\":[\\\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\\\"],\\\"bt\\\":\\\"0\\\",\\\"b\\\":[],\\\"c\\\":[],\\\"a\\\":[]}-AABAAD5vPUK7B8pNHoUt46G6jgAA-p9VVdKGv3ruNGWX0-SSptDP44kQWuJwA-gveapKSlVaw_2hL39Lptw9daLeckH\",\"ok\":true}"
+  },
+  {
+    "what": "the log verified",
+    "operation": "verify",
+    "arguments": "{\"messages\":\"{\\\"v\\\":\\\"KERI10JSON00012b_\\\",\\\"t\\\":\\\"icp\\\",\\\"d\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"i\\\":\\\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\\\",\\\"s\\\":\\\"0\\\",\\\"kt\\\":\\\"1\\\",\\\"k\\\":[\\\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\\\"],\\\"nt\\\":\\\"1\\\",\\\"n\\\":[\\\"EJVPICQeTqcEHwu24cyq9sQMzEN_u43IgLwGv-FhmCQa\\\"],\\\"bt\\\":\\\"0\\\",\\\"b\\\":[],\\\"c\\\":[],\\\"a\\\":[]}-AABAAD5vPUK7B8pNHoUt46G6jgAA-p9VVdKGv3ruNGWX0-SSptDP44kQWuJwA-gveapKSlVaw_2hL39Lptw9daLeckH\",\"registry_events\":[],\"credentials\":[]}",
+    "answer": "{\"identifiers\":[{\"pre\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\",\"sn\":0,\"keys\":[\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\"],\"keys_at\":[[\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\"]],\"witnesses\":[],\"witness_threshold\":0,\"delegator\":null,\"duplicitous\":false,\"forks\":[],\"superseded\":0,\"events\":[{\"sn\":0,\"type\":\"icp\",\"said\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\"}]}],\"outcomes\":[{\"event\":{\"pre\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\",\"sn\":0,\"said\":\"ELHMulnT1dAyLa1OFHxhA1uoHt9noeQUPIfs7dm_Hj24\",\"type\":\"icp\"},\"outcome\":\"accepted\"}],\"refused\":[],\"reports\":[],\"ok\":true}"
+  },
+  {
+    "what": "a digest over fields that are not in alphabetical order",
+    "operation": "said",
+    "arguments": "{\"data\":{\"d\":\"\",\"zebra\":1,\"apple\":2,\"mango\":{\"z\":1,\"a\":2}}}",
+    "answer": "{\"said\":\"EJ5td_YIFWNStHJYplIzMrIfiWu_e6E6uqNyL8M99YeE\",\"data\":{\"d\":\"EJ5td_YIFWNStHJYplIzMrIfiWu_e6E6uqNyL8M99YeE\",\"zebra\":1,\"apple\":2,\"mango\":{\"z\":1,\"a\":2}},\"ok\":true}"
+  },
+  {
+    "what": "text beyond ASCII, a NUL and escapes",
+    "operation": "said",
+    "arguments": "{\"data\":{\"d\":\"\",\"text\":\"é 漢 🔑 \\u0000  \\\" \\\\ / \\n  \"}}",
+    "answer": "{\"said\":\"EHVj72MFdnl7TVdoaPnz7XlITR67dSPN2ubBPhkM3stK\",\"data\":{\"d\":\"EHVj72MFdnl7TVdoaPnz7XlITR67dSPN2ubBPhkM3stK\",\"text\":\"é 漢 🔑 \\u0000  \\\" \\\\ / \\n  \"},\"ok\":true}"
+  },
+  {
+    "what": "each kind of value",
+    "operation": "said",
+    "arguments": "{\"data\":{\"d\":\"\",\"no\":false,\"none\":null,\"n\":-7,\"list\":[[],{},\"\",0]}}",
+    "answer": "{\"said\":\"EOj2-FkUYpyA9EPh0PFYsS9GJbnGe502ChWMR4_FRAcc\",\"data\":{\"d\":\"EOj2-FkUYpyA9EPh0PFYsS9GJbnGe502ChWMR4_FRAcc\",\"no\":false,\"none\":null,\"n\":-7,\"list\":[[],{},\"\",0]},\"ok\":true}"
+  },
+  {
+    "what": "an operation that does not exist",
+    "operation": "no-such-operation",
+    "arguments": "{}",
+    "answer": "{\"ok\":false,\"error\":\"'no-such-operation' is not an operation of this crate\"}"
+  },
+  {
+    "what": "a missing argument",
+    "operation": "key",
+    "arguments": "{}",
+    "answer": "{\"ok\":false,\"error\":\"the argument 'seed' is missing or is not text\"}"
+  }
+]

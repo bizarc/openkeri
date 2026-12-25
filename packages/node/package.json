@@ -1,0 +1,26 @@
+{
+  "name": "openkeri",
+  "version": "0.1.0",
+  "description": "KERI, ACDC and CESR: the JSON interface of the openkeri library, in WebAssembly.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bizarc/openkeri.git",
+    "directory": "packages/node"
+  },
+  "keywords": ["keri", "acdc", "cesr", "identity", "credentials"],
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "pkg/openkeri.js", "pkg/openkeri_bg.wasm"],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/openkeri.test.js"
+  }
+}

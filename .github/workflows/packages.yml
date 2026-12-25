@@ -130,3 +130,72 @@ jobs:
       - name: Test
         working-directory: packages/swift
         run: OPENKERI_LIBRARY_DIR="$PWD/../../target/release" swift test
+
+  kotlin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Build the library
+        run: packages/kotlin/native.sh
+      # The Android library has a job of its own.
+      - name: Test
+        run: unset ANDROID_HOME && gradle -p packages/kotlin :openkeri:test :openkeri:jar
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Build the library for each ABI
+        run: packages/kotlin/native-android.sh
+      - name: Each library is aligned for pages of 16 KB
+        run: |
+          for one in packages/kotlin/openkeri-android/build/native/*/libopenkeri_c.so; do
+            echo "$one $(readelf -lW "$one" | awk '$1 == "LOAD" { print $NF }' | sort -u | xargs)"
+            readelf -lW "$one" | awk '$1 == "LOAD" && $NF != "0x4000" { bad = 1 } END { exit bad }'
+          done
+      - name: Build the package
+        run: |
+          gradle -p packages/kotlin :openkeri-android:assembleRelease
+          unzip -l packages/kotlin/openkeri-android/build/outputs/aar/*-release.aar
+      - name: Let the emulator use the processor's virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: gradle -p packages/kotlin :openkeri-android:connectedDebugAndroidTest
+      - name: The tests ran
+        run: |
+          cd packages/kotlin/openkeri-android/build/outputs/androidTest-results
+          grep -rhoE '<testsuite [^>]*' . | tee suites
+          grep -q 'tests="9" failures="0" errors="0"' suites

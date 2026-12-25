@@ -9,6 +9,7 @@ of [`openkeri::api`](https://docs.rs/openkeri/latest/openkeri/api/).
 | Python | [`python`](python/README.md) | the shared library of [`openkeri-c`](../openkeri-c/README.md) |
 | Node | [`node`](node/README.md) | the WebAssembly build |
 | Swift | [`swift`](swift/README.md) | the static library of `openkeri-c`, for iOS and macOS. On Linux, the shared one |
+| Kotlin and Java | [`kotlin`](kotlin/README.md) | the shared library, for the JVM and for Android |
 
 **None of them is published yet.** Each README says how to build its package.
 

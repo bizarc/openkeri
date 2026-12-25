@@ -110,7 +110,9 @@ impl Records {
         Self::default()
     }
 
-    /// A number that is the same again only while these records are.
+    /// A number that is the same again only while these records are. Its one caller is the
+    /// witness's admissions, which need the feature `codes`.
+    #[cfg(feature = "codes")]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

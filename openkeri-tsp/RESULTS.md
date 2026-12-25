@@ -39,9 +39,9 @@ repository's lock files.
 | Four messages made by `tsp_sdk`: two under HPKE, one of them with no bytes, one in a sealed box, one signed only | this crate verifies and opens each to the bytes that went in, and refuses each under the other party's keys | the same |
 | Ten messages made by this crate: under each cipher, signed only with and without a receiver, with padding of 1, 2 and 300 bytes, with no bytes, and with 20,000 bytes | `tsp_sdk` verifies and opens each to the bytes that went in, and reads the cipher this crate used | `cargo run -p tsp_sdk --example openkeri_exchange -- check FILE` (the `tsp` job) |
 
-**Result: each side read every message of the other.** These rows are from a run on the machine this was
-written on (macOS, Apple silicon), with `tsp_sdk` built there from the same commit. The `tsp` job repeats it
-on each change.
+**Result: each side read every message of the other.** These rows are from the `tsp` job on Linux
+(`ubuntu-latest`), at commit `848ee2f`, and from a run on macOS (Apple silicon) with `tsp_sdk` built there from
+the same commit. The job repeats the exchange on each change.
 
 ### Limits
 
@@ -94,7 +94,7 @@ made ([`fuzz/README.md`](../fuzz/README.md)).
 | What | Result | Command |
 |---|---|---|
 | The target on its seeds and on changed copies of them | pass | `cargo test --manifest-path fuzz/Cargo.toml` |
-| A run under libFuzzer | not run on the machine this was written on; `fuzz.yml` runs each target for a short time on each change, and longer each night | the `fuzz.yml` workflow |
+| 61 seconds under libFuzzer, from the seeds | 1,722,788 runs, no finding | the `fuzz.yml` workflow, at commit `848ee2f`; it runs each target for a short time on each change, and for 24 hours each week (`fuzz-long.yml`) |
 
 ## Dependencies
 

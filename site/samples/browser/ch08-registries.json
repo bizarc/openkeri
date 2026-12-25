@@ -714,15 +714,16 @@
     {
       "id": "withoutProofs",
       "title": "The two events without their proofs",
-      "note": "The log has no seal of either event, so both are refused.",
+      "note": "The log has no seal of either event, so the verifier holds both and takes neither.",
       "operation": "party.take",
       "arguments": {
         "party": "${treeReader.party}",
         "stream": "${treeRip.event}${treeUpd.event}"
       },
       "expect": {
-        "refused.length": 2,
-        "refused.0.reason": "the issuer's key event log does not anchor this registry event"
+        "refused.length": 0,
+        "taken.0.outcome": "escrowed",
+        "taken.1.outcome": "escrowed"
       }
     },
     {
@@ -741,7 +742,9 @@
         }
       },
       "expect": {
-        "refused.length": 0
+        "refused.length": 0,
+        "taken.0.outcome": "accepted",
+        "taken.1.outcome": "accepted"
       }
     },
     {

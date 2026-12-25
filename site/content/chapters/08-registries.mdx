@@ -85,7 +85,7 @@ The verifier here is a party. It is given the issuer's log and the registry even
 
 The steps from "A nonce for a third registry" on anchor two registry events under one Merkle root. `merkle.root` gives the root of the two digests, `merkle.seal` gives its seal, and `merkle.proof` gives the proof for each leaf.
 
-A new verifier is given the issuer's log, then the two events. Without the proofs it refuses both. The second `party.take` has the argument `proofs`: the proofs by registry, then by sequence number in hex. Both events are then accepted, and `party.registry` reads `issued`. `party.proofs` answers with the proofs that the verifier now holds.
+A new verifier is given the issuer's log, then the two events. Without the proofs it takes neither: each has the outcome `escrowed`, and the verifier holds it until its anchor comes. The second `party.take` has the argument `proofs`: the proofs by registry, then by sequence number in hex. Both events are then accepted, and `party.registry` reads `issued`. `party.proofs` answers with the proofs that the verifier now holds.
 
 A witness also takes the registry events of version 1 that an issuer sends it. It holds each one once the issuer's log anchors it, and it answers a request for the registry.
 

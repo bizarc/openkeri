@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { conformanceCounts, conformanceNote } from "@/lib/conformance";
 import { meta, pages } from "@/lib/content";
 import { RUST_INSTALL_LINES, wasmInstallLines } from "@/lib/install.mjs";
+import { siblings } from "@/lib/crates";
 import { crateVersion, moduleGroups } from "@/lib/modules";
 import { REPOSITORY_URL } from "@/lib/repo";
 import { highlight } from "@/lib/shiki";
@@ -21,6 +22,7 @@ async function Shell({ lines }: { lines: string[] }) {
 export default function Home() {
   const counts = conformanceCounts();
   const groups = moduleGroups();
+  const others = siblings();
   const chapters = pages("chapters").map(meta);
   const concepts = pages("concepts").map(meta);
   const written = chapters.filter((c) => c.status === "written").length;
@@ -97,11 +99,22 @@ export default function Home() {
             Each protocol is a state machine: it takes messages in and says what follows.
           </p>
           <p className="mt-3 max-w-3xl text-secondary">
-            Three sibling crates carry the rest. <code className="font-mono text-sm">openkeri-store</code> keeps a
-            store in one file. <code className="font-mono text-sm">openkeri-net</code> carries the messages over HTTP,
-            HTTPS and TCP. <code className="font-mono text-sm">openkeri-serve</code> is a binary that runs a witness, a
-            watcher, a registrar and an observer of credential registries, and a ledger registrar.
+            The sibling crates carry the rest: a store in one file, transport, the services, a command line,
+            the rules of a vLEI, and the JSON interface for C.{" "}
+            <Link href="/reference/crates/" className="font-medium text-accent-text underline underline-offset-2">
+              The crates
+            </Link>{" "}
+            lists each with its version.
           </p>
+          <ul className="mt-4 flex max-w-3xl flex-wrap gap-1.5">
+            {others.map((crate) => (
+              <li key={crate.name}>
+                <code className="rounded-sm border border-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-xs text-primary">
+                  {crate.name}
+                </code>
+              </li>
+            ))}
+          </ul>
           <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {groups.map((group) => (
               <li key={group.title} className="rounded-lg border border-default bg-surface-raised p-4">

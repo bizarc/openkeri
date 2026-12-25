@@ -7,9 +7,10 @@ static files (`next build` writes `out/`), so any static host serves it.
 ## What is true by construction
 
 - **The reference pages are the repository's own files.** The modules, the
-  JSON interface, the conformance tables and the roadmap are rendered at
-  build time from `README.md`, `Cargo.toml`, `src/api.rs`, `CONFORMANCE.md`,
-  `conformance/*.md` and `ROADMAP.md`, one directory up. The conformance
+  crates, the JSON interface, the conformance tables and the roadmap are
+  rendered at build time from `README.md`, `Cargo.toml`, each sibling crate's
+  `Cargo.toml`, `src/api.rs`, `CONFORMANCE.md`, `conformance/*.md` and
+  `ROADMAP.md`, one directory up. The conformance
   counts on the home page are read from `CONFORMANCE.md`. A table whose shape
   changes stops the build.
 - **Every Rust sample ran.** A chapter's Rust code is a file in
@@ -39,8 +40,10 @@ static files (`next build` writes `out/`), so any static host serves it.
 
 In MDX, `<Sample name="..."/>` shows a Rust sample with its output,
 `<Run sample="..."/>` shows browser steps a reader can change and run,
-`<File path="..."/>` shows a file of the site, and `<Install kind="..."/>`
-shows the install lines.
+`<File path="..."/>` shows a file of the site, `<Install kind="..."/>`
+shows the install lines, and `<Release />` writes the release in
+`scripts/openkeri-version.mjs`. A sentence that says what the JSON interface
+of that release does not do is read again when the release moves.
 
 ## Run it
 

@@ -5,11 +5,12 @@ import { REFERENCE } from "@/lib/nav";
 
 export const metadata: Metadata = {
   title: "Reference",
-  description: "The modules, the JSON interface, the conformance tables and the roadmap of openkeri.",
+  description: "The modules, the crates, the JSON interface, the conformance tables and the roadmap of openkeri.",
 };
 
 const ABOUT: Record<string, string> = {
   "/reference/modules/": "Each module and what it holds, the rules a log enforces, and the features of the crate.",
+  "/reference/crates/": "The core crate and its sibling crates, each with its version and what it adds.",
   "/reference/json-interface/": "The operations of the one function that the WebAssembly build exports, with arguments and answers.",
   "/reference/conformance/": "How the crate stands against the KERI, CESR and ACDC specifications, one row per requirement.",
   "/reference/roadmap/": "The rows that take the crate to a full implementation, and everything it does not do today.",

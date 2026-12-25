@@ -165,5 +165,5 @@ keri-recovery-v1/0/0  seed (hex) 21e8762843784acac0223309fe6cd3abe8fc2aa22d58f0b
 
 - `keep::Derived` makes the keys, with `PASSKEY_STEM` and `RECOVERY_STEM` (feature `hkdf`).
 - `keep::exit_rotation` writes and signs the rotation that one committed next key makes alone.
-- In the JSON interface, `keep.derive` gives the seed, key, digest and path at a place. `recovery.key` gives the recovery key and its digest, never its seed. `recovery.rotate` writes the exit rotation over a log.
+- In the JSON interface, `keep.derive` gives the seed, key, digest and path at a place. `recovery.key` gives the recovery key and its digest, never its seed. `recovery.rotate` writes the exit rotation over a log: at the end of the log, or with `sn` in place of the interactions since the last rotation, which a key that was taken may have signed. `recovery.places` gives the range of sequence numbers that `sn` can take.
 - Each release publishes a recovery page. It makes a recovery code and signs the exit rotation, on the device, with the network off. Where the identifier's witnesses ask for codes, it also writes a command per witness that posts the exit with a code, to run on a device with the network on within ten minutes.

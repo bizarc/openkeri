@@ -10,6 +10,7 @@
 !openkeri-net
 !openkeri-serve
 !openkeri-store
+!openkeri-tsp
 !openkeri-vlei
 !tools/stress
 !tools/timing

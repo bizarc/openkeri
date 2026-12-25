@@ -28,6 +28,11 @@ openkeri-serve: runnable KERI services
       what the store took after the backup is given up. Tell a witness's
       controllers before that.
 
+  openkeri-serve migrate <configuration.json>
+      Brings the store up to the format of this version, with a copy of it as
+      it was beside it. A store of an earlier format is refused until this
+      is run once. Stop the service first.
+
   openkeri-serve store <configuration.json>
       Lists the store: its identifier, its count of commits, the size of its
       file, and each table with its entries and bytes. The service that runs
@@ -63,6 +68,7 @@ async fn main() -> ExitCode {
         ["restore", path, from, "--forget"] | ["restore", "--forget", path, from] => {
             put_back(path, from, true)
         }
+        ["migrate", path] => migrate(path),
         ["store", path] => list(path),
         ["health", path] => Config::read(path).and_then(|config| probe(&config)),
         [service, path] => match Kind::named(service) {
@@ -110,6 +116,27 @@ fn back_up(path: &str, to: &str) -> openkeri::Result<()> {
         "backed up {} at {commits} commits: {to}",
         config.store.display()
     );
+    Ok(())
+}
+
+/// Brings the store a configuration names up to this version's format.
+fn migrate(path: &str) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    let done = openkeri_store::migrate(&config.store)?;
+    match done.copy {
+        Some(copy) => println!(
+            "migrated {} from format {} to {}: the store as it was is {}",
+            config.store.display(),
+            done.from,
+            done.to,
+            copy.display()
+        ),
+        None => println!(
+            "{} is of format {}: nothing to do",
+            config.store.display(),
+            done.to
+        ),
+    }
     Ok(())
 }
 

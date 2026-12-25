@@ -782,3 +782,15 @@ fn a_store_is_backed_up_and_put_back() {
     ));
     assert!(not.contains("is a backup"), "{not}");
 }
+
+/// Step 11, item 5: `migrate` leaves a store of this version's format as it is.
+#[test]
+fn a_store_of_this_format_needs_no_migration() {
+    let dir = dir();
+    let store = dir.join("controller.redb");
+    openkeri(&store, &["keeper", "new", "--tier", "test"]);
+    let done = json(&run(&store, None, &["migrate", "--json"], None));
+    assert_eq!(done["from"], done["to"]);
+    assert_eq!(done["copy"], Value::Null);
+    json(&openkeri(&store, &["id", "new", "alice", "--json"]));
+}

@@ -394,6 +394,10 @@ pub fn backup_position(path: impl AsRef<Path>) -> Result<Position> {
 fn read_backup(database: &Database, path: &Path) -> Result<Position> {
     let not_one = || Error(format!("{} is not a backup of a store", path.display()));
     let (id, commits) = own_record(database)?.ok_or_else(not_one)?;
+    let format = format_of(database)?;
+    if format > FORMAT {
+        return check_format(format, FORMAT, path).map(|()| unreachable!());
+    }
     match is_backup(database)? {
         true => Ok(Position { id, commits }),
         false => Err(not_one()),
@@ -558,6 +562,198 @@ pub fn restore(
     })
 }
 
+/// The format of the stores this version writes and opens. A store has its format in its own
+/// record; one with an own record and no format there is of format 1, and one with no own
+/// record, made before stores were sealed, is of format 0.
+pub const FORMAT: u64 = STEPS.len() as u64;
+
+/// One step of a migration: what brings a store from one format to the next, written in the
+/// transaction that also writes the new format, so a store is never between two formats.
+type Step = fn(&redb::WriteTransaction) -> Result<()>;
+
+/// The steps, in order: the step at index `n` brings a store of format `n` to format `n + 1`.
+/// A change to what the file holds, in its own record or in the form of a table, is a new step
+/// at the end.
+const STEPS: &[Step] = &[own_record_step];
+
+/// Format 0 to 1: the store gets its own record, an identifier and a count of no commits. Its
+/// seal is made once the step is committed.
+fn own_record_step(write: &redb::WriteTransaction) -> Result<()> {
+    let mut own = write
+        .open_table(table(OWN))
+        .map_err(|e| failed("open a table", e))?;
+    own.insert(b"id".as_slice(), new_id().as_bytes())
+        .map_err(|e| failed("write a key", e))?;
+    own.insert(b"commits".as_slice(), 0u64.to_be_bytes().as_slice())
+        .map_err(|e| failed("write a key", e))?;
+    Ok(())
+}
+
+/// The format of a store, by its own record.
+fn format_of(database: &Database) -> Result<u64> {
+    Ok(match own_record(database)? {
+        None => 0,
+        Some(_) => own_count(database, b"format")?.unwrap_or(1),
+    })
+}
+
+/// Whether a store of the format `found` is opened by a version whose format is `current`.
+fn check_format(found: u64, current: u64, path: &Path) -> Result<()> {
+    match found.cmp(&current) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Greater => Err(Error(format!(
+            "the store {} is of format {found}, written by a later version of openkeri-store \
+             than this one, which knows format {current}: it is not opened",
+            path.display()
+        ))),
+        std::cmp::Ordering::Less => Err(Error(format!(
+            "the store {} is of format {found}, and this version's is {current}. Bring it up \
+             once, with no service on it: `openkeri-serve migrate <configuration>`, \
+             `openkeri migrate`, or openkeri_store::migrate",
+            path.display()
+        ))),
+    }
+}
+
+/// What [`migrate`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Migrated {
+    /// The format the store had.
+    pub from: u64,
+    /// The format it has now. Equal to `from` where nothing was to do.
+    pub to: u64,
+    /// The copy of the store as it was, where a step was made: the name with `.format-` and
+    /// the earlier format added.
+    pub copy: Option<PathBuf>,
+}
+
+/// Brings the store at `path` up to the format of this version ([`FORMAT`]), and does nothing
+/// to one that is there already. No process may hold the store.
+///
+/// The store is first copied as it is, to the name with `.format-` and its format added. Then
+/// every step is made in one transaction with the new format: all of it is in the file, or
+/// none. A migration is not a commit of the store's: its count stays, and so does its seal.
+/// To go back to the earlier version of the program, before anything was written with the new
+/// one, move the copy over the store.
+///
+/// A store of a later format than this version's is refused, and so is one that its seal
+/// shows to be rolled back, of another store, or without a seal: a migration does not make an
+/// older copy the latest. A store made before stores were sealed (format 0) gets its own record
+/// and its seal, as [`File::seal`] gives them: migrate only the latest copy of such a store.
+pub fn migrate(path: impl AsRef<Path>) -> Result<Migrated> {
+    migrate_with(path.as_ref(), STEPS)
+}
+
+fn migrate_with(path: &Path, steps: &[Step]) -> Result<Migrated> {
+    if !path.exists() {
+        return Err(Error(format!("there is no store at {}", path.display())));
+    }
+    let current = steps.len() as u64;
+    // Opened for the store alone: a process that holds it is told from a file that is damaged.
+    let held = || match Builder::new()
+        .set_cache_size(PAGES)
+        .set_check_integrity_on_open(true)
+        .open(path)
+    {
+        Ok(database) => Ok(database),
+        Err(redb::DatabaseError::DatabaseAlreadyOpen) => Err(Error(format!(
+            "the store {} is held by a process: stop it first",
+            path.display()
+        ))),
+        Err(e) => Err(failed("open its file", e)),
+    };
+    let database = held()?;
+    if is_backup(&database)? {
+        return Err(Error(format!(
+            "{} is a backup of a store: put it back with `restore`, and migrate the store",
+            path.display()
+        )));
+    }
+    let from = format_of(&database)?;
+    if from > current {
+        return check_format(from, current, path).map(|()| unreachable!());
+    }
+    // A sealed store is migrated only where its seal takes it, as it is opened.
+    if let Some((id, commits)) = own_record(&database)? {
+        let Some(seal) = Seal::read(&seal_path(path))? else {
+            return Err(Error(format!(
+                "the store {} has no seal beside it ({}), so it cannot be shown to be the \
+                 latest copy: it is not migrated",
+                path.display(),
+                seal_path(path).display()
+            )));
+        };
+        if seal.id != id {
+            return Err(Error(format!(
+                "the seal {} is another store's: the store is not migrated",
+                seal.path.display()
+            )));
+        }
+        if commits < seal.commits {
+            return Err(Error(format!(
+                "the store {} was rolled back: it holds {commits} commits and its seal says {}. \
+                 It is not migrated",
+                path.display(),
+                seal.commits
+            )));
+        }
+    }
+    if from == current {
+        return Ok(Migrated {
+            from,
+            to: current,
+            copy: None,
+        });
+    }
+    // The store as it was, copied while it is closed, so that the copy is a store that was
+    // closed. It is then held again: a process that took it meanwhile stops the migration.
+    drop(database);
+    let copy = beside(path, &format!(".format-{from}"));
+    let new = beside(&copy, ".new");
+    std::fs::copy(path, &new)
+        .and_then(|_| sync_file(&new))
+        .map_err(|e| failed("copy the store before its migration", e))?;
+    std::fs::rename(&new, &copy).map_err(|e| failed("move the copy into place", e))?;
+    sync_directory(&copy)?;
+    let database = held()?;
+    if format_of(&database)? != from {
+        return Err(Error(format!(
+            "the store {} was changed while it was copied: it is not migrated",
+            path.display()
+        )));
+    }
+
+    let write = database
+        .begin_write()
+        .map_err(|e| failed("begin a write", e))?;
+    for step in &steps[from as usize..] {
+        step(&write)?;
+    }
+    {
+        let mut own = write
+            .open_table(table(OWN))
+            .map_err(|e| failed("open a table", e))?;
+        own.insert(b"format".as_slice(), current.to_be_bytes().as_slice())
+            .map_err(|e| failed("write a key", e))?;
+    }
+    write.commit().map_err(|e| failed("commit a write", e))?;
+    if from == 0 {
+        let (id, commits) =
+            own_record(&database)?.ok_or_else(|| Error("the store's own record is gone".into()))?;
+        Seal {
+            path: seal_path(path),
+            id,
+            commits,
+        }
+        .make()?;
+    }
+    Ok(Migrated {
+        from,
+        to: current,
+        copy: Some(copy),
+    })
+}
+
 /// Makes a new store at `path`: made under another name, with its own record and its seal at
 /// no commits, then moved into place whole. redb makes a new database in an empty file, and a
 /// store that was cut to nothing would otherwise open as a new one, with everything it held
@@ -626,6 +822,11 @@ impl File {
     /// - no seal, a seal of another store, or one this crate did not write: refused;
     /// - a file made before stores were sealed: refused, until it is sealed once ([`File::seal`]).
     ///
+    /// **The format.** A store has the number of its format in its own record ([`FORMAT`]). One
+    /// of a later format was written by a later version of this crate, and is refused. One of an
+    /// earlier format is refused until it is brought up with [`migrate`], an explicit step: an
+    /// upgrade of the program changes no store by itself.
+    ///
     /// Where there is no file but a seal past its first commit, the store was removed, and it is
     /// not made again: that would forget all it held. Remove the seal to start a new store.
     ///
@@ -666,6 +867,7 @@ impl File {
                 path.display()
             )));
         }
+        check_format(format_of(&database)?, FORMAT, path)?;
         let Some(seal) = sealed else {
             return Err(Error(format!(
                 "the store {} has no seal beside it ({}), so it cannot be shown to be the \
@@ -1086,5 +1288,110 @@ impl Store for File {
         // and the store is ahead of its seal, which the next open takes.
         held.seal.commits = commits;
         held.write()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "openkeri-store-unit-{name}-{}.redb",
+            std::process::id()
+        ));
+        for path in [path.clone(), seal_path(&path), beside(&path, ".format-1")] {
+            let _ = std::fs::remove_file(path);
+        }
+        path
+    }
+
+    fn marks(write: &redb::WriteTransaction, key: &[u8]) -> Result<()> {
+        let mut steps = write
+            .open_table(table("steps"))
+            .map_err(|e| failed("open a table", e))?;
+        // The step before this one is in the same transaction.
+        let order = redb::ReadableTableMetadata::len(&steps).map_err(|e| failed("count", e))?;
+        steps
+            .insert(key, order.to_be_bytes().as_slice())
+            .map(|_| ())
+            .map_err(|e| failed("write a key", e))
+    }
+
+    fn second(write: &redb::WriteTransaction) -> Result<()> {
+        marks(write, b"second")
+    }
+
+    fn third(write: &redb::WriteTransaction) -> Result<()> {
+        marks(write, b"third")
+    }
+
+    fn failing(_: &redb::WriteTransaction) -> Result<()> {
+        Err(Error("the step failed".into()))
+    }
+
+    /// Step 11, item 5: a later version brings a store up by every step it lacks, in order and
+    /// in one transaction, with a copy of the store as it was. The store's count and its seal
+    /// stay. A step that fails leaves the store in the format it had.
+    #[test]
+    fn a_store_is_brought_up_by_each_step_it_lacks() {
+        let path = temp("steps");
+        let mut file = File::open(&path).unwrap();
+        file.apply(&[Change::put("t", b"k".to_vec(), b"v".to_vec())])
+            .unwrap();
+        let before = file.position().unwrap();
+        drop(file);
+        let seal = std::fs::read(seal_path(&path)).unwrap();
+
+        // A step that fails: nothing of the steps before it is kept.
+        let failed = migrate_with(&path, &[own_record_step, second, failing]).unwrap_err();
+        assert!(failed.0.contains("the step failed"));
+        assert_eq!(File::open(&path).unwrap().tables().unwrap(), ["t"]);
+
+        let done = migrate_with(&path, &[own_record_step, second, third]).unwrap();
+        assert_eq!((done.from, done.to), (1, 3));
+        let copy = done.copy.unwrap();
+        assert_eq!(copy, beside(&path, ".format-1"));
+        assert_eq!(std::fs::read(seal_path(&path)).unwrap(), seal);
+
+        // This version knows format 1: the store is now of a later one.
+        let later = File::open(&path).unwrap_err().0;
+        assert!(later.contains("a later version"), "{later}");
+        assert!(migrate(&path).unwrap_err().0.contains("a later version"));
+        // The version that knows format 3 finds it there, and the steps in their order.
+        let again = migrate_with(&path, &[own_record_step, second, third]).unwrap();
+        assert_eq!((again.from, again.to, again.copy), (3, 3, None));
+        let database = open_database(&path).unwrap();
+        assert_eq!(format_of(&database).unwrap(), 3);
+        let position = own_record(&database).unwrap().unwrap();
+        assert_eq!(position, (before.id.clone(), before.commits));
+        let read = database.begin_read().unwrap();
+        let steps = read.open_table(table("steps")).unwrap();
+        let order = |key: &[u8]| steps.get(key).unwrap().unwrap().value().to_vec();
+        assert_eq!(order(b"second"), 0u64.to_be_bytes());
+        assert_eq!(order(b"third"), 1u64.to_be_bytes());
+        drop((steps, read, database));
+
+        // Going back: the copy, moved over the store, opens with the version that made it.
+        std::fs::rename(&copy, &path).unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(file.position().unwrap(), before);
+        assert_eq!(file.get("t", b"k").unwrap(), Some(b"v".to_vec()));
+        drop(file);
+        for path in [path.clone(), seal_path(&path)] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// A store of an earlier format is refused with the step to take, and one of a later
+    /// format is refused for good.
+    #[test]
+    fn a_format_other_than_this_versions_is_refused() {
+        let path = Path::new("s.redb");
+        check_format(2, 2, path).unwrap();
+        let earlier = check_format(1, 2, path).unwrap_err().0;
+        assert!(earlier.contains("openkeri-serve migrate"), "{earlier}");
+        let later = check_format(3, 2, path).unwrap_err().0;
+        assert!(later.contains("a later version"), "{later}");
     }
 }

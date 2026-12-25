@@ -68,6 +68,20 @@ let outcome = log.update(|log| log.process(message))??;
   host or a database, and opens with it, has an older copy of the file and
   its seal refused. The crate keeps no such record: where it is kept, and
   how often, is for the program that runs the store.
+- **A format, and one step to bring a store up.** A store has the number
+  of its format in its own record; `FORMAT` is this version's, 1. A store
+  of a later format was written by a later version and is refused. One of
+  an earlier format is refused until `migrate` is run once, with no process
+  on it: an upgrade of the program changes no store by itself. `migrate`
+  copies the store as it was, to the name with `.format-` and its format
+  added, then makes every step the store lacks in one transaction with the
+  new format, so a store is never between two formats. The store's count of
+  commits and its seal stay, and a store that its seal does not take is
+  not migrated. To go back, before anything is written with the new
+  version, move the copy over the store. The steps are a list in the
+  crate: a change to what the file holds is a new step at its end. Format
+  0 is a store made before seals, and its step gives it its own record and
+  its seal, as `File::seal` does.
 - **Listed.** `File::bytes` gives the size of the file, and
   `File::listing` each table with its entries, the bytes of its keys and
   values, and the bytes of the pages it takes, all from one transaction.

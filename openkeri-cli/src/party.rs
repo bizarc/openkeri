@@ -202,6 +202,31 @@ pub fn seal(global: &crate::Global) -> Result<()> {
     Ok(())
 }
 
+/// Brings the store file up to this version's format ([`openkeri_store::migrate`]).
+pub fn migrate(global: &crate::Global) -> Result<()> {
+    let done = openkeri_store::migrate(&global.store)?;
+    let copy = done.copy.as_ref().map(|copy| copy.display().to_string());
+    let mut answer = Map::new();
+    answer.insert("store".into(), json!(global.store.display().to_string()));
+    answer.insert("from".into(), json!(done.from));
+    answer.insert("to".into(), json!(done.to));
+    answer.insert("copy".into(), json!(copy));
+    crate::out::print(global.json, answer, |_| match &copy {
+        Some(copy) => format!(
+            "migrated {} from format {} to {}: the store as it was is {copy}",
+            global.store.display(),
+            done.from,
+            done.to
+        ),
+        None => format!(
+            "{} is of format {}: nothing to do",
+            global.store.display(),
+            done.to
+        ),
+    });
+    Ok(())
+}
+
 /// Writes a backup of the store file ([`File::backup`]), and says at how many commits.
 pub fn backup(global: &crate::Global, to: &Path) -> Result<()> {
     if !global.store.exists() {

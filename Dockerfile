@@ -2,8 +2,8 @@
 #
 #   docker run -v witness:/data -v ./witness.json:/data/config.json:ro IMAGE witness config.json
 #
-# openkeri-serve/README.md says how to run it. tools/image/check.sh builds it and tries each
-# service in it.
+# openkeri-serve/README.md has how to run it, and openkeri-serve/deploy a compose file for it.
+# tools/image/check.sh builds it and tries each service in it.
 
 # The Rust version of tools/repeatable/rust-version, which tools/image/check.sh compares.
 ARG RUST=1.100.1

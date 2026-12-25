@@ -122,14 +122,18 @@ jobs:
         run: cargo test --locked -p openkeri-c
 
   # The container image of openkeri-serve: it builds, and each service in it turns healthy and
-  # answers its health route.
+  # answers its health route. Then the two deployments of openkeri-serve/deploy, run as the
+  # guide gives them: a witness under Docker Compose, and one under systemd.
   image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Build the image and try each service in it
-        run: tools/image/check.sh
+        run: tools/image/check.sh openkeri-serve:check
+
+      - name: Run the worked deployments, under Compose and under systemd
+        run: tools/deploy/check.sh openkeri-serve:check
 
   # A witness whose key is in a PKCS#11 module, SoftHSM, and never leaves it.
   hardware-module:

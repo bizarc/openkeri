@@ -1,0 +1,47 @@
+# A witness kept running by systemd. openkeri-serve/README.md has the steps, and
+# tools/deploy/check.sh runs them.
+[Unit]
+Description=openkeri witness
+Documentation=https://github.com/bizarc/openkeri/tree/main/openkeri-serve
+After=network-online.target
+Wants=network-online.target
+# A witness that cannot start, as one whose store is an older copy, is not started for ever:
+# after 5 tries in 5 minutes the unit is failed, and stays so until its operator looks.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=openkeri
+Group=openkeri
+ExecStart=/usr/local/bin/openkeri-serve witness /etc/openkeri/witness.json
+# Opens the log file again, where the configuration has `log_file`.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Time to close the store: systemd sends SIGTERM, and SIGKILL when this has passed.
+TimeoutStopSec=30
+# /var/lib/openkeri: the key, the store, its seal and the operator's socket.
+StateDirectory=openkeri
+StateDirectoryMode=0700
+UMask=0077
+
+# The service writes to its state directory alone.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

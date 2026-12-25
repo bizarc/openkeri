@@ -314,5 +314,6 @@ fn main() {
     corpus.put("small_parsers", small.into_iter().chain(encrypted.ok()));
     corpus.put("tsp_message", openkeri_fuzz::targets::tsp_seeds());
     corpus.put("tsp_payload", openkeri_fuzz::targets::tsp_payload_seeds());
+    corpus.put("tsp_hop", openkeri_fuzz::targets::tsp_hop_seeds());
     let _ = (Endpoints::new(), DT1, Message::parse_bytes(b""));
 }

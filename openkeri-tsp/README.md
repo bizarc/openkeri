@@ -1,7 +1,7 @@
 # openkeri-tsp
 
-Messages of the Trust Spanning Protocol between identifiers, and the relationships they are
-sent in.
+Messages of the Trust Spanning Protocol between identifiers, the relationships they are sent
+in, and messages inside messages: nested, and routed through intermediaries.
 
 The Trust Spanning Protocol (TSP; Trust over IP, Release 1.0) is a format for a message from
 one identifier to another. The sender signs each message, and seals it to the receiver unless
@@ -16,10 +16,12 @@ This crate reads two kinds:
 - **A `did:peer:4`**, whose document is in the identifier itself. `tsp_sdk` uses this kind,
   and the protocol's test vectors are written with it.
 
-**Two stages are built: direct messages and relationships.** A direct message goes from one
-identifier straight to another. A relationship is formed by an invite and its accept, and an
-endpoint takes an application message only from a sender it has a relationship with. Nested
-and routed messages and transports are not built. See [What is not built](#what-is-not-built).
+**Three stages are built: direct messages, relationships, and nested and routed messages.** A
+direct message goes from one identifier straight to another. A relationship is formed by an
+invite and its accept, and an endpoint takes an application message only from a sender it has
+a relationship with. A nested message hides a second pair of identifiers inside a message of
+the first pair, and a routed message goes through intermediaries, which see neither end's
+content. Transports are not built. See [What is not built](#what-is-not-built).
 
 ## Use
 
@@ -198,6 +200,131 @@ under the short form. The receiver reads the long form with `Message::sender`, r
 with `peer::resolve`, and gives those keys to `Table::receive`. The long form is read and
 written as the sender of an invite or an accept, and of no other message.
 
+## Nested and routed messages
+
+A nested message is a whole message inside the sealed payload of another, so that only the
+receiver sees the inner pair of identifiers. A routed message is the same with a list of
+hops: the receiver is an intermediary, which sends the inner message on to the first hop of
+the list. `nest` and `route` make them, and `Payload::hop` reads the hops and the inner
+message. `Table` holds them to an endpoint's relationships:
+
+```rust
+use openkeri::keys::Signer;
+use openkeri::{cesr, cipher};
+use openkeri_tsp::{peer, Event, Keys, Memory, Message, Receiver, Sender, Suite, Table, Vid};
+
+/// A `did:peer:4` from a seed: its keys, its signer, its private key and its long form.
+fn party(n: u8) -> Result<(Keys, Signer, String, String), openkeri_tsp::Error> {
+    let signer = Signer::from_seed(&[n; 32], true);
+    let encryption = cipher::public_from_signing_key(&signer.public_key())?;
+    let long = peer::long_form(&signer.public_key(), &encryption, "tsp://")?;
+    let private = cipher::private_from_seed(&cesr::encode("A", &[n; 32])?)?;
+    Ok((peer::resolve(&long)?, signer, private.to_string(), long))
+}
+
+fn main() -> Result<(), openkeri_tsp::Error> {
+    // Alice has a0 and Bob b0, in a relationship that stands in both directions.
+    let (a0, a0_signer, a0_private, _) = party(1)?;
+    let (b0, b0_signer, b0_private, _) = party(2)?;
+    let (a0_signers, b0_signers) = ([(0, &a0_signer)], [(0, &b0_signer)]);
+    let from_a0 = Sender { keys: &a0, signers: &a0_signers };
+    let from_b0 = Sender { keys: &b0, signers: &b0_signers };
+    let to_a0 = Receiver { keys: &a0, private: &a0_private };
+    let to_b0 = Receiver { keys: &b0, private: &b0_private };
+    let (mut alices, mut bobs) = (Table::<Memory>::default(), Table::<Memory>::default());
+    let invite = alices.invite(&from_a0, &b0, &[3; 16], 0, Suite::Hpke, &[7; 32])?;
+    bobs.receive(&Message::parse(&invite)?, &a0, &to_b0)?;
+    let accept = bobs.accept(&from_b0, &a0, 0, Suite::Hpke, &[8; 32])?;
+    alices.receive(&Message::parse(&accept)?, &b0, &to_a0)?;
+
+    // Alice invites a nested relationship from a1, a new identifier that its long form
+    // introduces. To anyone else the message is one from a0 to b0.
+    let (a1, a1_signer, a1_private, a1_long) = party(3)?;
+    let a1_signers = [(0, &a1_signer)];
+    let a1_introduced = Keys { vid: Vid::new(&a1_long)?, ..a1.clone() };
+    let new = Sender { keys: &a1_introduced, signers: &a1_signers };
+    let message = alices.invite_nested(&new, &from_a0, &b0, &[4; 16], 0, Suite::Hpke, &[9; 32])?;
+
+    // Bob's table gives what is inside. He resolves the new identifier from the inner
+    // message itself, and the invite waits.
+    let Event::Nested(inner) = bobs.receive(&Message::parse(&message)?, &a0, &to_b0)? else {
+        panic!("a nested message");
+    };
+    let sender = peer::resolve(inner.message()?.sender().as_str())?;
+    let Event::NestedInvited { digest, new: their_new } =
+        bobs.receive_nested(&inner, &sender, None)?
+    else {
+        panic!("the invite of a nested relationship");
+    };
+
+    // Bob accepts from b1, a new identifier of his own.
+    let (b1, b1_signer, b1_private, b1_long) = party(4)?;
+    let b1_signers = [(0, &b1_signer)];
+    let b1_introduced = Keys { vid: Vid::new(&b1_long)?, ..b1.clone() };
+    let ours = Sender { keys: &b1_introduced, signers: &b1_signers };
+    let message =
+        bobs.accept_nested(&digest, &ours, &their_new, &from_b0, &a0, 0, Suite::Hpke, &[10; 32])?;
+    let Event::Nested(inner) = alices.receive(&Message::parse(&message)?, &b0, &to_a0)? else {
+        panic!("a nested message");
+    };
+    let sender = peer::resolve(inner.message()?.sender().as_str())?;
+    let to_a1 = Receiver { keys: &a1, private: &a1_private };
+    let event = alices.receive_nested(&inner, &sender, Some(&to_a1))?;
+    assert!(matches!(event, Event::Accepted { .. }));
+
+    // A message of the nested relationship goes inside one of the outer relationship.
+    let from_a1 = Sender { keys: &a1, signers: &a1_signers };
+    let inner = alices.seal(&from_a1, &b1, b"hello, privately", 0, Suite::Hpke, &[11; 32])?;
+    let message = alices.nest(&inner, &from_a0, &b0, 0, Suite::Hpke, &[12; 32])?;
+    let Event::Nested(inner) = bobs.receive(&Message::parse(&message)?, &a0, &to_b0)? else {
+        panic!("a nested message");
+    };
+    let to_b1 = Receiver { keys: &b1, private: &b1_private };
+    let event = bobs.receive_nested(&inner, &a1, Some(&to_b1))?;
+    assert_eq!(event, Event::Application(b"hello, privately".to_vec().into()));
+    Ok(())
+}
+```
+
+- `Table::receive` takes a nested message only from a sender whose invite was taken, and gives
+  the inner message as `Event::Nested`. `Table::receive_nested` then holds the inner message
+  to the table as `receive` does, with the keys of its own sender, which the caller finds.
+  The relationship a message came inside is no evidence of who sent the inner message.
+- A nested relationship is formed inside a relationship that stands in both directions, by a
+  signed-only invite that names no receiver and a signed-only accept, both hidden by the
+  outer cipher. Its messages go inside messages of that outer relationship, and the table
+  takes them nowhere else. `Table::decline_referral` declines the invite.
+- The outer relationship may itself be nested, or go over a route: `Table::nest` and
+  `Table::route` take the result of any of the table's functions one level further out.
+  Messages are taken `MAX_DEPTH` deep, which is 4.
+- A referral over a nested relationship forms a new one beside it, nested inside the same
+  outer relationship.
+
+### Routes and intermediaries
+
+A source reaches a destination through intermediaries, each the neighbour of the next. The
+source seals the routed message to the first, with the rest of the path as the hop list. The
+last hop is the identifier by which the destination is known to the last intermediary.
+
+- **The source.** `Table::set_route` keeps the way to a destination: the identifier of ours
+  that the first intermediary knows, that intermediary, and the hops after it.
+  `Table::route` then seals any message for that destination to the first intermediary.
+  `Table::invite_routed` makes an invite with a reply path, the end of the way back.
+- **An intermediary.** `Table::receive` gives `Event::Forward` for a routed message from a
+  neighbour: the next hop, the hops after it, and the inner message, which is not taken
+  apart. `Table::forward` makes the message for the next hop, and refuses unless the
+  intermediary has a relationship with it. With no hops left, that message is a nested
+  message to the destination. The table keeps nothing of what it passes on, and whether to
+  pass a message on at all is the caller's decision.
+- **The destination.** The message arrives as a nested message from its own intermediary,
+  and `Table::receive_nested` takes the inner message from its source. An invite that came
+  with a reply path gives that path in `Event::Invited`, and the table keeps it until
+  `Table::set_route` sets the way back, with hops of the destination's own in front.
+
+The inner message of a routed message is sealed from the source to the destination, or
+signed only where the source means the intermediaries to read it. To hide a pair of
+identifiers from the intermediaries too, form a nested relationship inside the routed one.
+
 ## What a message is held to
 
 `Message::parse` and `Message::open` refuse a message unless all of this holds. Each rule has
@@ -229,13 +356,34 @@ to the table. Each rule has a test in `tests/relationships.rs` with a message th
 | Nonce | It is 128 bits under the code `0A`. |
 | Reply path and referral | Each is a list (`-J`) that is whole. The reply path holds identifiers. A referral holds one identifier and its signature group. |
 | Padding | The padding field is the last field, and nothing follows it. |
-| Cipher | A relationship message is sealed. One in the clear is refused. |
+| Cipher | A relationship message is sealed. One in the clear is refused, but for the invite and the accept of a nested relationship, inside a sealed nested message. |
 | Application message | It is taken only from a sender whose invite was taken, answered or not. |
 | Invite | It is taken where no relationship stands. Where an invite of ours waits, it is taken only if its digest is the lower of the two. |
 | Accept | It names the digest of an invite of ours to its sender that still waits. |
 | Decline | It names a digest of the relationship with its sender, or of a referral of ours to its sender that waits. |
 | Referral | It comes over a relationship that stands in both directions. Before it is accepted, the new identifier's signatures verify under that identifier's keys and meet its threshold. |
-| Long form | The long form of a `did:peer:4` names the sender only in a sealed invite or accept, and it resolves to the identifier the keys are those of. |
+| Long form | The long form of a `did:peer:4` names the sender only in an invite or an accept that is sealed, or that came inside a sealed nested message. It resolves to the identifier the keys are those of. |
+
+## What a nested or routed message is held to
+
+`Payload::hop` reads the payload, and `Table::receive`, `Table::receive_nested` and
+`Table::forward` hold it to the table. Each rule has a test in `tests/nested.rs` or
+`tests/routed.rs` with a message that breaks it.
+
+| Part | Rule |
+|---|---|
+| Outer message | It is sealed. A nested or routed payload in the clear is refused: the outer cipher is what hides the inner message. |
+| Hop list | It is a list (`-J`) that is whole, of identifiers alone, with none empty and at most `MAX_HOPS` of them, which is 16. |
+| Inner message | It follows the padding field to the end of the payload, and there is one. An endpoint takes it only if it is one whole message. |
+| Sender | A nested or routed message is taken only from a sender whose invite was taken. |
+| Inner sender | The inner message is verified under its own sender's keys, and held to that sender's relationship like any other message. |
+| Depth | Messages are taken at most `MAX_DEPTH` deep, one inside another. |
+| Nested invite | It is signed only, names no receiver, and has no reply path and no referral. The relationship it came inside stands in both directions. |
+| Nested accept | It names its receiver, answers a nested invite of ours that still waits, and comes inside the relationship that invite went inside. Signed only, it answers no other invite. |
+| Nested relationship | Its messages come inside its outer relationship. Alone, or inside another, they are refused. The accept of a referral that went over a nested relationship comes inside the same outer one. |
+| Route | It is an intermediary and one identifier or more after it, at most 17 in all. The identifier it starts from has a relationship with the first intermediary. |
+| Routed message | It comes from a neighbour. One that came inside another message is refused. |
+| Sending on | The next hop is the first of the list, and the intermediary has a relationship with it that lets it send. |
 
 ## Where the text is silent
 
@@ -253,18 +401,24 @@ implementation may choose otherwise:
 | An invite where a relationship already stands, or where an earlier invite of the same sender waits. In the text a replayed invite can at most form the inbound half again. | It is verified and ignored, as in `tsp_sdk`. Taking it would let a replay of an old invite put its old digest in place of the one both sides hold. |
 | A second invite of ours while the first waits. | Not made. The first is taken back with a decline. |
 | Which side may send an application message first. The text forbids starting with one. | `Table::seal` makes one only once our own invite is out. |
-| A relationship message in the clear. The text has control messages encoded as ciphertext. | Refused. |
+| A relationship message in the clear. The text has control messages encoded as ciphertext. | Refused, but for the invite and the accept of a nested relationship inside a sealed nested message: the invite names no receiver and so cannot be sealed, and `tsp_sdk` writes both signed only. A sealed accept of a nested invite is read too. |
 | What a referral comes over, and how it is declined. | It is taken only over a relationship that stands in both directions. Its decline comes back over that relationship and names the referral's digest. |
-| Where the long form of a `did:peer:4` may name a sender. In the text another form appears "only where a VID is introduced". | In a sealed invite or accept, as `tsp_sdk` writes it, and in no other message. |
+| Where the long form of a `did:peer:4` may name a sender. In the text another form appears "only where a VID is introduced". | In an invite or an accept that is sealed or came inside a sealed nested message, as `tsp_sdk` writes it, and in no other message. |
+| How deep messages nest, and how long a hop list is. The text lets nesting go on "as required". | Four deep, and 16 hops. |
+| Whether an intermediary checks the message it passes on. The text has it not process the identifiers in it. | It is passed on unread, even where it is no message. The destination refuses it. |
+| A routed message inside a nested message. | Refused: a routed message comes from a neighbour. |
+| How the invite of a nested relationship is declined. The one who declines has no nested identifier yet. | Over the outer relationship, by the digest of the invite, as a referral is. |
+| What is left of a nested relationship or a route when the relationship ends. | The path is kept, so that the decline that answers still goes by it. A new invite between the same two identifiers replaces it. |
+| Whether a message nested by an intermediary differs from one nested by an endpoint. The two have the same form. | Neither is trusted for the inner sender, which is verified from its own keys. A nested invite that an intermediary passed on would form a relationship nested inside the one with that intermediary, where only that intermediary could deliver its messages. |
+| Whether the accept of an invite with a reply path must go over it. | The table keeps the path and leaves the choice to the caller: `Table::route` sends over a route once one is set. |
 | Which digest a message has. The text allows SHA2-256 and Blake2b-256. | SHA2-256 under HPKE and Blake2b-256 under the sealed box, as `tsp_sdk` does. Either is read. |
 
 ## What is not built
 
-- **Nested and routed messages.** A message of that type is verified and opened, and its type
-  is named in `Payload::kind`. So is a generic control message. No reader takes it.
-- **An invite that asks for its accept over a route**, and a relationship formed inside a
-  nested message. `Payload::invite` reads the reply path, and `Table::receive` refuses an
-  invite whose reply path is not empty.
+- **A generic control message.** A message of that type is verified and opened, and its type
+  is named in `Payload::kind`. No reader takes it.
+- **Finding a route.** A route is given to `Table::set_route`. How a source learns the way to
+  a destination, from an out-of-band introduction or otherwise, is the caller's.
 - **ML-DSA-65 signatures and the MLKEM768-X25519 key encapsulation.** The text requires both
   of an implementation. An identifier with such a key is refused, and so is a message signed
   with one.
@@ -276,8 +430,8 @@ implementation may choose otherwise:
 ## Results
 
 [`RESULTS.md`](RESULTS.md) has what was tested and what the tests do not show: the protocol's
-own test vectors, an exchange of messages and relationships with `tsp_sdk` in CI, the refusal
-tests, generated inputs and two fuzz targets.
+own test vectors, an exchange of messages, relationships, nested relationships and routed
+messages with `tsp_sdk` in CI, the refusal tests, generated inputs and three fuzz targets.
 
 ## License
 

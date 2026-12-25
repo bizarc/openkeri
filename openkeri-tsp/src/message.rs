@@ -246,6 +246,17 @@ pub(crate) fn seal_payload(
     finish(sender, &indices, &[head, sealed].concat())
 }
 
+/// A signed-only message around `payload`, a payload group in text.
+pub(crate) fn sign_payload(
+    sender: &Sender,
+    receiver: Option<&Vid>,
+    payload: &str,
+) -> Result<Vec<u8>> {
+    let indices = sender.indices()?;
+    let head = head_text(&sender.keys.vid, receiver)?;
+    finish(sender, &indices, &[head.as_str(), payload].concat())
+}
+
 /// A signed-only message from `sender`: `body` and `pad` bytes of padding in the clear, which
 /// anyone who knows the sender's keys can verify. `receiver` is whom the envelope names, if
 /// anyone. The sender field of the payload is left empty, as the text allows: the envelope
@@ -490,11 +501,26 @@ impl Message {
     /// **This crate's own:** in a signed-only payload the text lets the sender field be empty
     /// and is silent on a field that names someone else. That is refused here.
     pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
+        self.open_in(sender, receiver, false)
+    }
+
+    /// As [`Message::open`]. With `nested`, the message came inside a sealed one, and an
+    /// invite or an accept in the clear may then name its sender by the form that introduces
+    /// it: the outer cipher is what hid it.
+    pub(crate) fn open_in(
+        &self,
+        sender: &Keys,
+        receiver: Option<&Receiver>,
+        nested: bool,
+    ) -> Result<Payload> {
         sender.check()?;
-        // The envelope may name the sender by the form that introduces it (the text, under "VID Syntax"): the
-        // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
-        let introduced = sender.vid != self.sender;
-        if introduced && !introduces(&self.sender, &sender.vid) {
+        // The envelope may name the sender by the form that introduces it (the text, under
+        // "VID Syntax"): the long form of a `did:peer:4`. The identifier is the short form,
+        // whichever of the two the envelope has, and whichever the caller's keys are under.
+        let short = |vid: &Vid| crate::control::named(vid).unwrap_or_else(|_| vid.clone());
+        let from = short(&sender.vid);
+        let introduced = short(&self.sender) != self.sender;
+        if short(&self.sender) != from || (introduced && !introduces(&self.sender, &from)) {
             return err(format!(
                 "the message is from {}, and the keys are those of {}",
                 self.sender, sender.vid
@@ -535,7 +561,8 @@ impl Message {
         let Some((_, kind)) = known.filter(|_| tag.code == "X") else {
             return err("the payload is of no type the protocol defines");
         };
-        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && self.suite().is_some()) {
+        let hidden = self.suite().is_some() || nested;
+        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && hidden) {
             return err(
                 "the long form of a did:peer:4 names the sender only in the invite or the accept that introduces it",
             );
@@ -553,7 +580,7 @@ impl Message {
             head: self.head.clone(),
             tag,
             kind: *kind,
-            sender: sender.vid.clone(),
+            sender: from,
             written: self.sender.clone(),
             receiver: self.receiver.clone(),
             suite: self.suite(),
@@ -561,6 +588,23 @@ impl Message {
             text,
             fields,
         })
+    }
+}
+
+/// The list at the head of `text`: what its count code counts, and the characters it took
+/// with its code.
+pub(crate) fn list_field<'a>(text: &'a str, what: &str) -> Result<(&'a str, usize)> {
+    let (counter, used) = Counter::parse_text(text)?;
+    if counter.is_genus_version() || counter.letter() != 'J' {
+        return err(format!("{what} starts with the count code -J"));
+    }
+    let end = usize::try_from(counter.count)
+        .ok()
+        .and_then(|groups| groups.checked_mul(4))
+        .and_then(|chars| chars.checked_add(used));
+    match end.and_then(|end| text.get(used..end).map(|inner| (inner, end))) {
+        Some(found) => Ok(found),
+        None => err(format!("{what} ends before what its count code counts")),
     }
 }
 

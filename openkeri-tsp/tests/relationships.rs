@@ -10,7 +10,7 @@ use openkeri::digest::digest;
 use openkeri::threshold::Threshold;
 use openkeri_tsp::{
     accept, decline, invite, padding, peer, seal, sign, Event, Introduction, Keys, Memory, Message,
-    Pending, Relationships, State, Suite, Table, Vid,
+    Path, Pending, Relationships, State, Suite, Table, Vid,
 };
 
 fn refused<T: std::fmt::Debug>(result: openkeri_tsp::Result<T>, why: &str) {
@@ -134,7 +134,8 @@ fn an_invite_and_its_accept_form_a_relationship_one_direction_at_a_time() {
     assert_eq!(
         event,
         Event::Invited {
-            digest: digest.clone()
+            digest: digest.clone(),
+            reply_path: vec![],
         }
     );
     assert_eq!(
@@ -218,7 +219,8 @@ fn of_two_invites_sent_at_once_the_one_with_the_lower_digest_is_kept() {
             assert_eq!(
                 at_bob,
                 Event::Invited {
-                    digest: hers.clone()
+                    digest: hers.clone(),
+                    reply_path: vec![],
                 }
             );
             (hers, alice, bob)
@@ -227,7 +229,8 @@ fn of_two_invites_sent_at_once_the_one_with_the_lower_digest_is_kept() {
             assert_eq!(
                 at_alice,
                 Event::Invited {
-                    digest: his.clone()
+                    digest: his.clone(),
+                    reply_path: vec![],
                 }
             );
             (his, bob, alice)
@@ -549,7 +552,7 @@ fn a_referral_forms_a_second_relationship_beside_the_first() {
         .unwrap();
 
     // Bob learns the new identifier in the form he can resolve, and the referral waits.
-    let Event::Referred { digest, new } = bob.take(&alice, &message).unwrap() else {
+    let Event::Referred { digest, new, .. } = bob.take(&alice, &message).unwrap() else {
         panic!("a referral");
     };
     assert_eq!(new, alice_new.keys.vid);
@@ -877,7 +880,7 @@ fn an_invite_is_held_to_its_layout_and_to_its_own_digest() {
 }
 
 #[test]
-fn an_invite_that_asks_for_a_routed_answer_is_read_and_not_taken() {
+fn an_invite_that_asks_for_a_routed_answer_is_taken_with_its_reply_path() {
     let (alice, mut bob) = (end(1), end(2));
     let hop = bytes(b"did:example:hop");
     let path = group('J', &hop);
@@ -900,11 +903,20 @@ fn an_invite_that_asks_for_a_routed_answer_is_read_and_not_taken() {
     assert_eq!(read.digest, digest);
     assert_eq!(read.reply_path, [Vid::new("did:example:hop").unwrap()]);
 
-    refused(
-        bob.take_text(&alice, &text),
-        "asks for its accept over a route, which is not built",
+    // The table takes it, gives the path, and keeps it until a route of Bob's own is set.
+    let path = vec![Vid::new("did:example:hop").unwrap()];
+    assert_eq!(
+        bob.take_text(&alice, &text).unwrap(),
+        Event::Invited {
+            digest: digest.clone(),
+            reply_path: path.clone(),
+        }
     );
-    assert_eq!(bob.state(&alice), None);
+    assert_eq!(bob.state(&alice), Some(State::Received { digest }));
+    assert_eq!(
+        bob.table.records.path(bob.vid(), alice.vid()).unwrap(),
+        Some(Path::Reply { hops: path })
+    );
 }
 
 #[test]
@@ -968,7 +980,7 @@ fn an_accept_and_a_decline_are_held_to_their_layouts() {
 }
 
 #[test]
-fn a_relationship_message_in_the_clear_and_the_types_not_built_are_refused() {
+fn a_relationship_message_in_the_clear_and_the_type_not_built_are_refused() {
     let (mut alice, mut bob, digest, _) = related();
     let head = head(alice.vid().as_str(), bob.vid().as_str());
     let held = bob.state(&alice);
@@ -982,21 +994,16 @@ fn a_relationship_message_in_the_clear_and_the_types_not_built_are_refused() {
     );
     assert_eq!(bob.state(&alice), held);
 
-    for tag in ["XCTL", "XHOP"] {
-        let field = bytes(alice.vid().as_str().as_bytes());
-        let payload = group(
-            'Z',
-            &format!("{tag}{field}4BAA{}", group('A', &bytes(b"x"))),
-        );
-        let text = signed(
-            &format!("{head}{}", hpke(&head, &payload, &bob.party)),
-            &alice.party.signer,
-        );
-        refused(
-            bob.take_text(&alice, &text),
-            &format!("a payload of type {tag} is not built"),
-        );
-    }
+    let field = bytes(alice.vid().as_str().as_bytes());
+    let payload = group('Z', &format!("XCTL{field}4BAA{}", group('A', &bytes(b"x"))));
+    let text = signed(
+        &format!("{head}{}", hpke(&head, &payload, &bob.party)),
+        &alice.party.signer,
+    );
+    refused(
+        bob.take_text(&alice, &text),
+        "a payload of type XCTL is not built",
+    );
 
     // A message Bob cannot verify changes nothing either: it is signed by someone else.
     let carol = end(3);
@@ -1073,7 +1080,7 @@ fn relationship_messages_under_the_sealed_box_have_blake2b_digests_and_both_are_
             &[1; 32],
         )
         .unwrap();
-    let Event::Invited { digest } = bob.take(&alice, &message).unwrap() else {
+    let Event::Invited { digest, .. } = bob.take(&alice, &message).unwrap() else {
         panic!("an invite");
     };
     assert!(digest.starts_with('F'), "{digest}");
@@ -1243,7 +1250,8 @@ fn a_did_peer_is_introduced_by_its_long_form_and_known_by_its_short_form_after()
     assert_eq!(
         event.unwrap(),
         Event::Invited {
-            digest: read.digest.clone()
+            digest: read.digest.clone(),
+            reply_path: vec![],
         }
     );
     let held = Some(State::Received {
@@ -1300,6 +1308,20 @@ fn a_did_peer_is_introduced_by_its_long_form_and_known_by_its_short_form_after()
     }
     let direct = sign(&by_long_form, Some(bob.vid()), b"x", 0).unwrap();
     refused(bob.take(&alice, &direct), why);
+    assert_eq!(bob.state(&alice), held);
+
+    // Keys that the caller has under the long form change none of this: the sender is its
+    // short form all the same, and the long form is read where it was before and no further.
+    let opened = parsed
+        .open(&introduced, Some(&bob.party.receiver()))
+        .unwrap();
+    assert_eq!(opened.sender, alice.party.keys.vid);
+    let parsed_direct = Message::parse(&direct).unwrap();
+    refused(parsed_direct.open(&introduced, None).map(|_| ()), why);
+    let event = bob
+        .table
+        .receive(&parsed_direct, &introduced, &bob.party.receiver());
+    refused(event, why);
     assert_eq!(bob.state(&alice), held);
 
     // Bob's accept may introduce him the same way, and Alice keeps him under his short form.

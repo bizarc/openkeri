@@ -491,13 +491,17 @@ clear, and the signatures. It also forms and ends relationships: the invite,
 the accept, the decline and the referral, with a table that takes an
 application message only from a sender whose invite was taken. A sender is a
 KERI identifier, with every signing key of its log held to the log's
-threshold, or a `did:peer:4`. It reproduces the direct and the relationship
-messages of the protocol's Appendix A byte for byte. In CI it exchanges
-messages both ways with `tsp_sdk`, the protocol's reference implementation,
-and each of the two forms and ends a relationship the other began.
+threshold, or a `did:peer:4`. It nests a message inside another, which hides a
+second pair of identifiers, forms a relationship there, sends a message over
+a route of intermediaries, and is the intermediary for others. It reproduces
+the ten Ed25519 messages of the protocol's Appendix A byte for byte. In CI it
+exchanges messages both ways with `tsp_sdk`, the protocol's reference
+implementation: each of the two forms and ends a relationship the other
+began, accepts a nested relationship the other invited, and sends the other's
+routed message on.
 
-These are the first two stages. Nested and routed messages, transports and
-the post-quantum algorithms are not built.
+These are its three stages. Transports and the post-quantum algorithms are
+not built.
 [`openkeri-tsp/README.md`](openkeri-tsp/README.md) has the guide, the rules a
 message is held to, and the points where the protocol's text is silent and the
 choice is this crate's.

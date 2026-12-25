@@ -5,8 +5,8 @@
 use openkeri::cesr;
 use openkeri::keys::Signer;
 use openkeri_tsp::{
-    accept, decline, invite, peer, refer, seal, sign, Introduction, Keys, Kind, Message, Receiver,
-    Sender, Suite, Vid,
+    accept, decline, invite, nest, peer, refer, route, seal, sign, Introduction, Keys, Kind,
+    Message, Receiver, Sender, Suite, Vid,
 };
 use serde_json::Value;
 
@@ -344,6 +344,116 @@ fn each_relationship_message_is_made_again_byte_for_byte_and_its_fields_are_read
         made += 1;
     }
     assert_eq!(made, 5);
+}
+
+/// The keying material of the inner message of each of the two vectors, which the file does
+/// not give: it has the outer message's alone. These are the first 32 bytes of the generator's
+/// random source for the inner message (`tests/data/README.md` has the command). The test
+/// below holds each to the message itself: the message made from it is the file's, byte for
+/// byte.
+const INNER_IKM: [(&str, &str); 2] = [
+    (
+        "nested-direct",
+        "68OuRJXTMoFrOka2mWv_hHG6jaPrC8-5xYYQiP4x2qQ",
+    ),
+    ("routed", "u2fih8gMxJcod0M0aAteiApWeR547SXwyJFNTBnacQ8"),
+];
+
+#[test]
+fn the_nested_and_the_routed_message_are_made_again_byte_for_byte_and_read() {
+    let file = vectors();
+    let vids = &file["vids"];
+    let (inner_from, inner_to) = (party(vids, "nested_alice"), party(vids, "nested_bob"));
+    for (name, ikm) in INNER_IKM {
+        let vectors = file["vectors"].as_array().unwrap();
+        let vector = vectors.iter().find(|v| v["name"] == name).unwrap();
+        let kind = if name == "routed" { "routed" } else { "nested" };
+        let expect = &vector["expect"]["payload"][kind];
+        let content = expect["inner_content"].as_str().unwrap();
+        assert_eq!(expect["inner_sender"], inner_from.keys.vid.as_str());
+        assert_eq!(expect["inner_receiver"], inner_to.keys.vid.as_str());
+        let hops: Vec<Vid> = expect["hops"]
+            .as_array()
+            .map(|hops| {
+                hops.iter()
+                    .map(|h| Vid::new(h.as_str().unwrap()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(hops.len(), if name == "routed" { 2 } else { 0 });
+
+        // The inner message, from its sender's keys and its own keying material.
+        let signers = [(0, &inner_from.signer)];
+        let sender = Sender {
+            keys: &inner_from.keys,
+            signers: &signers,
+        };
+        let once = bytes32(&Value::String(ikm.into()));
+        let inner = seal(
+            &sender,
+            &inner_to.keys,
+            content.as_bytes(),
+            0,
+            Suite::Hpke,
+            &once,
+        )
+        .unwrap();
+
+        // The outer message around it.
+        let from = party(vids, vector["sender"].as_str().unwrap());
+        let to = party(vids, vector["receiver"].as_str().unwrap());
+        let signers = [(0, &from.signer)];
+        let sender = Sender {
+            keys: &from.keys,
+            signers: &signers,
+        };
+        let once = bytes32(&vector["ephemeral"]["ikmE"]);
+        let made = if hops.is_empty() {
+            // A routed message with no hop is not made, and a nested one has none.
+            assert!(route(&sender, &to.keys, &hops, &inner, 0, Suite::Hpke, &once).is_err());
+            nest(&sender, &to.keys, &inner, 0, Suite::Hpke, &once)
+        } else {
+            route(&sender, &to.keys, &hops, &inner, 0, Suite::Hpke, &once)
+        }
+        .unwrap();
+        assert_eq!(
+            cesr::to_text(&made).unwrap(),
+            vector["message"].as_str().unwrap(),
+            "{name}"
+        );
+
+        // Read: the receiver of the outer message finds the hops and the inner message, and
+        // the inner one opens for its own receiver to the bytes the file gives.
+        let receiver = Receiver {
+            keys: &to.keys,
+            private: &to.private,
+        };
+        let opened = Message::parse(&made)
+            .unwrap()
+            .open(&from.keys, Some(&receiver))
+            .unwrap();
+        let read = opened.hop().unwrap();
+        assert_eq!(read.hops, hops, "{name}");
+        assert_eq!(read.bytes, inner, "{name}");
+        let message = read.message().unwrap();
+        assert_eq!(message.sender(), &inner_from.keys.vid);
+        assert_eq!(message.receiver(), Some(&inner_to.keys.vid));
+        let receiver = Receiver {
+            keys: &inner_to.keys,
+            private: &inner_to.private,
+        };
+        let inner_payload = read.open(&inner_from.keys, Some(&receiver)).unwrap();
+        assert_eq!(
+            &inner_payload.application().unwrap()[..],
+            content.as_bytes()
+        );
+        assert_eq!(
+            inner_payload.text(),
+            vector["inner"]["payload_plaintext"].as_str().unwrap()
+        );
+        // No other reader takes the outer payload.
+        assert!(opened.application().is_err() && opened.invite().is_err());
+    }
 }
 
 #[test]

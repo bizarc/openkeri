@@ -32,6 +32,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("small_parsers", targets::small_parsers),
     ("tsp_message", targets::tsp_message),
     ("tsp_payload", targets::tsp_payload),
+    ("tsp_hop", targets::tsp_hop),
 ];
 
 #[test]
@@ -258,4 +259,45 @@ fn the_tsp_payload_target_takes_a_good_invite_and_refuses_one_whose_digest_does_
     let mut changed = seeds[0].clone();
     changed[68] ^= 1;
     targets::tsp_payload(&changed);
+}
+
+/// Each seed of the nested and routed target is taken by it. The first is a nested payload
+/// whose inner message a table takes as the world's own, and the same with a hop in front
+/// is for an intermediary.
+#[test]
+fn the_tsp_hop_target_takes_a_nested_message_and_gives_a_routed_one_to_send_on() {
+    use openkeri_tsp::{Event, Memory, Message, Receiver, Table};
+    let world = targets::tsp_world();
+    let seeds = targets::tsp_hop_seeds();
+    for seed in &seeds {
+        targets::tsp_hop(seed);
+    }
+    let bob = Receiver {
+        keys: &world.bob,
+        private: targets::tsp_bob_private(),
+    };
+    let mut table = Table::<Memory>::default();
+    let invite = Message::parse(&world.messages[4]).unwrap();
+    table.receive(&invite, &world.alice, &bob).unwrap();
+    let mut take = |fields: &str| {
+        let text = targets::tsp_sealed("XHOP", fields).unwrap();
+        let message = Message::parse_text(&text).unwrap();
+        table.receive(&message, &world.alice, &bob)
+    };
+    let nested = std::str::from_utf8(&seeds[0]).unwrap();
+    let Event::Nested(inner) = take(nested).unwrap() else {
+        panic!("a nested message");
+    };
+    assert_eq!(inner.bytes(), &world.messages[0][..]);
+    let routed = std::str::from_utf8(&seeds[world.messages.len() + 1]).unwrap();
+    let Event::Forward(forward) = take(routed).unwrap() else {
+        panic!("a routed message");
+    };
+    assert_eq!((&forward.next, forward.hops.len()), (&world.bob.vid, 0));
+    // One character of the inner message changed: the target still runs, and nothing is
+    // taken from inside.
+    let mut changed = seeds[0].clone();
+    let last = changed.len() - 1;
+    changed[last] = if changed[last] == b'A' { b'B' } else { b'A' };
+    targets::tsp_hop(&changed);
 }

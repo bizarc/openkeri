@@ -34,8 +34,8 @@ use openkeri::digest;
 use zeroize::Zeroizing;
 
 use crate::message::{
-    bytes_field, field, group, head_text, payload_group, seal_payload, signatures_of,
-    signatures_text, verified, vid_field, vid_text,
+    bytes_field, field, group, head_text, list_field, payload_group, seal_payload, sign_payload,
+    signatures_of, signatures_text, verified, vid_field, vid_text,
 };
 use crate::{err, Keys, Kind, Payload, Result, Sender, Suite, Vid};
 
@@ -85,7 +85,7 @@ pub fn invite(
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<(Vec<u8>, String)> {
-    make_invite(sender, None, receiver, nonce, pad, suite, once)
+    make_invite(sender, None, receiver, &[], nonce, pad, suite, once)
 }
 
 /// The identifier a message names, for an identifier as a referral writes it: the short form
@@ -120,32 +120,67 @@ pub fn refer(
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<(Vec<u8>, String)> {
+    introduces(new)?;
+    make_invite(sender, Some(new), receiver, &[], nonce, pad, suite, once)
+}
+
+/// Refuses an introduction whose signers are not those of the identifier it introduces.
+fn introduces(new: &Introduction) -> Result<()> {
     if named(new.written)? != new.signer.keys.vid {
         return err(format!(
             "the referral would introduce {}, and the signers are those of {}",
             new.written, new.signer.keys.vid
         ));
     }
-    make_invite(sender, Some(new), receiver, nonce, pad, suite, once)
+    Ok(())
 }
 
+// The arguments are an invite's fields.
+#[allow(clippy::too_many_arguments)]
 fn make_invite(
     sender: &Sender,
     new: Option<&Introduction>,
     receiver: &Keys,
+    reply_path: &[Vid],
     nonce: &[u8; 16],
     pad: usize,
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<(Vec<u8>, String)> {
-    let head = head_text(&sender.keys.vid, Some(&receiver.vid))?;
+    let (payload, digest) = invite_payload(
+        sender,
+        new,
+        Some(&receiver.vid),
+        reply_path,
+        nonce,
+        pad,
+        suite,
+    )?;
+    Ok((
+        seal_payload(sender, receiver, &payload, suite, once)?,
+        digest,
+    ))
+}
+
+/// The payload of an invite and its digest. `suite` chooses the digest: SHA2-256 beside
+/// HPKE, Blake2b-256 beside the sealed box.
+fn invite_payload(
+    sender: &Sender,
+    new: Option<&Introduction>,
+    receiver: Option<&Vid>,
+    reply_path: &[Vid],
+    nonce: &[u8; 16],
+    pad: usize,
+    suite: Suite,
+) -> Result<(Zeroizing<String>, String)> {
+    let head = head_text(&sender.keys.vid, receiver)?;
     let start = [
         Kind::Invite.code().as_str(),
         vid_text(Some(&sender.keys.vid))?.as_str(),
     ]
     .concat();
     let nonce = nonce_text(nonce)?;
-    let path = empty()?;
+    let path = crate::hop::hops_text(reply_path)?;
     let new_vid = match new {
         Some(new) => Some(vid_text(Some(new.written))?),
         None => None,
@@ -183,10 +218,82 @@ fn make_invite(
     ]
     .concat();
     let payload = payload_group(Kind::Invite, Some(&sender.keys.vid), &fields)?;
-    Ok((
-        seal_payload(sender, receiver, &payload, suite, once)?,
-        digest,
-    ))
+    Ok((payload, digest))
+}
+
+/// An invite from `sender` to `receiver` that goes over a route, and asks for its accept
+/// over `reply_path`: the end of the way back, whose last identifier is the one by which the
+/// sender is known to its own intermediary. The receiver may put hops of its own in front.
+///
+/// This is the inner message. [`crate::route`] seals it to the first intermediary.
+pub fn invite_routed(
+    sender: &Sender,
+    receiver: &Keys,
+    reply_path: &[Vid],
+    nonce: &[u8; 16],
+    pad: usize,
+    suite: Suite,
+    once: &[u8; 32],
+) -> Result<(Vec<u8>, String)> {
+    make_invite(sender, None, receiver, reply_path, nonce, pad, suite, once)
+}
+
+/// As [`refer`], with a reply path as in [`invite_routed`] for the accept of the referral.
+// The arguments are those of `refer`, and the path.
+#[allow(clippy::too_many_arguments)]
+pub fn refer_routed(
+    sender: &Sender,
+    new: &Introduction,
+    receiver: &Keys,
+    reply_path: &[Vid],
+    nonce: &[u8; 16],
+    pad: usize,
+    suite: Suite,
+    once: &[u8; 32],
+) -> Result<(Vec<u8>, String)> {
+    introduces(new)?;
+    make_invite(
+        sender,
+        Some(new),
+        receiver,
+        reply_path,
+        nonce,
+        pad,
+        suite,
+        once,
+    )
+}
+
+/// The invite of a nested relationship, and its digest: a signed-only message from `sender`,
+/// a new identifier of ours, that names no receiver. It is the inner message of a nested
+/// message over the relationship the new one is formed inside, which [`crate::nest`] makes:
+/// that outer cipher is all that hides it. `suite` is the outer message's, and chooses the
+/// digest.
+///
+/// A `did:peer:4` the receiver has not seen is written in its long form, as in [`invite`].
+pub fn invite_nested(
+    sender: &Sender,
+    nonce: &[u8; 16],
+    pad: usize,
+    suite: Suite,
+) -> Result<(Vec<u8>, String)> {
+    let (payload, digest) = invite_payload(sender, None, None, &[], nonce, pad, suite)?;
+    Ok((sign_payload(sender, None, &payload)?, digest))
+}
+
+/// The accept of a nested relationship, and its reply digest: a signed-only message from
+/// `sender`, a new identifier of ours, to `receiver`, the identifier their nested invite
+/// introduced, in answer to the invite whose digest is `invite`. It goes back inside a nested
+/// message over the same outer relationship. `suite` is the outer message's.
+pub fn accept_nested(
+    sender: &Sender,
+    receiver: &Vid,
+    invite: &str,
+    pad: usize,
+    suite: Suite,
+) -> Result<(Vec<u8>, String)> {
+    let (payload, reply) = accept_payload(sender, receiver, invite, pad, suite)?;
+    Ok((sign_payload(sender, Some(receiver), &payload)?, reply))
 }
 
 /// A relationship forming accept from `sender` to `receiver`, in answer to the invite whose
@@ -199,8 +306,23 @@ pub fn accept(
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<(Vec<u8>, String)> {
+    let (payload, reply) = accept_payload(sender, &receiver.vid, invite, pad, suite)?;
+    Ok((
+        seal_payload(sender, receiver, &payload, suite, once)?,
+        reply,
+    ))
+}
+
+/// The payload of an accept and its reply digest.
+fn accept_payload(
+    sender: &Sender,
+    receiver: &Vid,
+    invite: &str,
+    pad: usize,
+    suite: Suite,
+) -> Result<(Zeroizing<String>, String)> {
     check_digest(invite, "the digest of the invite")?;
-    let head = head_text(&sender.keys.vid, Some(&receiver.vid))?;
+    let head = head_text(&sender.keys.vid, Some(receiver))?;
     let start = [
         Kind::Accept.code().as_str(),
         vid_text(Some(&sender.keys.vid))?.as_str(),
@@ -213,10 +335,7 @@ pub fn accept(
     )?;
     let fields = [invite, reply.as_str(), field('B', &vec![0; pad])?.as_str()].concat();
     let payload = payload_group(Kind::Accept, Some(&sender.keys.vid), &fields)?;
-    Ok((
-        seal_payload(sender, receiver, &payload, suite, once)?,
-        reply,
-    ))
+    Ok((payload, reply))
 }
 
 /// A relationship forming decline from `sender` to `receiver`: it declines the invite whose
@@ -283,23 +402,6 @@ fn nonce_field(text: &str) -> Result<([u8; 16], usize)> {
             "the nonce is 128 bits under the code {NONCE}, not '{}'",
             primitive.code
         )),
-    }
-}
-
-/// The list at the head of `text`: what its count code counts, and the characters it took
-/// with its code.
-fn list_field<'a>(text: &'a str, what: &str) -> Result<(&'a str, usize)> {
-    let (counter, used) = cesr::Counter::parse_text(text)?;
-    if counter.is_genus_version() || counter.letter() != 'J' {
-        return err(format!("{what} starts with the count code -J"));
-    }
-    let end = usize::try_from(counter.count)
-        .ok()
-        .and_then(|groups| groups.checked_mul(4))
-        .and_then(|chars| chars.checked_add(used));
-    match end.and_then(|end| text.get(used..end).map(|inner| (inner, end))) {
-        Some(found) => Ok(found),
-        None => err(format!("{what} ends before what its count code counts")),
     }
 }
 
@@ -389,18 +491,10 @@ impl Payload {
         let (nonce, used) = nonce_field(&fields[at..])?;
         let nonce_text = &fields[at..at + used];
         at += used;
-        let (mut hops, used) = list_field(&fields[at..], "the reply path")?;
+        let (hops, used) = list_field(&fields[at..], "the reply path")?;
         let path_text = &fields[at..at + used];
         at += used;
-        let mut reply_path = Vec::new();
-        while !hops.is_empty() {
-            let (vid, used) = vid_field(hops, "an identifier of the reply path")?;
-            let Some(vid) = vid else {
-                return err("the reply path has an empty identifier");
-            };
-            reply_path.push(vid);
-            hops = &hops[used..];
-        }
+        let reply_path = crate::hop::hops_of(hops, "the reply path")?;
         let (inner, used) = list_field(&fields[at..], "the referral")?;
         at += used;
         last_padding(&fields[at..])?;

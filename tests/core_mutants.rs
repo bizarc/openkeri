@@ -534,8 +534,9 @@ fn codes_are_written_to_a_store_and_read_back() {
 #[test]
 fn algorithms_have_their_names_and_signature_codes() {
     let names: Vec<&str> = Algorithm::ALL.iter().map(|a| a.name()).collect();
+    // The first four: a build with the ML-DSA-65 experiment has a fifth (tests/ml_dsa.rs).
     assert_eq!(
-        names,
+        names[..4],
         ["Ed25519", "ECDSA secp256k1", "ECDSA secp256r1", "Ed448"]
     );
     assert_eq!(Algorithm::of_signature_code("0B"), Some(Algorithm::Ed25519));

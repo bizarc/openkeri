@@ -140,7 +140,8 @@ an error.
 | `mailbox` | all | `{"days", "megabytes"}`: how long a message is kept, and how much is kept for one recipient, the oldest going first. 30 days and 10 megabytes unless set; 0 turns a limit off |
 | `limits` | all | `{"connections", "head", "body", "send", "idle"}`: how many connections each server takes at once, and the seconds a request's head, a request's body, a write to a peer that takes nothing, and a direct connection with nothing on it may take. 1,024 connections, 30, 60, 30 and 300 seconds unless set. `openkeri_net::Limits` lists what each does when it is reached |
 | `cache` | all | how many key event logs, and how many registries of each kind, have their latest event in memory. Everything else stays in the store and is read, and checked, when it is asked for: earlier events, receipts, credentials, signed replies, evidence and a mailbox's messages. The memory a log takes does not grow with its length. 10,000 unless set; 0 keeps everything in memory |
-| `log` | all | `true` writes each request to standard error: the method, the path, the type and the route of each message in the body, the status, and the reason where the request is refused |
+| `log` | all | how much the service writes to its log: `"errors"`, `"service"` or `"requests"`, each with the lines of the one before. `errors`: a request answered with a status of 500 or more, with the reason, and what the store did not give back. `service`: also where it listens, its identifier, and why it stops. `requests`: also each request, with the method, the path, the type and the route of each message in the body, the status, and the reason where it is refused. `true` is `requests` and `false` is `service`. `service` unless set |
+| `log_file` | all | the file the log is added to, with the time before each line. Without it the log is standard error, with no time: what collects standard error adds one |
 
 ## What a service answers
 
@@ -465,8 +466,16 @@ PKCS#11 module, which CI runs with SoftHSM.
   at once are answered one after the other: in a debug build, about 6
   milliseconds each for signed mailbox queries, and 1,000 of them at once
   kept other requests waiting about six seconds.
-- **Logging.** A service prints where it listens. With `log` set it also
-  prints one line for each request; it has no other log.
+- **Logging.** The log is lines of text, at one of three levels (`log`),
+  on standard error or in a file (`log_file`). It has no fields for a
+  program to read and no level by part of the service. A service does not
+  move or cut its log file: after `logrotate` or the like moved it away,
+  `SIGHUP` has the service open the file again by its name, and the lines
+  that follow go to the new one. On Windows there is no such signal, and
+  the file grows until the service is started again. A line that cannot be
+  written is dropped, and no request waits for the log. What comes before
+  the log is open, such as a configuration that is not right, goes to
+  standard error.
 - **keripy.** CI runs keripy 1.3.6's command line against the witness:
   an introduction, an inception, a rotation and an interaction, with the
   receipts read from the mailbox; a delegated inception approved by its

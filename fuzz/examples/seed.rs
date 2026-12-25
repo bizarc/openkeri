@@ -284,5 +284,6 @@ fn main() {
     )
     .map(|c| [vec![0u8], c.into_bytes()].concat());
     corpus.put("small_parsers", small.into_iter().chain(encrypted.ok()));
+    corpus.put("tsp_message", openkeri_fuzz::targets::tsp_seeds());
     let _ = (Endpoints::new(), DT1, Message::parse_bytes(b""));
 }

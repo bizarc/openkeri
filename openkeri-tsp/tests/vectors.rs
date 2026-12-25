@@ -58,7 +58,7 @@ fn each_identifier_resolves_to_its_keys_and_is_made_again() {
         assert_eq!(peer::short_form(long).unwrap(), keys.vid);
         let signing = cesr::encode("D", &bytes32(&vid["publicSigkey"])).unwrap();
         let encryption = cesr::encode("C", &bytes32(&vid["publicEnckey"])).unwrap();
-        assert_eq!(keys.signing, [signing.clone()], "{name}");
+        assert_eq!(keys.signing, std::slice::from_ref(&signing), "{name}");
         assert_eq!(
             keys.encryption.as_deref(),
             Some(encryption.as_str()),

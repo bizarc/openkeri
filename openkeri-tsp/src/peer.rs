@@ -116,6 +116,12 @@ pub fn long_form(signing: &str, encryption: &str, endpoint: &str) -> Result<Stri
         "keyAgreement": ["#key-2"],
         "service": [{"id": "#tsp", "type": "tsp", "serviceEndpoint": {"uri": endpoint}}],
     });
+    of_document(&document)
+}
+
+/// The long form of a `did:peer:4` around any document. [`resolve`] reads it back only when
+/// the document is one this crate reads.
+pub fn of_document(document: &Value) -> Result<String> {
     let encoded = base58(&[&JSON[..], document.to_string().as_bytes()].concat());
     Ok(format!("{PREFIX}{}:{encoded}", hash(&encoded)?))
 }
@@ -226,5 +232,25 @@ mod tests {
         assert!(unbase58("StV1DL6CwTryKyV").is_err());
         assert!(unbase58("z0").is_err());
         assert!(unbase58("zl").is_err());
+    }
+
+    /// What follows the hash is checked against it first, then read as base58, then as JSON
+    /// behind its prefix.
+    #[test]
+    fn what_the_hash_names_is_base58_and_json() {
+        let named = |encoded: &str| format!("{PREFIX}{}:{encoded}", hash(encoded).unwrap());
+        let refused = |long: &str| resolve(long).unwrap_err().0;
+        assert!(refused(&named("zl0")).contains("not base58"));
+        assert!(refused(&named("Qm")).contains("behind the letter z"));
+        assert!(refused(&named(&base58(b"{}"))).contains("is not JSON"));
+        let behind = |json: &[u8]| named(&base58(&[&JSON[..], json].concat()));
+        assert!(refused(&behind(b"{")).contains("is not JSON"));
+        assert!(refused(&behind(b"{}")).contains("exactly one authentication key"));
+        assert!(refused(&behind(b"[]")).contains("exactly one authentication key"));
+        // The hash is of the encoded document, and one changed character is another document.
+        let good = behind(b"{}");
+        let other = format!("{}3", &good[..good.len() - 1]);
+        assert_ne!(good, other);
+        assert!(refused(&other).contains("not the one its hash names"));
     }
 }

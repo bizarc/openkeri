@@ -509,6 +509,54 @@ fn a_proof_travels_beside_a_registry_and_its_events_are_taken_in_under_it() {
     assert!(full.0.contains("already wait"), "{full}");
 }
 
+/// An event of a registry of the specification that waits is dropped on the caller's word, in
+/// the registries and in their store, and is taken when it comes again with its anchor.
+#[test]
+fn a_waiting_event_of_a_registry_of_the_specification_is_dropped_by_the_caller() {
+    let format = Format::v2(Kind::Json);
+    let mut issuer = Controller::new(3, Controller::terms(3));
+    let rip = registry::incept(&issuer.pre, "0ABhY2Rjc3BlY3dvcmtyYXcw", NOW, format).unwrap();
+    let rd = rip.said().to_string();
+    let held = (Log::new(), registry::Registries::new());
+    let mut stored = Stored::new(held, store::Memory::new()).unwrap();
+
+    // Before the log that anchors it, the inception waits.
+    stored
+        .update(|(log, registries)| registries.receive(rip.clone(), vec![], log).map(|_| ()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.1.escrowed().count(), 1);
+    // One the caller keeps stays; one it does not keep goes, from the store too.
+    stored
+        .update(|(_, registries)| registries.retain_escrowed(|_, event| event.said() == rd))
+        .unwrap();
+    assert_eq!(stored.1.escrowed().count(), 1);
+    stored
+        .update(|(_, registries)| {
+            registries.retain_escrowed(|wait, event| {
+                assert_eq!(wait, tel::Wait::Anchor);
+                event.said() != rd
+            })
+        })
+        .unwrap();
+    assert_eq!(stored.1.escrowed().count(), 0);
+    let (_, kept) = stored.into_parts();
+    let log = Log::open(&kept).unwrap();
+    let mut registries = registry::Registries::open(&kept, &log).unwrap();
+    assert_eq!(registries.escrowed().count(), 0);
+
+    // Nothing waits for the anchor when it comes; the event sent again is taken.
+    issuer.anchor(vec![rip.anchor().unwrap()]);
+    let mut log = Log::new();
+    for message in &issuer.sent {
+        log.process(message.clone()).unwrap();
+    }
+    registries.retry(&log);
+    assert!(registries.registry(&rd).unwrap().is_none());
+    registries.process(rip, &log).unwrap();
+    assert!(registries.registry(&rd).unwrap().is_some());
+}
+
 // ---- registry events at a witness ----
 
 struct Witnessing {

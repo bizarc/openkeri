@@ -1168,6 +1168,12 @@ impl Registries {
         self.escrows.iter().map(|w| (w.why, &w.event))
     }
 
+    /// Drops the waiting events `keep` does not keep: the caller's timeout. Nothing that was
+    /// accepted goes.
+    pub fn retain_escrowed(&mut self, mut keep: impl FnMut(Wait, &Transaction) -> bool) {
+        self.escrows.retain(|w| keep(w.why, &w.event));
+    }
+
     /// Tries the waiting events again: call it when the issuer's key event log has grown, or
     /// proofs were handed over.
     pub fn retry(&mut self, log: &Log) {

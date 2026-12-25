@@ -120,7 +120,8 @@ too few signatures or witness receipts, a delegated event its delegator
 has not yet anchored, a receipt for an event not yet held, an endorsement
 whose signer's log is not yet held, and a remote event that must come from
 a local source. The escrow has a limit, and the caller drops what has
-waited too long: the crate reads no clock.
+waited too long (`retain_escrowed`, on the log and on the registries of
+both kinds): the crate reads no clock.
 
 ## What is left out
 

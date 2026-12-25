@@ -28,6 +28,7 @@ openkeri-serve health witness.json      # asks the running service whether it is
 openkeri-serve backup witness.json witness.backup    # while it runs, or stopped
 openkeri-serve restore witness.json witness.backup   # stopped: puts the backup back
 openkeri-serve store witness.json       # lists the store: its tables and their sizes
+openkeri-serve escrow witness.json      # lists what the service holds waiting; --clear drops it
 openkeri-serve migrate witness.json     # once, after an upgrade that changes the store's format
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
@@ -321,6 +322,44 @@ the pages that were freed, and the pages of redb's own records. The size
 of the file alone is among the counters, `openkeri_store_bytes`, and costs
 nothing to read.
 
+## What waits in escrow
+
+A message that cannot be accepted yet waits in escrow: an event that came
+before the one it follows, one with too few signatures or witness receipts
+so far, a delegated event whose delegator has not anchored it, a registry
+event whose anchor or registry is not held. Each is tried again when
+something is accepted, and the counter `openkeri_escrowed` has how many
+wait. `openkeri-serve escrow <configuration.json>` lists them:
+
+```
+key       EM-WFDLO6Nx-gmVMPl4VhiKRhssBndTQB3hoCOG8gIz5  2  ixn  EI5A90REFH_bMcz1tn6e-PqXj7kkbjzoBQCrPZ4GmRqI  waits for the event before it  (remote)
+1 waiting messages
+```
+
+A line has the escrow (`key` for key events and receipts, `registry` for
+the events of credential registries), the identifier of the event, its
+sequence number, type and digest, what it waits for, and for a key event
+whether it came from a local or a remote source. For an event of a
+registry of the specification the identifier is the registry's. `--of
+<identifier>` lists the messages of one identifier.
+
+`--clear` drops what waits, all of it or with `--of` the messages of one
+identifier, and prints how many went. Nothing that was accepted is
+dropped, so no event is undone and no receipt is taken back: a message in
+escrow was never accepted, and dropping it changes no key state and no
+registry. What was dropped is checked as on its first arrival
+when its sender sends it again. Until then an event that would have
+followed it waits in its turn. A service has no timeout of its own for
+what waits: a message stays until what it lacks arrives or nothing can
+cure it any longer, and at the escrow's limit, 10,000 messages in the key
+log, a new message that would wait is refused.
+
+The running service answers both, on the socket a [backup](#backup-and-restore)
+is asked for on, and writes a line to its log when it drops messages.
+Where no service runs the store is opened as the service opens it at its
+start, which reads every event again and can take as long as a start
+does.
+
 ## Counters
 
 With `metrics` set to an address, `GET /metrics` there gives the service's
@@ -337,7 +376,7 @@ no dashboards. Each line has the label `service`.
 | `openkeri_rounds_total` | | rounds of fetching made since the start: watcher, registrar, observer |
 | `openkeri_logs` | | identifiers whose key event log is held |
 | `openkeri_events_accepted_total` | `log` | events accepted since the store was made: `key` for key events, forks among them, and `registry` for registries of keripy's kind |
-| `openkeri_escrowed` | `log` | messages held until what they lack arrives |
+| `openkeri_escrowed` | `log` | messages held until what they lack arrives ([above](#what-waits-in-escrow)): `key`, and `registry` for the registries of both kinds |
 | `openkeri_ledger_due` | | entries the ledger does not hold for good yet: ledger |
 | `openkeri_store_commits` | `store`, the store's identifier | commits the store holds. It never falls: a lower count is an older copy of the store ([above](#an-older-copy-of-the-store-and-its-seal)) |
 | `openkeri_store_bytes` | | bytes the store's file takes. It grows and never shrinks: pages that were freed are used again, and stay in the file |
@@ -429,8 +468,12 @@ PKCS#11 module, which CI runs with SoftHSM.
   keeps none itself: see [An older copy of the store and its
   seal](#an-older-copy-of-the-store-and-its-seal). Put a store back with
   `openkeri-serve restore`, which leaves a mark, and not by copying files.
-- **No backup is taken on Windows while a service runs.** The socket is a
-  Unix one. There, stop the service and run `backup`.
+- **Nothing is asked of a running service on Windows.** The socket is a
+  Unix one. There, stop the service and run `backup`, `store` or `escrow`.
+- **The escrow is listed and cleared, and no more.** No command accepts a
+  message that waits, moves one to another service, or shows its body.
+  The replies and queries a service holds waiting for a log are not in
+  the listing. No command undoes an event that was accepted.
 - **A store made by 0.9.0 or before is refused until it is sealed.** Stop the
   service, run `openkeri-serve seal <configuration.json>` once on the
   latest copy, and start it again.

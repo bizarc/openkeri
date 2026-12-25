@@ -23,6 +23,7 @@
 
 mod config;
 mod control;
+mod escrow;
 mod health;
 mod ledger;
 mod log;
@@ -62,6 +63,7 @@ use ledger::Shared;
 
 pub use config::{Config, Kind, Source};
 pub use control::{backup, control_path, listing, restore, Listing};
+pub use escrow::{clear_escrow, escrowed, Waiting};
 pub use ledger::FileLedger;
 pub use log::{Level, Log};
 pub use probe::probe;
@@ -736,6 +738,27 @@ impl Handler for Logged {
     }
 }
 
+/// What a running service answers about its escrow, under its host's lock. What it dropped
+/// is removed from its store before it answers, and written to its log.
+fn operator<T>(host: &Host<T>, log: &Log) -> control::Escrows
+where
+    T: openkeri_net::Service + escrow::Holds,
+{
+    let (host, log) = (host.clone(), log.clone());
+    Arc::new(move |request| {
+        let answer = host.with(|party, _| escrow::answer(party, request))?;
+        if let Some(stopped) = host.stopped() {
+            return Err(Error(stopped));
+        }
+        if let Some(gone) = answer["cleared"].as_u64() {
+            log.service(&format!(
+                "the operator cleared the escrow: {gone} waiting messages dropped"
+            ));
+        }
+        Ok(answer)
+    })
+}
+
 /// Starts a service: opens its store, takes up the state it holds, and listens. It runs on
 /// the tokio runtime it is called in, until [`Running::stop`]. It signs with the key in the file
 /// that `key` names, where it has a key.
@@ -818,6 +841,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
         move || file.check()
     })];
     let measure: Measure;
+    let escrows: control::Escrows;
     let rounds = Arc::new(AtomicU64::new(0));
 
     let (handler, identifier): (Arc<dyn Handler>, Option<String>) = match kind {
@@ -850,6 +874,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                 move |before, bytes| host.trim(before, bytes)
             }));
             checks.push(writes(&host));
+            escrows = operator(&host, &log);
             measure = Box::new({
                 let host = host.clone();
                 move || {
@@ -904,6 +929,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                 move |before, bytes| host.trim(before, bytes)
             }));
             checks.push(writes(&host));
+            escrows = operator(&host, &log);
             measure = Box::new({
                 let host = host.clone();
                 move || host.with(|watcher, _| Sizes::of(&watcher.log))
@@ -953,12 +979,16 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                 move |before, bytes| host.trim(before, bytes)
             }));
             checks.push(writes(&host));
+            escrows = operator(&host, &log);
             measure = Box::new({
                 let host = host.clone();
                 move || {
                     host.with(|observer, _| Sizes {
                         registry_events: Some(observer.tel.accepted()),
-                        registry_escrow: Some(observer.tel.escrowed().count()),
+                        registry_escrow: Some(
+                            observer.tel.escrowed().count()
+                                + observer.registries.escrowed().count(),
+                        ),
                         ..Sizes::of(&observer.log)
                     })
                 }
@@ -1027,6 +1057,7 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
                 move |before, bytes| host.trim(before, bytes)
             }));
             checks.push(writes(&host));
+            escrows = operator(&host, &log);
             checks.push(Box::new({
                 let ledger = ledger.clone();
                 move || ledger.check()
@@ -1065,10 +1096,14 @@ async fn start(kind: Kind, config: &Config, signer: Option<Box<dyn Sign>>) -> Re
     // The operator's socket. A service that cannot listen there runs all the same, as one
     // whose store is too deep in directories for a socket's name: its backup is then made
     // while it is stopped.
+    #[cfg(not(unix))]
+    drop(escrows);
     #[cfg(unix)]
-    match control::listen(control_path(&config.store), file.clone()) {
+    match control::listen(control_path(&config.store), file.clone(), escrows) {
         Ok(listening) => tasks.push(listening),
-        Err(why) => log.service(&format!("no backup is taken while the service runs: {why}")),
+        Err(why) => log.service(&format!(
+            "nothing is asked of the service while it runs: {why}"
+        )),
     }
     let follows = matches!(kind, Kind::Watcher | Kind::Registrar | Kind::Observer);
     let service = Arc::new(Observed::new(

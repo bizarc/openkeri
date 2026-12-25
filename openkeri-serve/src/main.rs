@@ -2,7 +2,9 @@
 
 use std::process::ExitCode;
 
-use openkeri_serve::{backup, listing, new_key, probe, restore, run, Config, Kind};
+use openkeri_serve::{
+    backup, clear_escrow, escrowed, listing, new_key, probe, restore, run, Config, Kind,
+};
 
 const USAGE: &str = "\
 openkeri-serve: runnable KERI services
@@ -38,6 +40,14 @@ openkeri-serve: runnable KERI services
       file, and each table with its entries and bytes. The service that runs
       from the configuration on this host reads it, without stopping.
 
+  openkeri-serve escrow <configuration.json> [--of <identifier>] [--clear]
+      Lists the messages the service holds waiting: for each, its escrow, its
+      identifier, sequence number, type and digest, and what it waits for.
+      With --clear they are dropped, and with --of only those of one
+      identifier are listed or dropped. Nothing that was accepted is dropped:
+      a sender sends a dropped message again. The service that runs from the
+      configuration on this host answers, without stopping.
+
   openkeri-serve health <configuration.json>
       Asks the service that runs from the configuration on this host whether it
       is healthy. The exit status is 0 where it is; otherwise it is 1, and the
@@ -70,6 +80,13 @@ async fn main() -> ExitCode {
         }
         ["migrate", path] => migrate(path),
         ["store", path] => list(path),
+        ["escrow", path, options @ ..] => match escrow_options(options) {
+            Some((of, clear)) => escrow(path, of, clear),
+            None => {
+                eprint!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         ["health", path] => Config::read(path).and_then(|config| probe(&config)),
         [service, path] => match Kind::named(service) {
             Some(kind) => serve(kind, path).await,
@@ -116,6 +133,50 @@ fn back_up(path: &str, to: &str) -> openkeri::Result<()> {
         "backed up {} at {commits} commits: {to}",
         config.store.display()
     );
+    Ok(())
+}
+
+/// What follows `escrow <configuration>`: the identifier of `--of`, and whether `--clear`
+/// is there. `None` where it is something else.
+fn escrow_options<'a>(mut options: &[&'a str]) -> Option<(Option<&'a str>, bool)> {
+    let (mut of, mut clear) = (None, false);
+    loop {
+        match options {
+            [] => return Some((of, clear)),
+            ["--clear", rest @ ..] if !clear => (clear, options) = (true, rest),
+            ["--of", identifier, rest @ ..] if of.is_none() && !identifier.starts_with("--") => {
+                (of, options) = (Some(*identifier), rest)
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Lists what the service of a configuration holds waiting, or drops it.
+fn escrow(path: &str, of: Option<&str>, clear: bool) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    if clear {
+        let gone = clear_escrow(&config, of)?;
+        println!("dropped {gone} waiting messages");
+        return Ok(());
+    }
+    let waiting = escrowed(&config, of)?;
+    for held in &waiting {
+        println!(
+            "{:8}  {}  {}  {}  {}  waits for {}{}",
+            held.escrow,
+            held.identifier,
+            held.number,
+            held.kind,
+            held.digest,
+            held.why,
+            held.from
+                .as_ref()
+                .map(|from| format!("  ({from})"))
+                .unwrap_or_default(),
+        );
+    }
+    println!("{} waiting messages", waiting.len());
     Ok(())
 }
 

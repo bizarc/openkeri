@@ -767,3 +767,39 @@ fn a_backup_has_the_permissions_of_its_store() {
     let mode = std::fs::metadata(&kept.0).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// Step 11, items 3 and 4: the store gives the size of its file, and each table with what it
+/// holds.
+#[test]
+fn a_store_lists_its_tables_and_their_sizes() {
+    let temp = Temp::new("listing");
+    let mut store = File::open(&temp.0).unwrap();
+    assert_eq!(store.listing().unwrap(), []);
+    let empty = store.bytes().unwrap();
+    assert_eq!(empty, std::fs::metadata(&temp.0).unwrap().len());
+    store
+        .apply(&[
+            Change::put("b", b"k1".to_vec(), vec![1; 100]),
+            Change::put("b", b"k2".to_vec(), vec![2; 100]),
+            Change::put("a", b"key".to_vec(), vec![3; 5000]),
+        ])
+        .unwrap();
+    let listing = store.listing().unwrap();
+    let names: Vec<&str> = listing.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!((listing[0].entries, listing[0].stored), (1, 5003));
+    assert_eq!((listing[1].entries, listing[1].stored), (2, 204));
+    for table in &listing {
+        assert!(table.bytes >= table.stored, "{table:?}");
+    }
+    store
+        .apply(&[Change::Delete {
+            table: "b".into(),
+            key: b"k1".to_vec(),
+        }])
+        .unwrap();
+    assert_eq!(store.listing().unwrap()[1].entries, 1);
+    // The file holds every table, and is no smaller for a key removed.
+    assert!(store.bytes().unwrap() >= empty);
+    assert!(store.bytes().unwrap() >= listing.iter().map(|t| t.bytes).sum::<u64>());
+}

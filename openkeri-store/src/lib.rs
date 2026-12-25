@@ -351,6 +351,20 @@ pub struct Restored {
     pub from: u64,
 }
 
+/// One table of a store, and how much it holds ([`File::listing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableSize {
+    /// The table's name.
+    pub name: String,
+    /// How many keys it holds.
+    pub entries: u64,
+    /// The bytes of its keys and values.
+    pub stored: u64,
+    /// The bytes of the file's pages it takes: its keys and values, the tree over them, and
+    /// what is unused in its pages.
+    pub bytes: u64,
+}
+
 /// What [`restore`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PutBack {
@@ -904,6 +918,48 @@ impl File {
     /// for a store that never was.
     pub fn restored(&self) -> Result<Option<Restored>> {
         restored(&self.database)
+    }
+
+    /// How many bytes the store's file takes. It grows as the store does and never shrinks:
+    /// pages that were freed are used again, and stay in the file.
+    pub fn bytes(&self) -> Result<u64> {
+        std::fs::metadata(&self.path)
+            .map(|file| file.len())
+            .map_err(|e| failed(&format!("find {}", self.path.display()), e))
+    }
+
+    /// Each table the file holds, apart from its own record, with what it holds, in the order
+    /// of the names: one state of the store, read in one transaction. Every page of each table
+    /// is read, so it takes as long as the store is large.
+    pub fn listing(&self) -> Result<Vec<TableSize>> {
+        use redb::ReadableTableMetadata;
+        let read = self
+            .database
+            .begin_read()
+            .map_err(|e| failed("begin a read", e))?;
+        self.tables()?
+            .into_iter()
+            .filter_map(|name| {
+                let held = match read.open_table(table(&name)) {
+                    Ok(held) => held,
+                    // Made after the names were read, or removed since.
+                    Err(TableError::TableDoesNotExist(_)) => return None,
+                    Err(e) => return Some(Err(failed("open a table", e))),
+                };
+                let sized = || -> std::result::Result<_, redb::StorageError> {
+                    let stats = held.stats()?;
+                    Ok(TableSize {
+                        entries: held.len()?,
+                        stored: stats.stored_bytes(),
+                        bytes: stats.stored_bytes()
+                            + stats.metadata_bytes()
+                            + stats.fragmented_bytes(),
+                        name: name.clone(),
+                    })
+                };
+                Some(sized().map_err(|e| failed("measure a table", e)))
+            })
+            .collect()
     }
 
     /// The names of the tables the file holds, apart from its own record.

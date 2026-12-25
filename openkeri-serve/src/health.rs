@@ -254,6 +254,14 @@ impl Observed {
                 vec![(format!(",store=\"{}\"", position.id), position.commits)],
             );
         }
+        if let Ok(bytes) = self.store.bytes() {
+            family(
+                "store_bytes",
+                "gauge",
+                "Bytes the store's file takes. It never shrinks: freed pages are used again.",
+                one(bytes),
+            );
+        }
         if let Ok(mark) = self.store.restored() {
             family(
                 "store_restores",

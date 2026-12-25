@@ -309,7 +309,14 @@ fn check(theirs: &str, path: &str, answers: &str) {
         ReceivedTspMessage::PaddingMessage { .. } => {}
         _ => panic!("openkeri's padding message is not one to tsp_sdk"),
     }
-    println!("tsp_sdk took openkeri's application message and its padding message");
+    let mut control = unb64(&relationship["control"]);
+    match alice_store.open_message(&mut control).expect("openkeri's control message") {
+        ReceivedTspMessage::ControlMessage { message, .. } => {
+            assert_eq!(message.to_vec(), unb64(&relationship["control_body"]));
+        }
+        _ => panic!("openkeri's generic control message is not one to tsp_sdk"),
+    }
+    println!("tsp_sdk took openkeri's application message, its padding message and its generic control message");
 
     // Frank declined Erin's invite: they are unrelated again.
     let (erin, frank) = (party(5), party(6));
@@ -440,6 +447,10 @@ fn check(theirs: &str, path: &str, answers: &str) {
     let (_, message) = alice_store
         .seal_message(alice.identifier(), bob.identifier(), body)
         .expect("a message under the relationship");
+    let control_body = b"tsp_sdk to openkeri, a generic control message";
+    let (_, control) = alice_store
+        .seal_control_message(alice.identifier(), bob.identifier(), control_body, Default::default())
+        .expect("a generic control message under the relationship");
     let (_, cancel) = alice_store
         .make_relationship_cancel(alice.identifier(), bob.identifier())
         .expect("the end of the relationship");
@@ -448,6 +459,8 @@ fn check(theirs: &str, path: &str, answers: &str) {
         "accept": b64(&accept),
         "message": b64(&message),
         "body": b64(body),
+        "control": b64(&control),
+        "control_body": b64(control_body),
         "cancel": b64(&cancel),
         "nested_accept": b64(&nested_accept),
         "nested_message": b64(&nested_message),

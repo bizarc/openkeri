@@ -1413,6 +1413,7 @@ fn tsp_read(payload: &openkeri_tsp::Payload) -> bool {
     use openkeri_tsp::Kind;
     let read = [
         (Kind::Application, payload.application().is_ok()),
+        (Kind::Control, payload.control().is_ok()),
         (Kind::Invite, payload.invite().is_ok()),
         (Kind::Accept, payload.accept().is_ok()),
         (Kind::Decline, payload.decline().is_ok()),
@@ -1542,6 +1543,7 @@ pub fn tsp_payload_seeds() -> Vec<Vec<u8>> {
         (2, format!("{invite}4BAA")),
         (3, format!("{nonce}4BAA")),
         (4, "4BAA-AAB4BAA".to_string()),
+        (5, "4BAA-AAB4BAA".to_string()),
         (5, String::new()),
     ]
     .into_iter()

@@ -17,7 +17,8 @@
 //!   and end a relationship, [`refer`] the invite that introduces a second identifier over a
 //!   relationship, and [`padding`] a message of padding alone. [`Table`] keeps an endpoint's
 //!   relationships and holds each arriving message to them: an application message is taken
-//!   only from a sender whose invite was taken.
+//!   only from a sender whose invite was taken. [`seal_control`] makes a generic control
+//!   message, whose bytes the table gives and does not read.
 //! - **Nested and routed messages.** [`nest`] seals a whole message inside another, and
 //!   [`route`] does so with the rest of a path through intermediaries. [`Table`] forms a
 //!   relationship nested inside another, keeps the route to a destination, takes the inner
@@ -25,9 +26,8 @@
 //!
 //! # What is not built
 //!
-//! - **No generic control message and no transport.** A generic control message is read as
-//!   far as its signature, its cipher and its sender field, and its type is named. A route
-//!   is given by the caller: finding one is not built.
+//! - **No transport.** A message is bytes, and sending them is the caller's. A route is
+//!   given by the caller: finding one is not built.
 //! - **Ed25519 and X25519 only.** The text also requires ML-DSA-65 signatures and the
 //!   MLKEM768-X25519 key encapsulation. Neither is built, and an identifier with such a key is
 //!   refused.
@@ -55,7 +55,7 @@ pub use control::{
     refer_routed, Accept, Decline, Introduction, Invite, Referral,
 };
 pub use hop::{nest, route, Hop, MAX_HOPS};
-pub use message::{seal, sign, Kind, Message, Payload, Receiver, Sender, Suite};
+pub use message::{seal, seal_control, sign, Kind, Message, Payload, Receiver, Sender, Suite};
 pub use openkeri::{Error, Result};
 pub use relationship::{
     Event, Forward, Memory, Nested, Path, Pending, Relationships, State, Table, MAX_DEPTH,

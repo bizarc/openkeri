@@ -49,7 +49,7 @@ repository's lock files.
 | Four messages made by `tsp_sdk`: two under HPKE, one of them with no bytes, one in a sealed box, one signed only | this crate verifies and opens each to the bytes that went in, and refuses each under the other party's keys | the same |
 | Ten messages made by this crate: under each cipher, signed only with and without a receiver, with padding of 1, 2 and 300 bytes, with no bytes, and with 20,000 bytes | `tsp_sdk` verifies and opens each to the bytes that went in, and reads the cipher this crate used | `cargo run -p tsp_sdk --example openkeri_exchange -- check THEIRS OURS ANSWERS` (the `tsp` job) |
 | An invite from a `tsp_sdk` store, accepted by this crate | this crate verifies the invite's digest, which is the one `tsp_sdk` kept. `tsp_sdk` takes this crate's accept, and holds the pair as related in both directions | both commands |
-| Under that relationship | `tsp_sdk`'s store takes this crate's application message and its padding message. This crate's table takes `tsp_sdk`'s application message | both commands |
+| Under that relationship | `tsp_sdk`'s store takes this crate's application message, its padding message and its generic control message, and gives the last as a control message and not as an application message. This crate's table takes `tsp_sdk`'s application message and its generic control message, each as its own type | both commands |
 | The end of that relationship, made by `tsp_sdk` | this crate's table removes the relationship, names the digest to answer with, and takes no further application message | the first command |
 | A second invite from a `tsp_sdk` store, declined by this crate | `tsp_sdk` takes the decline and holds the pair as unrelated | the second command |
 | An invite from this crate to a `tsp_sdk` store that has not seen the sender, whom the invite names by the long form of its `did:peer:4` | `tsp_sdk` resolves the sender, verifies the invite's digest and accepts. This crate's table takes the accept, and the relationship stands in both directions | both commands |
@@ -61,7 +61,8 @@ repository's lock files.
 **Result: each side read every message of the other, each formed and ended a relationship the other began,
 each accepted a nested relationship the other invited, and each sent the other's routed message on.** These
 rows are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commit `68997ff`, and from a run on
-macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The job repeats the whole
+macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The generic control
+message is from the run on macOS alone. The job repeats the whole
 exchange on each change.
 
 `tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
@@ -95,7 +96,7 @@ changes one part of it, and names the reason for the refusal.
 | What | Command |
 |---|---|
 | 12 tests of the envelope, the payload, the signature group, the receiver, the sender field and the application payload, with the form of an identifier | `cargo test -p openkeri-tsp --test refusals` |
-| 16 tests of relationships: an application message before any invite, an accept that answers no invite that waits, a decline that names no digest of the relationship, a second and a replayed invite, two invites at once, a referral with and without a relationship and with a signature that does not verify, a relationship message in the clear, the layout and the digest of each message, the long form of a `did:peer:4`, and identifiers with three keys | `cargo test -p openkeri-tsp --test relationships` |
+| 17 tests of relationships: a generic control message, which is taken only under a relationship and only sealed, read by its own reader and no other, and held to its layout; an application message before any invite, an accept that answers no invite that waits, a decline that names no digest of the relationship, a second and a replayed invite, two invites at once, a referral with and without a relationship and with a signature that does not verify, a relationship message in the clear, the layout and the digest of each message, the long form of a `did:peer:4`, and identifiers with three keys | `cargo test -p openkeri-tsp --test relationships` |
 | 6 tests of nested messages: a nested relationship formed inside one that stands and used nowhere else, the form of its invite and its accept, a nested message from a sender with no relationship, nesting inside a nested relationship down to the limit of depth and refused past it, a referral inside a nested relationship, and what an ended nested relationship leaves | `cargo test -p openkeri-tsp --test nested` |
 | 8 tests of routed messages: a relationship formed over a route of two intermediaries and answered over the reply path, a nested relationship over a route that the intermediaries cannot read, one intermediary for both ends, the form of a route, an intermediary that sends on only to a neighbour and keeps nothing, a destination that verifies the inner sender itself, whoever its intermediary is, the layout of a hop list, and a referral with a reply path | `cargo test -p openkeri-tsp --test routed` |
 | 7 tests with a KERI identifier of three keys under a weighted threshold: any two sign, one alone is refused by sender and by receiver, a rotation changes the keys that sign and the key that opens | `cargo test -p openkeri-tsp --test keri` |

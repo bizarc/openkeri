@@ -12,6 +12,7 @@
 //! | accept | it names the digest of an invite of ours that still waits | the relationship stands in both directions |
 //! | decline | it names a digest of the relationship, or of a referral of ours that waits | the relationship, or the referral, is removed |
 //! | application | their invite was taken, answered or not | its bytes are given |
+//! | generic control | their invite was taken, and it is sealed | its bytes are given |
 //! | padding | always | it is discarded |
 //! | nested | their invite was taken, answered or not | the inner message is given, for [`Table::receive_nested`] |
 //! | routed | their invite was taken, and it did not come inside another message | the next hop and the inner message are given, for [`Table::forward`] |
@@ -271,6 +272,9 @@ pub struct Forward {
 pub enum Event {
     /// The application's bytes, from a sender whose invite was taken.
     Application(Zeroizing<Vec<u8>>),
+    /// The bytes of a generic control message, from a sender whose invite was taken. The
+    /// text defines no content for it, and the table reads none.
+    Control(Zeroizing<Vec<u8>>),
     /// Their invite was taken and waits: [`Table::accept`] answers it, [`Table::decline`]
     /// declines it, and silence leaves messages coming one way. `reply_path` is the path they
     /// ask for the accept over, or empty: [`Table::set_route`] sets the way back.
@@ -580,6 +584,29 @@ impl<R: Relationships> Table<R> {
             }
         }
         crate::seal(sender, receiver, body, pad, suite, once)
+    }
+
+    /// A generic control message from `sender` to `receiver`, as [`crate::seal_control`]
+    /// makes it, under the rule of [`Table::seal`]: refused until our invite to them is out.
+    pub fn seal_control(
+        &self,
+        sender: &Sender,
+        receiver: &Keys,
+        body: &[u8],
+        pad: usize,
+        suite: Suite,
+        once: &[u8; 32],
+    ) -> Result<Vec<u8>> {
+        let (local, remote) = (own(sender)?, &receiver.vid);
+        match self.records.state(local, remote)? {
+            Some(State::Invited { .. }) | Some(State::Both { .. }) => {}
+            _ => {
+                return err(format!(
+                    "{local} has not invited {remote}: a relationship starts with an invite"
+                ))
+            }
+        }
+        crate::seal_control(sender, receiver, body, pad, suite, once)
     }
 
     /// The invite of a nested relationship, inside the relationship of `outer` and
@@ -1083,10 +1110,10 @@ impl<R: Relationships> Table<R> {
                     })),
                 }
             }
-            Kind::Control => err(format!(
-                "a payload of type {} is not built",
-                payload.kind.code()
-            )),
+            Kind::Control => {
+                related()?;
+                Ok(Event::Control(payload.control()?))
+            }
         }
     }
 

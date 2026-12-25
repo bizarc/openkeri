@@ -177,6 +177,10 @@ fn main() -> Result<(), openkeri_tsp::Error> {
   `Table::accept_referral` from an identifier of its choice, or with `Table::decline_referral`.
   The new relationship stands beside the first.
 - `padding` makes a message of padding alone, which a receiver discards.
+- `Table::seal_control` makes a generic control message, which has the layout of an
+  application message under a type of its own, and `Table::receive` gives its bytes as
+  `Event::Control`. The text defines no content for this type, so the bytes mean what the two
+  ends agree they mean.
 - `Memory` keeps the relationships in memory. A program that must keep them across a restart
   implements `Relationships` over its own storage.
 
@@ -358,6 +362,7 @@ to the table. Each rule has a test in `tests/relationships.rs` with a message th
 | Padding | The padding field is the last field, and nothing follows it. |
 | Cipher | A relationship message is sealed. One in the clear is refused, but for the invite and the accept of a nested relationship, inside a sealed nested message. |
 | Application message | It is taken only from a sender whose invite was taken, answered or not. |
+| Generic control message | It is sealed, and taken only from a sender whose invite was taken. After the padding field comes one group (`-A`) holding exactly one primitive of bytes. |
 | Invite | It is taken where no relationship stands. Where an invite of ours waits, it is taken only if its digest is the lower of the two. |
 | Accept | It names the digest of an invite of ours to its sender that still waits. |
 | Decline | It names a digest of the relationship with its sender, or of a referral of ours to its sender that waits. |
@@ -411,12 +416,11 @@ implementation may choose otherwise:
 | What is left of a nested relationship or a route when the relationship ends. | The path is kept, so that the decline that answers still goes by it. A new invite between the same two identifiers replaces it. |
 | Whether a message nested by an intermediary differs from one nested by an endpoint. The two have the same form. | Neither is trusted for the inner sender, which is verified from its own keys. A nested invite that an intermediary passed on would form a relationship nested inside the one with that intermediary, where only that intermediary could deliver its messages. |
 | Whether the accept of an invite with a reply path must go over it. | The table keeps the path and leaves the choice to the caller: `Table::route` sends over a route once one is set. |
+| What a generic control message is for. The text reserves the type to itself and defines no content for it. | The bytes are given to the caller and not read. It is held to the rules of an application message, and it comes sealed. `tsp_sdk` gives it to the caller the same way. |
 | Which digest a message has. The text allows SHA2-256 and Blake2b-256. | SHA2-256 under HPKE and Blake2b-256 under the sealed box, as `tsp_sdk` does. Either is read. |
 
 ## What is not built
 
-- **A generic control message.** A message of that type is verified and opened, and its type
-  is named in `Payload::kind`. No reader takes it.
 - **Finding a route.** A route is given to `Table::set_route`. How a source learns the way to
   a destination, from an out-of-band introduction or otherwise, is the caller's.
 - **ML-DSA-65 signatures and the MLKEM768-X25519 key encapsulation.** The text requires both

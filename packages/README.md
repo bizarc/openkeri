@@ -11,7 +11,15 @@ of [`openkeri::api`](https://docs.rs/openkeri/latest/openkeri/api/).
 | Swift | [`swift`](swift/README.md) | the static library of `openkeri-c`, for iOS and macOS. On Linux, the shared one |
 | Kotlin and Java | [`kotlin`](kotlin/README.md) | the shared library, for the JVM and for Android |
 
-**None of them is published yet.** Each README says how to build its package.
+Each README says how to install its package, and how to build it.
+
+## Publish
+
+The packages have one version, which `version.sh` checks. A tag `packages-v` with
+that version starts `.github/workflows/publish-packages.yml`: it builds and tests
+each package, and publishes what it tested. `swift/release.sh` writes the package
+for [openkeri-swift](https://github.com/bizarc/openkeri-swift) from the framework
+on the release.
 
 `cases.json` holds calls and the text each one answers. Every package makes the
 same calls and must get the same answers, and `cargo test -p openkeri-c --test

@@ -38,9 +38,15 @@ with openkeri.Party() as party:
 - **Secrets.** Python cannot wipe a string, so a seed that a call takes or gives
   stays in memory until that memory is used again.
 
-## Build
+## Install
 
-Not published yet. With Rust, from this directory:
+```sh
+pip install openkeri
+```
+
+There is a wheel for Linux with glibc (x86-64 and ARM), macOS 11 or later (Intel
+and ARM) and Windows (x86-64). For another system, build it with Rust, from this
+directory of the repository:
 
 ```sh
 python -m pip install .

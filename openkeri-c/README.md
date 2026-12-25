@@ -78,8 +78,8 @@ def call(operation, **arguments):
 print(call("salt.new"))
 ```
 
-Packages for some languages are in [`packages`](../packages/README.md). None is
-published yet. In a browser, the WebAssembly build of `openkeri` has the same
+Packages for Python, Node, Swift and Kotlin are in
+[`packages`](../packages/README.md). In a browser, the WebAssembly build of `openkeri` has the same
 function.
 
 ## Limits

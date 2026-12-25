@@ -20,6 +20,16 @@ Each crate that a lock file of this repository names: the workspace (openkeri, t
 | `blake3` | The digest of each event. One owner on crates.io, 242 uses of `unsafe`, and a build script that compiles C and assembly. | keep | It is the reference implementation, from the authors of BLAKE3. | keep |
 | `subtle` | Compares secrets in constant time, and most of the cryptographic crates here use it. No release since June 2024. | keep | It is small and finished, and a team owns it. | keep |
 
+## The packages for other languages
+
+The packages in [`packages`](packages/README.md) bring in what no lock file here names. Python, Node and
+Swift need nothing but the language. Kotlin needs two, and `tools/check-dependencies.py` does not read them:
+
+| Dependency | What it does | Recommended | Why |
+|---|---|---|---|
+| `net.java.dev.jna:jna` 5.19 | Calls the shared library from the JVM and from Android. It holds native code of its own. | keep | It is one way for both systems. Java's own interface to C is not on Android, and JNI would be C code of this project for each platform. |
+| `org.jetbrains.kotlinx:kotlinx-serialization-json` 1.9 | Reads and writes the arguments and the answers. | keep | JetBrains owns it, and its objects keep the order of their fields. Its types are in the interface. |
+
 ## How the check holds
 
 - `tools/check-dependencies.py` compares each lock file with the tables below. A new crate, or a new

@@ -13,3 +13,6 @@ node_modules/
 .build/
 /swift/OpenKERIC.xcframework/
 /swift/Package.resolved
+.gradle/
+.kotlin/
+local.properties

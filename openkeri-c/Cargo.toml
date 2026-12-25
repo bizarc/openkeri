@@ -14,7 +14,7 @@ categories = ["external-ffi-bindings", "cryptography"]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.14.1" }
+openkeri = { path = "..", version = "0.14.2" }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]

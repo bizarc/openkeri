@@ -40,9 +40,9 @@ export default function Home() {
             Prove who signed it.
           </h1>
           <p className="mt-5 max-w-3xl text-lg leading-relaxed text-secondary">
-            openkeri is a Rust crate that implements KERI, CESR and ACDC from the specifications. A controller proves
-            and rotates an identifier with its own keys, with no registry and no ledger. A credential chains to other
-            credentials, and a verifier checks the whole chain with no keys of its own.
+            openkeri is a Rust crate for KERI, CESR and ACDC, written from the specifications. A controller holds an
+            identifier with its own keys and can rotate them, with no registry or ledger. A verifier checks a
+            credential, and every credential it depends on, with no keys.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link

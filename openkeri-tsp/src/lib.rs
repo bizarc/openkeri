@@ -37,11 +37,15 @@ mod control;
 pub mod keri;
 mod message;
 pub mod peer;
+mod relationship;
 mod vid;
 
-pub use control::{accept, decline, invite, padding, refer, Accept, Decline, Invite, Referral};
+pub use control::{
+    accept, decline, invite, padding, refer, Accept, Decline, Introduction, Invite, Referral,
+};
 pub use message::{seal, sign, Kind, Message, Payload, Receiver, Sender, Suite};
 pub use openkeri::{Error, Result};
+pub use relationship::{Event, Memory, Pending, Relationships, State, Table};
 pub use vid::{Keys, Vid};
 
 pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {

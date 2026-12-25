@@ -5,8 +5,8 @@
 use openkeri::cesr;
 use openkeri::keys::Signer;
 use openkeri_tsp::{
-    accept, decline, invite, peer, refer, seal, sign, Keys, Kind, Message, Receiver, Sender, Suite,
-    Vid,
+    accept, decline, invite, peer, refer, seal, sign, Introduction, Keys, Kind, Message, Receiver,
+    Sender, Suite, Vid,
 };
 use serde_json::Value;
 
@@ -308,7 +308,11 @@ fn each_relationship_message_is_made_again_byte_for_byte_and_its_fields_are_read
                         keys: &new.keys,
                         signers: &signers,
                     };
-                    refer(&sender, &new, &written, &to.keys, &nonce, 0, suite, &once).unwrap()
+                    let new = Introduction {
+                        signer: &new,
+                        written: &written,
+                    };
+                    refer(&sender, &new, &to.keys, &nonce, 0, suite, &once).unwrap()
                 };
                 assert_eq!(made, digest, "{name}");
                 message

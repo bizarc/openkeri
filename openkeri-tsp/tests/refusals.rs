@@ -331,7 +331,7 @@ fn the_signature_is_one_group_of_indexed_signatures_and_ends_the_message() {
     let both = format!("A{}", &one[1..]);
     refused(
         c.open(&with(&group('C', &group('K', &both)))),
-        "is not the code of a signature this stage reads",
+        "is not the code of a signature this crate reads",
     );
     let bare = c.alice.signer.sign_qb64(&cesr::to_binary(&framed).unwrap());
     refused(
@@ -595,7 +595,7 @@ fn the_payload_is_a_group_with_a_type_and_the_sender() {
         assert_eq!(kind.code(), tag);
         refused(
             payload.application(),
-            &format!("type {tag} is not read in this stage"),
+            &format!("type {tag} is not the application's"),
         );
     }
     assert_eq!(Kind::Application.code(), "XSCS");

@@ -97,43 +97,41 @@ fn named(written: &Vid) -> Result<Vid> {
     Ok(written.clone())
 }
 
+/// The identifier a referral introduces, as the one who introduces it has it.
+pub struct Introduction<'a> {
+    /// The new identifier's keys, and the signers that sign the referral for it.
+    pub signer: &'a Sender<'a>,
+    /// The new identifier in the form the receiver can resolve: the long form of a
+    /// `did:peer:4`, whose document is in it, and for any other kind the identifier itself.
+    pub written: &'a Vid,
+}
+
 /// An invite sent over the relationship between `sender` and `receiver` that introduces
 /// `new`, another identifier of the sender's: a referral, by which a second relationship is
 /// formed in parallel to the first. `new` signs the invite too, with its own keys.
 ///
-/// `written` is the new identifier in the form the receiver can resolve: the long form of a
-/// `did:peer:4`, whose document is in it, and for any other kind the identifier itself. The
-/// receiver answers with an accept from an identifier of its choice to the new one.
+/// The receiver answers with an accept from an identifier of its choice to the new one.
 pub fn refer(
     sender: &Sender,
-    new: &Sender,
-    written: &Vid,
+    new: &Introduction,
     receiver: &Keys,
     nonce: &[u8; 16],
     pad: usize,
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<(Vec<u8>, String)> {
-    if named(written)? != new.keys.vid {
+    if named(new.written)? != new.signer.keys.vid {
         return err(format!(
-            "the referral would introduce {written}, and the signers are those of {}",
-            new.keys.vid
+            "the referral would introduce {}, and the signers are those of {}",
+            new.written, new.signer.keys.vid
         ));
     }
-    make_invite(
-        sender,
-        Some((new, written)),
-        receiver,
-        nonce,
-        pad,
-        suite,
-        once,
-    )
+    make_invite(sender, Some(new), receiver, nonce, pad, suite, once)
 }
 
 fn make_invite(
     sender: &Sender,
-    new: Option<(&Sender, &Vid)>,
+    new: Option<&Introduction>,
     receiver: &Keys,
     nonce: &[u8; 16],
     pad: usize,
@@ -149,7 +147,7 @@ fn make_invite(
     let nonce = nonce_text(nonce)?;
     let path = empty()?;
     let new_vid = match new {
-        Some((_, written)) => Some(vid_text(Some(written))?),
+        Some(new) => Some(vid_text(Some(new.written))?),
         None => None,
     };
     // The digest covers the new identifier alone, or the empty list where there is none.
@@ -160,7 +158,7 @@ fn make_invite(
         &[nonce.as_str(), path.as_str(), named.as_str()].concat(),
     )?;
     let referral = match (new, &new_vid) {
-        (Some((new, _)), Some(vid)) => {
+        (Some(new), Some(vid)) => {
             let signed = cesr::to_binary(
                 &[
                     start.as_str(),
@@ -171,7 +169,7 @@ fn make_invite(
                 ]
                 .concat(),
             )?;
-            let signatures = signatures_text(new, &new.indices()?, &signed)?;
+            let signatures = signatures_text(new.signer, &new.signer.indices()?, &signed)?;
             group('J', &[vid.as_str(), signatures.as_str()].concat())?.to_string()
         }
         _ => empty()?,

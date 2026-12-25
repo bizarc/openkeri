@@ -28,6 +28,7 @@ openkeri-serve health witness.json      # asks the running service whether it is
 openkeri-serve backup witness.json witness.backup    # while it runs, or stopped
 openkeri-serve restore witness.json witness.backup   # stopped: puts the backup back
 openkeri-serve store witness.json       # lists the store: its tables and their sizes
+openkeri-serve migrate witness.json     # once, after an upgrade that changes the store's format
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
@@ -432,6 +433,16 @@ PKCS#11 module, which CI runs with SoftHSM.
 - **A store made by 0.9.0 or before is refused until it is sealed.** Stop the
   service, run `openkeri-serve seal <configuration.json>` once on the
   latest copy, and start it again.
+- **A store of an earlier format is refused until it is migrated.** A
+  version that changes what the store's file holds has a new format
+  number, and its release notes state it. Stop the service, run
+  `openkeri-serve migrate <configuration.json>` once, and start it again.
+  The command leaves a copy of the store as it was beside it
+  (`<store>.format-N`); to go back to the earlier version, before the
+  service ran on the new one, move that copy over the store. A store of a
+  later format than the binary's is refused, and no command changes that:
+  run the later version. The format has not changed since stores were
+  sealed, so no released version needs the command yet.
 - **A mailbox forgets.** A message older than the limit, or beyond a
   recipient's share, is removed from the mailbox and from the file. A
   place in a topic is never given twice, so a reader that comes back is

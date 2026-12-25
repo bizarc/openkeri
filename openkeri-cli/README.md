@@ -541,6 +541,7 @@ does not verify. A copy of a set, exported with its proof, is read as
 | command | does |
 |---|---|
 | `seal` | seals the store file as it is, beside it as `<store>.seal` |
+| `migrate` | brings the store file up to the format of this version, with a copy of it as it was beside it |
 | `backup <file>` | writes a backup of the store to `<file>`: every table, in one file |
 | `restore <file> [--forget]` | puts a backup back as the store, with its seal |
 
@@ -548,6 +549,11 @@ The store file is sealed after every write, and a file older than its
 seal is refused as rolled back (see `openkeri-store`). `seal` is for a
 store made by 0.1.1 or before, which is refused until it is sealed once,
 and for a copy put back on purpose. Seal only the latest copy.
+
+A store of an earlier format than this version's is refused until
+`migrate` is run once; one of a later format is refused, and the later
+version opens it. `migrate` leaves the store as it was beside it, as
+`<store>.format-N`, and does nothing to a store that is up to date.
 
 A backup holds what the store holds, the keeper among it, sealed or not as
 the store has it, and has the permissions of the store's file. Keep it as

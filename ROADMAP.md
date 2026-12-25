@@ -297,6 +297,14 @@ Decided by the owner on 7 December 2026.
   with `forget`; it then counts on past the highest count shown and leaves
   a mark, as etcd's restore raises its revision. No command undoes a local
   event.
+- **A store is migrated by an explicit step.** The owner decided on 25
+  December 2026 that a store of an earlier format is refused until
+  `migrate` is run, and is not changed when a later version opens it: an
+  upgrade changes no store that its operator did not ask it to, and the
+  copy taken first is there to go back to. The alternative was a store
+  that migrates itself on open. The steps are a list in `openkeri-store`,
+  made in one transaction with the new format; the format is 1, and the
+  only step is the one `seal` made for stores from before seals.
 - **What is read back from a store is held to a digest in memory.** At
   first a log read back was replayed and verified whole, and a whole log was
   the least that was kept in memory, so memory and the time of a request

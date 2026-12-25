@@ -711,7 +711,7 @@ fn migrate_with(path: &Path, steps: &[Step]) -> Result<Migrated> {
     let copy = beside(path, &format!(".format-{from}"));
     let new = beside(&copy, ".new");
     std::fs::copy(path, &new)
-        .and_then(|_| std::fs::File::open(&new)?.sync_all())
+        .and_then(|_| sync_file(&new))
         .map_err(|e| failed("copy the store before its migration", e))?;
     std::fs::rename(&new, &copy).map_err(|e| failed("move the copy into place", e))?;
     sync_directory(&copy)?;

@@ -94,7 +94,7 @@ constant-time swap by arithmetic.
 ## Secrets: the time
 
 **Result: no difference seen on Intel, Arm and Apple processors. On AMD EPYC processors three
-operations differ in some runs, by 0.4 ns or less, and the cause is not known.**
+operations differ in some runs, by 0.4 ns or less between the two classes, and the cause is known only in part.**
 
 `openkeri-timing` times two classes of input, such as one fixed key against random keys, and compares
 them with Welch's t-test. Each cell is the largest abs(t) of 7 runs of 2 seconds. A run differs
@@ -133,19 +133,44 @@ above 4.5, and the brackets say how many did.
 | `keep::hkdf_sha256` | EPYC 9V74 | 0.14 ns | 494 ns |
 | `cesr::decode` | one of two EPYC 7763 | 0.02 ns | 220 ns |
 
-A cycle of these processors takes about 0.3 ns. Two more
-measurements looked for the cause ([the first](https://github.com/bizarc/openkeri/actions/runs/51648845092),
-[the second](https://github.com/bizarc/openkeri/actions/runs/51649849634)). The second took the operation apart on an
-EPYC 9V74, in six processes:
+A cycle of these processors takes about 0.3 ns. Six more measurements took `codes::password` and SHA-1 apart.
+The first saw a difference on the EPYC 9V74 and none on an EPYC 9V45 or an Intel Xeon 8573C, and what follows is
+from the EPYC 9V74.
 
-- SHA-1 alone, in software, differs too, by about 0.1 ns. It is additions, rotations and logic, with no
-  branch and no table.
-- The class that is slower changes from one process to the next, with the same program and the same
-  keys. The largest difference there was 0.39 ns, in `codes::password`.
-- In the first, no difference was seen on an EPYC 9V45 or on an Intel Xeon 8573C.
+**The value makes the difference, and not the way it is measured.** Eight keys were timed, with 64 copies of
+each. In SHA-1 in software the keys fell into two groups, up to 0.6 ns apart, and the copies of one key agreed
+([run](https://github.com/bizarc/openkeri/actions/runs/51727622678)). A key that follows itself is no faster:
+a difference stayed when the same other key was worked on before each measurement.
 
-So the difference appears on some processors, and there in code that has no path to depend on a secret.
-**What in the processor makes it is not known.** It is reported here since it was measured.
+**The arithmetic of SHA-1 does not differ.** The compression function alone took the same time for each key
+and for each of 512 changes of one bit, to within a twentieth of a cycle, in 18 processes on six machines
+([run](https://github.com/bizarc/openkeri/actions/runs/51728538629)). The difference is there only when the whole
+digest is made, which also copies the input and the result in memory. With the processor's SHA-1 instructions
+the digest alone does not differ either, and `codes::password`, which makes an HMAC, still does.
+
+**In some processes one bit of the calculation decides the group.** In three processes, on three machines,
+the changes that moved a key to the other group were the same 20 of the 512. Those are the bits that bit 5
+of word 31 of SHA-1's message schedule is made from. In others it was a set of 34 bits, which
+no single bit of the schedule explains.
+
+**The layout of memory decides the size and the sign.** Both change from one process to the next, with the same
+program and the same keys, and when other memory is written between two calls.
+
+So on this processor a step that moves data in memory takes a little longer or shorter by a bit of the
+data: under a cycle for one SHA-1, and up to about four for one `codes::password`. The code has no branch and no address that depends on the secret (see above).
+
+**Which part of the processor does it is not known.** One candidate is a load that is run before an older
+store to the same place is done. Two tests of it settled nothing
+([run](https://github.com/bizarc/openkeri/actions/runs/51729326495)): the hosted machines refuse to turn that
+speculation off, and overwriting the stack after each call changed the difference but did not end it. The
+next step needs the processor's own event counters, which these machines do not give.
+
+The difference is a few thousandths of the time of the operation. In the clearest processes about a hundred
+timings of twenty calls each are enough to tell the two groups apart, from inside the same process. What that
+would tell an attacker about a key was not worked out, and nothing was measured from another process or over a
+network.
+
+The difference in `cesr::decode`, on one of two EPYC 7763, was not looked into again.
 
 ### Limits
 

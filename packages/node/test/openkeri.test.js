@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 // By its name, as a program that installed it does.
-import { call, callJson, OpenkeriError, Party } from "openkeri";
+import { call, callJson, OpenkeriError, Party } from "@bizarc/openkeri";
 
 const cases = JSON.parse(readFileSync(new URL("../../cases.json", import.meta.url), "utf8"));
 const by = (what) => cases.find((c) => c.what === what);

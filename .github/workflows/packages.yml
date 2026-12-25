@@ -81,7 +81,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: node
-          path: packages/node/openkeri-*.tgz
+          path: packages/node/bizarc-openkeri-*.tgz
           if-no-files-found: error
           retention-days: 7
       # From the tarball, in a project of its own, so that a file it lacks is missed.
@@ -92,7 +92,7 @@ jobs:
           cp packages/node/test/* "$RUNNER_TEMP/project/packages/node/test/"
           cd "$RUNNER_TEMP/project"
           echo '{ "private": true, "type": "module" }' > package.json
-          npm install "$GITHUB_WORKSPACE"/packages/node/openkeri-*.tgz typescript@5
+          npm install "$GITHUB_WORKSPACE"/packages/node/bizarc-openkeri-*.tgz typescript@5
           npx tsc --noEmit --strict --target es2022 --module nodenext packages/node/test/types.ts
       - uses: actions/setup-node@v4
         with:

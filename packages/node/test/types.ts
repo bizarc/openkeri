@@ -1,5 +1,5 @@
 // Compiled and not run: the declarations fit how the package is used.
-import { call, callJson, OpenkeriError, Party } from "openkeri";
+import { call, callJson, OpenkeriError, Party } from "@bizarc/openkeri";
 
 const salt: string = call("salt.new").salt;
 const text: string = callJson("salt.new", "{}");

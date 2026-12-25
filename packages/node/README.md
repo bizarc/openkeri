@@ -6,7 +6,7 @@ credentials they issue, and the checks of both. The package is
 serves each system, and it has no dependencies.
 
 ```js
-import { call } from "openkeri";
+import { call } from "@bizarc/openkeri";
 
 const { salt } = call("salt.new");
 const first = call("keep.key", { salt });
@@ -25,7 +25,7 @@ the package.
 A party keeps state: a controller, a witness, a watcher or a registrar.
 
 ```js
-import { Party } from "openkeri";
+import { Party } from "@bizarc/openkeri";
 
 const party = new Party();
 party.call("take", { stream });
@@ -48,7 +48,7 @@ In a browser, use the WebAssembly package of a
 ## Install
 
 ```sh
-npm install openkeri
+npm install @bizarc/openkeri
 ```
 
 To build it, with Rust, the `wasm32-unknown-unknown` target and wasm-pack

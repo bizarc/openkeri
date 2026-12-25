@@ -26,7 +26,7 @@ mod health;
 mod ledger;
 mod probe;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -413,6 +413,58 @@ const ASKED: u32 = 5;
 /// by name, and the observer would answer that the credential stands: this bounds for how long.
 const WHOLE: u32 = 60;
 
+/// How many credentials an observer asks a registrar for at a time where it fetches a registry
+/// whole, so that neither of them holds a large registry in memory at once.
+const PART: usize = 250;
+
+/// Fetches a registry of keripy's kind whole from a registrar, [`PART`] credentials at a time,
+/// and gives whether it came to the end.
+async fn fetch_whole(
+    client: &Client,
+    host: &Host<Observer>,
+    handler: &Arc<dyn Handler>,
+    url: &str,
+    registry: &str,
+) -> bool {
+    let mut after: Option<String> = None;
+    loop {
+        let request = http::registry_page(registry, after.as_deref(), PART);
+        let response = match client.send(url, &request).await {
+            Ok(response) if response.status == 200 => response,
+            _ => return false,
+        };
+        hand(handler, &response.body, "/");
+        let given: BTreeSet<String> = http::messages(&response)
+            .unwrap_or_default()
+            .iter()
+            .map(|message| message.event.pre().to_string())
+            .filter(|pre| pre != registry)
+            .collect();
+        // Fewer is the last part, and more the whole registry, from a registrar that does not
+        // know the question.
+        if given.len() != PART {
+            return true;
+        }
+        // The next part goes on from a credential the observer took in, and each time from a
+        // later one: a registrar cannot keep it asking with credentials nobody issued.
+        let taken = unread(host.with(|observer, _| {
+            for credential in given.iter().rev() {
+                if observer.tel.status(registry, credential)? != tel::Status::NotIssued {
+                    return Ok(Some(credential.clone()));
+                }
+            }
+            Ok(None)
+        }));
+        match taken {
+            Some(last) if after.as_ref().is_none_or(|after| last > *after) => after = Some(last),
+            // A registrar that does not know the question, with as many credentials as a part
+            // has, gives them again.
+            Some(_) => return true,
+            None => return false,
+        }
+    }
+}
+
 /// One round of an observer: from each registrar it follows, the issuers' logs first, since
 /// they anchor the registries, then the registries. The Merkle proofs of a registry of the
 /// specification come before its events, which are taken in under them.
@@ -526,15 +578,11 @@ async fn follow_round(
                 }
             }
             if issuer.is_none() || !following.whole.contains_key(&key) {
-                let request = Request::get(&format!("/query?typ=tel&reg={registry}"));
-                if let Ok(response) = client.send(&source.url, &request).await {
-                    if response.status == 200 {
-                        hand(handler, &response.body, "/");
-                        following.whole.insert(key.clone(), 0);
-                        following
-                            .due
-                            .retain(|(url, reg, _), _| (url, reg) != (&key.0, &key.1));
-                    }
+                if fetch_whole(client, host, handler, &source.url, registry).await {
+                    following.whole.insert(key.clone(), 0);
+                    following
+                        .due
+                        .retain(|(url, reg, _), _| (url, reg) != (&key.0, &key.1));
                 }
                 continue;
             }

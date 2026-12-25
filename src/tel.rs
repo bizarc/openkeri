@@ -35,6 +35,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -416,11 +417,17 @@ impl Registry {
         }
     }
 
-    /// The identifier of each credential the registry holds an event of, in order. The first
-    /// that does not read back from the store is given as an error, and ends them.
-    fn credentials(&self) -> impl Iterator<Item = Result<String>> + '_ {
-        let stored = self.past.iter().flat_map(Past::credentials);
-        self.credentials.keys().cloned().map(Ok).chain(stored)
+    /// The identifier of each credential the registry holds an event of, in order, from the
+    /// first after `after` where one is given. The first that does not read back from the store
+    /// is given as an error, and ends them.
+    fn credentials<'a>(
+        &'a self,
+        after: Option<&'a str>,
+    ) -> impl Iterator<Item = Result<String>> + 'a {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let held = self.credentials.range::<str, _>((from, Bound::Unbounded));
+        let stored = self.past.iter().flat_map(move |p| p.credentials(after));
+        held.map(|(id, _)| Ok(id.clone())).chain(stored)
     }
 
     /// A credential's events as held, its issuance and then its revocation, each with the
@@ -441,6 +448,42 @@ impl Registry {
             .iter()
             .map(|c| c.signatures.clone())
             .collect())
+    }
+}
+
+impl Registry {
+    /// The events of the credentials named as messages to send, after the management events
+    /// where `management` is set, each with the place of its anchor in the issuer's log.
+    fn replayed(
+        &self,
+        management: bool,
+        credentials: impl Iterator<Item = Result<String>>,
+        log: &Log,
+    ) -> Result<Vec<Message>> {
+        let kel = log.read(&self.issuer)?;
+        let message =
+            |event: &Event, at: u128, signatures: &[IndexedSignature]| -> Result<Message> {
+                let mut message = Message::new(event.clone(), vec![]);
+                let anchor = match &kel {
+                    Some(kel) => kel.event_at(at)?,
+                    None => None,
+                };
+                message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
+                message.witness_signatures = signatures.to_vec();
+                Ok(message)
+            };
+        let mut out = Vec::new();
+        if management {
+            for m in self.management()?.iter() {
+                out.push(message(&m.event, m.anchored_at, &m.signatures)?);
+            }
+        }
+        for id in credentials {
+            for c in self.changes(&id?)?.iter() {
+                out.push(message(&c.event, c.anchored_at, &c.signatures)?);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -548,20 +591,24 @@ impl Past {
         Ok(changes)
     }
 
-    fn credentials(&self) -> impl Iterator<Item = Result<String>> + '_ {
+    fn credentials(&self, after: Option<&str>) -> impl Iterator<Item = Result<String>> + '_ {
         let prefix = self.key(CREDENTIAL, &[""]);
-        self.book
-            .scan(INDEX, prefix, Vec::new())
-            .filter_map(|found| {
-                let parts = found.and_then(|(key, _)| store::parts(&key));
-                match parts.as_deref() {
-                    // One of its two events stands for a credential.
-                    Ok([_, _, _, number]) if number != "0" => None,
-                    Ok([_, _, credential, _]) => Some(Ok(credential.clone())),
-                    Ok(_) => Some(Err(self.malformed())),
-                    Err(e) => Some(Err(e.clone())),
-                }
-            })
+        // The key right after that of the credential's second and last event.
+        let from = after.map_or(Vec::new(), |id| {
+            let mut key = self.key(CREDENTIAL, &[id, "1"]);
+            key.push(0);
+            key
+        });
+        self.book.scan(INDEX, prefix, from).filter_map(|found| {
+            let parts = found.and_then(|(key, _)| store::parts(&key));
+            match parts.as_deref() {
+                // One of its two events stands for a credential.
+                Ok([_, _, _, number]) if number != "0" => None,
+                Ok([_, _, credential, _]) => Some(Ok(credential.clone())),
+                Ok(_) => Some(Err(self.malformed())),
+                Err(e) => Some(Err(e.clone())),
+            }
+        })
     }
 
     fn put_managed(&self, sn: u128, order: u64, managed: &Managed) {
@@ -1288,30 +1335,28 @@ impl Registries {
         let Some(held) = self.registry(registry)? else {
             return Ok(Vec::new());
         };
-        let kel = log.read(&held.issuer)?;
-        let message =
-            |event: &Event, at: u128, signatures: &[IndexedSignature]| -> Result<Message> {
-                let mut message = Message::new(event.clone(), vec![]);
-                let anchor = match &kel {
-                    Some(kel) => kel.event_at(at)?,
-                    None => None,
-                };
-                message.seal_source = anchor.map(|anchor| (at, anchor.said().to_string()));
-                message.witness_signatures = signatures.to_vec();
-                Ok(message)
-            };
-        let mut out = Vec::new();
-        for m in held.management()?.iter() {
-            out.push(message(&m.event, m.anchored_at, &m.signatures)?);
+        match credential {
+            Some(named) => held.replayed(true, std::iter::once(Ok(named.to_string())), log),
+            None => held.replayed(true, held.credentials(None), log),
         }
-        let named = credential.map(|named| Ok(named.to_string()));
-        let all = held.credentials().filter(|_| credential.is_none());
-        for id in named.into_iter().chain(all) {
-            for c in held.changes(&id?)?.iter() {
-                out.push(message(&c.event, c.anchored_at, &c.signatures)?);
-            }
-        }
-        Ok(out)
+    }
+
+    /// A part of what [`Registries::replay`] gives for a whole registry, which grows with the
+    /// registry: the events of at most `limit` credentials, in the order of their identifiers,
+    /// from the first after `after`. The management events come first where `after` is left out.
+    /// Nothing where the registry is not held, and no messages where no credential is left.
+    pub fn replay_page(
+        &self,
+        registry: &str,
+        after: Option<&str>,
+        limit: usize,
+        log: &Log,
+    ) -> Result<Option<Vec<Message>>> {
+        let Some(held) = self.registry(registry)? else {
+            return Ok(None);
+        };
+        let page = held.credentials(after).take(limit);
+        held.replayed(after.is_none(), page, log).map(Some)
     }
 
     /// Where a credential stands in a registry. An error where the store does not give what it

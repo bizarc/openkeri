@@ -498,6 +498,16 @@ fn observer_answers(o: &Observer) -> Answers {
             }
         }
         out.say(format!("{id} replay"), o.replay(&id, None));
+        let mut after = None;
+        for part in 0.. {
+            let page = o.tel.replay_page(&id, after.as_deref(), 2, &o.log);
+            let page = out.say(format!("{id} part {part}"), page);
+            let last = page.flatten().and_then(|p| p.last().cloned());
+            match last.map(|m| m.event.pre().to_string()) {
+                Some(credential) if credential != id => after = Some(credential),
+                _ => break,
+            }
+        }
         for n in 0..70 {
             let td = format!("ECredential{n:033}");
             let status = out.say(format!("{id} {td} status"), o.tel.status(&id, &td));
@@ -1221,5 +1231,74 @@ fn a_request_for_the_end_of_a_long_log_reads_no_more_than_for_a_short_one() {
     println!("records read, of 40 events {short:?}, of 800 {long:?}");
     for (what, reads) in ["seen", "numbered", "state", "seal"].iter().zip(long) {
         assert!(reads <= 60, "{what} reads {reads} records of 800 events");
+    }
+}
+
+/// What requests about one credential of a registry of `credentials` read of the store: the
+/// events of one it holds, of one it does not, and of a part of the registry.
+fn registry_reads(credentials: usize) -> [usize; 3] {
+    let store = Counted::default();
+    let open = |s: &Counted| Observer::open_through(s, 2);
+    let mut o = Stored::open(store.clone(), open).unwrap();
+    let key = signer(1);
+    let icp = incept(&Inception::single(
+        &key.public_key(),
+        &key_digest(&key.public_key()),
+    ))
+    .unwrap();
+    let pre = icp.pre().to_string();
+    let vcp = tel::registry_incept(&pre, "A9XfpxIl1LcIkMhUSCCC8fgvkuX8gG9xK3SM-S8a8Y_U").unwrap();
+    let registry = vcp.pre().to_string();
+    let named = |n: usize| format!("ECredential{n:033}");
+    let issued = (0..credentials).map(|n| tel::issue(&named(n), &registry, DT).unwrap());
+    let signed = |e: Event| {
+        let signature = key.sign_indexed(&e.raw, 0);
+        Message::new(e, vec![signature])
+    };
+    let mut last = icp.said().to_string();
+    o.update(|o| o.log.receive(signed(icp), Source::Remote))
+        .unwrap()
+        .unwrap();
+    for (n, event) in std::iter::once(vcp).chain(issued).enumerate() {
+        let anchor = seal(event.pre(), event.sn().unwrap(), event.said());
+        let ixn = interact(&pre, n as u128 + 1, &last, vec![anchor]).unwrap();
+        last = ixn.said().to_string();
+        let mut message = Message::new(event, vec![]);
+        message.seal_source = Some((n as u128 + 1, last.clone()));
+        o.update(|o| {
+            o.log.receive(signed(ixn), Source::Remote).unwrap();
+            assert_eq!(o.take(message).unwrap(), tel::Outcome::Accepted);
+        })
+        .unwrap();
+    }
+    drop(o);
+    let mut o = Stored::open(store.clone(), open).unwrap();
+    let mut cost = |request: http::Request, events: usize| {
+        store.1.store(0, std::sync::atomic::Ordering::Relaxed);
+        let answer = o
+            .update(|o| http::observer(o, &mut Endpoints::new(), &mut Mailbox::new(), &request, DT))
+            .unwrap();
+        assert_eq!(http::messages(&answer).unwrap().len(), events);
+        store.1.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let one = |n| http::Request::get(&format!("/query?typ=tel&reg={registry}&vcid={}", named(n)));
+    [
+        cost(one(credentials / 2), 2),
+        cost(one(credentials), 1),
+        cost(http::registry_page(&registry, Some(&named(3)), 2), 2),
+    ]
+}
+
+/// The load run of 25 December 2026: a lookup of one credential read the whole registry, and
+/// became slower with each credential issued.
+#[test]
+fn a_request_for_a_credential_reads_no_more_of_a_large_registry_than_of_a_small_one() {
+    let (small, large) = (registry_reads(40), registry_reads(800));
+    println!("records read, of 40 credentials {small:?}, of 800 {large:?}");
+    for (what, reads) in ["held", "not held", "part"].iter().zip(large) {
+        assert!(
+            reads <= 80,
+            "{what} reads {reads} records of 800 credentials"
+        );
     }
 }

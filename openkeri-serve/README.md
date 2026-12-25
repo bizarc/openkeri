@@ -176,7 +176,9 @@ In short:
 - a witness also takes the registry events its issuers send, and answers
   `GET /query?typ=tel&reg=&vcid=` and keripy's `tels` query for them;
 - a registrar and an observer: `GET /query?typ=tel&reg=&vcid=` for a
-  registry of keripy's kind, `GET /registry/{rd}` and `PUT /registry` for
+  registry of keripy's kind, or `GET /query?typ=tel&reg=&limit=&after=`
+  for at most `limit` of its credentials, in the order of their
+  identifiers, from the one after `after`, `GET /registry/{rd}` and `PUT /registry` for
   one of the ACDC specification, and `GET` and `PUT` of
   `/registry/{rd}/proofs` for the Merkle proofs of its events, which an
   observer fetches before the events;

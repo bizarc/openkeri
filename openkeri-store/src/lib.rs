@@ -136,6 +136,15 @@ pub fn seal_path(path: impl AsRef<Path>) -> PathBuf {
     beside(path.as_ref(), ".seal")
 }
 
+/// Syncs the file at `path`. It is opened to be written, which Windows asks of a file that is
+/// synced.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
 /// Syncs the directory that holds `path`, so that a file moved into it is kept.
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -530,9 +539,7 @@ pub fn restore(
         }
         write.commit().map_err(|e| failed("commit a write", e))?;
     }
-    std::fs::File::open(&new)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| failed("sync the store", e))?;
+    sync_file(&new).map_err(|e| failed("sync the store", e))?;
     // The seal first: a stop between the two leaves the older file behind its seal, which is
     // refused, and the backup is put back again.
     Seal {
@@ -1052,9 +1059,7 @@ impl File {
         std::fs::metadata(&self.path)
             .and_then(|store| std::fs::set_permissions(&new, store.permissions()))
             .map_err(|e| failed("limit the backup as the store is", e))?;
-        std::fs::File::open(&new)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| failed("sync the backup", e))?;
+        sync_file(&new).map_err(|e| failed("sync the backup", e))?;
         std::fs::rename(&new, to).map_err(|e| failed("move the backup into place", e))?;
         sync_directory(to)?;
         Ok(commits)

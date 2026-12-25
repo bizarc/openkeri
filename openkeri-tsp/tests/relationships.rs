@@ -1310,6 +1310,20 @@ fn a_did_peer_is_introduced_by_its_long_form_and_known_by_its_short_form_after()
     refused(bob.take(&alice, &direct), why);
     assert_eq!(bob.state(&alice), held);
 
+    // Keys that the caller has under the long form change none of this: the sender is its
+    // short form all the same, and the long form is read where it was before and no further.
+    let opened = parsed
+        .open(&introduced, Some(&bob.party.receiver()))
+        .unwrap();
+    assert_eq!(opened.sender, alice.party.keys.vid);
+    let parsed_direct = Message::parse(&direct).unwrap();
+    refused(parsed_direct.open(&introduced, None).map(|_| ()), why);
+    let event = bob
+        .table
+        .receive(&parsed_direct, &introduced, &bob.party.receiver());
+    refused(event, why);
+    assert_eq!(bob.state(&alice), held);
+
     // Bob's accept may introduce him the same way, and Alice keeps him under his short form.
     let encryption = bob.party.keys.encryption.clone().unwrap();
     let long = peer::long_form(&bob.party.signer.public_key(), &encryption, "tsp://").unwrap();

@@ -514,10 +514,13 @@ impl Message {
         nested: bool,
     ) -> Result<Payload> {
         sender.check()?;
-        // The envelope may name the sender by the form that introduces it (the text, under "VID Syntax"): the
-        // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
-        let introduced = sender.vid != self.sender;
-        if introduced && !introduces(&self.sender, &sender.vid) {
+        // The envelope may name the sender by the form that introduces it (the text, under
+        // "VID Syntax"): the long form of a `did:peer:4`. The identifier is the short form,
+        // whichever of the two the envelope has, and whichever the caller's keys are under.
+        let short = |vid: &Vid| crate::control::named(vid).unwrap_or_else(|_| vid.clone());
+        let from = short(&sender.vid);
+        let introduced = short(&self.sender) != self.sender;
+        if short(&self.sender) != from || (introduced && !introduces(&self.sender, &from)) {
             return err(format!(
                 "the message is from {}, and the keys are those of {}",
                 self.sender, sender.vid
@@ -577,7 +580,7 @@ impl Message {
             head: self.head.clone(),
             tag,
             kind: *kind,
-            sender: sender.vid.clone(),
+            sender: from,
             written: self.sender.clone(),
             receiver: self.receiver.clone(),
             suite: self.suite(),

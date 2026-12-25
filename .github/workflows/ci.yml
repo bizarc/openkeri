@@ -2046,7 +2046,7 @@ jobs:
           cd "$RUNNER_TEMP/tsp"
           cargo build --locked -p tsp_sdk --example openkeri_exchange
 
-      - name: tsp_sdk makes its identifiers, its messages and two invites
+      - name: tsp_sdk makes its identifiers, its messages, two invites, a nested invite and a routed message
         run: |
           mkdir -p target
           cd "$RUNNER_TEMP/tsp"
@@ -2055,10 +2055,10 @@ jobs:
       - name: This crate reads what tsp_sdk wrote
         run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads_tsp_sdks_file
 
-      - name: This crate writes its messages, its answers to the invites and an invite of its own
+      - name: This crate writes its messages, its answers, its own invites and its routed message, and sends tsp_sdk's routed one on
         run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_writes
 
-      - name: tsp_sdk reads what this crate wrote, and answers
+      - name: tsp_sdk reads what this crate wrote, answers, and sends this crate's routed message on
         run: |
           cd "$RUNNER_TEMP/tsp"
           cargo run --locked -p tsp_sdk --example openkeri_exchange -- check "$OPENKERI_TSP_THEIRS" "$OPENKERI_TSP_OURS" "$OPENKERI_TSP_ANSWERS"

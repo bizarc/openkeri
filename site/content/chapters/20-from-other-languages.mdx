@@ -1,7 +1,74 @@
 ---
 title: "Call openkeri from other languages"
-description: "Make the first call of chapter 1 from C, Python, Node and Swift."
-status: planned
+description: "One function, the name of an operation and its arguments as JSON, called from C and from Python, with the same answers."
 ---
 
-The whole crate is one function over JSON. This chapter will make the first call of chapter 1 from C with `openkeri-c`, and from each language that has a package. [Packages for other languages](/reference/packages/) lists the packages today and says which are published.
+## One function
+
+The browser steps of the first part call one function: `call(operation, arguments)`. Each operation takes JSON and answers in JSON, so a language needs to bind one function and no types.
+
+The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python and Swift hold that library. The package for Node holds the WebAssembly build that the browser steps run.
+
+<Note>
+`openkeri-c` and the packages are in the repository, and **none of them is published yet**. This chapter builds from a clone. The [packages page](/reference/packages/) says where each one stands.
+</Note>
+
+## The session
+
+<Session name="ch20_from_other_languages" />
+
+### C
+
+The header declares three functions. `openkeri_call` takes the name of an operation and its arguments, both as text, and gives the answer as text. `openkeri_free` wipes an answer and frees it. `openkeri_version` gives the version of the library.
+
+The program `call.c` is one call. The session runs it four times to make an identifier, as chapter 2 did: a key from a salt, the key after it, the digest of that key, and the inception.
+
+The answers that hold a `seed` hold a secret. The salt here is fixed and public, so these seeds protect nothing. `openkeri_free` wipes each answer for that reason, and a caller uses it in place of `free`.
+
+An operation that is refused answers too: `ok` is false, and `error` says why. The function does not return `NULL` and does not stop the program.
+
+### Python
+
+The package is one module with the library beside it. `openkeri.call` takes the arguments by name and gives a `dict`. A refusal raises `OpenkeriError`.
+
+The program makes the same calls from the same salt, and prints the same identifier as the C program: `EMK4tv9v95_3Eve0Vx2F-PrpQsakOgXT9y6Gmev8RIDV`.
+
+A `Party` keeps state, as the parties of the browser steps do. The one here is a verifier. It takes in the signed inception, and then holds the identifier at sequence number 0.
+
+## Node and Swift
+
+The packages for Node and Swift have the same two parts: `call`, and a `Party`. The session does not run them. In Node:
+
+```js
+import { call } from "openkeri";
+
+const { salt } = call("salt.new");
+const first = call("keep.key", { salt });
+```
+
+In Swift:
+
+```swift
+import OpenKERI
+
+let salt = try OpenKERI.call("salt.new")["salt"]!
+let first = try OpenKERI.call("keep.key", ["salt": salt])
+```
+
+The pages of the packages give the rest: [Python](/reference/packages/python/), [Node](/reference/packages/node/) and [Swift](/reference/packages/swift/). A package for Kotlin is not in the repository yet.
+
+## The same answers in each language
+
+A digest is taken over the bytes of a text, so two languages that write one field in another order get two identifiers. The file `packages/cases.json` holds calls and the exact text that each one answers. The tests of each package make those calls and compare the answers.
+
+Each page says what its language does to the order of fields, to threads, and to secrets in memory. Read it before you keep a seed in a string.
+
+## What you ran
+
+- A C program of one call, linked with the shared library.
+- An identifier made in C, one operation at a time.
+- The same identifier made in Python, with the package.
+- A refusal, as an answer in C and as an exception in Python.
+- A party in Python that takes the inception in.
+
+This is the last chapter. The [reference](/reference/) lists every module, every operation and every crate.

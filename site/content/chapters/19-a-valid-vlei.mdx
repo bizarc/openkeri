@@ -31,7 +31,7 @@ The sample does not build this chain step by step. It takes the chain that the t
 
 ### The verifier names the root
 
-`Policy::new` takes the roots that the verifier trusts. A root is two things: the root identifier, and the external identifiers under it that may issue a QVI's credential. The verifier names both. The root delegates other identifiers too, and no log tells them apart. The crate holds no list of trusted identifiers.
+`Policy::new` takes the roots that the verifier trusts. A root is two things: the root identifier, and the external identifiers under it that may issue a QVI's credential. The verifier names both. The root delegates other identifiers too, and a log does not show which is which. The crate holds no list of trusted identifiers.
 
 ### The verdict
 

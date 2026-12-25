@@ -27,6 +27,7 @@ openkeri-serve witness witness.json     # runs until SIGINT or SIGTERM, then clo
 openkeri-serve health witness.json      # asks the running service whether it is healthy
 openkeri-serve backup witness.json witness.backup    # while it runs, or stopped
 openkeri-serve restore witness.json witness.backup   # stopped: puts the backup back
+openkeri-serve store witness.json       # lists the store: its tables and their sizes
 openkeri-serve seal witness.json        # once, for a store made by 0.9.0 or before
 ```
 
@@ -289,6 +290,35 @@ is kept is for whoever runs the service.
   older copy refused before anything is served. The binary has no setting
   for it, since a configuration file does not change as the store does.
 
+## What the store holds
+
+`openkeri-serve store <configuration.json>` lists the store: its
+identifier, its count of commits, the bytes of its file, and each table
+with its entries, the bytes of its keys and values (`stored`), and the
+bytes of the file's pages it takes (`bytes`).
+
+```
+store    witness.redb
+id       28a2ea37e9803d7e3c26f05ddd98b822
+commits  2
+file     73728 bytes
+
+table           entries        stored         bytes
+bada.record           2          1273          4096
+bada.tree             2           294          4096
+kel.own               1            45          4096
+```
+
+That is a witness that has just started, with its two URLs signed. The
+service that runs from the configuration reads its store, in one
+transaction and without stopping, as it makes a backup: on the socket
+beside the store, on Unix. Where no service runs, the command reads the
+file. Every page of every table is read, so a large store takes as long to
+list as to back up. The file is larger than its tables together: it keeps
+the pages that were freed, and the pages of redb's own records. The size
+of the file alone is among the counters, `openkeri_store_bytes`, and costs
+nothing to read.
+
 ## Counters
 
 With `metrics` set to an address, `GET /metrics` there gives the service's
@@ -308,6 +338,7 @@ no dashboards. Each line has the label `service`.
 | `openkeri_escrowed` | `log` | messages held until what they lack arrives |
 | `openkeri_ledger_due` | | entries the ledger does not hold for good yet: ledger |
 | `openkeri_store_commits` | `store`, the store's identifier | commits the store holds. It never falls: a lower count is an older copy of the store ([above](#an-older-copy-of-the-store-and-its-seal)) |
+| `openkeri_store_bytes` | | bytes the store's file takes. It grows and never shrinks: pages that were freed are used again, and stay in the file |
 | `openkeri_store_restores` | | times the store was put back from a backup with `--forget` |
 
 Events of a registry of the ACDC specification have no counter of their

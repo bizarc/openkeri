@@ -10,7 +10,7 @@ use openkeri::event::{incept, interact, Event, Inception, Message};
 use openkeri::http::Request;
 use openkeri::keys::{key_digest, Signer};
 use openkeri_net::Client;
-use openkeri_serve::{backup, control_path, new_key, restore, run, Config, Kind, Running};
+use openkeri_serve::{backup, control_path, listing, new_key, restore, run, Config, Kind, Running};
 use serde_json::json;
 
 /// A directory with a short name: a Unix socket's path is at most about 100 bytes.
@@ -256,4 +256,62 @@ async fn an_older_copy_is_refused_at_a_known_position() {
     settings.known = Some(known);
     let refused = run(Kind::Witness, &settings).await.err().unwrap().0;
     assert!(refused.contains("rolled back with its seal"), "{refused}");
+}
+
+/// Items 3 and 4: a service gives the size of its store's file among its counters, and lists
+/// its store, running and stopped: the position, the file, and each table.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_lists_its_store_and_counts_its_size() {
+    let dir = scratch();
+    let settings = config(&dir);
+    let file = dir.join("config.json").to_str().unwrap().to_string();
+    let running = run(Kind::Witness, &settings).await.unwrap();
+    post(&running, &events()[0]).await;
+
+    let bytes = counter(&running, "openkeri_store_bytes{").await;
+    assert_eq!(bytes, std::fs::metadata(&settings.store).unwrap().len());
+
+    // From the running service, on Unix, where it has a socket.
+    if cfg!(unix) {
+        let listed = listing(&settings).unwrap();
+        assert_eq!(listed.position, running.position().unwrap());
+        assert_eq!(listed.file, bytes);
+        assert_eq!(listed.restores, 0);
+        assert!(listed.tables.iter().any(|table| table.entries > 0));
+        let printed = binary(vec!["store".into(), file.clone()]).await;
+        assert!(printed.status.success(), "{}", text(&printed.stderr));
+        let printed = text(&printed.stdout);
+        assert!(
+            printed.contains(&format!("id       {}", listed.position.id)),
+            "{printed}"
+        );
+        assert!(
+            printed.contains(&format!("commits  {}", listed.position.commits)),
+            "{printed}"
+        );
+        for table in &listed.tables {
+            let row = printed
+                .lines()
+                .find(|line| line.split_whitespace().next() == Some(table.name.as_str()))
+                .unwrap_or_else(|| panic!("no row for {} in:\n{printed}", table.name));
+            let columns: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(columns[1], table.entries.to_string());
+            assert_eq!(columns[3], table.bytes.to_string());
+        }
+    }
+    let position = running.position().unwrap();
+    running.stop().await;
+
+    // From the file, with no service on it.
+    let listed = listing(&settings).unwrap();
+    assert_eq!(listed.position, position);
+    let names: Vec<&str> = listed
+        .tables
+        .iter()
+        .map(|table| table.name.as_str())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    assert!(listed.file >= listed.tables.iter().map(|table| table.bytes).sum::<u64>());
 }

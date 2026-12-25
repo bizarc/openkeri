@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use openkeri_serve::{backup, new_key, probe, restore, run, Config, Kind};
+use openkeri_serve::{backup, listing, new_key, probe, restore, run, Config, Kind};
 
 const USAGE: &str = "\
 openkeri-serve: runnable KERI services
@@ -27,6 +27,11 @@ openkeri-serve: runnable KERI services
       nothing here shows to be the latest, is put back only with --forget:
       what the store took after the backup is given up. Tell a witness's
       controllers before that.
+
+  openkeri-serve store <configuration.json>
+      Lists the store: its identifier, its count of commits, the size of its
+      file, and each table with its entries and bytes. The service that runs
+      from the configuration on this host reads it, without stopping.
 
   openkeri-serve health <configuration.json>
       Asks the service that runs from the configuration on this host whether it
@@ -58,6 +63,7 @@ async fn main() -> ExitCode {
         ["restore", path, from, "--forget"] | ["restore", "--forget", path, from] => {
             put_back(path, from, true)
         }
+        ["store", path] => list(path),
         ["health", path] => Config::read(path).and_then(|config| probe(&config)),
         [service, path] => match Kind::named(service) {
             Some(kind) => serve(kind, path).await,
@@ -104,6 +110,38 @@ fn back_up(path: &str, to: &str) -> openkeri::Result<()> {
         "backed up {} at {commits} commits: {to}",
         config.store.display()
     );
+    Ok(())
+}
+
+/// Lists the store a configuration names.
+fn list(path: &str) -> openkeri::Result<()> {
+    let config = Config::read(path)?;
+    let listing = listing(&config)?;
+    println!("store    {}", config.store.display());
+    println!("id       {}", listing.position.id);
+    println!("commits  {}", listing.position.commits);
+    println!("file     {} bytes", listing.file);
+    if listing.restores > 0 {
+        println!("restores {}", listing.restores);
+    }
+    let wide = listing
+        .tables
+        .iter()
+        .map(|table| table.name.len())
+        .chain(["table".len()])
+        .max()
+        .unwrap_or(0);
+    println!();
+    println!(
+        "{:wide$}  {:>10}  {:>12}  {:>12}",
+        "table", "entries", "stored", "bytes"
+    );
+    for table in &listing.tables {
+        println!(
+            "{:wide$}  {:>10}  {:>12}  {:>12}",
+            table.name, table.entries, table.stored, table.bytes
+        );
+    }
     Ok(())
 }
 

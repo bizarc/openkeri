@@ -68,6 +68,10 @@ let outcome = log.update(|log| log.process(message))??;
   host or a database, and opens with it, has an older copy of the file and
   its seal refused. The crate keeps no such record: where it is kept, and
   how often, is for the program that runs the store.
+- **Listed.** `File::bytes` gives the size of the file, and
+  `File::listing` each table with its entries, the bytes of its keys and
+  values, and the bytes of the pages it takes, all from one transaction.
+  A listing reads every page.
 - **One process at a time.** A second open of a file fails while the first
   is held. Clones of a `File` share it inside one process, and
   `openkeri::store::Scoped` gives each holder tables of its own.

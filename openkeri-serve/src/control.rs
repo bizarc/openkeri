@@ -1,14 +1,16 @@
-//! What the operator asks of a running service from its own host: a backup of its store.
+//! What the operator asks of a running service from its own host: a backup of its store, and
+//! a listing of it.
 //!
 //! A store is held by one process, so a second one cannot read it while the service runs. The
 //! service listens on a Unix socket beside its store, the name with `.control` added, which
-//! only the user it runs as can open, and makes the backup itself. `openkeri-serve backup`
-//! asks there, and where no service runs it opens the store.
+//! only the user it runs as can open, and reads its store itself. `openkeri-serve backup` and
+//! `openkeri-serve store` ask there, and where no service runs they open the store.
 
 use std::path::{Path, PathBuf};
 
 use openkeri::{Error, Result};
-use openkeri_store::{File, PutBack};
+use openkeri_store::{File, Position, PutBack, TableSize};
+use serde_json::{json, Value};
 
 use crate::{failed, Config};
 
@@ -30,9 +32,23 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 /// runs, the store is opened here.
 pub fn backup(config: &Config, to: impl AsRef<Path>) -> Result<u64> {
     let to = absolute(to.as_ref())?;
+    let to = to
+        .to_str()
+        .ok_or_else(|| Error(format!("{} is not a path in UTF-8", to.display())))?;
+    let answer = asked(config, &json!({"backup": to}))?;
+    answer["commits"].as_u64().ok_or_else(unread)
+}
+
+fn unread() -> Error {
+    Error("the service's answer was not read".into())
+}
+
+/// Asks the service that runs on the store for `request`, or answers it here from the store
+/// where no service runs.
+fn asked(config: &Config, request: &Value) -> Result<Value> {
     #[cfg(unix)]
-    if let Some(commits) = unix::ask(&control_path(&config.store), &to)? {
-        return Ok(commits);
+    if let Some(answer) = unix::ask(&control_path(&config.store), request)? {
+        return Ok(answer);
     }
     if !config.store.exists() {
         return Err(Error(format!(
@@ -40,7 +56,82 @@ pub fn backup(config: &Config, to: impl AsRef<Path>) -> Result<u64> {
             config.store.display()
         )));
     }
-    File::open(&config.store)?.backup(&to)
+    answer(&File::open(&config.store)?, request)
+}
+
+/// What a store answers to a request of the operator's.
+fn answer(file: &File, request: &Value) -> Result<Value> {
+    if let Some(to) = request["backup"].as_str() {
+        if !Path::new(to).is_absolute() {
+            return Err(Error("a backup is asked for at an absolute path".into()));
+        }
+        return Ok(json!({"commits": file.backup(to)?}));
+    }
+    if request["list"] == true {
+        let position = file.position()?;
+        let tables: Vec<Value> = file
+            .listing()?
+            .into_iter()
+            .map(|table| {
+                json!({
+                    "name": table.name,
+                    "entries": table.entries,
+                    "stored": table.stored,
+                    "bytes": table.bytes,
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "id": position.id,
+            "commits": position.commits,
+            "file": file.bytes()?,
+            "restores": file.restored()?.map_or(0, |mark| mark.times),
+            "tables": tables,
+        }));
+    }
+    Err(Error("the request is not one this version knows".into()))
+}
+
+/// A store as its service lists it ([`listing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The store's identifier and its count of commits.
+    pub position: Position,
+    /// The bytes of the store's file.
+    pub file: u64,
+    /// How many times the store was put back from a backup with `forget`.
+    pub restores: u64,
+    /// Each table, in the order of the names.
+    pub tables: Vec<TableSize>,
+}
+
+/// Lists the store that `config` names: its position, the size of its file, and each table
+/// with how much it holds, all of one state. The service that runs on the store reads it,
+/// without stopping; where none runs, the store is opened here. Every page is read.
+pub fn listing(config: &Config) -> Result<Listing> {
+    let answer = asked(config, &json!({"list": true}))?;
+    let count = |value: &Value| value.as_u64().ok_or_else(unread);
+    Ok(Listing {
+        position: Position {
+            id: answer["id"].as_str().ok_or_else(unread)?.to_string(),
+            commits: count(&answer["commits"])?,
+        },
+        file: count(&answer["file"])?,
+        restores: count(&answer["restores"])?,
+        tables: answer["tables"]
+            .as_array()
+            .ok_or_else(unread)?
+            .iter()
+            .map(|table| {
+                Ok(TableSize {
+                    name: table["name"].as_str().ok_or_else(unread)?.to_string(),
+                    entries: count(&table["entries"])?,
+                    stored: count(&table["stored"])?,
+                    bytes: count(&table["bytes"])?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    })
 }
 
 /// Puts the backup at `from` back as the store that `config` names
@@ -72,8 +163,9 @@ mod unix {
     /// How long a request may take to arrive, and its answer to be taken.
     const PATIENCE: Duration = Duration::from_secs(5);
 
-    /// The most of a request or an answer that is read: one line.
-    const LINE: u64 = 64 * 1024;
+    /// The most of a request or an answer that is read: one line. A listing has about 100
+    /// bytes for each table.
+    const LINE: u64 = 4 * 1024 * 1024;
 
     /// Removes the socket when the service stops.
     struct Bound(PathBuf);
@@ -127,18 +219,15 @@ mod unix {
         stream.set_read_timeout(Some(PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let request: Value = serde_json::from_str(&line(stream)?).unwrap_or(Value::Null);
-        let answer = match request["backup"].as_str() {
-            Some(to) if Path::new(to).is_absolute() => match file.backup(to) {
-                Ok(commits) => json!({"commits": commits}),
-                Err(error) => json!({"error": error.0}),
-            },
-            _ => json!({"error": "the request is {\"backup\": an absolute path}"}),
+        let answer = match super::answer(file, &request) {
+            Ok(answer) => answer,
+            Err(error) => json!({"error": error.0}),
         };
         stream.write_all(format!("{answer}\n").as_bytes())
     }
 
-    /// Asks the service at `socket` for a backup to `to`. `None` where no service listens.
-    pub(super) fn ask(socket: &Path, to: &Path) -> Result<Option<u64>> {
+    /// Asks the service at `socket`. `None` where no service listens.
+    pub(super) fn ask(socket: &Path, request: &Value) -> Result<Option<Value>> {
         use std::io::ErrorKind::{ConnectionRefused, NotFound};
         let mut stream = match UnixStream::connect(socket) {
             Ok(stream) => stream,
@@ -146,19 +235,15 @@ mod unix {
             Err(e) => return Err(failed(&format!("no connection to {}", socket.display()), e)),
         };
         let lost = |e| failed("the service did not answer", e);
-        let to = to
-            .to_str()
-            .ok_or_else(|| Error(format!("{} is not a path in UTF-8", to.display())))?;
         stream
-            .write_all(format!("{}\n", json!({"backup": to})).as_bytes())
+            .write_all(format!("{request}\n").as_bytes())
             .map_err(lost)?;
-        // The answer comes when the backup is made, however long that takes.
+        // The answer comes when the store is read, however long that takes.
         let answer: Value = serde_json::from_str(&line(&stream).map_err(lost)?)
             .map_err(|e| failed("the service's answer was not read", e))?;
-        match (answer["commits"].as_u64(), answer["error"].as_str()) {
-            (Some(commits), _) => Ok(Some(commits)),
-            (None, Some(error)) => Err(Error(error.to_string())),
-            _ => Err(Error("the service's answer was not read".into())),
+        match answer["error"].as_str() {
+            Some(error) => Err(Error(error.to_string())),
+            None => Ok(Some(answer)),
         }
     }
 }

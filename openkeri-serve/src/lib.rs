@@ -60,7 +60,7 @@ use health::{goes_on, writes, Admission, Check, Measure, Metrics, Observed, Size
 use ledger::Shared;
 
 pub use config::{Config, Kind, Source};
-pub use control::{backup, control_path, restore};
+pub use control::{backup, control_path, listing, restore, Listing};
 pub use ledger::FileLedger;
 pub use probe::probe;
 

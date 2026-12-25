@@ -1,0 +1,3 @@
+# keripy's development branch at the commit the ML-DSA-65 experiment is held to. No release of
+# keripy has the ML-DSA codes, so the commit is named and the package is not taken from PyPI.
+keri @ git+https://github.com/WebOfTrust/keripy@6cef2311b7848f83cdecef44c9dfd174161e4408

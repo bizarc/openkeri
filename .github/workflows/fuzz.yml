@@ -99,6 +99,45 @@ jobs:
           path: fuzz.tar.gz
           retention-days: 3
 
+  # The ML-DSA-65 experiment (roadmap row K25), which the targets above are built without:
+  # `cesr_primitive` built with the feature and the flag, and run from seeds that hold a key, a
+  # signature and indexed signatures of the experiment's codes.
+  unstable:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg openkeri_unstable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ"
+      - name: Build the target with the experiment
+        working-directory: fuzz
+        run: |
+          cargo +"$NIGHTLY" fuzz build -O --sanitizer address --features ml-dsa cesr_primitive
+          # The algorithm's name is in the target only where the flag reached its build.
+          grep -q "ML-DSA-65" target/x86_64-unknown-linux-gnu/release/cesr_primitive
+      - name: Seed the corpus
+        working-directory: fuzz
+        run: cargo +"$NIGHTLY" run --locked --release --features ml-dsa --example seed
+      - name: Fuzz cesr_primitive with the experiment
+        working-directory: fuzz
+        run: |
+          mkdir -p artifacts/unstable
+          target/x86_64-unknown-linux-gnu/release/cesr_primitive corpus/cesr_primitive \
+            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=10 -max_len=65536 \
+            -artifact_prefix=artifacts/unstable/ -print_final_stats=1
+      - name: Keep what it found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finding-unstable-cesr_primitive
+          path: fuzz/artifacts/unstable/
+          if-no-files-found: ignore
+          retention-days: 30
+
   run:
     needs: build
     runs-on: ubuntu-latest

@@ -19,7 +19,34 @@
 //! of the RFC's private key ([`Signer::new`]). The seed code `K` holds 56
 //! bytes, and neither the specification nor keripy says how 56 bytes become
 //! that key, so a `K` primitive is carried and makes no signer.
-
+//!
+//! # ML-DSA-65: an experiment, outside the version guarantees
+//!
+//! A build given both the feature `ml-dsa` and `--cfg openkeri_unstable` has a fifth
+//! algorithm, ML-DSA-65 of FIPS 204:
+//!
+//! | algorithm | seed | key (transferable, not) | signature | indexed signature |
+//! |---|---|---|---|---|
+//! | ML-DSA-65 | `2AAC` | `2AAE`, `2AAD` | `1AAV` | `0G`, `0H`, `3G`, `3H` |
+//!
+//! **The codes are provisional.** They are those of keripy's development branch (2.1.0-dev4,
+//! commit `6cef2311b7`). The CESR specification's tables have none of them and no release of
+//! keripy has them; they have moved four times since August 2026 and may move again. A change
+//! of them here is not a breaking change of this crate. An event on such a key is read today
+//! by this crate with the flag and by keripy's development branch, and by nothing else: do not
+//! make an identifier with one that is meant to last.
+//!
+//! Every other build refuses the codes, as it refuses any code its table does not have. The
+//! flag is a `--cfg` beside the feature so that only whoever builds the final program can give
+//! it (`RUSTFLAGS="--cfg openkeri_unstable"`): Cargo joins the features that every crate of a
+//! build asks for, and no dependency can ask for a `--cfg`.
+//!
+//! A key is the 1,952 bytes of FIPS 204 and a signature its 3,309 bytes, and a key pair is made
+//! from a 32-byte seed by the standard's key generation. A signature is the pure form with an
+//! empty context. Signing is the deterministic variant the standard allows, so a signer needs
+//! no randomness; a signature of the hedged variant verifies the same. The Trust Spanning
+//! Protocol, Release 1.0, writes this signature under `1AAQ`, which keripy's table gives to the
+//! Ed448 seed: that code is not in this crate's table.
 //!
 //! A [`Signer`] holds its key in memory. [`Sign`] is what a witness and a
 //! watcher ask of a key, so that it may sit elsewhere, such as in a key
@@ -39,14 +66,28 @@ pub enum Algorithm {
     Secp256k1,
     Secp256r1,
     Ed448,
+    /// An experiment: see the module's text. Absent from a build without the flag.
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    MlDsa65,
 }
 
 impl Algorithm {
+    #[cfg(not(all(openkeri_unstable, feature = "ml-dsa")))]
     pub const ALL: [Algorithm; 4] = [
         Algorithm::Ed25519,
         Algorithm::Secp256k1,
         Algorithm::Secp256r1,
         Algorithm::Ed448,
+    ];
+
+    /// With the experiment built, ML-DSA-65 is the fifth.
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    pub const ALL: [Algorithm; 5] = [
+        Algorithm::Ed25519,
+        Algorithm::Secp256k1,
+        Algorithm::Secp256r1,
+        Algorithm::Ed448,
+        Algorithm::MlDsa65,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,6 +96,8 @@ impl Algorithm {
             Algorithm::Secp256k1 => "ECDSA secp256k1",
             Algorithm::Secp256r1 => "ECDSA secp256r1",
             Algorithm::Ed448 => "Ed448",
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Algorithm::MlDsa65 => "ML-DSA-65",
         }
     }
 
@@ -64,6 +107,8 @@ impl Algorithm {
             Algorithm::Secp256k1 => "J",
             Algorithm::Secp256r1 => "Q",
             Algorithm::Ed448 => "K",
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Algorithm::MlDsa65 => "2AAC",
         }
     }
 
@@ -78,6 +123,10 @@ impl Algorithm {
             (Algorithm::Secp256r1, false) => "1AAI",
             (Algorithm::Ed448, true) => "1AAD",
             (Algorithm::Ed448, false) => "1AAC",
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            (Algorithm::MlDsa65, true) => "2AAE",
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            (Algorithm::MlDsa65, false) => "2AAD",
         }
     }
 
@@ -87,6 +136,8 @@ impl Algorithm {
             Algorithm::Secp256k1 => "0C",
             Algorithm::Secp256r1 => "0I",
             Algorithm::Ed448 => "1AAE",
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Algorithm::MlDsa65 => "1AAV",
         }
     }
 
@@ -98,6 +149,8 @@ impl Algorithm {
             // keripy's codes; the specification's table lists none for this curve.
             Algorithm::Secp256r1 => ["E", "F", "2E", "2F"],
             Algorithm::Ed448 => ["0A", "0B", "3A", "3B"],
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Algorithm::MlDsa65 => ["0G", "0H", "3G", "3H"],
         }
     }
 
@@ -107,7 +160,11 @@ impl Algorithm {
             for transferable in [true, false] {
                 let code = algorithm.key_code(transferable);
                 // A one-character code must not match the head of a four-character one.
-                let head = if key.starts_with('1') { 4 } else { 1 };
+                let head = if key.starts_with(['1', '2', '3']) {
+                    4
+                } else {
+                    1
+                };
                 if key.get(..head) == Some(code) {
                     return Ok((algorithm, transferable));
                 }
@@ -144,6 +201,8 @@ enum Key {
     Secp256r1(p256::ecdsa::SigningKey),
     #[cfg(feature = "ed448")]
     Ed448(Box<ed448_goldilocks_plus::SigningKey>),
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    MlDsa65(Box<ml_dsa::SigningKey<ml_dsa::MlDsa65>>),
 }
 
 /// A key pair held in memory. The private key is wiped when it is dropped, and the type has no
@@ -165,6 +224,8 @@ const _: () = {
     wiped::<p256::ecdsa::SigningKey>();
     #[cfg(feature = "ed448")]
     wiped::<ed448_goldilocks_plus::SigningKey>();
+    #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+    wiped::<ml_dsa::SigningKey<ml_dsa::MlDsa65>>();
 };
 
 fn not_built<T>(algorithm: Algorithm) -> Result<T> {
@@ -212,6 +273,11 @@ impl Signer {
                     seed.into(),
                 )))
             }
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Algorithm::MlDsa65 => {
+                let seed: &[u8; 32] = seed.try_into().map_err(|_| bad())?;
+                Key::MlDsa65(Box::new(ml_dsa::SigningKey::from_seed(&(*seed).into())))
+            }
             #[allow(unreachable_patterns)]
             other => return not_built(other),
         };
@@ -241,6 +307,8 @@ impl Signer {
             Key::Secp256r1(_) => Algorithm::Secp256r1,
             #[cfg(feature = "ed448")]
             Key::Ed448(_) => Algorithm::Ed448,
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Key::MlDsa65(_) => Algorithm::MlDsa65,
         }
     }
 
@@ -254,6 +322,11 @@ impl Signer {
             Key::Secp256r1(key) => key.verifying_key().to_sec1_point(true).as_bytes().to_vec(),
             #[cfg(feature = "ed448")]
             Key::Ed448(key) => key.verifying_key().as_bytes().to_vec(),
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Key::MlDsa65(key) => {
+                let public: &ml_dsa::VerifyingKey<ml_dsa::MlDsa65> = (**key).as_ref();
+                public.encode().to_vec()
+            }
         };
         cesr::encode(self.algorithm().key_code(self.transferable), &raw)
             .expect("a public key fits its code")
@@ -274,6 +347,15 @@ impl Signer {
             }
             #[cfg(feature = "ed448")]
             Key::Ed448(key) => key.sign_raw(message).to_bytes().to_vec(),
+            // The deterministic variant of FIPS 204, with an empty context: the same key and
+            // message give the same signature, as with every other algorithm here. The crate
+            // gives an error only after 13,107 attempts of its rejection sampling have all
+            // failed; each succeeds about one time in five, so that is never.
+            #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+            Key::MlDsa65(key) => ml_dsa::Signer::try_sign(&**key, message)
+                .expect("the rejection sampling of ML-DSA finds a signature")
+                .encode()
+                .to_vec(),
         }
     }
 
@@ -516,6 +598,22 @@ pub fn verify(public_key: &str, message: &[u8], signature: &[u8]) -> Result<bool
             let signature = ed448_goldilocks_plus::Signature::from_slice(signature)
                 .map_err(|_| bad_signature(114))?;
             Ok(key.verify_raw(&signature, message).is_ok())
+        }
+        // FIPS 204's ML-DSA.Verify with an empty context. Any 1,952 bytes decode as a key
+        // (pkDecode refuses none); a signature of another size, or one that sigDecode refuses,
+        // is no signature of the key.
+        #[cfg(all(openkeri_unstable, feature = "ml-dsa"))]
+        Algorithm::MlDsa65 => {
+            let raw = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(raw.as_slice())
+                .map_err(|_| bad_key())?;
+            let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&raw);
+            if signature.len() != 3309 {
+                return Err(bad_signature(3309));
+            }
+            let Ok(signature) = ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(signature) else {
+                return Ok(false);
+            };
+            Ok(key.verify_with_context(message, &[], &signature))
         }
         #[allow(unreachable_patterns)]
         other => not_built(other),

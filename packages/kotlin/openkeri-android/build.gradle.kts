@@ -13,6 +13,9 @@ val cases = tasks.register<Copy>("cases") {
     into(layout.buildDirectory.dir("cases"))
 }
 
+// The Android plugin takes a directory here, and not the task that fills it.
+tasks.matching { it.name.matches(Regex("process.*AndroidTestJavaRes")) }.configureEach { dependsOn(cases) }
+
 android {
     namespace = "io.github.bizarc.openkeri"
     compileSdk = 35
@@ -36,7 +39,7 @@ android {
         }
         getByName("androidTest") {
             kotlin.srcDir(shared.resolve("test/kotlin"))
-            resources.srcDir(cases)
+            resources.srcDir(layout.buildDirectory.dir("cases").get().asFile)
         }
     }
 }

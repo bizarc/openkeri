@@ -1,5 +1,6 @@
 import { SPECIFICATIONS } from "@/lib/conformance";
 import { meta, pages } from "@/lib/content";
+import { crateHref, siblings } from "@/lib/crates";
 
 export interface NavItem {
   href: string;
@@ -7,7 +8,7 @@ export interface NavItem {
   /** A number shown before the title, for the chapters. */
   number?: number;
   planned?: boolean;
-  /** One level of indent, for the three conformance tables. */
+  /** One level of indent, for the three conformance tables and the sibling crates. */
   nested?: boolean;
 }
 
@@ -19,6 +20,7 @@ export interface NavSection {
 export const REFERENCE: NavItem[] = [
   { href: "/reference/modules/", title: "Modules and features" },
   { href: "/reference/crates/", title: "The crates" },
+  ...siblings().map((crate) => ({ href: crateHref(crate), title: crate.name, nested: true })),
   { href: "/reference/json-interface/", title: "The JSON interface" },
   { href: "/reference/conformance/", title: "Conformance" },
   ...SPECIFICATIONS.map((slug) => ({

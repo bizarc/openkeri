@@ -81,7 +81,7 @@ jobs:
         with:
           name: node
           path: dist
-      - run: npm publish ./dist/openkeri-*.tgz --access public
+      - run: npm publish ./dist/bizarc-openkeri-*.tgz --access public
 
   kotlin:
     needs: packages

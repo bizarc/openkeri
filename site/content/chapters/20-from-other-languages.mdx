@@ -38,7 +38,7 @@ A `Party` keeps state, as the parties of the browser steps do. The one here is a
 The packages for Node, Swift and Kotlin have the same two parts: `call`, and a `Party`. The session does not run them. In Node:
 
 ```js
-import { call } from "openkeri";
+import { call } from "@bizarc/openkeri";
 
 const { salt } = call("salt.new");
 const first = call("keep.key", { salt });

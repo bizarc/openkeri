@@ -9,7 +9,7 @@ The browser steps of the first part call one function: `call(operation, argument
 
 The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python, Swift, and Kotlin and Java hold that library. The package for Node holds the WebAssembly build that the browser steps run.
 
-This chapter builds the library from a clone of the repository. The [packages](/reference/packages/) page links to the install lines of each package.
+In this chapter you build the library from a clone of the repository. The [packages](/reference/packages/) page links to the install lines of each package.
 
 ## The session
 
@@ -19,11 +19,11 @@ This chapter builds the library from a clone of the repository. The [packages](/
 
 The header declares three functions. `openkeri_call` takes the name of an operation and its arguments, both as text, and gives the answer as text. `openkeri_free` wipes an answer and frees it. `openkeri_version` gives the version of the library.
 
-The program `call.c` is one call. The session runs it four times to make an identifier, as chapter 2 did: a key from a salt, the key after it, the digest of that key, and the inception.
+The program `call.c` is one call. The session runs it four times to make an identifier, as in chapter 2: a key from a salt, the key after it, the digest of that key, and the inception.
 
 The answers that hold a `seed` hold a secret. The salt here is fixed and public, so these seeds protect nothing. `openkeri_free` wipes each answer for that reason, and a caller uses it in place of `free`.
 
-An operation that is refused answers too: `ok` is false, and `error` says why. The function does not return `NULL` and does not stop the program.
+An operation that is refused answers too: `ok` is false, and `error` gives the reason. The function does not return `NULL` and does not stop the program.
 
 ### Python
 
@@ -59,7 +59,7 @@ The rest is on the page of each package: [Python](/reference/packages/python/), 
 
 A digest is taken over the bytes of a text, so two languages that write one field in another order get two identifiers. The file `packages/cases.json` holds calls and the exact text that each one answers. The tests of each package make those calls and compare the answers.
 
-Each page says what its language does to the order of fields, to threads, and to secrets in memory. Read it before you keep a seed in a string.
+Each page lists what its language does to the order of fields, to threads, and to secrets in memory. Read it before you keep a seed in a string.
 
 ## What you ran
 

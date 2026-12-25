@@ -271,7 +271,7 @@
     {
       "id": "fromC",
       "title": "Member C signs",
-      "note": "Its key is at place 2 of the group's keys, so the signature carries the index 2.",
+      "note": "Its key is at place 2 of the group's keys, so the signature has the index 2.",
       "operation": "sign",
       "arguments": {
         "seed": "AB8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8f",
@@ -355,7 +355,7 @@
     {
       "id": "delegatorLog",
       "title": "The delegator's party takes its inception",
-      "note": "Its own event, so the call says `local`.",
+      "note": "Its own event, so the call gives `local`.",
       "operation": "party.take",
       "arguments": {
         "party": "${delegatorParty.party}",
@@ -369,7 +369,7 @@
     {
       "id": "checked",
       "title": "The delegator checks the delegated inception",
-      "note": "`party.approve` checks the event and the delegate's signature. Its answer is the seal to anchor: the one the step \"The seal of the delegated event\" wrote by hand.",
+      "note": "`party.approve` checks the event and the delegate's signature. Its answer is the seal to anchor: the one the step \"The seal of the delegated event\" wrote out in full.",
       "operation": "party.approve",
       "arguments": {
         "party": "${delegatorParty.party}",
@@ -426,7 +426,7 @@
     {
       "id": "gathering",
       "title": "A party that gathers the group's signatures",
-      "note": "A gathering keeps the signatures it has and says when they meet the threshold.",
+      "note": "A gathering keeps the signatures it has and reports when they meet the threshold.",
       "operation": "party.open",
       "arguments": {}
     },

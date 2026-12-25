@@ -17,7 +17,7 @@ export default function CratesPage() {
       href="/reference/crates/"
       eyebrow="Reference"
       title="The crates"
-      lead="The core crate validates what a caller hands it. Each sibling crate adds one thing around it, and depends on the core."
+      lead="The core crate validates each message that a caller gives it. Each sibling crate adds one thing around it, and depends on the core."
     >
       <Rendered files={all.map((crate) => (crate.dir ? `${crate.dir}/Cargo.toml` : "Cargo.toml"))} />
       <M.table>
@@ -31,13 +31,13 @@ export default function CratesPage() {
         <tbody>
           {all.map((crate) => (
             <tr key={crate.name}>
-              <M.td>
+              <M.td className="whitespace-nowrap">
                 <Link href={crateHref(crate)} className="font-medium text-accent-text underline underline-offset-2">
                   <M.code>{crate.name}</M.code>
                 </Link>
               </M.td>
               <M.td className="font-mono whitespace-nowrap">{crate.version}</M.td>
-              <M.td>
+              <M.td className="min-w-64">
                 {crate.description}
                 {crate.binary && (
                   <>

@@ -378,7 +378,7 @@
     {
       "id": "chain",
       "title": "One call verifies the chain",
-      "note": "The verifier is handed two logs, four registry events and two credentials. It asks about the position. The report follows the edge and holds a report on the degree.",
+      "note": "The verifier is given two logs, four registry events and two credentials. It asks about the position. The report follows the edge and holds a report on the degree.",
       "operation": "verify",
       "arguments": {
         "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",
@@ -466,7 +466,7 @@
     },
     {
       "id": "missing",
-      "title": "The degree is not handed over",
+      "title": "The degree is not given",
       "note": "The verifier cannot follow the edge, and the position fails.",
       "operation": "verify",
       "arguments": {
@@ -604,7 +604,7 @@
     {
       "id": "forkMessage",
       "title": "The second event 1, signed",
-      "note": "Two valid events now stand at one sequence number.",
+      "note": "Two valid events are now at one sequence number.",
       "operation": "message",
       "arguments": {
         "event": "${fork.event}",
@@ -616,7 +616,7 @@
     {
       "id": "afterFork",
       "title": "The chain after the fork",
-      "note": "The verifier keeps the first version it saw and records the other as a fork. Every credential of the college fails, and so does the position.",
+      "note": "The verifier keeps the first version it received and records the other as a fork. Every credential of the college fails, and so does the position.",
       "operation": "verify",
       "arguments": {
         "messages": "${collegeIcpMessage.message}${collegeRegIxnMessage.message}${degreeIssIxnMessage.message}${forkMessage.message}${employerIcpMessage.message}${employerRegIxnMessage.message}${positionIssIxnMessage.message}",

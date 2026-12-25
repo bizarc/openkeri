@@ -175,7 +175,7 @@ fn main() -> openkeri::Result<()> {
 
     // The verifier is not handed the degree.
     let (report, _) = check(&[&s.college, &s.employer], &[&s.position], &s.position);
-    show("the degree is not handed over", &report);
+    show("the degree is not given", &report);
 
     // The college revokes the degree.
     let mut s = story()?;

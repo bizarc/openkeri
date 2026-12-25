@@ -11,7 +11,7 @@ of [`openkeri::api`](https://docs.rs/openkeri/latest/openkeri/api/).
 | Swift | [`swift`](swift/README.md) | the static library of `openkeri-c`, for iOS and macOS. On Linux, the shared one |
 | Kotlin and Java | [`kotlin`](kotlin/README.md) | the shared library, for the JVM and for Android |
 
-Each README says how to install its package, and how to build it.
+Each README gives the lines that install its package, and those that build it.
 
 ## Publish
 

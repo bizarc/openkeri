@@ -115,7 +115,7 @@ export function RunCells({ title, steps, version }: { title: string; steps: Step
           }
         };
         for (const index of targets) runOne(index, true);
-        // A step is held to what the chapter says only while every step is as the chapter wrote it.
+        // A step is held to what the chapter shows only while every step is as the chapter wrote it.
         const asWritten = steps.every((s, i) => texts[i] === pretty(s.arguments));
         for (const step of steps) {
           const held = next[step.id];
@@ -230,7 +230,7 @@ export function RunCells({ title, steps, version }: { title: string; steps: Step
                         )}
                       >
                         {answer.ok ? "Answered" : "Refused"}
-                        {result?.differs?.length === 0 && step.expect && " · as this chapter says"}
+                        {result?.differs?.length === 0 && step.expect && " · as this chapter shows"}
                       </p>
                       <pre className="max-h-96 overflow-auto bg-surface-page px-3 py-2 font-mono text-code leading-relaxed break-all whitespace-pre-wrap text-primary">
                         {pretty(answer)}
@@ -238,7 +238,7 @@ export function RunCells({ title, steps, version }: { title: string; steps: Step
                       {result?.differs && result.differs.length > 0 && (
                         <ul className="border-t border-subtle bg-err-soft px-3 py-2 text-xs text-err">
                           {result.differs.map((line) => (
-                            <li key={line}>Not as this chapter says: {line}</li>
+                            <li key={line}>Not as this chapter shows: {line}</li>
                           ))}
                         </ul>
                       )}

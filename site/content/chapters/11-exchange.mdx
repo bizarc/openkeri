@@ -3,17 +3,17 @@ title: "Exchange: introductions by URL, routed messages, the credential exchange
 description: "Introduce an identifier by URL, send signed queries and replies, and grant a credential from one party to another."
 ---
 
-## Parties that talk to each other
+## Parties that send each other messages
 
-The chapters so far have one party that makes data and another that verifies it. Real parties also need to find each other, ask questions, and hand credentials over.
+The chapters so far have one party that makes data and another that verifies it. Real parties also need to find each other, ask questions, and give each other credentials.
 
-This chapter has four parties: a college, a holder with a degree, an employer, and an agent that receives messages for the holder. It covers three things:
+This chapter has four parties: a college, a holder with a degree, an employer, and an agent that receives messages for the holder. It has three parts:
 
 - An introduction: where can the holder be reached?
 - A query and a reply: who sent this message?
 - The credential exchange protocol: the holder gives its degree to the employer in five signed messages.
 
-The crate opens no connection. Each function gives a message as data, and the sample passes it by hand. The sibling crate `openkeri-net` sends the same messages over a network.
+The crate opens no connection. Each function gives a message as data, and the sample passes it from one party to the other as a value. The sibling crate `openkeri-net` sends the same messages over a network.
 
 ## In Rust
 
@@ -25,16 +25,16 @@ The employer is given a URL. It names the holder's identifier, the role `agent`,
 
 Anyone can write a URL, so `proven` gives an empty list for the URL alone. Two signed statements are needed:
 
-- The holder signs a reply that says: this identifier is my agent.
-- The agent signs a reply that says: I am at this address.
+- The holder signs a reply that states: this identifier is my agent.
+- The agent signs a reply that states: I am at this address.
 
-After the first statement the list is still empty. After both it has one entry. The address that is proven is the one the agent signed, `https://new.example.com/agent`. The URL gave an older address, which only says where to ask first.
+After the first statement the list is still empty. After both it has one entry. The address that is proven is the one the agent signed, `https://new.example.com/agent`. The URL gave an older address, which is only the place to ask first.
 
 The sample then offers the role statement again, signed by the employer. It is refused. The message names the holder as its sender, and the holder did not sign it.
 
 ### A query and a reply
 
-A query has the type `qry`. It has a route, which says what is asked, and a return route for the answer. A reply has the type `rpy`.
+A query has the type `qry`. It has a route, which names what is asked, and a return route for the answer. A reply has the type `rpy`.
 
 `routed::authenticate` checks a message against the log of the party it names as its sender. The signature must be by the keys that the log shows for that party. The sample prints who each message is by.
 
@@ -47,7 +47,7 @@ The protocol is called IPEX. It has five steps, and each is a signed message tha
 1. `apply`: the employer says what it wants, by schema and by attribute.
 2. `offer`: the holder shows a metadata form of the degree. It gives the schema and the rules, and no attribute.
 3. `agree`: the employer agrees to the offer.
-4. `grant`: the holder hands over the degree.
+4. `grant`: the holder gives the degree.
 5. `admit`: the employer confirms that it has it.
 
 The offer does not show the degree's digest. The sample prints `false` for that. A metadata form has a digest of its own, so the employer cannot use the offer to look the credential up anywhere.
@@ -62,7 +62,7 @@ A message is answered once, so a second `admit` for the same grant is refused.
 
 The steps run the same three parts. The employer is a party: it keeps the four logs, the endpoint records and the exchange between calls. The other three parties are played by their seeds, as in earlier chapters.
 
-Most of the 70 steps come in threes: write a message, sign it, attach the signature.
+Most of the 70 steps are in groups of three: write a message, sign it, attach the signature.
 
 <Run sample="ch11-exchange" />
 
@@ -70,7 +70,7 @@ Most of the 70 steps come in threes: write a message, sign it, attach the signat
 
 "Where a message for the holder goes" is `party.reach`. Its answer has one entry under `each`: the agent, with its address. A sender delivers to every host under `each`. For a recipient with no such host, the answer has `one_of`, the recipient's witnesses, and one of them is enough.
 
-"The employer is given the forged role" takes nothing: `taken` is empty, and `refused` says that the message is not signed by the sender it names.
+"The employer is given the forged role" takes nothing: `taken` is empty, and `refused` states that the message is not signed by the sender it names.
 
 "The employer checks the reply" gives the outcome `checked`, and `by` names the holder.
 
@@ -80,7 +80,7 @@ Most of the 70 steps come in threes: write a message, sign it, attach the signat
 
 "The exchange, in order" lists five messages, and `step` is `/ipex/admit`.
 
-Unlike the Rust sample, a signed message here names its signer with the argument `signer` of the `message` operation. The offer also carries the degree itself, since the interface has no operation that makes the metadata form.
+Unlike the Rust sample, a signed message here names its signer with the argument `signer` of the `message` operation. The offer also holds the degree itself, since the interface has no operation that makes the metadata form.
 
 Try a change. In the step "The employer holds the other three logs", take `${holderLog.message}` out of the stream and run all the steps again. The employer cannot check the holder's signature without the holder's log. The signed role now has the outcome `waits`, and the later steps that need the holder's log fail.
 

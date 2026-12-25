@@ -190,7 +190,7 @@
     {
       "id": "proved",
       "title": "Copy 1, after the seal",
-      "note": "The holder hands over the copy, its factor and the list of blinded digests. The seal is in event 1.",
+      "note": "The holder gives the copy, its factor and the list of blinded digests. The seal is in event 1.",
       "operation": "party.bulk",
       "arguments": {
         "party": "${verifier.party}",

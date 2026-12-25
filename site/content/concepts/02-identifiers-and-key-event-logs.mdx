@@ -5,7 +5,7 @@ description: "An identifier is bound to keys by a signed log that anyone can che
 
 ## The problem
 
-A public key proves that a signature is by the holder of a private key. It does not say who that holder is, and it cannot change. If the key is lost or copied, an identity built on it is gone.
+A public key proves that a signature is by the holder of a private key. It does not name that holder, and it cannot change. If the key is lost or copied, an identity built on it is gone.
 
 The usual answer is a registry. A certificate authority, a directory or a ledger says which key belongs to which name today. Then every verifier trusts the registry.
 
@@ -35,16 +35,16 @@ Each event has a sequence number, and each event after the first holds the diges
 
 The result of a log is the **key state**: the identifier, the sequence number, the keys now in force, the threshold of signatures, and the commitment to the next keys.
 
-A verifier asks one question: is this signature by the keys that this identifier's log put in force? [Chapter 3](/chapters/sign-and-verify/) runs that check.
+A verifier asks one question: is this signature by the keys that this identifier's log put in force? You run that check in [chapter 3](/chapters/sign-and-verify/).
 
 ## One log only
 
 A controller could sign two different events with the same sequence number and show each to a different verifier. KERI calls this duplicity. A log that holds two valid events at one sequence number is a fork, and a verifier that sees both trusts neither.
 
-openkeri keeps the event it saw first and holds the other as evidence. [Witnesses and receipts](/concepts/witnesses-and-receipts/) says how a verifier comes to see both.
+openkeri keeps the event that it received first and holds the other as evidence. [Witnesses and receipts](/concepts/witnesses-and-receipts/) shows how a verifier receives both.
 
 ## In openkeri
 
 - `event` makes and reads events.
 - `kel` holds the log. `Log::process` checks one message against the key state and accepts it or refuses it with the reason.
-- [Chapter 2](/chapters/create-an-identifier/) creates an identifier and reads its key state.
+- In [chapter 2](/chapters/create-an-identifier/) you create an identifier and read its key state.

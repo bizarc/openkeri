@@ -18,7 +18,7 @@ export function SiteHeader() {
       >
         Skip to the content
       </a>
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
         <Link href="/" className="shrink-0" aria-label="openkeri, home">
           <Logo />
         </Link>
@@ -27,7 +27,7 @@ export function SiteHeader() {
             <Link
               key={item.href}
               href={item.href}
-              className="rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap text-secondary transition-colors hover:bg-surface-sunken hover:text-primary sm:px-3"
+              className="rounded-md px-2 py-1.5 text-sm whitespace-nowrap text-secondary transition-colors hover:bg-surface-sunken hover:text-primary sm:px-3"
             >
               {item.label}
             </Link>

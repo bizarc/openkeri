@@ -5,7 +5,7 @@ description: "Create an identifier that another identifier approves, and an iden
 
 ## Two ways to share control
 
-The identifiers so far had one controller with one key. This chapter makes two other kinds.
+The identifiers so far had one controller with one key. You make two other kinds in this chapter.
 
 A delegated identifier has keys of its own, and each of its establishment events also needs the approval of another identifier: its delegator. An organization can delegate to a department this way. The department signs with its own keys, and the organization can refuse a rotation it did not approve.
 
@@ -39,7 +39,7 @@ A threshold can also be a plain number, as in `Threshold::Simple(2)`. Weights ca
 
 The members are on different devices. `Gathering` holds one event and the signatures that arrive for it.
 
-The third member signs first. Its signature carries the index 2, the place of its key among the group's keys. One signature is not enough, and a log that is shown the event answers `Escrowed(PartlySigned)`.
+The third member signs first. Its signature has the index 2, the place of its key among the group's keys. One signature is not enough, and a log that is shown the event answers `Escrowed(PartlySigned)`.
 
 The first member signs on its own device and sends the signature. `add` verifies it against the key at its place before it counts. Two signatures meet the threshold, and the log accepts the event.
 
@@ -63,11 +63,11 @@ Try a change. In the group's inception, set `threshold` to `["1", "1/2", "1/2"]`
 
 ### The delegator and the group as parties
 
-The delegator is a party that holds its own log. `party.approve` is given the delegated inception. It checks the event and the delegate's signature, and it answers with the seal to anchor. `party.approval` then says whether the seal is in the delegator's log: `false` before the anchoring event, and `true` after it.
+The delegator is a party that holds its own log. `party.approve` is given the delegated inception. It checks the event and the delegate's signature, and it answers with the seal to anchor. `party.approval` then answers whether the seal is in the delegator's log: `false` before the anchoring event, and `true` after it.
 
 For the group, a party gathers signatures with `party.gather`. After member C signs, `ready` is false. After member A signs, `ready` is true, and `complete` is the event with both signatures.
 
-The members of a group also send each other proposals: signed messages that carry the event to sign. `group.propose` writes one. The steps do not use it, since one page plays every member.
+The members of a group also send each other proposals: signed messages that hold the event to sign. `group.propose` writes one. The steps do not use it, since one page acts as every member.
 
 ## What you ran
 

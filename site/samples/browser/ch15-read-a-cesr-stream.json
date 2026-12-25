@@ -113,7 +113,7 @@
     {
       "id": "annotated",
       "title": "The stream with a note on every code",
-      "note": "`stream.annotate` puts each group and each primitive on a line of its own and says what its code is.",
+      "note": "`stream.annotate` puts each group and each primitive on a line of its own and names its code.",
       "operation": "stream.annotate",
       "arguments": {
         "stream": "${message.message}"

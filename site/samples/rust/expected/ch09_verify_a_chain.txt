@@ -1,7 +1,7 @@
 as issued
   ok        true
   edge      degree: ok true
-the degree is not handed over
+the degree is not given
   ok        false
   problem   The credential that the edge 'degree' names is not held.
   edge      degree: not held

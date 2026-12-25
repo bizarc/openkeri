@@ -2,7 +2,7 @@
 
 Key event logs, witness receipts, chained credentials and their registries,
 written from the KERI, CESR and ACDC specifications. The crate validates
-what a caller hands it. It holds no network code and no storage, depends on
+each message that a caller gives it. It holds no network code and no storage, depends on
 nothing else in this repository, and is licensed Apache-2.0 so it can move
 to a repository of its own. Its one source of randomness is the operating
 system's, behind the feature `entropy`, and only key keeping and a
@@ -35,7 +35,7 @@ turns it off.
 | `digest` | the nine digest codes: Blake3, Blake2b, Blake2s, SHA3 and SHA2 at 256 bits, and Blake3, Blake2b, SHA3 and SHA2 at 512 bits; a digest is checked with the algorithm its code names |
 | `namespace` | an identifier taken off the front of a namespaced identifier |
 | `store` | storage behind a trait: named tables of ordered keys, a store in memory, and a wrapper that writes each change a state machine accepts and opens it again from the store, with every stored event verified again, a store shared between handles, and reading in pages. A database behind the same trait is the sibling crate `openkeri-store` |
-| `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness, a watcher, a registrar or observer of credential registries and a ledger registrar answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` carries these over HTTP, HTTPS and TCP |
+| `http` | messages as HTTP requests and responses, as data, in keripy's form; what a witness, a watcher, a registrar or observer of credential registries and a ledger registrar answer to each request; an introduction's answer taken in verified. No connection is opened: the sibling crate `openkeri-net` sends these over HTTP, HTTPS and TCP |
 | `mailbox` | messages kept for a party that has no server of its own: the forwarding message, the signed query that reads a mailbox, and its answer as server-sent events, in keripy's form |
 | `observer` | what a registrar and an observer of credential registries hold: logs and the registries they anchor, taken in and served as streams, with the Merkle proofs of the events that were anchored under a root served beside them |
 | `merkle` | the Merkle tree behind a Merkle tree root seal: the tree of RFC 6962 with the crate's digests, inclusion proofs, and the seals that anchor a root. The construction is the crate's choice, since the specifications name none |
@@ -62,11 +62,11 @@ turns it off.
 | `bulk` | bulk issuance: many copies of one credential that cannot be linked, under one commitment, each proved with its blinding factor and the list, or with a proof under a Merkle root |
 | `salt` | nonces derived from a shared salt at the paths the ACDC specification names |
 | `tsn` | keripy's transaction state notices: the state of a registry of keripy's kind and of a credential in it, made from the registries held and compared with them |
-| `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that carry a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits. A witness named as a backer signs the events its issuer's log anchors |
+| `tel` | keripy's version 1 registry, with or without backers: inception, rotation of the backers, issuance and revocation (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`, and the four of the PTEL draft that hold a credential's digest), each counted only when the issuer's log anchors it and, in a registry with backers, when the backers in force have signed it; an event that lacks its anchor or its signatures waits. A witness named as a backer signs the events its issuer's log anchors |
 | `registrar` | ledger registrar backers of a key event log: the registrar's part (verify an event, owe its ledger the entry, and write what is owed on any ledger), the registrar backer seal that counts, and the registrar's metadata in a bare message. A validator's log reads a registrar's ledger, and each registrar whose ledger holds an event for good counts toward the backer threshold |
 | `ledger` | what this crate asks of a ledger, and no ledger of its own choosing: the reading trait a validator uses and the writing trait a registrar uses, the rules an implementation keeps (an entry is final, pending or absent, and only a final one counts), a ledger in memory, and a check that runs any implementation against the rules |
-| `verify` | a report on a credential and every credential its edges name: a fork in the issuer's log or in the log of any delegator up its chain; its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether the credential leads back to an issuer the verifier trusts, where it names any; how old the word on revocation is; what was not checked; whether a signature was made by the keys in force at an event |
-| `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are handed all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported whole or write by write and opened again. A message that is not text travels in Base64 |
+| `verify` | a report on a credential and every credential its edges name: a fork in the issuer's log or in the log of any delegator up its chain; its state in a registry of either kind or by a seal of its digest in the issuer's log, its schema where the verifier holds schemas, the operators of its edge groups (`AND`, `OR`, `NAND`, `NOR`) and edges (`I2I`, `NI2I`, `DI2I`, `NOT`), a chain that leads back to itself, and a problem for any edge the crate cannot read; whether the credential leads back to an issuer the verifier trusts, where it names any; the age of the registry state; what was not checked; whether a signature was made by the keys in force at an event |
+| `api` | all of the above as one function over JSON, which the `wasm` feature exports: operations that are given all they work on, and parties behind handles (a controller, a witness, a watcher, a registrar, an observer) whose records are exported whole or write by write and opened again. A message that is not text travels in Base64 |
 
 The rules a log enforces:
 
@@ -125,7 +125,7 @@ waited too long: the crate reads no clock.
 
 The goal is a full implementation. The first list is work the crate owes
 and cannot build until others decide something, each item under "Waiting
-on others" in `ROADMAP.md`. The second list says how the parts that are
+on others" in `ROADMAP.md`. The second list gives how the parts that are
 built behave: what is left to whoever deploys the crate, what keripy has
 no counterpart for, and what a specification leaves to another party.
 None of it is owed work. Neither list changes what is here.
@@ -165,7 +165,7 @@ Limits of what is built:
   record the state verified and wrote, so one that was altered, removed
   or put back as it was earlier is an error, and never a shorter log or a
   missing revocation. `openkeri-serve` reads through its store, with
-  10,000 logs in memory unless its configuration says otherwise. Opening
+  10,000 logs in memory unless its configuration gives another number. Opening
   reads the whole store once and verifies each event, one at a time.
   Three things still take memory for as long as they run: a recovery
   holds the events it supersedes, a whole log or registry sent as one
@@ -204,17 +204,17 @@ Limits of what is built:
   sent again. It blocks until it answers, so it sets its own limit on the
   time. Each signature is verified before it is used.
 - **Connections.** This crate opens no connection: `http` gives each
-  message as a request and says what a witness or a watcher answers. The
-  sibling crates `openkeri-net` and `openkeri-serve` carry the messages
+  message as a request and gives what a witness or a watcher answers. The
+  sibling crates `openkeri-net` and `openkeri-serve` send the messages
   and run the services.
 - **The mailbox.** A host removes a message once it is older than the
   host keeps, and the oldest messages of a recipient that holds more than
   the host allows: thirty days and ten megabytes in `openkeri-serve`
-  unless its configuration says otherwise. A reader that was away longer
+  unless its configuration gives other limits. A reader that was away longer
   misses what was removed. A message that is not one line of text, such
   as an event in CBOR, does not travel as a server-sent event: a reader
   gets it by asking for a plain stream, which keripy does not do.
-  `mailbox::reach` says where a message for a recipient goes, as keripy
+  `mailbox::reach` gives the address for a message to a recipient, as keripy
   decides it, and the sender still makes the visits. A query for a log
   that names a seal is held until the log anchors the seal, 1024 at most,
   and is kept in the store: a host that starts again still answers it.
@@ -245,14 +245,14 @@ Limits of what is built:
   Roadmap: "Waiting on others".
 - **KERIA and Signify-TS.** CI runs KERIA and Signify-TS against this
   crate's witness, on each pull request and weekly (the `keria` job): the
-  versions GLEIF recommends for vLEI issuers (KERIA 0.4.4, which carries
+  versions GLEIF recommends for vLEI issuers (KERIA 0.4.4, which includes
   keripy 1.2.17, with Signify-TS 0.4.1), and the newest KERIA on Docker
   Hub (`gleif/keria`) with the newest Signify-TS on npm. On 21 December
   2026 the newest are KERIA 0.4.7 and Signify-TS 0.4.1.
   [`interop/signify/README.md`](interop/signify/README.md) lists the
   flow. In the same job a Signify wallet takes over an identifier after its
   exit rotation, as keripy does in the `keripy` job
-  ([`interop/exit/README.md`](interop/exit/README.md)). Before the job, they were run by hand. Two things they do differ
+  ([`interop/exit/README.md`](interop/exit/README.md)). Before the job, a person ran them. Two things they do differ
   from the specification, and the witness takes both as keripy does:
   - Signify-TS 0.4.1 writes a rotation's backer threshold as a JSON
     number (`"bt":1`), where the specification makes `bt` a hex string,
@@ -284,7 +284,7 @@ Limits of what is built:
   answers keripy's requests for a registry (`GET /query?typ=tel` and the
   query message at the route `tels`). It signs nothing for a registry
   event. keripy's query for a registry's state (the route `tsn`) is
-  answered with a reply that carries the registry's state and, where the
+  answered with a reply that holds the registry's state and, where the
   query names a credential the registry holds, a second reply with the
   credential's state, each signed with the witness's key at keripy's
   routes `/tsn/registry/{signer}` and `/tsn/credential/{signer}`. An
@@ -306,7 +306,7 @@ Limits of what is built:
 - **Registries with proofs.** An event of a registry of the ACDC
   specification that the issuer anchored under a Merkle root travels with
   its proof beside the stream, as JSON by sequence number, since CESR has
-  no code for a proof: the form is this crate's. Proofs handed over ahead
+  no code for a proof: the form is this crate's. Proofs given ahead
   of their events are held in memory, 4096 at most. A blinded update's
   block is not served by a registrar or an observer. That is the
   specification's design: under "Blinded State Disclosure" only the
@@ -326,7 +326,7 @@ Limits of what is built:
   writes it. A decimal value in an event's data may be written shorter
   than another producer writes it, and the digest then differs; write
   decimal values as text when in doubt.
-- A credential carries no signature of its own. It is vouched for by its
+- A credential has no signature of its own. It is proved by its
   registry's event for it, which the issuer's signed log anchors, or by a
   seal of its digest in that log.
 - The ACDC specification names the paths at which nonces are derived from
@@ -458,4 +458,4 @@ the first that failed. `openkeri vlei verify` does the same from the command lin
 A chain issued with GLEIF's current scripts is refused, since the rules sections
 they write state a wrong digest.
 [`openkeri-vlei/README.md`](openkeri-vlei/README.md#what-a-production-vlei-must-have)
-says what a production vLEI must have to be valid.
+lists what a production vLEI must have to be valid.

@@ -11,7 +11,7 @@
     {
       "id": "next",
       "title": "The key the first rotation will reveal",
-      "note": "Only its digest goes into the inception event.",
+      "note": "Only its digest is written in the inception event.",
       "operation": "key",
       "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC" }
     },
@@ -25,7 +25,7 @@
     {
       "id": "signature",
       "title": "Sign the event",
-      "note": "The signature carries the index of the key that made it: key 0.",
+      "note": "The signature has the index of the key that made it: key 0.",
       "operation": "sign",
       "arguments": { "seed": "AAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB", "text": "${icp.event}", "index": 0 }
     },

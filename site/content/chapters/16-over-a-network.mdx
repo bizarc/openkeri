@@ -7,9 +7,9 @@ description: "Serve three witnesses over HTTP, find them by URL, gather their re
 
 The core crate opens no connection. In chapter 5 the controller's round named each visit, and the sample made the visit as a function call. In chapter 11 an introduction was a URL that the sample never fetched.
 
-The sibling crate `openkeri-net` makes those visits. It has a client, servers for HTTP, HTTPS and TCP, and hosts that put a witness or a watcher behind a server. The core crate still decides what to send and what an answer means, and it verifies every answer before it takes it.
+The sibling crate `openkeri-net` sends those requests. It has a client, servers for HTTP, HTTPS and TCP, and hosts that put a witness or a watcher behind a server. The core crate still decides what to send and what an answer means, and it verifies every answer before it takes it.
 
-This chapter runs the round of chapter 5 again, with each witness a server on this machine.
+In this chapter you run the round of chapter 5 again, with each witness a server on this machine.
 
 ## In Rust
 
@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 
 `start` binds a port that the system picks, on the loopback address. `WitnessHost` holds the witness of chapter 5 and its endpoint records, and `serve` answers HTTP requests on the listener through it.
 
-The witness then signs a reply that says where it is: its identifier, the scheme `http` and its URL. Chapter 11 called this a signed address. The host keeps it in its endpoint records and gives it out when it is asked for an introduction.
+The witness then signs a reply that gives its location: its identifier, the scheme `http` and its URL. Chapter 11 called this a signed address. The host keeps it in its endpoint records and gives it out when it is asked for an introduction.
 
 ### An introduction is fetched
 
@@ -38,23 +38,23 @@ The sample prints, for each witness, that one endpoint was found and that its UR
 
 ### The round, over HTTP
 
-`Promulgation::start` plans the round as before. `Client::promulgate` makes every visit: it sends each request, hands the answer back to the round, and takes each receipt into the controller's log.
+`Promulgation::start` plans the round as before. `Client::promulgate` makes every visit: it sends each request, gives the answer back to the round, and puts each receipt in the controller's log.
 
 The round takes five visits for three witnesses, as in chapter 5. After it, `witnessed` is true and the controller holds three receipts.
 
 ### A validator asks a witness
 
-A validator that knows a witness's URL asks it for the identifier's log with `Client::log`. The witness sends one message: the inception with its three receipts.
+A validator that has a witness's URL asks it for the identifier's log with `Client::log`. The witness sends one message: the inception with its three receipts.
 
-The client hands the messages over as they came. The validator's own log verifies each one with `receive`, so the validator does not rely on the witness that sent them. Its tally reads three receipts against a threshold of two.
+The client returns the messages as it received them. The validator's own log verifies each one with `receive`, so the validator does not rely on the witness that sent them. Its tally is three receipts against a threshold of two.
 
-`Client::receipts` asks for every receipt a witness holds for one event. For event 0 the answer carries three. For event 7, which the log does not have, the answer is `None`.
+`Client::receipts` asks for every receipt a witness holds for one event. For event 0 the answer has three. For event 7, which the log does not have, the answer is `None`.
 
 The last line asks for a log that the witness does not hold. The witness answers with the status 404, and the client gives that as an error.
 
 ## Other transports
 
-`serve` speaks HTTPS when it is given a TLS configuration, and a client trusts the roots of Mozilla's program unless it is given others. `tcp::serve` takes a plain stream and answers on the same connection. A URL's scheme says which one a client uses.
+`serve` uses HTTPS when it is given a TLS configuration, and a client trusts the roots of Mozilla's program unless it is given others. `tcp::serve` takes a plain stream and answers on the same connection. A URL's scheme sets which one a client uses.
 
 A server keeps to limits: the size of a body, the number of connections at once, and how long a slow peer may take. The [page of `openkeri-net`](/reference/crates/openkeri-net/) lists them.
 

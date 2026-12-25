@@ -231,7 +231,7 @@
     {
       "id": "ownLog",
       "title": "The employer holds its own log",
-      "note": "The call says `local`: the event is the party's own, and did not come from another party.",
+      "note": "The call gives `local`: the event is the party's own, and did not come from another party.",
       "operation": "party.take",
       "arguments": {
         "party": "${employer.party}",
@@ -629,7 +629,7 @@
     {
       "id": "offer",
       "title": "offer: the holder answers",
-      "note": "The offer carries a credential and holds the digest of the apply.",
+      "note": "The offer has a credential and holds the digest of the apply.",
       "operation": "ipex.offer",
       "arguments": {
         "from": "${holderIcp.pre}",
@@ -723,7 +723,7 @@
     },
     {
       "id": "grant",
-      "title": "grant: the holder hands over the degree",
+      "title": "grant: the holder gives the degree",
       "note": "It holds the digest of the agree.",
       "operation": "ipex.grant",
       "arguments": {

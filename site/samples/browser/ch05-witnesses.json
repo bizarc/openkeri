@@ -61,7 +61,7 @@
     {
       "id": "w3",
       "title": "Witness 3",
-      "note": "The fourth witness comes in with the rotation.",
+      "note": "The rotation adds the fourth witness.",
       "operation": "key",
       "arguments": {
         "seed": "AGdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dn",
@@ -585,7 +585,7 @@
     {
       "id": "backedIcp",
       "title": "Inception with a registrar for a backer",
-      "note": "The trait `RB` says the backers are ledger registrars. The event carries a seal for the registrar: `bi` and the digest `d`.",
+      "note": "The trait `RB` marks the backers as ledger registrars. The event has a seal for the registrar: `bi` and the digest `d`.",
       "operation": "incept",
       "arguments": {
         "keys": [

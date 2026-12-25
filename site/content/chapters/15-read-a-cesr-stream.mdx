@@ -1,13 +1,13 @@
 ---
-title: "Read a CESR stream by hand"
+title: "Read a CESR stream code by code"
 description: "Take a signed event apart, code by code, in text and in binary."
 ---
 
 ## What is in the text
 
-Every signed message in these chapters is one run of characters: a JSON event, and then a tail such as `-AABAAB1kSH…`. Earlier chapters handed that text to a function and read the result. This chapter reads the text itself.
+Every signed message in these chapters is one run of characters: a JSON event, and then a tail such as `-AABAAB1kSH…`. In earlier chapters you gave that text to a function and read the result. In this chapter you read the text itself.
 
-The format is CESR. Every value in it starts with a short code, and the code says what the value is and how long it is. A reader therefore needs no separators and no length fields. It reads a code, takes that many characters, and reads the next code.
+The format is CESR. Every value in it starts with a short code, and the code gives the type of the value and its length. A reader therefore needs no separators and no length fields. It reads a code, takes that many characters, and reads the next code.
 
 ## In Rust
 
@@ -55,11 +55,11 @@ The sample converts them to binary and back to the same text. It then reads the 
 
 ### A stream that was cut short
 
-Data from a network arrives in pieces. A reader needs to know how much of what it has is whole.
+Data from a network arrives in pieces. A reader must find how much of the text it has is whole.
 
 The sample puts two messages in a row and removes the last 10 characters. `stream::cut` gives two places: where the last message starts, and where the last whole frame ends. Everything before the first place is complete, and one message is read from it. The rest waits for more data.
 
-Reading the cut stream whole is refused: `the text ends inside an indexed signature of 88 characters`. The code said 88, and fewer were there.
+Reading the cut stream whole is refused: `the text ends inside an indexed signature of 88 characters`. The code gives 88, and the text has fewer.
 
 ## In the browser
 
@@ -77,9 +77,9 @@ In "The stream", find the end of the JSON, at the last `}`. The next four charac
 
 In "The same stream twice", the two messages have nothing between them. The verifier reads two events, and the second outcome is `duplicate`.
 
-Try a change. In the step "A verifier reads the stream", write the stream by hand. Set `messages` to `${icp.event}-AAB${signature.signature}-BAB${receipt.signature}`. The verifier accepts it: this is all that the step "The stream" does. Then put `-AAC` in place of `-AAB`. The count is now 2, so the reader looks for a second signature, finds `-BAB` in its place, and the call fails with `the text does not start with an indexed signature code`.
+Try a change. In the step "A verifier reads the stream", write the stream yourself. Set `messages` to `${icp.event}-AAB${signature.signature}-BAB${receipt.signature}`. The verifier accepts it: this is all that the step "The stream" does. Then put `-AAC` in place of `-AAB`. The count is now 2, so the reader looks for a second signature, finds `-BAB` in its place, and the call fails with `the text does not start with an indexed signature code`.
 
-The last two steps let the crate do the reading. `stream.annotate` puts each group and each primitive on its own line, with a note that says what its code is. `stream.deannotate` takes the notes off, and the stream is the same as before, character for character.
+In the last two steps the crate reads the stream. `stream.annotate` puts each group and each primitive on its own line, with a note that names its code. `stream.deannotate` takes the notes off, and the stream is the same as before, character for character.
 
 ## What is Rust only
 
@@ -93,4 +93,4 @@ In release <Release /> the JSON interface reads a stream through `verify`, `part
 - A stream cut short, read up to the last whole message.
 - The same stream with a note on every code, written by `stream.annotate`.
 
-This is the last chapter of the first part. The chapters so far passed every message by hand. Next: [Send messages over a network](/chapters/over-a-network/).
+This is the last chapter of the first part. In the chapters so far, a program passed every message as a value. Next: [Send messages over a network](/chapters/over-a-network/).

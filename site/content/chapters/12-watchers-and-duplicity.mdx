@@ -7,9 +7,9 @@ description: "Sign two versions of one event, and see how watchers, a juror and 
 
 A controller holds its own keys. So it can sign two different events for the same place in its log, and show one to a bank and the other to a supplier. Each party checks what it was shown, and each finds a valid log.
 
-This is called duplicity. KERI cannot stop a controller from doing it. Other parties can find the two events by comparing logs, and the controller cannot deny them, because both carry its signature.
+This is called duplicity. KERI cannot stop a controller from doing it. Other parties can find the two events by comparing logs, and the controller cannot deny them, because both have its signature.
 
-Chapter 5 gave witnesses the job of making this hard. A high tally means the controller would need most of its witnesses to sign both versions. This chapter uses a tally of 1 out of 3 on purpose, so that the controller can do it, and then shows how it is caught.
+Witnesses make this hard, as in chapter 5. A high tally means the controller would need most of its witnesses to sign both versions. In this chapter the tally is 1 out of 3 on purpose, so that the controller can do it. The steps then show how the fork is found.
 
 Three roles catch it:
 
@@ -25,7 +25,7 @@ Three roles catch it:
 
 The controller signs an inception and two interaction events at sequence number 1. The two have different data, so they have different digests. Witness 0 signs version A. Witness 1 signs version B. Each version has the one receipt it needs.
 
-### What the watchers say
+### What the watchers answer
 
 A validator asks several watchers about one identifier with `watch::poll`, and says how many must agree. The sample asks for two. The answers, in order:
 
@@ -80,7 +80,7 @@ The steps from "Watcher 0" on run the Rust sample's parts with the same names.
 
 Three watchers are opened with `party.open` and the kind `watcher`. `party.poll` compares them. Its answers follow the Rust sample: `agreed`, then `short` for one watcher where two are needed, then `lagging`, then `conflict` at sequence number 1.
 
-Watcher 0 is then shown version B, and the outcome is `fork`. The next two steps send the request that a validator sends to a watcher in service: `GET /duplicity?pre=` with the identifier. Watcher 0 answers with the status 200 and the two versions as signed messages. Watcher 2 answers 204, since it holds no evidence. A verifier that holds the inception reads watcher 0's answer and reports the fork. The watcher is not trusted: both events carry the controller's signature.
+Watcher 0 is then shown version B, and the outcome is `fork`. The next two steps send the request that a validator sends to a watcher in service: `GET /duplicity?pre=` with the identifier. Watcher 0 answers with the status 200 and the two versions as signed messages. Watcher 2 answers 204, since it holds no evidence. A verifier that holds the inception reads watcher 0's answer and reports the fork. The watcher is not trusted: both events have the controller's signature.
 
 The sibling crate `openkeri-serve` runs a watcher that answers this request over HTTP. It is told which watchers are its peers and compares its logs with theirs on each round, so a controller that shows two watchers two versions is found by both.
 

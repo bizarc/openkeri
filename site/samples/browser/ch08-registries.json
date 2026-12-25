@@ -378,7 +378,7 @@
     {
       "id": "ripIxnMessage",
       "title": "The signed anchoring event",
-      "note": "It goes into the issuer's log.",
+      "note": "The issuer writes it in its log.",
       "operation": "message",
       "arguments": {
         "event": "${ripIxn.event}",
@@ -407,7 +407,7 @@
     {
       "id": "upd",
       "title": "An update: the credential is issued",
-      "note": "One event type, `upd`, carries every change of state. This one says `issued`.",
+      "note": "One event type, `upd`, holds every change of state. This one gives `issued`.",
       "operation": "registry.update",
       "arguments": {
         "registry": "${rip.registry}",
@@ -446,7 +446,7 @@
     {
       "id": "updIxnMessage",
       "title": "The signed anchoring event",
-      "note": "It goes into the issuer's log.",
+      "note": "The issuer writes it in its log.",
       "operation": "message",
       "arguments": {
         "event": "${updIxn.event}",
@@ -478,7 +478,7 @@
     {
       "id": "statedIssued",
       "title": "The state of the credential",
-      "note": "The registry says `issued`.",
+      "note": "The registry gives `issued`.",
       "operation": "party.registry",
       "arguments": {
         "party": "${verifier.party}",
@@ -532,7 +532,7 @@
     {
       "id": "upd2IxnMessage",
       "title": "The signed anchoring event",
-      "note": "It goes into the issuer's log.",
+      "note": "The issuer writes it in its log.",
       "operation": "message",
       "arguments": {
         "event": "${upd2Ixn.event}",
@@ -557,7 +557,7 @@
     {
       "id": "statedRevoked",
       "title": "The state of the credential now",
-      "note": "The registry says `revoked`.",
+      "note": "The registry gives `revoked`.",
       "operation": "party.registry",
       "arguments": {
         "party": "${verifier.party}",
@@ -595,7 +595,7 @@
     {
       "id": "treeUpd",
       "title": "Its first update",
-      "note": "It says the credential is issued. It gets no seal of its own either.",
+      "note": "It states that the credential is issued. It gets no seal of its own either.",
       "operation": "registry.update",
       "arguments": {
         "registry": "${treeRip.registry}",
@@ -622,7 +622,7 @@
     {
       "id": "rootSeal",
       "title": "A seal of the root",
-      "note": "One seal stands for every event under the root.",
+      "note": "One seal covers every event under the root.",
       "operation": "merkle.seal",
       "arguments": {
         "root": "${root.root}",
@@ -656,7 +656,7 @@
     {
       "id": "rootIxnMessage",
       "title": "The signed anchoring event",
-      "note": "It goes into the issuer's log.",
+      "note": "The issuer writes it in its log.",
       "operation": "message",
       "arguments": {
         "event": "${rootIxn.event}",
@@ -729,7 +729,7 @@
     {
       "id": "withProofs",
       "title": "The two events with their proofs",
-      "note": "The proofs come beside the events: by registry, then by sequence number in hex.",
+      "note": "The proofs are given beside the events: by registry, then by sequence number in hex.",
       "operation": "party.take",
       "arguments": {
         "party": "${treeReader.party}",
@@ -750,7 +750,7 @@
     {
       "id": "statedUnderRoot",
       "title": "The state of the credential in the third registry",
-      "note": "The registry says `issued`.",
+      "note": "The registry gives `issued`.",
       "operation": "party.registry",
       "arguments": {
         "party": "${treeReader.party}",

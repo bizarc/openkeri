@@ -41,7 +41,7 @@ static files (`next build` writes `out/`), so any static host serves it.
 | `lib/nav.ts` | the navigation. `PARTS` puts each chapter in a part by its number: the core, "Run it" and "Build on it". Only the chapters of the first part have browser steps |
 | `lib/crates.ts`, `lib/packages.ts`, `lib/readme.ts` | the sibling crates and the packages for other languages, each with a page rendered from its README. A package is listed by having a directory in `../packages/` |
 | `samples/rust/` | a Cargo package of its own, outside the crate's workspace, with the crate as a path dependency |
-| `samples/shell/` | the shell sessions, as blocks of commands with an empty line between them. `scripts/run-shell-samples.sh` says how a block is shown and run |
+| `samples/shell/` | the shell sessions, as blocks of commands with an empty line between them. the head of `scripts/run-shell-samples.sh` gives how a block is shown and run |
 | `samples/browser/` | the browser steps, and the first call from Node |
 | `app/`, `components/`, `lib/` | the pages and what renders them. `lib/repo.ts` reads the repository's files |
 | `scripts/` | the fetch, the sample runners and the checks |
@@ -51,7 +51,7 @@ In MDX, `<Sample name="..."/>` shows a Rust sample with its output,
 `<Run sample="..."/>` shows browser steps a reader can change and run,
 `<File path="..."/>` shows a file of the site, `<Install kind="..."/>`
 shows the install lines, and `<Release />` writes the release in
-`scripts/openkeri-version.mjs`. A sentence that says what the JSON interface
+`scripts/openkeri-version.mjs`. A sentence that states what the JSON interface
 of that release does not do is read again when the release moves.
 
 ## Run it

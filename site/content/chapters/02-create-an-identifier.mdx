@@ -12,7 +12,7 @@ This chapter does four things:
 1. Make two key pairs.
 2. Write the inception event.
 3. Sign it.
-4. Hand it to a log, and read the key state.
+4. Give it to a log, and read the key state.
 
 ## In Rust
 
@@ -46,13 +46,13 @@ The key in `k` starts with `D`, a public key. The digest in `n` starts with `E`.
 
 ### The signature and the log
 
-The controller signs the event's bytes. `sign_indexed` attaches the index of the key, so a verifier knows which key in `k` to check.
+The controller signs the event's bytes. `sign_indexed` attaches the index of the key, so a verifier can find which key in `k` to check.
 
 `Log::process` takes the message and checks it by the rules of an inception. The identifier must be the event's digest, and the signatures must meet the event's own threshold. Then `kel.state()` gives the key state: sequence number 0, one key, one commitment.
 
 ## In the browser
 
-The same steps through the JSON interface. These steps start from seeds, which keeps them short. [Chapter 13](/chapters/keep-keys/) makes the keys with a keeper in the browser. The seeds here are fixed and public. Do not use them for anything.
+The same steps through the JSON interface. These steps start from seeds, which keeps them short. In [chapter 13](/chapters/keep-keys/) a keeper makes the keys in the browser. The seeds here are fixed and public. Do not use them for anything.
 
 <Run sample="ch02-create-identifier" />
 

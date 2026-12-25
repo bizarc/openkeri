@@ -43,7 +43,11 @@ export function conformanceCounts(): Count[] {
 
 /** The sentence under the count table, for example "Two ACDC requirements are out of scope." */
 export function conformanceNote(): string {
-  const head = repoFile("CONFORMANCE.md").split("\n## ")[0];
-  const after = head.split("\n").filter((line) => line.trim() && !line.trim().startsWith("|"));
-  return after[after.length - 1].trim();
+  // The first paragraph after the count table, and no later one.
+  const lines = repoFile("CONFORMANCE.md").split("\n");
+  let end = lines.findIndex((line) => line.startsWith("|"));
+  while (end >= 0 && lines[end]?.startsWith("|")) end += 1;
+  const after = end < 0 ? "" : lines.slice(end).join("\n").trim().split(/\n\s*\n/)[0];
+  if (!after || after.startsWith("#")) throw new Error("CONFORMANCE.md has no sentence under its count table");
+  return after.replace(/\s+/g, " ").trim();
 }

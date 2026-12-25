@@ -86,10 +86,10 @@ The signing threshold of each event is 1. The recovery key keeps the same place 
 
 ## Signing a rotation that reveals one of two keys
 
-A rotation's signature carries two numbers. The **index** is the place of the signing key in the rotation's own key list. The **other index**, or ondex, is the place of the key's digest in the prior next-key list.
+A rotation's signature has two numbers. The **index** is the place of the signing key in the rotation's own key list. The **other index**, or ondex, is the place of the key's digest in the prior next-key list.
 
-- **By the passkey.** The rotation lists the passkey's key at place 0. Its digest is at place 0 of the prior next keys. The index and the ondex are both 0, so the signature has the code `A`, which carries one index for both.
-- **By the recovery code.** The rotation lists the recovery key alone, at place 0. Its digest is at place 1 of the prior next keys. The index is 0 and the ondex is 1, so the signature has the code `2A`, which carries both numbers.
+- **By the passkey.** The rotation lists the passkey's key at place 0. Its digest is at place 0 of the prior next keys. The index and the ondex are both 0, so the signature has the code `A`, which holds one index for both.
+- **By the recovery code.** The rotation lists the recovery key alone, at place 0. Its digest is at place 1 of the prior next keys. The index is 0 and the ondex is 1, so the signature has the code `2A`, which holds both numbers.
 
 A validator matches the revealed key against the prior next-key digests by the ondex. One key at place 1 meets the next threshold of 1, so the rotation is valid.
 
@@ -99,7 +99,7 @@ The exit rotation keeps the identifier's witnesses and their threshold, and comm
 
 Either next key rotates the identifier alone, so two rotations can be made at the same sequence number: one by the passkey and one by the recovery code. Both are validly signed. This happens when the holder exits with the recovery code while a session of the site rotates with the passkey, or when someone else holds the recovery code.
 
-The keys do not say which rotation counts. A rotation does not supersede another rotation at its sequence number, so a validator keeps the one it accepted first and holds the other as evidence of a fork. What follows depends on the identifier's witnesses.
+Nothing in the keys shows which rotation counts. A rotation does not supersede another rotation at its sequence number, so a validator keeps the one it accepted first and holds the other as evidence of a fork. What follows depends on the identifier's witnesses.
 
 | witnesses | what follows |
 |---|---|
@@ -111,7 +111,7 @@ So the layout of this page protects an identifier from a fork only when the iden
 
 With a threshold of more than half, the witnesses can still divide between the two rotations so that neither gathers enough receipts: two each of four witnesses with a threshold of 3, for example. No witness signs the other version, so neither rotation is ever accepted and the identifier takes no further event. This page gives no way out of that state. The holder's last resort is a new identifier.
 
-Three practices make the two rotations unlikely to meet:
+Three practices make it unlikely that two rotations are made at one sequence number:
 
 - A holder who exits stops using the passkey with the site first.
 - The exit rotation is written over the latest log that the witnesses hold, not over a copy that may be old.

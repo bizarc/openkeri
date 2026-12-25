@@ -18,7 +18,7 @@ A plain dependency turns on every default feature. [Modules and features](/refer
 
 ## The first call in Rust
 
-A self-addressing identifier (SAID) is the digest of the data that holds it. It needs no keys, so it is a good first call. [CESR encoding and self-addressing identifiers](/concepts/cesr-and-saids/) says how it is computed.
+A self-addressing identifier (SAID) is the digest of the data that holds it. It needs no keys, so it is a good first call. [CESR encoding and self-addressing identifiers](/concepts/cesr-and-saids/) shows how it is computed.
 
 Put this in `src/main.rs` and run `cargo run`.
 
@@ -43,11 +43,11 @@ The first step gives the same SAID as the Rust program. The second step shows a 
 
 ## Use the WebAssembly build in your own page
 
-Each release of openkeri carries the build as an archive, with a `SHA256SUMS.txt` beside it. Download the archive, check it, and unpack it:
+Each release of openkeri has the build as an archive, with a `SHA256SUMS.txt` beside it. Download the archive, check it, and unpack it:
 
 <Install kind="wasm" />
 
-The archive unpacks to a directory `web/` that holds `openkeri.js` and `openkeri_bg.wasm`. In Node, load the module and hand it the compiled bytes. Save this as `first-call.mjs` beside `web/` and run `node first-call.mjs`.
+The archive unpacks to a directory `web/` that holds `openkeri.js` and `openkeri_bg.wasm`. In Node, load the module and give it the compiled bytes. Save this as `first-call.mjs` beside `web/` and run `node first-call.mjs`.
 
 <File path="samples/browser/first-call.mjs" lang="javascript" />
 
@@ -56,7 +56,7 @@ In a page, import the module and give it the address of the compiled file. This 
 <File path="public/first-call.html" lang="html" />
 
 <Note title="What the JSON interface covers">
-The JSON interface exposes key events, logs, credentials, schemas, registries, messages, the keeper, and parties such as a witness or a watcher. A few steps have no operation in it, such as a partial disclosure. Where a later chapter needs one of those, the chapter shows the step as Rust and says so. The [JSON interface](/reference/json-interface/) page has the list.
+The JSON interface exposes key events, logs, credentials, schemas, registries, messages, the keeper, and parties such as a witness or a watcher. A few steps have no operation in it, such as a partial disclosure. Where a later chapter needs one of those, the chapter shows the step as Rust, and a note marks it. The [JSON interface](/reference/json-interface/) page has the list.
 </Note>
 
 ## What you ran

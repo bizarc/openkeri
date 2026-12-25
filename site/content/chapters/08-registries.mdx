@@ -9,7 +9,7 @@ Chapter 7 issued a credential with a seal of its digest. That seal stays in the 
 
 A registry is a second log, owned by one issuer, that records the state of credentials: issued, then revoked. A registry event has no signature of its own. It counts only when the issuer's key event log anchors it with a seal, as a credential did in chapter 7.
 
-The crate holds two registries. The module `tel` holds the registry of version 1, which keripy uses. The module `registry` holds the one that the ACDC specification defines. This chapter runs both.
+The crate holds two registries. The module `tel` holds the registry of version 1, which keripy uses. The module `registry` holds the one that the ACDC specification defines. You run both in this chapter.
 
 ## In Rust
 
@@ -45,13 +45,13 @@ The inception has the type `rip`. A credential names this registry by the digest
 
 There is one kind of update, `upd`. It names a credential's digest and gives its state as a word: `issued`, then `revoked`. The issuer's log anchors each update, with a seal of the update's sequence number and digest. `state` answers with the word, the place of the update in the registry, and the place of its anchor in the issuer's log.
 
-The module also has a blinded update, which gives the state to the parties that hold a shared secret and to no others. The [modules page](/reference/modules/) describes it.
+The module also has a blinded update, which gives the state to the parties that hold a shared secret and to no others. It is listed on the [modules page](/reference/modules/).
 
 ### Many events under one root
 
 An issuer with many registry events can anchor them with one seal. It builds a Merkle tree whose leaves are the events' digests, and it anchors the root. Each event then needs a proof: the path from its digest to the root.
 
-The last part of the sample makes a third registry and its first update, and anchors the root of the two digests at event 7 of the issuer's log. Alone, the inception is refused, because the log has no seal of it. The proofs do not travel in the stream. `offer_proofs` hands them over beside it, by sequence number, and the registry then accepts both events. `state` answers `issued`, anchored at event 7.
+The last part of the sample makes a third registry and its first update, and anchors the root of the two digests at event 7 of the issuer's log. Alone, the inception is refused, because the log has no seal of it. The proofs do not travel in the stream. `offer_proofs` gives them beside it, by sequence number, and the registry then accepts both events. `state` answers `issued`, anchored at event 7.
 
 A party that holds a proof gives it to the next reader. `proofs` answers with the proofs of a registry, and the last line shows that this one has them.
 
@@ -85,7 +85,7 @@ The verifier here is a party. It is given the issuer's log and the registry even
 
 The steps from "A nonce for a third registry" on anchor two registry events under one Merkle root. `merkle.root` gives the root of the two digests, `merkle.seal` gives its seal, and `merkle.proof` gives the proof for each leaf.
 
-A new verifier is given the issuer's log, then the two events. Without the proofs it takes neither: each has the outcome `escrowed`, and the verifier holds it until its anchor comes. The second `party.take` has the argument `proofs`: the proofs by registry, then by sequence number in hex. Both events are then accepted, and `party.registry` reads `issued`. `party.proofs` answers with the proofs that the verifier now holds.
+A new verifier is given the issuer's log, then the two events. Without the proofs it takes neither: each has the outcome `escrowed`, and the verifier holds it until it has the anchor. The second `party.take` has the argument `proofs`: the proofs by registry, then by sequence number in hex. Both events are then accepted, and `party.registry` reads `issued`. `party.proofs` answers with the proofs that the verifier now holds.
 
 A witness also takes the registry events of version 1 that an issuer sends it. It holds each one once the issuer's log anchors it, and it answers a request for the registry.
 

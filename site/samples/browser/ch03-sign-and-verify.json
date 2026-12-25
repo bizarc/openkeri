@@ -11,7 +11,7 @@
     {
       "id": "next",
       "title": "The next key",
-      "note": "Its digest goes into the inception event.",
+      "note": "Its digest is written in the inception event.",
       "operation": "key",
       "arguments": { "seed": "AAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC" }
     },

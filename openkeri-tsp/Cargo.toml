@@ -1,10 +1,10 @@
 [package]
 name = "openkeri-tsp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
-description = "Messages of the Trust Spanning Protocol (Trust over IP, Release 1.0) between identifiers: direct messages, made and opened, for KERI identifiers with several keys and for did:peer:4."
+description = "Messages of the Trust Spanning Protocol (Trust over IP, Release 1.0) between identifiers: direct messages and relationships, for KERI identifiers with several keys and for did:peer:4."
 repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "tsp", "cesr", "hpke", "messaging"]
@@ -12,7 +12,7 @@ categories = ["authentication", "cryptography"]
 exclude = ["tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.14.4", default-features = false, features = ["hpke", "sha2"] }
+openkeri = { path = "..", version = "0.14.4", default-features = false, features = ["hpke", "sha2", "blake2"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 

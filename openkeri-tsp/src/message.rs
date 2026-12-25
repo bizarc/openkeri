@@ -29,7 +29,7 @@ use crate::{err, Keys, Result, Vid};
 const VERSION: &str = "YTSP-BAA";
 const INFO: &[u8] = b"YTSP-";
 /// The one way an absent identifier and an empty padding field are written.
-const NULL: &str = "4BAA";
+pub(crate) const NULL: &str = "4BAA";
 /// An Ed25519 signature with the index of its key: the one indexed code the text defines
 /// for Ed25519, which holds an index below 64.
 const SIGNATURE: &str = "B";
@@ -92,7 +92,7 @@ impl Sender<'_> {
     /// The indices that sign, in order. Refuses signers that could not make a message the
     /// receiver accepts: none, one twice, one that is not the identifier's key at its index,
     /// or too few for the threshold.
-    fn indices(&self) -> Result<Vec<u32>> {
+    pub(crate) fn indices(&self) -> Result<Vec<u32>> {
         self.keys.check()?;
         let mut indices: Vec<u32> = self.signers.iter().map(|(index, _)| *index).collect();
         indices.sort_unstable();
@@ -128,7 +128,7 @@ pub struct Receiver<'a> {
 }
 
 /// A variable-size primitive of a family in text. What it is made from is wiped.
-fn field(family: char, raw: &[u8]) -> Result<Zeroizing<String>> {
+pub(crate) fn field(family: char, raw: &[u8]) -> Result<Zeroizing<String>> {
     let mut primitive = Primitive::variable(family, raw)?;
     let text = primitive.text().map(Zeroizing::new);
     primitive.raw.zeroize();
@@ -136,13 +136,13 @@ fn field(family: char, raw: &[u8]) -> Result<Zeroizing<String>> {
 }
 
 /// A group: the count code of `letter`, counting the four-character groups of `inner`.
-fn group(letter: char, inner: &str) -> Result<Zeroizing<String>> {
+pub(crate) fn group(letter: char, inner: &str) -> Result<Zeroizing<String>> {
     let mut text = Zeroizing::new(cesr::counter(letter, inner.len() / 4)?);
     text.push_str(inner);
     Ok(text)
 }
 
-fn vid_text(vid: Option<&Vid>) -> Result<Zeroizing<String>> {
+pub(crate) fn vid_text(vid: Option<&Vid>) -> Result<Zeroizing<String>> {
     match vid {
         Some(vid) => field('B', vid.as_str().as_bytes()),
         None => Ok(Zeroizing::new(NULL.into())),
@@ -150,7 +150,7 @@ fn vid_text(vid: Option<&Vid>) -> Result<Zeroizing<String>> {
 }
 
 /// The version and the two identifiers: the head of the envelope, and what HPKE binds.
-fn head_text(sender: &Vid, receiver: Option<&Vid>) -> Result<String> {
+pub(crate) fn head_text(sender: &Vid, receiver: Option<&Vid>) -> Result<String> {
     Ok([
         VERSION,
         vid_text(Some(sender))?.as_str(),
@@ -162,21 +162,30 @@ fn head_text(sender: &Vid, receiver: Option<&Vid>) -> Result<String> {
 /// The application's payload: the type, the sender, `pad` zero bytes of padding, the bytes.
 fn payload_text(sender: Option<&Vid>, pad: usize, body: &[u8]) -> Result<Zeroizing<String>> {
     let bytes = group('A', &field('B', body)?)?;
-    let inner = Zeroizing::new(
-        [
-            Kind::Application.code().as_str(),
-            vid_text(sender)?.as_str(),
-            field('B', &vec![0; pad])?.as_str(),
-            bytes.as_str(),
-        ]
-        .concat(),
-    );
+    let fields = Zeroizing::new([field('B', &vec![0; pad])?.as_str(), bytes.as_str()].concat());
+    payload_group(Kind::Application, sender, &fields)
+}
+
+/// A payload group: the type, the sender field, and `fields` after them.
+pub(crate) fn payload_group(
+    kind: Kind,
+    sender: Option<&Vid>,
+    fields: &str,
+) -> Result<Zeroizing<String>> {
+    let inner = Zeroizing::new([kind.code().as_str(), vid_text(sender)?.as_str(), fields].concat());
     group('Z', &inner)
 }
 
 /// The frame around the envelope's head and the payload, and the signatures over it.
 fn finish(sender: &Sender, indices: &[u32], content: &str) -> Result<Vec<u8>> {
     let mut message = cesr::to_binary(&group('E', content)?)?;
+    let attached = signatures_text(sender, indices, &message)?;
+    message.extend(cesr::to_binary(&attached)?);
+    Ok(message)
+}
+
+/// The attachment group with one signature over `signed` for each of `indices`.
+pub(crate) fn signatures_text(sender: &Sender, indices: &[u32], signed: &[u8]) -> Result<String> {
     let mut signatures = String::new();
     for index in indices {
         let signer = self::signer(sender, *index);
@@ -185,14 +194,12 @@ fn finish(sender: &Sender, indices: &[u32], content: &str) -> Result<Vec<u8>> {
                 code: SIGNATURE.into(),
                 index: *index,
                 ondex: None,
-                raw: signer.sign(&message),
+                raw: signer.sign(signed),
             }
             .text()?,
         );
     }
-    let attached = group('C', &group('K', &signatures)?)?;
-    message.extend(cesr::to_binary(&attached)?);
-    Ok(message)
+    Ok(group('C', &group('K', &signatures)?)?.to_string())
 }
 
 fn signer<'a>(sender: &'a Sender, index: u32) -> &'a Signer {
@@ -213,14 +220,25 @@ pub fn seal(
     suite: Suite,
     once: &[u8; 32],
 ) -> Result<Vec<u8>> {
+    let payload = payload_text(Some(&sender.keys.vid), pad, body)?;
+    seal_payload(sender, receiver, &payload, suite, once)
+}
+
+/// A confidential message around `payload`, a payload group in text.
+pub(crate) fn seal_payload(
+    sender: &Sender,
+    receiver: &Keys,
+    payload: &str,
+    suite: Suite,
+    once: &[u8; 32],
+) -> Result<Vec<u8>> {
     let indices = sender.indices()?;
     receiver.check()?;
     let Some(public) = &receiver.encryption else {
         return err(format!("{} has no encryption key", receiver.vid));
     };
     let head = head_text(&sender.keys.vid, Some(&receiver.vid))?;
-    let payload = payload_text(Some(&sender.keys.vid), pad, body)?;
-    let plain = Zeroizing::new(cesr::to_binary(&payload)?);
+    let plain = Zeroizing::new(cesr::to_binary(payload)?);
     let sealed = match suite {
         Suite::Hpke => cipher::encrypt_hpke(public, INFO, &cesr::to_binary(&head)?, &plain, once)?,
         Suite::SealedBox => cipher::encrypt('C', public, &plain, once)?,
@@ -241,6 +259,60 @@ pub fn sign(sender: &Sender, receiver: Option<&Vid>, body: &[u8], pad: usize) ->
         &indices,
         &[head.as_str(), payload.as_str()].concat(),
     )
+}
+
+/// The signatures of an attachment group in text, each with the index of its key.
+pub(crate) fn signatures_of(attached: &str, what: &str) -> Result<Vec<(u32, Vec<u8>)>> {
+    let group = whole_group('C', attached, what)?;
+    let mut indexed = whole_group('K', group, "the signature group")?;
+    let mut signatures: Vec<(u32, Vec<u8>)> = Vec::new();
+    while !indexed.is_empty() {
+        let (signature, used) = Indexed::parse_text(indexed)?;
+        if signature.code != SIGNATURE {
+            return err(format!(
+                "'{}' is not the code of a signature this crate reads: Ed25519 with its index, B",
+                signature.code
+            ));
+        }
+        if signatures
+            .iter()
+            .any(|(index, _)| *index == signature.index)
+        {
+            return err(format!("two signatures name the key {}", signature.index));
+        }
+        signatures.push((signature.index, signature.raw));
+        indexed = &indexed[used..];
+    }
+    if signatures.is_empty() {
+        return err("the message has no signature");
+    }
+    Ok(signatures)
+}
+
+/// Verifies each of `signatures` over `signed` under the key of `keys` at its index, and
+/// holds them to the threshold. Gives the indices that signed.
+pub(crate) fn verified(
+    keys: &Keys,
+    signed: &[u8],
+    signatures: &[(u32, Vec<u8>)],
+) -> Result<Vec<u32>> {
+    let mut signed_by = Vec::with_capacity(signatures.len());
+    for (index, signature) in signatures {
+        let Some(key) = keys.signing.get(*index as usize) else {
+            return err(format!("{} has no signing key {index}", keys.vid));
+        };
+        if !keys::verify(key, signed, signature)? {
+            return err(format!("the signature of key {index} does not verify"));
+        }
+        signed_by.push(*index);
+    }
+    if !keys.threshold.satisfied_by(&signed_by) {
+        return err(format!(
+            "the signatures do not meet the threshold of {}",
+            keys.vid
+        ));
+    }
+    Ok(signed_by)
 }
 
 /// The payload as the message holds it: a cipher primitive, or the payload group in the clear.
@@ -265,7 +337,7 @@ pub struct Message {
 }
 
 /// The count code of `letter` at the head of `text`, which counts all the rest of it.
-fn whole_group<'a>(letter: char, text: &'a str, what: &str) -> Result<&'a str> {
+pub(crate) fn whole_group<'a>(letter: char, text: &'a str, what: &str) -> Result<&'a str> {
     let (counter, used) = Counter::parse_text(text)?;
     if counter.is_genus_version() || counter.letter() != letter {
         return err(format!("{what} starts with the count code -{letter}"));
@@ -283,7 +355,7 @@ fn whole_group<'a>(letter: char, text: &'a str, what: &str) -> Result<&'a str> {
 
 /// The bytes of a variable-size primitive of `family` at the head of `text`, and the characters
 /// it took. No bytes are written one way only: under the short code with no lead bytes.
-fn bytes_field(family: char, text: &str, what: &str) -> Result<(Vec<u8>, usize)> {
+pub(crate) fn bytes_field(family: char, text: &str, what: &str) -> Result<(Vec<u8>, usize)> {
     let (primitive, used) = Primitive::parse_text(text)?;
     let code = primitive.code.as_str();
     if cesr::sizes(code)?.full.is_some() || !code.ends_with(family) {
@@ -297,7 +369,7 @@ fn bytes_field(family: char, text: &str, what: &str) -> Result<(Vec<u8>, usize)>
     Ok((primitive.raw, used))
 }
 
-fn vid_field(text: &str, what: &str) -> Result<(Option<Vid>, usize)> {
+pub(crate) fn vid_field(text: &str, what: &str) -> Result<(Option<Vid>, usize)> {
     let (raw, used) = bytes_field('B', text, what)?;
     if raw.is_empty() {
         return Ok((None, used));
@@ -374,29 +446,7 @@ impl Message {
             Body::Sealed(suite, rest.into())
         };
 
-        let group = whole_group('C', attached, "the signature")?;
-        let mut indexed = whole_group('K', group, "the signature group")?;
-        let mut signatures: Vec<(u32, Vec<u8>)> = Vec::new();
-        while !indexed.is_empty() {
-            let (signature, used) = Indexed::parse_text(indexed)?;
-            if signature.code != SIGNATURE {
-                return err(format!(
-                    "'{}' is not the code of a signature this stage reads: Ed25519 with its index, B",
-                    signature.code
-                ));
-            }
-            if signatures
-                .iter()
-                .any(|(index, _)| *index == signature.index)
-            {
-                return err(format!("two signatures name the key {}", signature.index));
-            }
-            signatures.push((signature.index, signature.raw));
-            indexed = &indexed[used..];
-        }
-        if signatures.is_empty() {
-            return err("the message has no signature");
-        }
+        let signatures = signatures_of(attached, "the signature")?;
         Ok(Self {
             sender,
             receiver,
@@ -441,28 +491,16 @@ impl Message {
     /// and is silent on a field that names someone else. That is refused here.
     pub fn open(&self, sender: &Keys, receiver: Option<&Receiver>) -> Result<Payload> {
         sender.check()?;
-        if sender.vid != self.sender {
+        // The envelope may name the sender by the form that introduces it (the text, under "VID Syntax"): the
+        // long form of a `did:peer:4`, which resolves to the identifier the keys are those of.
+        let introduced = sender.vid != self.sender;
+        if introduced && !introduces(&self.sender, &sender.vid) {
             return err(format!(
                 "the message is from {}, and the keys are those of {}",
                 self.sender, sender.vid
             ));
         }
-        let mut signed_by = Vec::with_capacity(self.signatures.len());
-        for (index, signature) in &self.signatures {
-            let Some(key) = sender.signing.get(*index as usize) else {
-                return err(format!("{} has no signing key {index}", sender.vid));
-            };
-            if !keys::verify(key, &self.signed, signature)? {
-                return err(format!("the signature of key {index} does not verify"));
-            }
-            signed_by.push(*index);
-        }
-        if !sender.threshold.satisfied_by(&signed_by) {
-            return err(format!(
-                "the signatures do not meet the threshold of {}",
-                sender.vid
-            ));
-        }
+        let signed_by = verified(sender, &self.signed, &self.signatures)?;
 
         if let (Some(receiver), Some(named)) = (receiver, &self.receiver) {
             if receiver.keys.vid != *named {
@@ -497,6 +535,11 @@ impl Message {
         let Some((_, kind)) = known.filter(|_| tag.code == "X") else {
             return err("the payload is of no type the protocol defines");
         };
+        if introduced && !(matches!(kind, Kind::Invite | Kind::Accept) && self.suite().is_some()) {
+            return err(
+                "the long form of a did:peer:4 names the sender only in the invite or the accept that introduces it",
+            );
+        }
         let (named, more) = vid_field(&inner[used..], "the sender field of the payload")?;
         match (named, self.suite()) {
             (Some(named), _) if named == self.sender => {}
@@ -504,10 +547,14 @@ impl Message {
             (None, Some(_)) => return err("a confidential payload names its sender"),
             (Some(_), _) => return err("the payload names a sender other than the envelope's"),
         }
-        let fields = text.len() - inner.len() + used + more;
+        let tag = text.len() - inner.len();
+        let fields = tag + used + more;
         Ok(Payload {
+            head: self.head.clone(),
+            tag,
             kind: *kind,
-            sender: self.sender.clone(),
+            sender: sender.vid.clone(),
+            written: self.sender.clone(),
             receiver: self.receiver.clone(),
             suite: self.suite(),
             signed_by,
@@ -517,20 +564,32 @@ impl Message {
     }
 }
 
+/// Whether `written` is the long form of a `did:peer:4` whose document resolves to `vid`.
+fn introduces(written: &Vid, vid: &Vid) -> bool {
+    written.as_str().starts_with("did:peer:4")
+        && crate::peer::resolve(written.as_str()).is_ok_and(|keys| keys.vid == *vid)
+}
+
 /// A payload whose message has been verified, and opened if it was sealed.
 pub struct Payload {
     /// The type of the payload.
     pub kind: Kind,
     /// The sender, whose signatures verified.
     pub sender: Vid,
+    /// The sender as the envelope names it. It is another string than `sender` only in an
+    /// invite or an accept that introduces a `did:peer:4` by its long form.
+    pub written: Vid,
     /// The receiver the envelope names, if any.
     pub receiver: Option<Vid>,
     /// How the payload was sealed, or `None` when it came in the clear.
     pub suite: Option<Suite>,
     /// The places of the sender's keys that signed.
     pub signed_by: Vec<u32>,
+    /// The version and the two identifiers of the envelope, in text.
+    pub(crate) head: String,
     text: Zeroizing<String>,
-    /// Where the fields after the sender field start in `text`.
+    /// Where the type starts in `text`, and where the fields after the sender field do.
+    tag: usize,
     fields: usize,
 }
 
@@ -540,15 +599,31 @@ impl Payload {
         &self.text
     }
 
-    /// The application's bytes. The padding is dropped unread. A payload of any other type is
-    /// refused, with its type named: this stage does not read them.
-    pub fn application(&self) -> Result<Zeroizing<Vec<u8>>> {
-        if self.kind != Kind::Application {
+    /// The type and the sender field, in text: what a digest of the payload starts with.
+    pub(crate) fn start(&self) -> &str {
+        &self.text[self.tag..self.fields]
+    }
+
+    /// The fields after the sender field, in text.
+    pub(crate) fn fields(&self) -> &str {
+        &self.text[self.fields..]
+    }
+
+    /// Refuses a payload of another type than `kind`, with its type named.
+    pub(crate) fn of(&self, kind: Kind, what: &str) -> Result<()> {
+        if self.kind != kind {
             return err(format!(
-                "a payload of type {} is not read in this stage",
+                "a payload of type {} is not {what}",
                 self.kind.code()
             ));
         }
+        Ok(())
+    }
+
+    /// The application's bytes. The padding is dropped unread. A payload of any other type is
+    /// refused, with its type named.
+    pub fn application(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.of(Kind::Application, "the application's")?;
         let fields = &self.text[self.fields..];
         let (mut padding, used) = bytes_field('B', fields, "the padding field")?;
         padding.zeroize();

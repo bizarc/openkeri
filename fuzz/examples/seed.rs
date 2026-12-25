@@ -313,5 +313,6 @@ fn main() {
     .map(|c| [vec![0u8], c.into_bytes()].concat());
     corpus.put("small_parsers", small.into_iter().chain(encrypted.ok()));
     corpus.put("tsp_message", openkeri_fuzz::targets::tsp_seeds());
+    corpus.put("tsp_payload", openkeri_fuzz::targets::tsp_payload_seeds());
     let _ = (Endpoints::new(), DT1, Message::parse_bytes(b""));
 }

@@ -2015,7 +2015,8 @@ jobs:
           retention-days: 7
 
   # openkeri-tsp and tsp_sdk, the reference implementation of the Trust Spanning Protocol
-  # (OpenWallet Foundation Labs), exchange direct messages both ways. tsp_sdk is built from a
+  # (OpenWallet Foundation Labs), exchange direct messages both ways and form and end
+  # relationships with each other. tsp_sdk is built from a
   # pinned commit with its own lock file, in its own checkout: none of it enters this
   # repository's lock files. tools/tsp/exchange.rs is its side of the exchange, built there as
   # one of its examples.
@@ -2025,6 +2026,7 @@ jobs:
       TSP_SDK_COMMIT: 2b708069b77721fdcbe33d88c08097eb22aed878
       OPENKERI_TSP_THEIRS: ${{ github.workspace }}/target/tsp-theirs.json
       OPENKERI_TSP_OURS: ${{ github.workspace }}/target/tsp-ours.json
+      OPENKERI_TSP_ANSWERS: ${{ github.workspace }}/target/tsp-answers.json
     steps:
       - uses: actions/checkout@v4
 
@@ -2044,22 +2046,25 @@ jobs:
           cd "$RUNNER_TEMP/tsp"
           cargo build --locked -p tsp_sdk --example openkeri_exchange
 
-      - name: tsp_sdk makes two identifiers and its messages
+      - name: tsp_sdk makes its identifiers, its messages and two invites
         run: |
           mkdir -p target
           cd "$RUNNER_TEMP/tsp"
           cargo run --locked -p tsp_sdk --example openkeri_exchange -- make "$OPENKERI_TSP_THEIRS"
 
       - name: This crate reads what tsp_sdk wrote
-        run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads
+        run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads_tsp_sdks_file
 
-      - name: This crate writes its messages for tsp_sdk
+      - name: This crate writes its messages, its answers to the invites and an invite of its own
         run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_writes
 
-      - name: tsp_sdk reads what this crate wrote
+      - name: tsp_sdk reads what this crate wrote, and answers
         run: |
           cd "$RUNNER_TEMP/tsp"
-          cargo run --locked -p tsp_sdk --example openkeri_exchange -- check "$OPENKERI_TSP_OURS"
+          cargo run --locked -p tsp_sdk --example openkeri_exchange -- check "$OPENKERI_TSP_THEIRS" "$OPENKERI_TSP_OURS" "$OPENKERI_TSP_ANSWERS"
+
+      - name: This crate reads tsp_sdk's answers
+        run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads_tsp_sdks_answers
 
   # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
   # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is

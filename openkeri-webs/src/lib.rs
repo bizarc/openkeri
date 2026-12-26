@@ -10,19 +10,27 @@
 //! - [`document`] derives the document and its metadata from what a caller holds.
 //! - [`to_web`] and [`to_webs`] are the two transformations between the published `did:web`
 //!   document and the `did:webs` one.
+//! - [`aliases`] makes and reads the designated aliases credential.
+//! - [`publish`] gives the two files of an identifier from what its controller holds, and
+//!   [`resolve`] follows the specification's procedure over the bytes of the two files.
 //!
 //! The crate opens no connection and reads no clock.
 
 #![forbid(unsafe_code)]
 
+pub mod aliases;
 mod did;
 mod document;
 mod key;
+mod resolve;
+pub mod stream;
 mod transform;
 
 pub use did::{sn_text, Asked, Did, KeyFormat};
 pub use document::{document, verification_methods, Derived, Held, Metadata};
 pub use openkeri::{Error, Result};
+pub use resolve::{publish, resolve, Fault, Published, Resolution};
+pub use stream::Controller;
 pub use transform::{to_web, to_webs};
 
 pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {

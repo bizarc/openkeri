@@ -35,6 +35,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("tsp_hop", targets::tsp_hop),
     ("tsp_wire", targets::tsp_wire),
     ("webs", targets::webs),
+    ("webs_resolve", targets::webs_resolve),
 ];
 
 #[test]
@@ -377,4 +378,35 @@ fn the_webs_target_reads_identifiers_and_transforms_documents() {
     let web: serde_json::Value = serde_json::from_str(&read(9)).unwrap();
     assert_eq!(to_web(&webs).unwrap()["id"], web["id"]);
     assert!(to_webs(&web).is_ok() && to_web(&web).is_err());
+}
+
+/// Each seed of the did:webs resolver's target is taken by it. The first three ask for what
+/// the published files give, and the next three for what they do not.
+#[test]
+fn the_webs_resolve_target_resolves_the_published_files() {
+    let seeds = targets::webs_resolve_seeds();
+    for seed in &seeds {
+        targets::webs_resolve(seed);
+    }
+    assert_eq!(seeds.len(), 9);
+    let (did_json, keri_cesr) = (&seeds[6][1..], &seeds[7][1..]);
+    for (i, resolves) in [true, true, true, false, false, false]
+        .into_iter()
+        .enumerate()
+    {
+        let asked = std::str::from_utf8(&seeds[i][1..]).unwrap();
+        let resolution = openkeri_webs::resolve(asked, Some(did_json), Some(keri_cesr));
+        assert_eq!(resolution.document.is_some(), resolves, "seed {i}");
+    }
+    // A changed stream beside the published document gives nothing.
+    let mut changed = seeds[7].clone();
+    let middle = changed.len() / 2;
+    changed[middle] ^= 1;
+    targets::webs_resolve(&changed);
+    let asked = std::str::from_utf8(&seeds[0][1..]).unwrap();
+    assert!(
+        openkeri_webs::resolve(asked, Some(did_json), Some(&changed[1..]))
+            .document
+            .is_none()
+    );
 }

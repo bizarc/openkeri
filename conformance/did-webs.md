@@ -1,7 +1,7 @@
 # did:webs conformance table
 
 How `openkeri-webs` stands against the `did:webs` specification, one row per requirement. Row K28 of
-`ROADMAP.md` builds the method in four stages, and this table is of the first.
+`ROADMAP.md` builds the method in four stages, and this table is of the first two.
 
 ## What was read
 
@@ -16,8 +16,10 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 ### Not read
 
-- DID Core, DID Resolution and the DIF list of DID parameters, which the specification cites. Rows that
-  depend on them are marked, and the stage that builds each reads its document first.
+- DID Core and the DIF list of DID parameters, which the specification cites. Rows that depend on them
+  are marked, and the stage that builds each reads its document first. Of DID Resolution (W3C, Candidate
+  Recommendation Draft of 30 November 2026) the sections on the resolution function, its metadata, its
+  errors and the HTTPS binding were read for stage 2.
 - The KERI, CESR and ACDC specifications are covered by the sibling tables `keri.md`, `cesr.md` and
   `acdc.md`.
 - No requirement in this table was filled in from memory.
@@ -31,7 +33,8 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 - `status`: `done`; `partial`, with what is lacking; `missing`, with the stage that builds it; `not owed`,
   where the requirement binds a party that is not this crate and nothing can be tested here.
 - `evidence`: `DI` is `openkeri-webs/tests/did.rs`, `DO` is `tests/document.rs`, `TR` is
-  `tests/transform.rs`, `PR` is `tests/properties.rs`.
+  `tests/transform.rs`, `PR` is `tests/properties.rs`, `AL` is `tests/aliases.rs`, `RE` is
+  `tests/resolve.rs`.
 - Stage 2 is the designated aliases credential, the `keri.cesr` stream and resolving from bytes. Stage 3
   is fetching and serving over HTTPS, the commands of the CLI and the exchange with the reference
   implementation. Stage 4 is the delegator's service by rule, other key formats, following an
@@ -41,7 +44,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | requirements | done | partial | missing | not owed |
 |---|---|---|---|---|
-| 153 | 96 | 7 | 41 | 9 |
+| 154 | 117 | 8 | 20 | 9 |
 
 ## The identifier
 
@@ -71,7 +74,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Target System(s) | A GET on that URL returns the DID document | MUST | host | missing | stage 3, serving |
 | Target System(s) | The URL of the stream: `/keri.cesr` in place of `/did.json` | MUST | all | done | the same two tests |
 | Target System(s) | A GET on that URL returns the KERI event stream of the AID | MUST | host | missing | stage 3, serving |
-| Target System(s) | The stream is CESR, has the media type `application/cesr`, and its events are verifiable | MUST | host, resolver | missing | stages 2 and 3 |
+| Target System(s) | The stream is CESR, has the media type `application/cesr`, and its events are verifiable | MUST | host, resolver | partial | `RE::a_stream_that_does_not_verify_fails`: the stream is read as CESR and each event verified. The media type is stage 3 |
 | Target System(s) | The `did:web` form is the same identifier without the `s` | MUST | all | done | `DI::an_identifier_is_a_host_a_port_a_path_and_a_keri_identifier`; `PR::every_identifier_of_the_grammar_is_read` |
 
 ## One identifier at several addresses
@@ -81,11 +84,11 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | AID controlled identifiers | Addresses may differ in how soon they show the current state | MAY | host | not owed | - |
 | AID controlled identifiers | Versions of the document and the stream may be at different locations | MAY | controller | not owed | - |
 | AID controlled identifiers | Of two streams of one AID, the smaller is a prefix of the larger | MUST | resolver | missing | stage 4: openkeri's log refuses a second event at a sequence number; comparing two addresses is not built |
-| AID controlled identifiers | Streams that diverge make both streams and both DIDs invalid | MUST | resolver | missing | stage 4 |
-| AID controlled identifiers | Verification provides ways to detect a fork, such as witnesses and watchers | SHOULD | resolver | missing | stage 4 |
+| AID controlled identifiers | Streams that diverge make both streams and both DIDs invalid | MUST | resolver | partial | `RE::a_fork_in_the_log_fails`: a fork inside one stream. Comparing the streams of two addresses is stage 4 |
+| AID controlled identifiers | Verification provides ways to detect a fork, such as witnesses and watchers | SHOULD | resolver | partial | `RE::a_witnessed_log_needs_its_receipts`: an event needs its witnesses. Watchers are stage 4 |
 | Handling Web Redirection | A DID may stay stable while its address moves | MAY | controller | not owed | - |
 | Handling Web Redirection | The AID does not change | MUST NOT | controller | done | `DO::an_alias_of_another_identifier_or_another_method_is_refused` |
-| Handling Web Redirection | The same stream verifies the document at each address | MUST | resolver | missing | stage 2 |
+| Handling Web Redirection | The same stream verifies the document at each address | MUST | resolver | done | `RE::two_designations_are_one_list_and_a_revoked_one_leaves_it`: one stream resolves both addresses |
 | Handling Web Redirection | A resolver may redirect to an `equivalentId` | MAY | resolver | missing | stage 4 |
 | Handling Web Redirection | After a move, `id` is the new location | MUST | controller | done | `DO::the_designated_aliases_example_of_the_specification`: `id` is the DID asked for |
 | Handling Web Redirection | An `equivalentId` of the old location remains | SHOULD | controller | done | the same test: each other designated `did:webs` is in `equivalentId` |
@@ -96,27 +99,28 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | § | requirement | level | binds | status | evidence |
 |---|---|---|---|---|---|
 | Create | Choose the web URL, and create an AID as its last element | MUST | controller | done | `Did::new`; `DI::an_identifier_is_a_host_a_port_a_path_and_a_keri_identifier` |
-| Create | Authorize the full `did:webs` as a designated alias ACDC anchored to the AID | MUST | controller | missing | stage 2 |
-| Create | A `did:web` form may be authorized the same way | MAY | controller | missing | stage 2 |
+| Create | Authorize the full `did:webs` as a designated alias ACDC anchored to the AID | MUST | controller | done | `aliases::designate`; `AL::only_an_issued_designation_of_the_identifier_counts` |
+| Create | A `did:web` form may be authorized the same way | MAY | controller | done | `RE::what_is_published_resolves_to_the_derived_document` |
 | Create | Add the KERI events that the document is derived from | MUST | controller | done | openkeri: `event::incept`, `Log` |
 | Create | Derive the document from the stream | MUST | controller | done | `DO::the_document_of_one_key` |
 | Create | Transform the derived document to the `did:web` document | MUST | controller | done | `TR::the_did_web_example_of_the_specification` |
-| Create | Make `did.json` and `keri.cesr` available at the URL | MUST | controller | missing | stages 2 and 3 |
-| Read (Resolve) | A failed step returns no document, and an `error` in `didResolutionMetadata` | MUST | resolver | missing | stage 2 |
-| Read (Resolve) | A DID that is not a valid `did:webs` fails | MUST | resolver | done | `DI`, each refusal; the error result is stage 2 |
+| Create | Make `did.json` and `keri.cesr` available at the URL | MUST | controller | partial | `publish` makes both files: `RE::the_stream_is_written_in_the_order_of_the_reference_implementation`. Serving them is stage 3 |
+| Read (Resolve) | A failed step returns no document, and an `error` in `didResolutionMetadata` | MUST | resolver | done | `RE`, the `fails` helper of every refusal: no document, no document metadata, and the error object |
+| Read (Resolve) | A DID that is not a valid `did:webs` fails | MUST | resolver | done | `RE::a_text_that_is_not_a_did_webs_fails_as_did_resolution_names_it` |
 | Read (Resolve) | A file that cannot be fetched, or has no body, fails | MUST | resolver | missing | stage 3 |
 | Read (Resolve) | `did.json` is a `did:web` document that can be transformed | MUST | resolver | done | `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
-| Read (Resolve) | `keri.cesr` is a CESR stream, and a failed verification fails | MUST | resolver | missing | stage 2 |
-| Read (Resolve) | A `versionId` that is not in the stream fails; events up to it are used | MUST | resolver | done | `DO::a_version_is_the_document_at_that_sequence_number` |
-| Read (Resolve) | The DID is a designated alias, and so is its `did:web` form | MUST | resolver | partial | `DO::an_identifier_that_is_not_a_designated_alias_has_no_document` holds the DID to the list. The list is the caller's until stage 2 |
-| Read (Resolve) | A transformation that cannot be applied fails | MUST | resolver | done | `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
-| Read (Resolve) | The derived document equals the transformed one, or resolution fails | MUST | resolver | partial | `PR::no_changed_published_document_passes_for_the_derived_one` compares the two. The step itself is stage 2 |
+| Read (Resolve) | `keri.cesr` is a CESR stream, and a failed verification fails | MUST | resolver | done | `RE::a_stream_that_does_not_verify_fails`; `RE::a_witnessed_log_needs_its_receipts`; `RE::every_message_of_the_stream_is_needed` |
+| Read (Resolve) | A fork or a divergence in the stream fails | MUST | resolver | done | `RE::a_fork_in_the_log_fails` |
+| Read (Resolve) | A `versionId` that is not in the stream fails; events up to it are used | MUST | resolver | done | `RE::a_version_is_the_document_as_it_stood_at_that_event`; `RE::a_version_before_a_revocation_has_the_aliases_of_then` |
+| Read (Resolve) | The DID is a designated alias, and so is its `did:web` form | MUST | resolver | done | `RE::an_identifier_that_is_not_a_designated_alias_does_not_resolve`; `RE::a_revoked_designation_designates_nothing` |
+| Read (Resolve) | A transformation that cannot be applied fails | MUST | resolver | done | `TR::a_document_the_transformation_cannot_be_applied_to_is_refused`; `RE::a_document_that_is_not_the_one_the_stream_gives_fails` |
+| Read (Resolve) | The derived document equals the transformed one, or resolution fails | MUST | resolver | done | `RE::a_document_that_is_not_the_one_the_stream_gives_fails`; `PR::no_changed_file_resolves_to_another_document` |
 | Read (Resolve) | A KERI-aware application may use the stream for more | MAY | resolver | not owed | - |
 | Update | The identifier string does not change | MUST NOT | controller | done | `Did` has no way to change a part |
 | Update | A change is reflected by deriving again and publishing again | MUST | controller | missing | stage 3, the `publish` command |
 | Key rotation update | A transferable AID updates its keys by KERI rotation | MUST | controller | done | openkeri: `event::rotate` |
 | Key rotation update | A rotation changes the keys in the document and the `versionId` | MUST | controller | done | `DO::a_version_is_the_document_at_that_sequence_number` |
-| Designated alias update | Aliases change by revoking or issuing designated aliases ACDCs | MUST | controller | missing | stage 2 |
+| Designated alias update | Aliases change by revoking or issuing designated aliases ACDCs | MUST | controller | done | `RE::two_designations_are_one_list_and_a_revoked_one_leaves_it` |
 | Designated alias update | The document is derived and published again | MUST | controller | missing | stage 3 |
 | Service endpoint update | Endpoints change by adding KERI records | MUST | controller | done | `DO::a_mailbox_and_an_agent_are_services_once_authorized_and_located`: a cut removes the service |
 | Service endpoint update | The document is derived and published again | MUST | controller | missing | stage 3 |
@@ -128,17 +132,17 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | § | requirement | level | binds | status | evidence |
 |---|---|---|---|---|---|
-| DID documents | The document is derived from the key state and the stream, reading the KEL and the anchored TELs | MUST | all | partial | `DO`, every test, from the KEL and the endpoint records. No TEL is read until stage 2 |
+| DID documents | The document is derived from the key state and the stream, reading the KEL and the anchored TELs | MUST | all | done | `RE::what_is_published_resolves_to_the_derived_document`: the KEL, the replies and the registry of the designated aliases |
 | DID documents | The document is pure JSON | MUST | all | done | `document` returns a `serde_json::Value` |
 | DID documents | Hashes, keys and signatures are CESR in the stream | MUST | all | done | openkeri |
 | DID Subject | `id` is the DID | MUST | all | done | `DO::the_document_of_one_key` |
 | DID Subject | The `i` of the key state is the AID in the DID | MUST | all | done | `DO::a_key_state_of_another_identifier_or_a_key_that_is_no_key_is_refused` |
 | DID Controller | `controller` is one string, the `id` | MUST | all | done | `DO::the_document_of_one_key`; `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
 | Also Known As | `alsoKnownAs` may have any DID with the same AID | MAY | controller | done | `DO::an_alias_of_another_identifier_or_another_method_is_refused` |
-| Also Known As | An alias is in the document only while a designated aliases ACDC with it is in the stream | MUST | all | missing | stage 2 |
+| Also Known As | An alias is in the document only while a designated aliases ACDC with it is in the stream | MUST | all | done | `RE::a_revoked_designation_designates_nothing` |
 | Also Known As | The `did:webs` document may have its `did:web` form as an alias, if designated | MAY | controller | done | `DO::the_designated_aliases_example_of_the_specification` |
 | Also Known As | The `did:web` document has the `did:webs` form as an alias, and it is designated | MUST | all | done | `TR::a_derived_document_goes_to_did_web_and_back`; `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
-| Also Known As | The stream has at least one designated aliases ACDC with the host and path | MUST | all | missing | stage 2 |
+| Also Known As | The stream has at least one designated aliases ACDC with the host and path | MUST | all | done | `RE::an_identifier_that_is_not_a_designated_alias_does_not_resolve` |
 | Also Known As | The document has `did:keri:<AID>` as an alias | MUST | all | done | `DO::the_document_of_one_key` |
 | Also Known As | One AID may have several `did:webs` DIDs | MAY | controller | done | `DO::the_designated_aliases_example_of_the_specification` |
 | Also Known As | Each `did:webs` is listed in the designated aliases attestation | MUST | controller | done | `DO::an_identifier_that_is_not_a_designated_alias_has_no_document` |
@@ -179,11 +183,11 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Transformation to `did:web` | The `did:web` entry of `alsoKnownAs` is replaced with the `did:webs` DID | MUST | all | done | the same test |
 | Transformation to `did:web` | Nothing else is changed | MUST NOT | all | done | `TR::nothing_but_the_subject_is_rewritten` |
 | Transformation to `did:webs` | No transformation unless the document is a `did:web` one with the `did:webs` DID as an alias | MUST NOT | all | done | `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
-| Transformation to `did:webs` | A `did:web` document is not a `did:webs` document without verification | MUST NOT | resolver | missing | stage 2 |
+| Transformation to `did:webs` | A `did:web` document is not a `did:webs` document without verification | MUST NOT | resolver | done | `resolve` transforms only beside a verified stream, and compares: `RE::a_document_that_is_not_the_one_the_stream_gives_fails` |
 | Transformation to `did:webs` | `id` and `controller` are set to the `did:webs` DID; a method's `controller` that was the subject too | MUST | all | done | `TR::the_did_webs_example_of_the_specification`, byte for byte |
 | Transformation to `did:webs` | The `did:webs` entry of `alsoKnownAs` is replaced with the `did:web` DID | MUST | all | done | the same test |
 | Transformation to `did:webs` | Nothing else is changed | MUST NOT | all | done | `TR::nothing_but_the_subject_is_rewritten` |
-| Transformation to `did:webs` | A resolver uses this transformation when it resolves | MUST | resolver | missing | stage 2 |
+| Transformation to `did:webs` | A resolver uses this transformation when it resolves | MUST | resolver | done | `RE::what_is_published_resolves_to_the_derived_document` |
 
 ## Key state
 
@@ -201,7 +205,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | § | requirement | level | binds | status | evidence |
 |---|---|---|---|---|---|
-| Designated Aliases | The attestation has the set of AID controlled identifiers | MUST | controller | missing | stage 2 |
+| Designated Aliases | The attestation has the set of AID controlled identifiers | MUST | controller | done | `AL::the_example_of_the_reference_implementation`; `RE::a_designation_that_is_not_what_its_schema_allows_is_refused` |
 | Designated Aliases | Authorized identifiers are reflected in the document and its metadata | MUST | all | done | `DO::the_designated_aliases_example_of_the_specification` |
 | Designated Aliases | Another `did:webs` of the AID is in `alsoKnownAs` and in `equivalentId` | MUST | all | done | the same test |
 | Designated Aliases | A `did:web` of the AID is in `alsoKnownAs` and not in `equivalentId` | MUST, MUST NOT | all | done | the same test |
@@ -219,7 +223,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Use of `versionId` | It equals the parameter where one was given | MUST | resolver | done | the same test |
 | Use of `nextVersionId` | It is the `s` of the next event | MUST | resolver | done | the same test |
 | Use of `nextVersionId` | It is present where the parameter was given and was not the last event | MUST | resolver | done | the same test |
-| Use of `equivalentId` | No resolution unless the DID is in a valid, unrevoked designated aliases ACDC | MUST NOT | resolver | missing | stage 2 |
+| Use of `equivalentId` | No resolution unless the DID is in a valid, unrevoked designated aliases ACDC | MUST NOT | resolver | done | `RE::a_revoked_designation_designates_nothing`; `AL::a_designation_in_another_identifiers_registry_is_refused` |
 | Use of `equivalentId` | It has the other designated `did:webs` DIDs of the AID | SHOULD | resolver | done | `DO::the_designated_aliases_example_of_the_specification` |
 | Use of `equivalentId` | The resolved DID is not required to be in it | MUST NOT | resolver | done | the same test |
 
@@ -227,13 +231,13 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | § | requirement | level | binds | status | evidence |
 |---|---|---|---|---|---|
-| Security Considerations | Authenticity does not depend on the host; the stream is verified | MUST | resolver | missing | stage 2 |
-| Common security threats | A document is accepted only when derived from a verified stream; hosted JSON alone is not trusted | MUST | resolver | missing | stage 2 |
-| Common security threats | A host or path is not an alias unless designated | MUST NOT | resolver | missing | stage 2 |
+| Security Considerations | Authenticity does not depend on the host; the stream is verified | MUST | resolver | done | `RE::a_document_that_is_not_the_one_the_stream_gives_fails`; the fuzz target `webs_resolve` |
+| Common security threats | A document is accepted only when derived from a verified stream; hosted JSON alone is not trusted | MUST | resolver | done | the same tests |
+| Common security threats | A host or path is not an alias unless designated | MUST NOT | resolver | done | `RE::an_identifier_that_is_not_a_designated_alias_does_not_resolve` |
 | Common security threats | Controllers use pre-rotation and rotate after a compromise | SHOULD | controller | not owed | - |
 | Common security threats | Controllers and resolvers use witnesses and watchers against duplicity | SHOULD | all | missing | stage 4 |
 | Common security threats | Controllers keep publishing; resolvers may find other locations through aliases | MUST, MAY | all | missing | stages 3 and 4 |
-| Common security threats | Resolvers apply KERI verification against replay | MUST | resolver | missing | stage 2 |
+| Common security threats | Resolvers apply KERI verification against replay | MUST | resolver | done | `RE::rotated_keys_need_the_document_published_again`: files of two times do not resolve together. Old files that belong together do: stage 4, watchers |
 | Using HTTPS | The files are hosted over HTTPS | SHOULD | host | missing | stage 3: HTTPS only, with no fall back to HTTP |
 | Using HTTPS | The server's certificate matches the host name of the identifier | MUST | resolver | missing | stage 3 |
 | Using HTTPS | An IP address may be the host, and then the certificate names it | MAY, MUST | resolver | missing | stage 3 |
@@ -242,6 +246,6 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Using HTTPS | Each URL of a redirect chain meets the same rules | MUST | resolver | missing | stage 3 |
 | International Domain Names | The identifier keeps the syntax of DID Core; punycode or percent encoding may hold other characters | MUST, MAY | all | done | `DI::a_host_is_held_to_the_grammar_and_to_the_rules_for_a_host_name`: a punycode label is read, and a character outside the grammar is refused |
 | International Domain Names | Treat the identifier as a URL, with caution about IRIs | RECOMMENDED | all | not owed | - |
-| Concepts for securing | Data of the highest security is anchored to a KEL, directly or through a TEL | MUST | all | missing | stage 2: the designated aliases |
+| Concepts for securing | Data of the highest security is anchored to a KEL, directly or through a TEL | MUST | all | done | `RE::a_stream_that_does_not_verify_fails`: a registry event with no anchor is refused |
 | Concepts for securing | Discovery data is ordered by BADA-RUN, with its date and the key state | MUST | all | done | `DO::a_mailbox_and_an_agent_are_services_once_authorized_and_located`: openkeri's endpoint records; `conformance/keri.md` |
 | Concepts for securing | A resolver uses KRAM for what it is served | SHOULD | resolver | missing | stage 4 |

@@ -12,6 +12,7 @@ use std::fmt;
 
 use openkeri::cesr;
 
+use crate::resolve::Fault;
 use crate::{err, Result};
 
 const WEBS: &str = "did:webs:";
@@ -197,38 +198,82 @@ impl Asked {
     /// event writes it in `s`: hexadecimal, in lower case, with no leading zero. A parameter
     /// stated twice, any other parameter, and a fragment are refused.
     pub fn parse(text: &str) -> Result<Self> {
-        if text.contains('#') {
-            return err("a did:webs to resolve has no fragment");
-        }
-        let (did, query) = match text.split_once('?') {
-            Some((did, query)) => (did, Some(query)),
-            None => (text, None),
+        asked(text).map_err(|(_, error)| error)
+    }
+}
+
+/// [`Asked::parse`], with the error of DID Resolution that a refusal is.
+pub(crate) fn asked(text: &str) -> std::result::Result<Asked, (Fault, crate::Error)> {
+    let refuse = |fault: Fault, why: String| Err((fault, crate::Error(why)));
+    let end = text.find(['?', '#']).unwrap_or(text.len());
+    let (base, rest) = text.split_at(end);
+    let did = match Did::parse(base) {
+        Ok(did) => did,
+        Err(error) if other_method(base) => return Err((Fault::MethodNotSupported, error)),
+        Err(error) => return Err((Fault::InvalidDid, error)),
+    };
+    if rest.contains('#') {
+        return refuse(
+            Fault::InvalidDidUrl,
+            "a did:webs to resolve has no fragment".into(),
+        );
+    }
+    let (mut version, mut keys) = (None, None);
+    for pair in rest
+        .strip_prefix('?')
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+    {
+        let Some((name, value)) = pair.split_once('=') else {
+            return refuse(
+                Fault::InvalidDidUrl,
+                format!("'{pair}' is not a parameter with a value"),
+            );
         };
-        let did = Did::parse(did)?;
-        let (mut version, mut keys) = (None, None);
-        for pair in query.into_iter().flat_map(|q| q.split('&')) {
-            let Some((name, value)) = pair.split_once('=') else {
-                return err(format!("'{pair}' is not a parameter with a value"));
-            };
-            match name {
-                "versionId" if version.is_none() => version = Some(read_sn(value)?),
-                "transformKeys" if keys.is_none() => keys = Some(KeyFormat::of(value)?),
-                "versionId" | "transformKeys" => {
-                    return err(format!("the parameter {name} is stated twice"))
-                }
-                other => {
-                    return err(format!(
-                        "the parameter '{other}' is not one a did:webs is resolved with"
-                    ))
-                }
+        match name {
+            "versionId" if version.is_none() => match read_sn(value) {
+                Ok(sn) => version = Some(sn),
+                Err(error) => return Err((Fault::InvalidDidUrl, error)),
+            },
+            "transformKeys" if keys.is_none() => match KeyFormat::of(value) {
+                Ok(format) => keys = Some(format),
+                Err(error) => return Err((Fault::FeatureNotSupported, error)),
+            },
+            "versionId" | "transformKeys" => {
+                return refuse(
+                    Fault::InvalidDidUrl,
+                    format!("the parameter {name} is stated twice"),
+                )
+            }
+            other => {
+                return refuse(
+                    Fault::InvalidDidUrl,
+                    format!("the parameter '{other}' is not one a did:webs is resolved with"),
+                )
             }
         }
-        Ok(Self {
-            did,
-            version,
-            keys: keys.unwrap_or_default(),
-        })
     }
+    Ok(Asked {
+        did,
+        version,
+        keys: keys.unwrap_or_default(),
+    })
+}
+
+/// Whether a text is a DID of a method other than this one: `did:`, a method name of lower-case
+/// letters and digits, a colon, and something after it.
+fn other_method(text: &str) -> bool {
+    let Some((method, rest)) = text
+        .strip_prefix("did:")
+        .and_then(|rest| rest.split_once(':'))
+    else {
+        return false;
+    };
+    let name = !method.is_empty()
+        && method
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    name && method != "webs" && !rest.is_empty()
 }
 
 /// A sequence number as text: what `versionId` and `nextVersionId` hold.

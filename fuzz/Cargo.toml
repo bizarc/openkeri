@@ -200,3 +200,10 @@ path = "fuzz_targets/webs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "webs_resolve"
+path = "fuzz_targets/webs_resolve.rs"
+test = false
+doc = false
+bench = false

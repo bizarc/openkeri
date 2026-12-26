@@ -2017,3 +2017,189 @@ pub fn webs_seeds() -> Vec<Vec<u8>> {
     }
     seeds
 }
+
+/// An identifier published as a `did:webs`, made once: the identifier, its two files, and
+/// every document a resolver may give for them, which is one for each event from the
+/// designation on, in each of the two key formats.
+struct WebsWorld {
+    did: String,
+    did_json: Vec<u8>,
+    keri_cesr: Vec<u8>,
+    documents: Vec<serde_json::Value>,
+}
+
+fn webs_world() -> &'static WebsWorld {
+    use openkeri::endpoint::Endpoints;
+    use openkeri::event::{incept, interact, rotate, seal, Event, Inception, Message, Rotation};
+    use openkeri::kel::Log;
+    use openkeri::keys::{key_digest, Signer};
+    use openkeri::tel::{self, Registries};
+    use openkeri::threshold::Threshold;
+    static WORLD: std::sync::OnceLock<WebsWorld> = std::sync::OnceLock::new();
+    WORLD.get_or_init(|| {
+        const DT: &str = "2026-12-25T10:00:00.000000+00:00";
+        let key = |n: u8| Signer::from_seed(&[n; 32], true);
+        let accept = |log: &mut Log, event: &Event, by: &Signer| {
+            let message = Message::new(event.clone(), vec![by.sign_indexed(&event.raw, 0)]);
+            log.process(message).expect("the world's own event");
+        };
+        let mut log = Log::new();
+        let terms = Inception::single(&key(1).public_key(), &key_digest(&key(2).public_key()));
+        let icp = incept(&terms).expect("an inception");
+        accept(&mut log, &icp, &key(1));
+        let pre = icp.pre().to_string();
+        let mut prior = icp.said().to_string();
+        let mut anchor = |log: &mut Log, sn: u128, event: &Event, by: &Signer| {
+            let ixn = interact(&pre, sn, &prior, vec![seal(event.pre(), 0, event.said())])
+                .expect("an interaction");
+            accept(log, &ixn, by);
+            prior = ixn.said().to_string();
+        };
+        let mut registries = Registries::new();
+        let vcp = tel::registry_incept(&pre, "0ABhY2Rjc3BlY3dvcmtyYXdh").expect("a registry");
+        anchor(&mut log, 1, &vcp, &key(1));
+        registries.process(vcp.clone(), &log).expect("the registry");
+        let did = openkeri_webs::Did::new("example.com", None, &[], &pre).expect("a did");
+        let ids = [did.to_string(), did.web()];
+        let credential =
+            openkeri_webs::aliases::designate(&pre, vcp.pre(), &ids, DT).expect("a designation");
+        let iss = tel::issue(credential.said(), vcp.pre(), DT).expect("an issuance");
+        anchor(&mut log, 2, &iss, &key(1));
+        registries.process(iss, &log).expect("the issuance");
+        let rot = rotate(&Rotation {
+            pre: pre.clone(),
+            sn: 3,
+            prior: prior.clone(),
+            keys: vec![key(2).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&key(3).public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: false,
+            config: vec![],
+        })
+        .expect("a rotation");
+        accept(&mut log, &rot, &key(2));
+        let endpoints = Endpoints::new();
+        let credentials = [credential];
+        let controller = openkeri_webs::Controller {
+            log: &log,
+            endpoints: &endpoints,
+            registries: &registries,
+            credentials: &credentials,
+            delegator_oobi: None,
+        };
+        let files = openkeri_webs::publish(&did, &controller).expect("the two files");
+        let mut documents = Vec::new();
+        for version in 2..=3 {
+            for keys in ["JsonWebKey", "CesrKey"] {
+                let asked = format!("{did}?versionId={version}&transformKeys={keys}");
+                let resolution =
+                    openkeri_webs::resolve(&asked, Some(&files.did_json), Some(&files.keri_cesr));
+                documents.push(resolution.document.expect("the world's own files resolve"));
+            }
+        }
+        WebsWorld {
+            did: did.to_string(),
+            did_json: files.did_json,
+            keri_cesr: files.keri_cesr,
+            documents,
+        }
+    })
+}
+
+/// What a resolver of a `did:webs` is given: the identifier it is asked for and the two files
+/// it fetched, after a known identifier that was published. The first byte chooses what the
+/// input replaces: the identifier, `did.json`, `keri.cesr`, or all three (each part after two
+/// bytes of its length).
+///
+/// A resolution that gives a document gives one of the published identifier, and one the
+/// unchanged files give: no input makes a resolver accept another document. A resolution that
+/// fails gives no document and no metadata, and its result has the error object of DID
+/// Resolution.
+pub fn webs_resolve(data: &[u8]) {
+    let world = webs_world();
+    let Some((kind, rest)) = data.split_first() else {
+        return;
+    };
+    let (mut asked, mut did_json, mut keri_cesr) = (
+        world.did.clone(),
+        Some(world.did_json.as_slice()),
+        Some(world.keri_cesr.as_slice()),
+    );
+    match kind % 4 {
+        0 => match text(rest) {
+            Some(text) => asked = text.to_string(),
+            None => return,
+        },
+        1 => did_json = Some(rest),
+        2 => keri_cesr = Some(rest),
+        _ => {
+            let mut rest = rest;
+            let mut part = || -> Option<&[u8]> {
+                let (length, after) = rest.split_first_chunk::<2>()?;
+                let length = usize::from(u16::from_be_bytes(*length)).min(after.len());
+                let (part, after) = after.split_at(length);
+                rest = after;
+                Some(part)
+            };
+            let (first, second, third) = (part(), part(), part());
+            match first.and_then(text) {
+                Some(text) => asked = text.to_string(),
+                None => return,
+            }
+            (did_json, keri_cesr) = (second, third);
+        }
+    }
+    let resolution = openkeri_webs::resolve(&asked, did_json, keri_cesr);
+    let result = resolution.to_json();
+    match &resolution.document {
+        Some(document) => {
+            assert!(resolution.error.is_none() && resolution.metadata.is_some());
+            assert!(asked.starts_with(&world.did), "resolved another identifier");
+            assert!(
+                world.documents.contains(document),
+                "resolved to a document the published files do not give"
+            );
+            assert_eq!(&result["didDocument"], document);
+        }
+        None => {
+            let fault = resolution.fault().expect("a failure names its error");
+            assert!(resolution.metadata.is_none());
+            assert!(result["didDocument"].is_null());
+            assert_eq!(
+                result["didResolutionMetadata"]["error"]["type"],
+                fault.url()
+            );
+        }
+    }
+}
+
+/// Seeds for [`webs_resolve`]: the published files unchanged under each kind, the identifier
+/// with each parameter, and the files of the three-part kind.
+pub fn webs_resolve_seeds() -> Vec<Vec<u8>> {
+    let world = webs_world();
+    let mut seeds: Vec<Vec<u8>> = Vec::new();
+    for asked in [
+        world.did.clone(),
+        format!("{}?versionId=2", world.did),
+        format!("{}?versionId=3&transformKeys=CesrKey", world.did),
+        format!("{}?versionId=1", world.did),
+        format!("{}?versionId=4", world.did),
+        world.did.replace("did:webs:", "did:web:"),
+    ] {
+        seeds.push([&[0u8][..], asked.as_bytes()].concat());
+    }
+    seeds.push([&[1u8][..], &world.did_json].concat());
+    seeds.push([&[2u8][..], &world.keri_cesr].concat());
+    let mut all = vec![3u8];
+    for part in [world.did.as_bytes(), &world.did_json, &world.keri_cesr] {
+        all.extend((part.len() as u16).to_be_bytes());
+        all.extend(part);
+    }
+    seeds.push(all);
+    seeds
+}

@@ -1,7 +1,7 @@
 # did:webs conformance table
 
 How `openkeri-webs` stands against the `did:webs` specification, one row per requirement. Row K28 of
-`ROADMAP.md` builds the method in four stages, and this table is of the first three, without the exchange with the reference implementation.
+`ROADMAP.md` builds the method in four stages, and this table is of the first three.
 
 ## What was read
 

@@ -40,8 +40,8 @@ methods tried.
 - A host that answers slowly, or never ends its answer, is cut off by the thirty seconds a request has
   and by the 16 MiB a body has. Both limits are openkeri-net's, and its tests show them. They were not
   tried again through this crate.
-- No file made by another implementation was fetched. The exchange with the reference implementation is
-  still to come.
+- No file made by another implementation was fetched. The exchange with the reference implementation
+  reads files from disk: [openkeri-webs](../openkeri-webs/RESULTS.md) has its results.
 - The site keeps its files in memory. How many identifiers it holds at what cost was not measured.
 
 ## Dependencies

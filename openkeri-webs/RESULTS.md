@@ -5,8 +5,8 @@ December 2026. These are the checks of the project itself, and not an independen
 
 The crate follows the `did:webs` specification at its draft v0.10.3, commit `2d84ef2b` of 11 August 2026.
 This version has two of four stages: the identifier, the derived document, the two transformations, the
-designated aliases credential, the two published files, and resolving from their bytes. It fetches nothing,
-and no exchange with another implementation was run.
+designated aliases credential, the two published files, and resolving from their bytes. It fetches nothing.
+The exchange with the reference implementation runs in CI.
 
 ## The examples of the specification
 
@@ -68,8 +68,8 @@ breaks it alone and is refused.**
 
 ### Limits
 
-- The logs, registries and credentials in the tests are made by openkeri in memory. No stream made by
-  keripy is read here.
+- The logs, registries and credentials in these tests are made by openkeri in memory. A stream made by
+  keripy is read in the exchange below.
 
 ## Publishing and resolving
 
@@ -98,8 +98,40 @@ More that the tests show:
 - A resolver given old files that belong together resolves them: the tests show it, and the guide lists it
   under what the method depends on.
 - The delegator's URL is taken from `did.json` and held to its form. That the URL answers is not checked.
-- The files in these tests come from this crate's own publisher. The exchange with the reference
-  implementation is the next stage.
+- The files in these tests come from this crate's own publisher. The exchange below reads the
+  reference implementation's.
+
+## The exchange with the reference implementation
+
+**Result: the streams exchange whole in both directions, and the documents differ in four known ways and
+in no other.** CI runs it on each change, as the job `did-webs-reference`, against did-webs-resolver 0.3.7
+over keripy 1.2.14, each package pinned by hash (`tools/webs/requirements.txt`).
+
+| Direction | What is shown | Where |
+|---|---|---|
+| The reference writes, this crate reads | keripy makes an identifier, a registry, a designated aliases credential of two addresses and a rotation, and the reference generates `did.json` and `keri.cesr`. `stream::read` verifies every message and leaves none over, and the credential designates the four identifiers the reference designated. The document derived here from that stream resolves with it, at the last event and at an earlier one | `tools/webs/reference_exchange.py make`, then `cargo test -p openkeri-webs --test reference -- --ignored` |
+| The command line writes, the reference reads | `openkeri did webs alias` and `publish` make the two files of an identifier after a rotation. keripy takes in every message of the stream and holds the log at sequence number 3, and the reference reads the two designated aliases from the credential | `tools/webs/reference_exchange.py check` |
+
+The reference is behind the specification at v0.10.3, so each side refuses the other's `did.json`. Both
+directions take the known differences out of this crate's document and require that what is left is the
+reference's document:
+
+| This crate, as the specification has it | did-webs-resolver 0.3.7 |
+|---|---|
+| A top-level `controller` | None |
+| `authentication` and `assertionMethod` | None |
+| `did:keri:<AID>` in `alsoKnownAs` | None |
+| `alsoKnownAs` has the other form of the `id`, swapped by the transformation | `alsoKnownAs` has every identifier of the credential, the `id` among them, and the transformation leaves it as it is |
+
+### Limits
+
+- The identifiers in the exchange have one Ed25519 key and no witnesses, so no service and no threshold
+  is compared. The reference writes `OKP` and `Ed25519` for a key of any algorithm.
+- The reference does not check that an identifier is a designated alias, has no `versionId` and no
+  `transformKeys`. Those rules are tested against this crate alone.
+- No file is fetched in the exchange: each side reads the other's files from disk.
+- One release of the reference is run. A later one that follows the specification would fail the job at
+  the known differences, and the job is then brought up to date.
 
 ## Generated inputs
 

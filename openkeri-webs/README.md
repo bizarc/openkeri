@@ -322,8 +322,6 @@ another way.
 
 ## What is not built
 
-- **An exchange with the reference implementation.** It is the next stage, in CI. Until then
-  no file made by keripy was read here.
 - **Other forms of `transformKeys`,** following an `equivalentId` to a new location, and
   asking watchers whether a log has a fork.
 - **`did:keri`.** The alias `did:keri:<identifier>` is written in each document, and the
@@ -340,6 +338,11 @@ another way.
   the alias. Witnesses and watchers detect that, and this crate does not ask them.
 
 ## Tests
+
+CI exchanges files with the reference implementation, did-webs-resolver 0.3.7 over keripy:
+each side reads the other's `keri.cesr` whole. The reference is behind the specification, so
+its `did.json` lacks `controller`, `authentication`, `assertionMethod` and the `did:keri`
+alias, and each side refuses the other's document. The exchange holds the difference to that.
 
 `cargo test -p openkeri-webs` derives the examples of the specification byte for byte, runs
 a refusal test for each rule above and the property tests. The fuzz target `webs` reads

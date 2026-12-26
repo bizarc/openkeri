@@ -79,6 +79,65 @@ func valuesAnswerAsTheLibraryDoes(_ one: Case) throws {
     }
 }
 
+/// A did:peer:4 from a seed: its keys, the same under its long form, and its holder's.
+func tspIdentifier(_ seed: JSON, _ port: Int) throws -> (keys: JSON, long: JSON, ours: JSON) {
+    let x25519 = try OpenKERI.call("hpke.key", ["seed": seed])
+    let signing = try OpenKERI.call("key", ["seed": seed])["key"]!
+    let peer = try OpenKERI.call(
+        "tsp.peer",
+        [
+            "signing": signing, "encryption": x25519["public"]!,
+            "endpoint": JSON("tcp://127.0.0.1:\(port)"),
+        ])
+    let keys = try OpenKERI.call("tsp.keys", ["did": peer["did"]!])["keys"]!
+    var ours = keys
+    ours["seeds"] = [["index": 0, "seed": seed]]
+    ours["private"] = x25519["private"]!
+    var long = keys
+    long["vid"] = peer["did"]!
+    return (keys, long, ours)
+}
+
+@Test func aRelationshipIsFormedAndAMessageGoesOverIt() throws {
+    let seeds = try ["a key from a salt", "the key after it"].map { what in
+        try JSON(parsing: Case.all.first { $0.what == what }!.answer)["seed"]!
+    }
+    let a = try tspIdentifier(seeds[0], 1337)
+    let b = try tspIdentifier(seeds[1], 1338)
+    let alice = try Table()
+    let bob = try Table()
+    let hello: JSON = ["sender": a.ours, "receiver": b.keys, "body": "é 漢 🔑"]
+    #expect(throws: OpenKERIError.self) { try alice.call("seal", hello) as JSON }
+    // The invite introduces Alice by the long form of her identifier.
+    var introduced = a.ours
+    introduced["vid"] = a.long["vid"]!
+    let invite = try alice.call("invite", ["sender": introduced, "receiver": b.keys])["message"]!
+    let read = try OpenKERI.call("tsp.read", ["message": invite])
+    #expect(read == ["sender": a.long["vid"]!, "receiver": b.keys["vid"]!, "suite": "hpke"])
+    let invited = try bob.call("receive", ["message": invite, "sender": a.long, "local": b.ours])
+    #expect(invited["event"] == "invited")
+    let accept = try bob.call("accept", ["sender": b.ours, "receiver": a.keys])["message"]!
+    let accepted = try alice.call("receive", ["message": accept, "sender": b.keys, "local": a.ours])
+    #expect(accepted["event"] == "accepted")
+    let message = try alice.call("seal", hello)["message"]!
+    let taken = try bob.call("receive", ["message": message, "sender": a.keys, "local": b.ours])
+    #expect(taken == ["event": "application", "body": "é 漢 🔑"])
+    let records = try alice.call("export")["records"]!
+    let pair: JSON = ["local": a.keys["vid"]!, "remote": b.keys["vid"]!]
+    let state = try alice.call("state", pair) as JSON
+    #expect(state["state"] == "both")
+    try alice.close()
+    #expect(throws: OpenKERIError(message: "no table \(alice.number) is open")) {
+        try alice.call("export") as JSON
+    }
+    // A table that is read from the records goes on from them, on a thread of its own.
+    let again = try Table(records: records)
+    #expect(try again.call("state", pair) as JSON == state)
+    #expect(throws: OpenKERIError(message: "no table \(again.number) is open")) {
+        try OpenKERI.call("tsp.table.export", ["table": JSON(again.number)])
+    }
+}
+
 @Test func aLiteralKeepsItsOrder() throws {
     let one: JSON = ["d": "", "zebra": 1, "apple": 2, "mango": ["z": 1, "a": 2]]
     #expect(one.text == #"{"d":"","zebra":1,"apple":2,"mango":{"z":1,"a":2}}"#)

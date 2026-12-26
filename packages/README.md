@@ -3,7 +3,8 @@
 Each package here is `openkeri` for one language, through its one function: the
 name of an operation and its arguments, and an answer. The operations are those
 of [`openkeri::api`](https://docs.rs/openkeri/latest/openkeri/api/), and those
-of [`openkeri-json`](../openkeri-json/README.md) for did:webs.
+of [`openkeri-json`](../openkeri-json/README.md) for did:webs and
+the Trust Spanning Protocol.
 
 | Language | Package | What it holds |
 |---|---|---|
@@ -28,4 +29,5 @@ same calls and must get the same answers, and `cargo test -p openkeri-c --test
 cases` holds the file to the library. The cases cover the order of fields, since
 a digest is taken over it, text beyond ASCII, each kind of value, the did:webs
 operations from an identifier to its two files and their resolution, the HPKE
-vector of RFC 9180 opened, and refusals.
+vector of RFC 9180 opened, the vectors of the Trust Spanning Protocol's Appendix A
+opened, and refusals.

@@ -10,7 +10,7 @@ JSON, and answers in JSON. The operations are those of
 credentials, and parties that keep state (a controller, a witness, a watcher, a
 registrar). With them are the operations of
 [`openkeri-json`](../openkeri-json/README.md), which are made from the sibling
-crates: did:webs. The library opens no connection and no file.
+crates: did:webs and the Trust Spanning Protocol. The library opens no connection and no file.
 
 ```c
 #include "openkeri.h"

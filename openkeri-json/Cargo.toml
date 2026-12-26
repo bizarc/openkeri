@@ -20,6 +20,7 @@ wasm = ["dep:wasm-bindgen", "dep:getrandom", "getrandom/js"]
 
 [dependencies]
 openkeri = { path = "..", version = "0.14.6" }
+openkeri-tsp = { path = "../openkeri-tsp", version = "0.4.0" }
 openkeri-webs = { path = "../openkeri-webs", version = "0.1.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }

@@ -12,7 +12,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -45,7 +47,7 @@ class OpenKeriTest {
 
     @Test
     fun textAnswersAsTheLibraryDoes() {
-        assertEquals(32, cases.size)
+        assertEquals(57, cases.size)
         for (one in cases) {
             val answer = OpenKeri.callJson(one.text("operation"), one.text("arguments"))
             assertEquals(one.text("answer"), answer, one.text("what"))
@@ -118,6 +120,107 @@ class OpenKeriTest {
                 }
             }
         assertTrue(checkNotNull(refused.message).contains("does not open"))
+    }
+
+    /** A did:peer:4 from a seed: its keys, the same under its long form, and its holder's. */
+    private fun tspIdentifier(seed: String, port: Int): Triple<JsonObject, JsonObject, JsonObject> {
+        val x25519 = OpenKeri.call("hpke.key") { put("seed", seed) }
+        val peer =
+            OpenKeri.call("tsp.peer") {
+                put("signing", OpenKeri.call("key") { put("seed", seed) }.text("key"))
+                put("encryption", x25519.text("public"))
+                put("endpoint", "tcp://127.0.0.1:$port")
+            }
+        val keys = OpenKeri.call("tsp.keys") { put("did", peer.text("did")) }.getValue("keys").jsonObject
+        val ours =
+            JsonObject(
+                keys +
+                    mapOf(
+                        "seeds" to
+                            buildJsonArray {
+                                addJsonObject {
+                                    put("index", 0)
+                                    put("seed", seed)
+                                }
+                            },
+                        "private" to x25519.getValue("private"),
+                    ),
+            )
+        return Triple(keys, JsonObject(keys + ("vid" to peer.getValue("did"))), ours)
+    }
+
+    @Test
+    fun aRelationshipIsFormedAndAMessageGoesOverIt() {
+        val (a, aLong, aOurs) = tspIdentifier(answer("a key from a salt").text("seed"), 1337)
+        val (b, _, bOurs) = tspIdentifier(answer("the key after it").text("seed"), 1338)
+        val hello =
+            buildJsonObject {
+                put("sender", aOurs)
+                put("receiver", b)
+                put("body", "é 漢 🔑")
+            }
+        val pair =
+            buildJsonObject {
+                put("local", a.getValue("vid"))
+                put("remote", b.getValue("vid"))
+            }
+        val alice = Table()
+        val (records, state) =
+            Table().use { bob ->
+                val early = assertFailsWith<OpenKeriException> { alice.call("seal", hello) }
+                assertTrue(checkNotNull(early.message).contains("starts with an invite"))
+                // The invite introduces Alice by the long form of her identifier.
+                val invite =
+                    alice.call("invite") {
+                        put("sender", JsonObject(aOurs + ("vid" to aLong.getValue("vid"))))
+                        put("receiver", b)
+                    }.getValue("message")
+                val read = OpenKeri.call("tsp.read") { put("message", invite) }
+                assertEquals(aLong.text("vid"), read.text("sender"))
+                assertEquals("hpke", read.text("suite"))
+                val invited =
+                    bob.call("receive") {
+                        put("message", invite)
+                        put("sender", aLong)
+                        put("local", bOurs)
+                    }
+                assertEquals("invited", invited.text("event"))
+                val accept =
+                    bob.call("accept") {
+                        put("sender", bOurs)
+                        put("receiver", a)
+                    }.getValue("message")
+                val accepted =
+                    alice.call("receive") {
+                        put("message", accept)
+                        put("sender", b)
+                        put("local", aOurs)
+                    }
+                assertEquals("accepted", accepted.text("event"))
+                val taken =
+                    bob.call("receive") {
+                        put("message", alice.call("seal", hello).getValue("message"))
+                        put("sender", a)
+                        put("local", bOurs)
+                    }
+                assertEquals("application", taken.text("event"))
+                assertEquals("é 漢 🔑", taken.text("body"))
+                val now = alice.call("state", pair)
+                assertEquals("both", now.text("state"))
+                alice.call("export").getValue("records").jsonObject to now
+            }
+        alice.close()
+        val refused = assertFailsWith<OpenKeriException> { alice.call("export") }
+        assertEquals("no table ${alice.number} is open", refused.message)
+        // A table that is read from the records goes on from them, on a thread of its own.
+        Table(records).use { again ->
+            assertEquals(state, again.call("state", pair))
+            val elsewhere =
+                assertFailsWith<OpenKeriException> {
+                    OpenKeri.call("tsp.table.export") { put("table", again.number) }
+                }
+            assertEquals("no table ${again.number} is open", elsewhere.message)
+        }
     }
 
     @Test

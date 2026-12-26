@@ -19,7 +19,8 @@ print(inception["pre"]!.string!)
 `call` takes the name of an operation and its arguments, and gives a `JSON`. The
 operations are listed at
 [docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
-did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
+did:webs and the Trust Spanning Protocol at
+[docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenKERIError`. `callJSON` takes and gives JSON text.
 
 **`JSON` keeps the order of its fields**, and a Swift dictionary does not. A
@@ -33,6 +34,20 @@ let party = try Party()
 try await party.call("take", ["stream": JSON(stream)])
 let state = try await party.call("state", ["pre": JSON(pre)])
 ```
+
+A table keeps the relationships of the Trust Spanning Protocol, and holds each
+message that arrives to them. `export` gives its records, and a table opened
+with them goes on from there. A table has no key: each call takes the keys it
+uses.
+
+```swift
+let table = try Table()
+let invite = try await table.call("invite", ["sender": ours, "receiver": theirs])["message"]
+let event = try await table.call("receive", ["message": answer, "sender": theirs, "local": ours])
+let records = try await table.call("export")["records"]
+```
+
+A `Table` has a thread of its own, as a `Party` has.
 
 - **Threads.** The library ties a party to one thread. A `Party` has a thread of
   its own, so any thread or task can use it, and its calls run one at a time. In

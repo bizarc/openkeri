@@ -98,6 +98,62 @@ public final class Party: Sendable {
     }
 }
 
+/// A table of relationships of the Trust Spanning Protocol, from `tsp.table.open` to
+/// `tsp.table.close`.
+///
+/// The library ties a table to the thread that opened it, as it does a party, so a `Table` has a
+/// thread of its own, and any thread or task can use it. Its calls run one at a time.
+public final class Table: Sendable {
+    /// The number the library knows this table by.
+    public let number: Int
+    private let worker = Worker()
+
+    /// Opens a table: an empty one, or one that goes on from the `records` that `export` gave.
+    public init(records: JSON? = nil) throws {
+        let given: JSON = records.map { ["records": $0] } ?? [:]
+        let opened = try worker.wait { try OpenKERI.call("tsp.table.open", given) }
+        guard let number = opened["table"]?.int else {
+            throw OpenKERIError(message: "the library gave no table")
+        }
+        self.number = number
+    }
+
+    /// The library forgets a table that nothing uses any more.
+    deinit {
+        let given: JSON = ["table": JSON(number)]
+        worker.add { _ = try? OpenKERI.call("tsp.table.close", given) }
+    }
+
+    /// Runs `tsp.table.<operation>` on this table, and blocks until it is done.
+    @discardableResult
+    public func call(_ operation: String, _ arguments: JSON = [:]) throws -> JSON {
+        let given = with(arguments)
+        return try worker.wait { try OpenKERI.call("tsp.table.\(operation)", given) }
+    }
+
+    /// Runs `tsp.table.<operation>` on this table, and lets other tasks run until it is done.
+    @discardableResult
+    public func call(_ operation: String, _ arguments: JSON = [:]) async throws -> JSON {
+        let given = with(arguments)
+        return try await withCheckedThrowingContinuation { waiting in
+            worker.add {
+                waiting.resume(with: Result { try OpenKERI.call("tsp.table.\(operation)", given) })
+            }
+        }
+    }
+
+    /// Forgets the table and what it holds. A table that is closed already stays so.
+    public func close() throws {
+        let _: JSON = try call("close")
+    }
+
+    private func with(_ arguments: JSON) -> JSON {
+        var given = arguments
+        given["table"] = JSON(number)
+        return given
+    }
+}
+
 /// One thread that does work in the order it was added. It ends once nothing holds the worker.
 private final class Worker: Sendable {
     private final class Queue: @unchecked Sendable {

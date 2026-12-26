@@ -91,15 +91,15 @@ public class Party
         }
     }
 
-private fun CompletableFuture<JsonObject>.answer(): JsonObject =
+internal fun CompletableFuture<JsonObject>.answer(): JsonObject =
     try {
         join()
     } catch (e: CompletionException) {
         throw e.cause ?: e
     }
 
-/** One thread for the parties that hold it. It ends once none does. */
-private class Worker {
+/** One thread for the parties, or the table, that hold it. It ends once none does. */
+internal class Worker {
     private val thread: ExecutorService =
         Executors.newSingleThreadExecutor { work ->
             Thread(null, work, "openkeri-party", 8L shl 20).apply { isDaemon = true }

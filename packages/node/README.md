@@ -2,7 +2,7 @@
 
 KERI, ACDC and CESR in Node 20 or later: identifiers whose keys rotate, the
 credentials they issue, and the checks of both. The package is
-[`openkeri`](https://github.com/bizarc/openkeri) with did:webs in WebAssembly, so one package
+[`openkeri`](https://github.com/bizarc/openkeri) with did:webs and the Trust Spanning Protocol in WebAssembly, so one package
 serves each system, and it has no dependencies.
 
 ```js
@@ -19,7 +19,8 @@ console.log(pre);
 `call` takes the name of an operation and its arguments, and gives an object. The
 operations are listed at
 [docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
-did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
+did:webs and the Trust Spanning Protocol at
+[docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenkeriError`. `callJson` takes and gives JSON text. The types are in
 the package.
 
@@ -33,6 +34,23 @@ party.call("take", { stream });
 console.log(party.call("state", { pre }).identifier);
 party.close();
 ```
+
+A table keeps the relationships of the Trust Spanning Protocol, and holds each
+message that arrives to them. `export` gives its records, and a table opened
+with them goes on from there. A table has no key: each call takes the keys it
+uses.
+
+```js
+import { Table } from "@bizarc/openkeri";
+
+const table = new Table();
+const invite = table.call("invite", { sender: ours, receiver: theirs }).message;
+const event = table.call("receive", { message: answer, sender: theirs, local: ours });
+const { records } = table.call("export");
+table.close();
+```
+
+Close each table, as each party.
 
 - **Order.** A digest is taken over the fields in their order. JavaScript puts
   names that are whole numbers first, and writes `1.0` as `1`. For data that has

@@ -564,6 +564,32 @@ fn a_referral_forms_a_second_relationship_beside_the_first() {
     let resolved = peer::resolve(referral.vid.as_str()).unwrap();
     assert_eq!(resolved, alice_new.keys);
 
+    // A store that outlives the program keeps the referral by its parts. What it gives back
+    // is the same referral, and it is the one the rest of this test answers.
+    let (signed, signatures) = referral.signed();
+    let kept =
+        openkeri_tsp::Referral::kept(referral.vid.clone(), signed.to_vec(), signatures.to_vec());
+    assert_eq!(kept, referral);
+    let Some(Pending::Received {
+        local,
+        remote,
+        reply_path,
+        ..
+    }) = bob.table.records.referral(&digest).unwrap()
+    else {
+        panic!("a referral that waits");
+    };
+    let again = Pending::Received {
+        local,
+        remote,
+        referral: kept,
+        reply_path,
+    };
+    bob.table
+        .records
+        .set_referral(&digest, Some(again))
+        .unwrap();
+
     // He does not accept it for keys that did not sign it.
     let signers = [(0, &bob_new.signer)];
     let from = sender(&bob_new, &signers);

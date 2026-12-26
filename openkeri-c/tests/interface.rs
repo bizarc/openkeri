@@ -37,6 +37,11 @@ fn an_answer_is_what_the_api_answers() {
     assert_eq!(ours["ok"], true, "{ours}");
     let json = openkeri_json::call("webs.schema", "{}");
     assert_eq!(ours, serde_json::from_str::<Value>(&json).unwrap());
+    let arguments = json!({ "prefix": "EKYLUMmNPZeEs77Zvclf0bSN5IN-mLfLpx2ySb-HDlk4" });
+    let ours = call("tsp.vid", arguments.clone());
+    assert_eq!(ours["ok"], true, "{ours}");
+    let json = openkeri_json::call("tsp.vid", &arguments.to_string());
+    assert_eq!(ours, serde_json::from_str::<Value>(&json).unwrap());
 }
 
 /// JSON writes a NUL as an escape, so an answer that holds one ends where it should.

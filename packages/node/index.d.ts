@@ -37,3 +37,19 @@ export class Party {
   close(): void;
   toJSON(): number;
 }
+
+/**
+ * A table of relationships of the Trust Spanning Protocol, from `tsp.table.open` to
+ * `tsp.table.close`. It belongs to the thread that opened it, as a party does.
+ */
+export class Table {
+  /** Opens a table: an empty one, or one that goes on from the `records` that `export` gave. */
+  constructor(records?: { [name: string]: Json });
+  /** The number the library knows this table by. */
+  readonly number: number;
+  /** Runs `tsp.table.<operation>` on this table. */
+  call(operation: string, args?: Arguments): { [name: string]: any };
+  /** Forgets the table and what it holds. */
+  close(): void;
+  toJSON(): number;
+}

@@ -22,7 +22,10 @@ invite and its accept, and an endpoint takes an application message only from a 
 a relationship with. A nested message hides a second pair of identifiers inside a message of
 the first pair, and a routed message goes through intermediaries, which see neither end's
 content. The sibling crate [`openkeri-tsp-net`](../openkeri-tsp-net/README.md) sends and
-receives a message over TCP, TLS, HTTP and HTTPS. See [What is not built](#what-is-not-built).
+receives a message over TCP, TLS, HTTP and HTTPS. From another language, the sibling crate
+[`openkeri-json`](../openkeri-json/README.md) has the three stages as operations over JSON, and
+the packages for Python, Node, Swift and Kotlin hold them. See
+[What is not built](#what-is-not-built).
 
 ## Use
 
@@ -183,7 +186,9 @@ fn main() -> Result<(), openkeri_tsp::Error> {
   `Event::Control`. The text defines no content for this type, so the bytes mean what the two
   ends agree they mean.
 - `Memory` keeps the relationships in memory. A program that must keep them across a restart
-  implements `Relationships` over its own storage.
+  implements `Relationships` over its own storage. A referral of theirs that waits is written
+  by its parts, `Referral::vid` and `Referral::signed`, and `Referral::kept` reads it back:
+  its signatures are verified when it is accepted, as before.
 
 ### A `did:peer:4` the receiver has not seen
 

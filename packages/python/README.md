@@ -18,7 +18,8 @@ print(inception["pre"])
 `call` takes the name of an operation and its arguments, and gives a `dict`. The
 operations are listed at
 [docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
-did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
+did:webs and the Trust Spanning Protocol at
+[docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 raises `OpenkeriError`. An argument whose name Python keeps for itself goes in a
 mapping: `call(operation, {"with": 0})`. `call_json` takes and gives JSON text.
 
@@ -29,6 +30,20 @@ with openkeri.Party() as party:
     party.call("take", stream=stream)
     print(party.call("state", pre=pre)["identifier"])
 ```
+
+A table keeps the relationships of the Trust Spanning Protocol, and holds each
+message that arrives to them. `export` gives its records, and a table opened
+with them goes on from there. A table has no key: each call takes the keys it
+uses.
+
+```python
+with openkeri.Table() as table:
+    invite = table.call("invite", sender=ours, receiver=theirs)["message"]
+    event = table.call("receive", message=answer, sender=theirs, local=ours)
+    records = table.call("export")["records"]
+```
+
+A `Table` has a thread of its own, as a `Party` has.
 
 - **Threads.** The library ties a party to one thread. A `Party` has a thread of
   its own, so any thread can use it, and its calls run one at a time. The

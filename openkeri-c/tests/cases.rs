@@ -242,6 +242,123 @@ fn hpke(c: &mut Vec<Value>, seed: &Value, key: &Value) {
     );
 }
 
+/// The Trust Spanning Protocol: identifiers and their keys, the vectors of the protocol's
+/// Appendix A read and opened, and a signed-only message. What is sealed draws new bytes each
+/// time, so no case seals: each package forms a relationship and sends over it in a test.
+fn tsp(c: &mut Vec<Value>, seed: &Value, icp: &Value, message: &Value) {
+    use openkeri::cesr;
+    let vid = case(
+        c,
+        "a KERI prefix as an identifier",
+        "tsp.vid",
+        json!({ "prefix": icp["pre"] }),
+    );
+    let of_log = json!({ "vid": vid["vid"], "kel": message["message"] });
+    let keys = case(
+        c,
+        "the keys of a KERI identifier from its log",
+        "tsp.keys",
+        of_log,
+    );
+    let other = json!({ "vid": "urn:keri:EKYLUMmNPZeEs77Zvclf0bSN5IN-mLfLpx2ySb-HDlk4", "kel": message["message"] });
+    case(c, "a log without the identifier", "tsp.keys", other);
+
+    let x25519 = made("hpke.key", json!({ "seed": seed }));
+    let peer = json!({
+        "signing": keys["keys"]["signing"][0], "encryption": x25519["public"],
+        "endpoint": "tcp://127.0.0.1:1337",
+    });
+    let peer = case(c, "a did:peer:4 from its keys", "tsp.peer", peer);
+    let resolved = case(
+        c,
+        "the keys of a did:peer:4",
+        "tsp.keys",
+        json!({ "did": peer["did"] }),
+    );
+    case(
+        c,
+        "a DID that is not a did:peer:4",
+        "tsp.keys",
+        json!({ "did": "did:peer:2.Ez6L" }),
+    );
+
+    // A signed-only message has no cipher, so it is the same bytes each time.
+    let mut ours = resolved["keys"].clone();
+    ours["seeds"] = json!([{ "index": 0, "seed": seed }]);
+    let sign = json!({ "sender": ours, "body": "é 漢 🔑", "pad": 5 });
+    let signed = case(c, "a signed-only message", "tsp.sign", sign);
+    case(
+        c,
+        "its envelope",
+        "tsp.read",
+        json!({ "message": signed["message"] }),
+    );
+    let open = json!({ "message": signed["message"], "sender": resolved["keys"] });
+    let opened = case(c, "a signed-only message opened", "tsp.open", open);
+    assert_eq!(opened["body"], "é 漢 🔑");
+    let mut unsigned = ours.clone();
+    unsigned["seeds"] = json!([]);
+    let sign = json!({ "sender": unsigned, "body": "a" });
+    case(c, "a message with no signer", "tsp.sign", sign);
+
+    // The vectors of the protocol's Appendix A, as its reference implementation publishes
+    // them: each message that has no post-quantum key is opened with the keys of the file.
+    let file: Value = serde_json::from_str(include_str!(
+        "../../openkeri-tsp/tests/data/tsp_sdk-vectors.json"
+    ))
+    .unwrap();
+    let mut read = 0;
+    for vector in file["vectors"].as_array().unwrap() {
+        let name = text(&vector["name"]);
+        if vector["expect"]["signature"] == "MlDsa65" {
+            let what = format!("the vector {name} of TSP's Appendix A, which is not read");
+            case(
+                c,
+                &what,
+                "tsp.read",
+                json!({ "message": vector["message"] }),
+            );
+            continue;
+        }
+        let of = |role: &str| &file["vids"][text(&vector[role])];
+        let keys = |role: &str| made("tsp.keys", json!({ "did": of(role)["idLongForm"] }));
+        let mut receiver = keys("receiver")["keys"].clone();
+        // The file writes the 32 bytes of a key in Base64 without padding.
+        let private = cesr::b64_decode(&format!("{}A", text(&of("receiver")["enckey"]))).unwrap();
+        receiver["private"] = cesr::encode("O", &private[..32]).unwrap().into();
+        let open = json!({
+            "message": vector["message"], "sender": keys("sender")["keys"], "receiver": receiver,
+        });
+        let what = format!("the vector {name} of TSP's Appendix A, opened");
+        let opened = case(c, &what, "tsp.open", open.clone());
+        assert_eq!(opened["ok"], true, "{name}");
+        if let Some(content) = vector["expect"]["payload"]["content"].as_str() {
+            assert_eq!(opened["body"], content, "{name}");
+        }
+        if read == 0 {
+            let envelope = json!({ "message": vector["message"] });
+            case(c, "the envelope of a sealed message", "tsp.read", envelope);
+            let mut other = open.clone();
+            other["sender"] = other["receiver"].clone();
+            case(
+                c,
+                "a message under keys that are not its sender's",
+                "tsp.open",
+                other,
+            );
+        }
+        read += 1;
+    }
+    assert_eq!(read, 10);
+    case(c, "a table that is not named", "tsp.table.state", json!({}));
+    case(
+        c,
+        "an operation of TSP that does not exist",
+        "tsp.nothing",
+        json!({}),
+    );
+}
+
 fn cases() -> Vec<Value> {
     let mut c = Vec::new();
     let salt = "0AAwMTIzNDU2Nzg5YWJjZGVm";
@@ -266,6 +383,7 @@ fn cases() -> Vec<Value> {
     case(&mut c, "the log verified", "verify", verify);
     webs(&mut c, &first["seed"], &icp, &message);
     hpke(&mut c, &first["seed"], &first["key"]);
+    tsp(&mut c, &first["seed"], &icp, &message);
     let sad = json!({ "d": "", "zebra": 1, "apple": 2, "mango": { "z": 1, "a": 2 } });
     case(
         &mut c,

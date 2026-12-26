@@ -24,7 +24,8 @@ println(inception.getValue("pre").jsonPrimitive.content)
 which keeps the order of its fields: a digest is taken over it. The operations
 are listed at
 [docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
-did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
+did:webs and the Trust Spanning Protocol at
+[docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenKeriException`. `callJson` takes and gives JSON text.
 
 A party keeps state: a controller, a witness, a watcher or a registrar.
@@ -35,6 +36,21 @@ Party().use { party ->
     println(party.call("state") { put("pre", pre) })
 }
 ```
+
+A table keeps the relationships of the Trust Spanning Protocol, and holds each
+message that arrives to them. `export` gives its records, and a table opened
+with them goes on from there. A table has no key: each call takes the keys it
+uses.
+
+```kotlin
+Table().use { table ->
+    val invite = table.call("invite") { put("sender", ours); put("receiver", theirs) }.getValue("message")
+    val event = table.call("receive") { put("message", answer); put("sender", theirs); put("local", ours) }
+    val records = table.call("export").getValue("records")
+}
+```
+
+A `Table` has a thread of its own, as a `Party` has. Close each table.
 
 - **Threads.** The library ties a party to one thread. A `Party` has a thread of
   its own, so any thread can use it, and its calls run one at a time. The

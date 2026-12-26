@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 // By its name, as a program that installed it does.
-import { call, callJson, OpenkeriError, Party } from "@bizarc/openkeri";
+import { call, callJson, OpenkeriError, Party, Table } from "@bizarc/openkeri";
 
 const cases = JSON.parse(readFileSync(new URL("../../cases.json", import.meta.url), "utf8"));
 const by = (what) => cases.find((c) => c.what === what);
@@ -63,6 +63,45 @@ test("an HPKE cipher is sealed and opened", () => {
   const open = { cipher: first.cipher, private: keys.private, info: "i", aad: "a" };
   assert.deepEqual(call("hpke.open", open), { plain: "é 漢 🔑" });
   assert.throws(() => call("hpke.open", { ...open, aad: undefined }), /does not open/);
+});
+
+// A did:peer:4 from a seed: its keys, the same under its long form, and its holder's.
+function tspIdentifier(seed, port) {
+  const x25519 = call("hpke.key", { seed });
+  const signing = call("key", { seed }).key;
+  const peer = call("tsp.peer", { signing, encryption: x25519.public, endpoint: `tcp://127.0.0.1:${port}` });
+  const { keys } = call("tsp.keys", { did: peer.did });
+  const ours = { ...keys, seeds: [{ index: 0, seed }], private: x25519.private };
+  return { keys, long: { ...keys, vid: peer.did }, ours };
+}
+
+test("a relationship is formed and a message goes over it", () => {
+  const seeds = ["a key from a salt", "the key after it"].map((what) => JSON.parse(by(what).answer).seed);
+  const [a, b] = seeds.map((seed, at) => tspIdentifier(seed, 1337 + at));
+  const [alice, bob] = [new Table(), new Table()];
+  const hello = { sender: a.ours, receiver: b.keys, body: "é 漢 🔑" };
+  assert.throws(() => alice.call("seal", hello), /starts with an invite/);
+  // The invite introduces Alice by the long form of her identifier.
+  const invite = alice.call("invite", { sender: { ...a.ours, vid: a.long.vid }, receiver: b.keys }).message;
+  assert.deepEqual(call("tsp.read", { message: invite }), { sender: a.long.vid, receiver: b.keys.vid, suite: "hpke" });
+  assert.equal(bob.call("receive", { message: invite, sender: a.long, local: b.ours }).event, "invited");
+  const accept = bob.call("accept", { sender: b.ours, receiver: a.keys }).message;
+  assert.equal(alice.call("receive", { message: accept, sender: b.keys, local: a.ours }).event, "accepted");
+  const { message } = alice.call("seal", hello);
+  assert.deepEqual(bob.call("receive", { message, sender: a.keys, local: b.ours }), {
+    event: "application",
+    body: "é 漢 🔑",
+  });
+  const { records } = alice.call("export");
+  const state = alice.call("state", { local: a.keys.vid, remote: b.keys.vid });
+  assert.equal(state.state, "both");
+  alice.close();
+  bob.close();
+  assert.throws(() => alice.call("export"), /no table/);
+  // A table that is read from the records goes on from them.
+  const again = new Table(records);
+  assert.deepEqual(again.call("state", { local: a.keys.vid, remote: b.keys.vid }), state);
+  again.close();
 });
 
 test("a worker has parties of its own", async () => {

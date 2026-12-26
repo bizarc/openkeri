@@ -46,3 +46,27 @@ export class Party {
     this.close();
   }
 }
+
+export class Table {
+  number;
+
+  constructor(records) {
+    this.number = call("tsp.table.open", records === undefined ? {} : { records }).table;
+  }
+
+  call(operation, args = {}) {
+    return call(`tsp.table.${operation}`, { ...args, table: this.number });
+  }
+
+  close() {
+    this.call("close");
+  }
+
+  toJSON() {
+    return this.number;
+  }
+
+  [Symbol.dispose ?? Symbol.for("Symbol.dispose")]() {
+    this.close();
+  }
+}

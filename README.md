@@ -468,7 +468,7 @@ cargo build --release --target wasm32-unknown-unknown --features wasm
 ```
 
 The sibling crate `openkeri-json` is the same function with the operations of
-the sibling crates added, such as did:webs. See
+the sibling crates added: did:webs and the Trust Spanning Protocol. See
 [`openkeri-json/README.md`](openkeri-json/README.md). From C, and from each
 language that calls C, the sibling crate `openkeri-c` gives that function as a
 shared library, a static library and a header. See

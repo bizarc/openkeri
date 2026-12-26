@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-__all__ = ["OpenkeriError", "Party", "call", "call_json", "library_version"]
+__all__ = ["OpenkeriError", "Party", "Table", "call", "call_json", "library_version"]
 
 
 class OpenkeriError(Exception):
@@ -104,6 +104,42 @@ class Party:
         self.call("close")
 
     def __enter__(self) -> Party:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+class Table:
+    """A table of relationships of the Trust Spanning Protocol, from
+    ``tsp.table.open`` to ``tsp.table.close``.
+
+    The library ties a table to the thread that opened it, as it does a party,
+    so a Table has a thread of its own and can be used from any thread. Its
+    calls run one at a time. ``records`` is what ``export`` gave of an earlier
+    table, which this one goes on from::
+
+        with Table() as table:
+            message = table.call("invite", sender=ours, receiver=theirs)["message"]
+            kept = table.call("export")["records"]
+    """
+
+    def __init__(self, records: Mapping[str, Any] | None = None):
+        self._thread = ThreadPoolExecutor(1, "openkeri-table")
+        given = {} if records is None else {"records": records}
+        self.number: int = self._thread.submit(call, "tsp.table.open", given).result()["table"]
+        """The number the library knows this table by."""
+
+    def call(self, operation: str, arguments: Mapping[str, Any] | None = None, /, **more: Any) -> dict[str, Any]:
+        """Runs ``tsp.table.<operation>`` on this table."""
+        given = {**(arguments or {}), **more, "table": self.number}
+        return self._thread.submit(call, f"tsp.table.{operation}", given).result()
+
+    def close(self) -> None:
+        """Forgets the table and what it holds. A table that is closed already stays so."""
+        self.call("close")
+
+    def __enter__(self) -> Table:
         return self
 
     def __exit__(self, *_: object) -> None:

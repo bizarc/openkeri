@@ -439,6 +439,24 @@ pub struct Referral {
 }
 
 impl Referral {
+    /// What the new identifier signed, and its signatures, each with the index of its key:
+    /// with [`Referral::vid`], all that a store which outlives the program keeps of a
+    /// referral that waits.
+    pub fn signed(&self) -> (&[u8], &[(u32, Vec<u8>)]) {
+        (&self.signed, &self.signatures)
+    }
+
+    /// A referral as a store kept it: the parts [`Referral::signed`] gave. Nothing is
+    /// verified here. [`Referral::verify`] holds the signatures to the new identifier's keys,
+    /// as it does for a referral read from a message.
+    pub fn kept(vid: Vid, signed: Vec<u8>, signatures: Vec<(u32, Vec<u8>)>) -> Self {
+        Self {
+            vid,
+            signed,
+            signatures,
+        }
+    }
+
     /// The new identifier as a message names it: the short form of a `did:peer:4`.
     pub fn identifier(&self) -> Result<Vid> {
         named(&self.vid)

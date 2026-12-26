@@ -18,7 +18,7 @@ and the static one, and as C++17 against the shared one.
 
 | What | Test |
 |---|---|
-| An answer is the one `openkeri::api::call` gives, and a did:webs operation has the answer of `openkeri_json::call` | `an_answer_is_what_the_api_answers` |
+| An answer is the one `openkeri::api::call` gives, and an operation of did:webs or of the Trust Spanning Protocol has the answer of `openkeri_json::call` | `an_answer_is_what_the_api_answers` |
 | A NUL inside a value does not cut the answer short | `a_nul_in_a_value_does_not_end_the_answer` |
 | A null pointer and text that is not UTF-8 are refused | `null_and_text_that_is_not_utf_8_are_refused` |
 | A seed in an answer is in none of the memory given back after `openkeri_free` | `an_answer_is_wiped_when_it_is_freed` |

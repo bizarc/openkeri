@@ -60,6 +60,17 @@ def test_a_did_webs_is_resolved_from_its_two_files():
     assert got["resolution"]["didResolutionMetadata"]["error"]["type"].endswith("INVALID_DID_DOCUMENT")
 
 
+def test_an_hpke_cipher_is_sealed_and_opened():
+    keys = json.loads(by("the X25519 keys of a seed")["answer"])
+    first = call("hpke.seal", public=keys["public"], plain="é 漢 🔑", info="i", aad="a")
+    second = call("hpke.seal", public=keys["public"], plain="é 漢 🔑", info="i", aad="a")
+    assert first["cipher"] != second["cipher"]
+    opened = call("hpke.open", cipher=first["cipher"], private=keys["private"], info="i", aad="a")
+    assert opened == {"plain": "é 漢 🔑"}
+    with pytest.raises(OpenkeriError, match="does not open"):
+        call("hpke.open", cipher=first["cipher"], private=keys["private"], info="i")
+
+
 def test_a_party_is_used_from_any_thread():
     party = Party()
     with ThreadPoolExecutor(8) as pool:

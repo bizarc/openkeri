@@ -181,6 +181,67 @@ fn webs(c: &mut Vec<Value>, seed: &Value, icp: &Value, message: &Value) {
     );
 }
 
+/// HPKE in base mode: the keys of a seed, and the cipher of RFC 9180's vector opened. Sealing
+/// draws new bytes each time, so no case seals: each package seals and opens in a test.
+fn hpke(c: &mut Vec<Value>, seed: &Value, key: &Value) {
+    use openkeri::cesr;
+    let unhex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    };
+    case(
+        c,
+        "the X25519 keys of a seed",
+        "hpke.key",
+        json!({ "seed": seed }),
+    );
+    case(
+        c,
+        "the X25519 key of a signing key",
+        "hpke.key",
+        json!({ "key": key }),
+    );
+    // RFC 9180, appendix A.2.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, base
+    // mode, the first encryption. The encapsulated key and the ciphertext, under a `5F` code.
+    let private = unhex("8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb");
+    let sealed = unhex(concat!(
+        "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a",
+        "1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28",
+    ));
+    let cipher = cesr::Primitive::variable('F', &sealed)
+        .unwrap()
+        .text()
+        .unwrap();
+    let open = |aad: &str| {
+        json!({
+            "cipher": cipher, "private": cesr::encode("O", &private).unwrap(),
+            "info": "Ode on a Grecian Urn", "aad": aad,
+        })
+    };
+    let opened = case(
+        c,
+        "the cipher of RFC 9180, appendix A.2.1, opened",
+        "hpke.open",
+        open("Count-0"),
+    );
+    assert_eq!(opened["plain"], "Beauty is truth, truth beauty");
+    case(
+        c,
+        "an HPKE cipher under other associated data",
+        "hpke.open",
+        open("Count-1"),
+    );
+    let other = json!({ "cipher": key, "private": cesr::encode("O", &private).unwrap() });
+    case(
+        c,
+        "a primitive that is not an HPKE cipher",
+        "hpke.open",
+        other,
+    );
+}
+
 fn cases() -> Vec<Value> {
     let mut c = Vec::new();
     let salt = "0AAwMTIzNDU2Nzg5YWJjZGVm";
@@ -204,6 +265,7 @@ fn cases() -> Vec<Value> {
         json!({ "messages": message["message"], "registry_events": [], "credentials": [] });
     case(&mut c, "the log verified", "verify", verify);
     webs(&mut c, &first["seed"], &icp, &message);
+    hpke(&mut c, &first["seed"], &first["key"]);
     let sad = json!({ "d": "", "zebra": 1, "apple": 2, "mango": { "z": 1, "a": 2 } });
     case(
         &mut c,

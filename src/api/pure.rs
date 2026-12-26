@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 
 use super::{
-    bytes, err, event_arg, flag, format, given, map, number, optional_bytes, optional_text, sad,
-    secret, terms, text, texts, tier, Args,
+    bytes, err, event_arg, flag, format, given, map, number, optional_bytes, optional_secret,
+    optional_text, sad, secret, terms, text, texts, tier, Args,
 };
 use crate::acdc::Credential;
 use crate::cesr;
@@ -328,6 +328,49 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             let public = crate::cipher::public_from_signing_key(&text(args, "key")?)?;
             let cipher = crate::cipher::encrypt_secret(&public, &secret(args, "secret")?, &once)?;
             Ok(json!({ "cipher": cipher }))
+        })(),
+        // The X25519 keys that go with an Ed25519 seed, or the public one that goes with a
+        // signing key: where an HPKE cipher is sealed to, and what opens it.
+        #[cfg(feature = "hpke")]
+        "hpke.key" => (|| match optional_secret(args, "seed")? {
+            Some(_) if args.contains_key("key") => {
+                err("the keys come from 'seed' or from 'key', and both are given")
+            }
+            Some(seed) => {
+                let signing = crate::keys::Signer::from_qb64(&seed, true)?.public_key();
+                let public = crate::cipher::public_from_signing_key(&signing)?;
+                let private = crate::cipher::private_from_seed(&seed)?;
+                Ok(json!({ "public": public, "private": private.as_str() }))
+            }
+            None => {
+                let public = crate::cipher::public_from_signing_key(&text(args, "key")?)?;
+                Ok(json!({ "public": public }))
+            }
+        })(),
+        #[cfg(feature = "hpke")]
+        "hpke.seal" => (|| {
+            let mut once = zeroize::Zeroizing::new([0u8; 32]);
+            keep::entropy(&mut once[..])?;
+            let plain = zeroize::Zeroizing::new(bytes(args, "plain")?);
+            let cipher = crate::cipher::encrypt_hpke(
+                &text(args, "public")?,
+                &optional_bytes(args, "info")?.unwrap_or_default(),
+                &optional_bytes(args, "aad")?.unwrap_or_default(),
+                &plain,
+                &once,
+            )?;
+            Ok(json!({ "cipher": cipher }))
+        })(),
+        #[cfg(feature = "hpke")]
+        "hpke.open" => (|| {
+            let plain = crate::cipher::decrypt_hpke(
+                &text(args, "cipher")?,
+                &secret(args, "private")?,
+                &optional_bytes(args, "info")?.unwrap_or_default(),
+                &optional_bytes(args, "aad")?.unwrap_or_default(),
+            )?;
+            // Not `json!`, which would copy the plaintext and leave the first copy unwiped.
+            Ok(crate::wipe::labelled("plain", given(&plain)))
         })(),
         "salt.nonce" => (|| {
             let raw = salt::raw(&secret(args, "salt")?)?;

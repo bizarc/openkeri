@@ -63,6 +63,22 @@ func valuesAnswerAsTheLibraryDoes(_ one: Case) throws {
     #expect(failed["resolved"] == false)
 }
 
+@Test func anHPKECipherIsSealedAndOpened() throws {
+    let keys = try JSON(parsing: Case.all.first { $0.what == "the X25519 keys of a seed" }!.answer)
+    let seal: JSON = ["public": keys["public"]!, "plain": "é 漢 🔑", "info": "i", "aad": "a"]
+    let first = try OpenKERI.call("hpke.seal", seal)
+    let second = try OpenKERI.call("hpke.seal", seal)
+    #expect(first["cipher"] != second["cipher"])
+    let opened = try OpenKERI.call(
+        "hpke.open",
+        ["cipher": first["cipher"]!, "private": keys["private"]!, "info": "i", "aad": "a"])
+    #expect(opened["plain"] == "é 漢 🔑")
+    #expect(throws: OpenKERIError.self) {
+        try OpenKERI.call(
+            "hpke.open", ["cipher": first["cipher"]!, "private": keys["private"]!, "info": "i"])
+    }
+}
+
 @Test func aLiteralKeepsItsOrder() throws {
     let one: JSON = ["d": "", "zebra": 1, "apple": 2, "mango": ["z": 1, "a": 2]]
     #expect(one.text == #"{"d":"","zebra":1,"apple":2,"mango":{"z":1,"a":2}}"#)

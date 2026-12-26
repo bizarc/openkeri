@@ -45,7 +45,7 @@ class OpenKeriTest {
 
     @Test
     fun textAnswersAsTheLibraryDoes() {
-        assertEquals(27, cases.size)
+        assertEquals(32, cases.size)
         for (one in cases) {
             val answer = OpenKeri.callJson(one.text("operation"), one.text("arguments"))
             assertEquals(one.text("answer"), answer, one.text("what"))
@@ -87,6 +87,37 @@ class OpenKeriTest {
                 put("keri_cesr", files.text("keri_cesr"))
             }
         assertFalse(other.getValue("resolved").jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun anHpkeCipherIsSealedAndOpened() {
+        val keys = answer("the X25519 keys of a seed")
+        fun seal() =
+            OpenKeri.call("hpke.seal") {
+                put("public", keys.text("public"))
+                put("plain", "é 漢 🔑")
+                put("info", "i")
+                put("aad", "a")
+            }.text("cipher")
+        val cipher = seal()
+        assertNotEquals(cipher, seal())
+        val opened =
+            OpenKeri.call("hpke.open") {
+                put("cipher", cipher)
+                put("private", keys.text("private"))
+                put("info", "i")
+                put("aad", "a")
+            }
+        assertEquals("é 漢 🔑", opened.text("plain"))
+        val refused =
+            assertFailsWith<OpenKeriException> {
+                OpenKeri.call("hpke.open") {
+                    put("cipher", cipher)
+                    put("private", keys.text("private"))
+                    put("info", "i")
+                }
+            }
+        assertTrue(checkNotNull(refused.message).contains("does not open"))
     }
 
     @Test

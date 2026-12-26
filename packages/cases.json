@@ -132,6 +132,36 @@
     "answer": "{\"ok\":false,\"error\":\"'webs.fetch' is not an operation of this crate\"}"
   },
   {
+    "what": "the X25519 keys of a seed",
+    "operation": "hpke.key",
+    "arguments": "{\"seed\":\"AOLmgjs05X3C0YBAZUk2LVCPg3zu_JiYhmrsfU50U4-o\"}",
+    "answer": "{\"public\":\"CJDQa8WA4fi4PP0yzD6Jnws3vWCwQBbiKRGR7XQeEKhs\",\"private\":\"OJD_eMYKCF03npgps2PmNtKQRN06tCu-PcycIRbLJH9l\",\"ok\":true}"
+  },
+  {
+    "what": "the X25519 key of a signing key",
+    "operation": "hpke.key",
+    "arguments": "{\"key\":\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\"}",
+    "answer": "{\"public\":\"CJDQa8WA4fi4PP0yzD6Jnws3vWCwQBbiKRGR7XQeEKhs\",\"ok\":true}"
+  },
+  {
+    "what": "the cipher of RFC 9180, appendix A.2.1, opened",
+    "operation": "hpke.open",
+    "arguments": "{\"cipher\":\"5FAaABr6CNPewEemQ4hRY_EYBHb6fdtUxqgCnqM_lXlr8qxKHFJQ2ANOwreEuiz9advbivQGz-P_k44THw3vjItgtNshmTxizoGIPS3RtRoo\",\"private\":\"OIBXmR7vjx8a8Y9KlJHRahzjM_aV1NuOONp1l1xEeOD7\",\"info\":\"Ode on a Grecian Urn\",\"aad\":\"Count-0\"}",
+    "answer": "{\"plain\":\"Beauty is truth, truth beauty\",\"ok\":true}"
+  },
+  {
+    "what": "an HPKE cipher under other associated data",
+    "operation": "hpke.open",
+    "arguments": "{\"cipher\":\"5FAaABr6CNPewEemQ4hRY_EYBHb6fdtUxqgCnqM_lXlr8qxKHFJQ2ANOwreEuiz9advbivQGz-P_k44THw3vjItgtNshmTxizoGIPS3RtRoo\",\"private\":\"OIBXmR7vjx8a8Y9KlJHRahzjM_aV1NuOONp1l1xEeOD7\",\"info\":\"Ode on a Grecian Urn\",\"aad\":\"Count-1\"}",
+    "answer": "{\"ok\":false,\"error\":\"the cipher does not open with this key, info and associated data\"}"
+  },
+  {
+    "what": "a primitive that is not an HPKE cipher",
+    "operation": "hpke.open",
+    "arguments": "{\"cipher\":\"DPC3skT9qBDUt8PsqCcki8-rKAYGPaC_3sai4eRDVrUR\",\"private\":\"OIBXmR7vjx8a8Y9KlJHRahzjM_aV1NuOONp1l1xEeOD7\"}",
+    "answer": "{\"ok\":false,\"error\":\"'D' is not an HPKE base cipher code\"}"
+  },
+  {
     "what": "a digest over fields that are not in alphabetical order",
     "operation": "said",
     "arguments": "{\"data\":{\"d\":\"\",\"zebra\":1,\"apple\":2,\"mango\":{\"z\":1,\"a\":2}}}",

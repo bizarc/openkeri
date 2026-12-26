@@ -17,7 +17,8 @@ print(inception["pre"])
 
 `call` takes the name of an operation and its arguments, and gives a `dict`. The
 operations are listed at
-[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/). A refusal
+[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
+did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 raises `OpenkeriError`. An argument whose name Python keeps for itself goes in a
 mapping: `call(operation, {"with": 0})`. `call_json` takes and gives JSON text.
 

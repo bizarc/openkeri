@@ -8,7 +8,9 @@ There is one function. It takes the name of an operation and its arguments as
 JSON, and answers in JSON. The operations are those of
 [`openkeri::api`](https://docs.rs/openkeri/latest/openkeri/api/): keys, events,
 credentials, and parties that keep state (a controller, a witness, a watcher, a
-registrar). The library opens no connection and no file.
+registrar). With them are the operations of
+[`openkeri-json`](../openkeri-json/README.md), which are made from the sibling
+crates: did:webs. The library opens no connection and no file.
 
 ```c
 #include "openkeri.h"
@@ -79,13 +81,14 @@ print(call("salt.new"))
 ```
 
 Packages for Python, Node, Swift and Kotlin are in
-[`packages`](../packages/README.md). In a browser, the WebAssembly build of `openkeri` has the same
+[`packages`](../packages/README.md). In a browser, the WebAssembly build of `openkeri-json` has the same
 function.
 
 ## Limits
 
 - The interface is version 0: a function may change with a minor release, and
-  the notes of that release list the change. The operations change with `openkeri`.
+  the notes of that release list the change. The operations change with `openkeri`
+  and `openkeri-json`.
 - CI builds it for Linux on x86-64 and ARM, macOS on ARM, and Windows on x86-64.
   The Swift package is tested in an iPhone simulator, and the Kotlin
   package in an Android emulator.

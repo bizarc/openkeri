@@ -7,7 +7,8 @@ crates beside this one have pages of their own: [openkeri-net](openkeri-net/RESU
 [openkeri-store](openkeri-store/RESULTS.md), [openkeri-serve](openkeri-serve/RESULTS.md),
 [openkeri-cli](openkeri-cli/RESULTS.md), [openkeri-vlei](openkeri-vlei/RESULTS.md),
 [openkeri-tsp](openkeri-tsp/RESULTS.md), [openkeri-webs](openkeri-webs/RESULTS.md),
-[openkeri-webs-net](openkeri-webs-net/RESULTS.md) and
+[openkeri-webs-net](openkeri-webs-net/RESULTS.md),
+[openkeri-json](openkeri-json/RESULTS.md) and
 [openkeri-c](openkeri-c/RESULTS.md).
 
 **The fixes below are in release 0.14.1.** A user of 0.14.0 or earlier does not have them.

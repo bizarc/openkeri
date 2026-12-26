@@ -1,5 +1,5 @@
 //! `packages/cases.json`: calls with the text each one answers, which every language package makes
-//! and must get back. Here the file is held to `openkeri::api::call`. To write it again:
+//! and must get back. Here the file is held to `openkeri_json::call`. To write it again:
 //! `OPENKERI_WRITE_CASES=1 cargo test -p openkeri-c --test cases`.
 
 use serde_json::{json, Value};
@@ -8,11 +8,177 @@ use serde_json::{json, Value};
 /// is taken over them in the order they came.
 fn case(cases: &mut Vec<Value>, what: &str, operation: &str, arguments: Value) -> Value {
     let arguments = arguments.to_string();
-    let answer = openkeri::api::call(operation, &arguments);
+    let answer = openkeri_json::call(operation, &arguments);
     cases.push(json!({
         "what": what, "operation": operation, "arguments": arguments, "answer": answer,
     }));
     serde_json::from_str(&answer).unwrap()
+}
+
+/// A call whose answer a later case is made from, and which is not a case itself.
+fn made(operation: &str, arguments: Value) -> Value {
+    let answer: Value =
+        serde_json::from_str(&openkeri_json::call(operation, &arguments.to_string())).unwrap();
+    assert_eq!(answer["ok"], true, "{operation}: {answer}");
+    answer
+}
+
+/// The text of a value that holds some.
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap()
+}
+
+/// did:webs: an identifier with a registry designates its two aliases, publishes its two files
+/// and resolves them. `message` is its signed inception.
+fn webs(c: &mut Vec<Value>, seed: &Value, icp: &Value, message: &Value) {
+    let (pre, dt) = (&icp["pre"], "2026-12-25T10:00:00.000000+00:00");
+    // An interaction event that anchors `seals`, signed, as a message.
+    let anchor = |sn: u64, prior: &Value, seals: Value| {
+        let ixn = made(
+            "interact",
+            json!({ "pre": pre, "sn": sn, "prior": prior, "data": seals }),
+        );
+        let sign = json!({ "seed": seed, "text": ixn["event"], "index": 0 });
+        let signed = made("sign", sign);
+        let message = json!({ "event": ixn["event"], "signatures": [signed["signature"]] });
+        (ixn, made("message", message))
+    };
+    // A registry event with the place of the key event that anchors it.
+    let anchored = |event: &Value, at: u64, ixn: &Value| {
+        let message =
+            json!({ "event": event["event"], "source_sn": at, "source_said": ixn["said"] });
+        made("message", message)
+    };
+    let seal = |of: &Value| {
+        made(
+            "seal",
+            json!({ "pre": of["pre"], "sn": 0, "said": of["said"] }),
+        )
+    };
+
+    case(
+        c,
+        "a did:webs of the specification, with a port and a path",
+        "webs.parse",
+        json!({ "did": "did:webs:example.com%3a3000:user:alice:EKTh4PkRBiNWHQd263Eueu39gWmg7AfIfnEmNy6jinGR" }),
+    );
+    case(
+        c,
+        "a did:webs with a version and a form for its keys",
+        "webs.parse",
+        json!({ "did": format!("did:webs:example.com:{}?versionId=1&transformKeys=CesrKey", text(pre)) }),
+    );
+    case(
+        c,
+        "an identifier that is not a did:webs",
+        "webs.parse",
+        json!({ "did": format!("did:web:example.com:{}", text(pre)) }),
+    );
+    let did = case(
+        c,
+        "a did:webs written",
+        "webs.did",
+        json!({ "host": "example.com", "aid": pre }),
+    );
+
+    let registry = made(
+        "registry",
+        json!({ "issuer": pre, "nonce": "0ABhY2Rjc3BlY3dvcmtyYXdh" }),
+    );
+    let (first, first_message) = anchor(1, &icp["said"], json!([seal(&registry)["seal"]]));
+    let designate = json!({
+        "issuer": pre, "registry": registry["pre"], "ids": [did["web"], did["did"]], "dt": dt,
+    });
+    let credential = case(
+        c,
+        "a designated aliases credential",
+        "webs.designate",
+        designate,
+    );
+    let issue = json!({ "credential": credential["said"], "registry": registry["pre"], "dt": dt });
+    let issued = made("issue", issue);
+    let (second, second_message) = anchor(2, &first["said"], json!([seal(&issued)["seal"]]));
+    let stream = [
+        text(&message["message"]),
+        text(&first_message["message"]),
+        text(&second_message["message"]),
+        text(&anchored(&registry, 1, &first)["message"]),
+        text(&anchored(&issued, 2, &second)["message"]),
+    ]
+    .concat();
+
+    let held = json!({ "aid": pre, "stream": stream, "credentials": [credential["credential"]] });
+    case(
+        c,
+        "the aliases an identifier designates",
+        "webs.designated",
+        held,
+    );
+    let publish =
+        json!({ "did": did["did"], "stream": stream, "credentials": [credential["credential"]] });
+    let files = case(c, "the two files of a did:webs", "webs.publish", publish);
+    let resolve = json!({
+        "did": did["did"], "did_json": files["did_json"], "keri_cesr": files["keri_cesr"],
+    });
+    let resolved = case(
+        c,
+        "a did:webs resolved from its two files",
+        "webs.resolve",
+        resolve,
+    );
+    assert_eq!(resolved["resolved"], true, "{resolved}");
+    let earlier = json!({
+        "did": format!("{}?versionId=2&transformKeys=Multikey", text(&did["did"])),
+        "stream": files["keri_cesr"],
+    });
+    case(
+        c,
+        "the document from a stream, with its keys in another form",
+        "webs.document",
+        earlier,
+    );
+    case(
+        c,
+        "a document in its did:web form",
+        "webs.to_web",
+        json!({ "document": files["document"] }),
+    );
+
+    // Refusals. A resolution that fails is an answer; a call that cannot be read is refused.
+    let other = text(&files["did_json"]).replace("\"kty\": \"OKP\"", "\"kty\": \"EC\"");
+    assert_ne!(other, text(&files["did_json"]));
+    let resolve = json!({ "did": did["did"], "did_json": other, "keri_cesr": files["keri_cesr"] });
+    let failed = case(
+        c,
+        "a did.json that is not the one the stream gives",
+        "webs.resolve",
+        resolve,
+    );
+    assert_eq!(failed["resolved"], false, "{failed}");
+    let resolve = json!({ "did": did["did"], "did_json": files["did_json"], "keri_cesr": null });
+    case(
+        c,
+        "a keri.cesr that was not fetched",
+        "webs.resolve",
+        resolve,
+    );
+    let publish = json!({ "did": did["did"], "stream": stream });
+    case(
+        c,
+        "an identifier that designated no alias",
+        "webs.publish",
+        publish,
+    );
+    let cut = &stream[..stream.len() - 8];
+    let publish =
+        json!({ "did": did["did"], "stream": cut, "credentials": [credential["credential"]] });
+    case(c, "a stream cut short", "webs.publish", publish);
+    case(
+        c,
+        "a did:webs operation that does not exist",
+        "webs.fetch",
+        json!({}),
+    );
 }
 
 fn cases() -> Vec<Value> {
@@ -37,6 +203,7 @@ fn cases() -> Vec<Value> {
     let verify =
         json!({ "messages": message["message"], "registry_events": [], "credentials": [] });
     case(&mut c, "the log verified", "verify", verify);
+    webs(&mut c, &first["seed"], &icp, &message);
     let sad = json!({ "d": "", "zebra": 1, "apple": 2, "mango": { "z": 1, "a": 2 } });
     case(
         &mut c,

@@ -467,8 +467,11 @@ with:
 cargo build --release --target wasm32-unknown-unknown --features wasm
 ```
 
-From C, and from each language that calls C, the sibling crate `openkeri-c`
-gives the same function as a shared library, a static library and a header. See
+The sibling crate `openkeri-json` is the same function with the operations of
+the sibling crates added, such as did:webs. See
+[`openkeri-json/README.md`](openkeri-json/README.md). From C, and from each
+language that calls C, the sibling crate `openkeri-c` gives that function as a
+shared library, a static library and a header. See
 [`openkeri-c/README.md`](openkeri-c/README.md). Packages for other languages
 are in [`packages`](packages/README.md).
 

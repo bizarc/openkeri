@@ -162,7 +162,7 @@ crates was not read.
 | `futures-task` | 0.3 | openkeri: always; openkeri-net: always | the Rust project | 2026-08-11 | 405 M | 64 |  | keep |
 | `futures-util` | 0.3 | openkeri: always; openkeri-net: always | the Rust project | 2026-08-11 | 407 M | 136 |  | keep |
 | `generic-array` | 0.14 | openkeri: argon2, blake2, sha3, x25519 | fizyk20, novacrazy | 2026-08-13 | 374 M | 78 | build script | keep |
-| `getrandom` | 0.2 | openkeri: entropy | team rust-random/maintainers | 2026-12-07 | 1091 M | 56 |  | keep |
+| `getrandom` | 0.2 | openkeri: entropy; openkeri-json: wasm | team rust-random/maintainers | 2026-12-07 | 1091 M | 56 |  | keep |
 | `getrandom` | 0.3 | openkeri: schema | team rust-random/maintainers | 2026-12-07 | 1091 M | 92 | build script | keep |
 | `getrandom` | 0.4 | openkeri: always; openkeri-net: always | team rust-random/maintainers | 2026-12-07 | 1091 M | 109 | build script | keep |
 | `group` | 0.14 | openkeri: ed448, secp256k1, secp256r1 | ebfull, str4d | 2026-06-01 | 125 M | none |  | keep |
@@ -256,7 +256,7 @@ crates was not read.
 | `serde` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 567 M | 1 | build script | keep |
 | `serde_core` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 526 M | 1 | build script | keep |
 | `serde_derive` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 552 M | none | macro | keep |
-| `serde_json` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-07 | 571 M | 9 | build script | keep |
+| `serde_json` | 1 | openkeri: always; openkeri-cli: always; openkeri-json: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-07 | 571 M | 9 | build script | keep |
 | `sha1` | 0.11 | openkeri: codes | team RustCrypto/hashes | 2026-07-10 | 310 M | 7 |  | keep |
 | `sha2` | 0.11 | openkeri: always | team RustCrypto/hashes | 2026-11-30 | 533 M | 40 |  | keep |
 | `sha3` | 0.10 | openkeri: sha3 | team RustCrypto/hashes | 2026-05-15 | 78.7 M | forbidden |  | keep |
@@ -294,7 +294,7 @@ crates was not read.
 | `want` | 0.3 | openkeri-net: always | one person: seanmonstar | 2026-10-05 | 285 M | none |  | keep |
 | `wasi` | 0.11 | openkeri: entropy; openkeri-cli: always; openkeri-net: always; openkeri-serve: always | alexcrichton, sunfishcode | 2025-09-15 | 236 M | 62 |  | keep |
 | `wasip2` | 1 | openkeri: schema | alexcrichton, Bytecode Alliance | 2026-12-03 | 150 M | 742 |  | keep |
-| `wasm-bindgen` | 0.2 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 234 M | 126 | build script | keep |
+| `wasm-bindgen` | 0.2 | openkeri: always; openkeri-json: wasm; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 234 M | 126 | build script | keep |
 | `wasm-bindgen-macro` | 0.2 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 233 M | none | macro | keep |
 | `wasm-bindgen-macro-support` | 0.2 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 234 M | 22 |  | keep |
 | `wasm-bindgen-shared` | 0.2 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 233 M | none | build script | keep |
@@ -308,7 +308,7 @@ crates was not read.
 | `x25519-dalek` | 3 | openkeri: hpke | team dalek-cryptography/x25519-maintainers | 2026-07-06 | 53.9 M | none |  | keep |
 | `zerocopy` | 0.8 | openkeri: cbor, schema | jswrenn, joshlf | 2026-11-25 | 428 M | 495 | build script | keep |
 | `zerocopy-derive` | 0.8 | openkeri: cbor, schema | one person: joshlf | 2026-11-25 | 299 M | 819 | macro | keep |
-| `zeroize` | 1 | openkeri: always; openkeri-c: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
+| `zeroize` | 1 | openkeri: always; openkeri-c: always; openkeri-cli: always; openkeri-json: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
 | `zeroize_derive` | 1 | openkeri: hpke | team RustCrypto/utils | 2026-06-12 | 167 M | forbidden | macro | keep |
 | `zmij` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-07-13 | 477 M | 4 | build script | keep |
 

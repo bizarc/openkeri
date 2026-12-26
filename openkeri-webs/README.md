@@ -23,7 +23,9 @@ document and its metadata from a log, issues and reads the designated aliases cr
 writes the two files a controller publishes, and resolves an identifier from the bytes of the
 two files. It has no network code: the sibling crate
 [`openkeri-webs-net`](../openkeri-webs-net/README.md) fetches and serves the files, and
-`openkeri did webs` in [`openkeri-cli`](../openkeri-cli/README.md) has the commands.
+`openkeri did webs` in [`openkeri-cli`](../openkeri-cli/README.md) has the commands. From another
+language, the sibling crate [`openkeri-json`](../openkeri-json/README.md) has the method as
+operations over JSON, and the packages for Python, Node, Swift and Kotlin hold them.
 
 The crate opens no connection and reads no clock, and it builds to WebAssembly. Its
 dependencies are [`openkeri`](../README.md) and `serde_json`.

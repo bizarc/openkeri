@@ -1,4 +1,4 @@
-// Builds the WebAssembly into pkg/. It needs Rust with the wasm32-unknown-unknown target, and
+// Builds the WebAssembly of openkeri-json into pkg/. It needs Rust with the wasm32-unknown-unknown target, and
 // wasm-pack 0.13.1.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, rmSync } from "node:fs";
@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 execFileSync(
   "wasm-pack",
   // prettier-ignore
-  ["build", root, "--release", "--no-pack", "--target", "web", "--out-dir", `${here}pkg`,
+  ["build", `${root}openkeri-json`, "--release", "--no-pack", "--target", "web", "--out-dir", `${here}pkg`,
     "--out-name", "openkeri", "--", "--locked", "--features", "wasm"],
   { stdio: "inherit" },
 );

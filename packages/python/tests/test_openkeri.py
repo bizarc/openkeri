@@ -48,6 +48,18 @@ def test_a_party_takes_a_log_and_shows_it():
     party.close()
 
 
+def test_a_did_webs_is_resolved_from_its_two_files():
+    did = json.loads(by("a did:webs written")["answer"])["did"]
+    files = json.loads(by("the two files of a did:webs")["answer"])
+    got = call("webs.resolve", did=did, did_json=files["did_json"], keri_cesr=files["keri_cesr"])
+    assert got["resolved"] is True
+    assert got["resolution"]["didDocument"] == files["document"]
+    other = files["did_json"].replace("OKP", "EC")
+    got = call("webs.resolve", did=did, did_json=other, keri_cesr=files["keri_cesr"])
+    assert got["resolved"] is False
+    assert got["resolution"]["didResolutionMetadata"]["error"]["type"].endswith("INVALID_DID_DOCUMENT")
+
+
 def test_a_party_is_used_from_any_thread():
     party = Party()
     with ThreadPoolExecutor(8) as pool:

@@ -2,7 +2,8 @@
  *
  * One function takes the name of an operation and its arguments as JSON, and
  * answers in JSON: {"ok":true,...} or {"ok":false,"error":"..."}. The
- * operations are listed at https://docs.rs/openkeri/latest/openkeri/api/.
+ * operations are listed at https://docs.rs/openkeri/latest/openkeri/api/, and
+ * those of did:webs at https://docs.rs/openkeri-json.
  *
  *     const char *answer = openkeri_call("salt.new", "{}");
  *     ...

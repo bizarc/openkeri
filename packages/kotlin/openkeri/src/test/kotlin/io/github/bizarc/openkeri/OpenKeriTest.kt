@@ -45,7 +45,7 @@ class OpenKeriTest {
 
     @Test
     fun textAnswersAsTheLibraryDoes() {
-        assertEquals(12, cases.size)
+        assertEquals(27, cases.size)
         for (one in cases) {
             val answer = OpenKeri.callJson(one.text("operation"), one.text("arguments"))
             assertEquals(one.text("answer"), answer, one.text("what"))
@@ -66,6 +66,27 @@ class OpenKeriTest {
                 assertEquals(expected.text("error"), refused.message)
             }
         }
+    }
+
+    @Test
+    fun aDidWebsIsResolvedFromItsTwoFiles() {
+        val did = answer("a did:webs written").text("did")
+        val files = answer("the two files of a did:webs")
+        val got =
+            OpenKeri.call("webs.resolve") {
+                put("did", did)
+                put("did_json", files.text("did_json"))
+                put("keri_cesr", files.text("keri_cesr"))
+            }
+        assertTrue(got.getValue("resolved").jsonPrimitive.boolean)
+        assertEquals(files.getValue("document"), got.getValue("resolution").jsonObject.getValue("didDocument"))
+        val other =
+            OpenKeri.call("webs.resolve") {
+                put("did", did)
+                put("did_json", files.text("did_json").replace("OKP", "EC"))
+                put("keri_cesr", files.text("keri_cesr"))
+            }
+        assertFalse(other.getValue("resolved").jsonPrimitive.boolean)
     }
 
     @Test

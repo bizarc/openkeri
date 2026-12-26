@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
-description = "One JSON-in, JSON-out function over openkeri and its sibling crates: the operations of openkeri, and did:webs. What the C library and the WebAssembly build of the language packages are made from."
+description = "One JSON-in, JSON-out function over openkeri and its sibling crates: the operations of openkeri, did:webs and the Trust Spanning Protocol. What the C library and the WebAssembly build of the language packages are made from."
 repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
-keywords = ["keri", "cesr", "acdc", "did-webs", "json"]
+keywords = ["keri", "cesr", "did-webs", "tsp", "json"]
 categories = ["cryptography", "authentication", "wasm"]
 
 [lib]
@@ -19,8 +19,8 @@ crate-type = ["cdylib", "rlib"]
 wasm = ["dep:wasm-bindgen", "dep:getrandom", "getrandom/js"]
 
 [dependencies]
-openkeri = { path = "..", version = "0.14.6" }
-openkeri-tsp = { path = "../openkeri-tsp", version = "0.4.0" }
+openkeri = { path = "..", version = "0.14.7" }
+openkeri-tsp = { path = "../openkeri-tsp", version = "0.4.1" }
 openkeri-webs = { path = "../openkeri-webs", version = "0.1.0" }
 serde_json = { version = "1", features = ["preserve_order"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }

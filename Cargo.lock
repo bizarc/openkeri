@@ -1328,7 +1328,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openkeri"
-version = "0.14.6"
+version = "0.14.7"
 dependencies = [
  "argon2",
  "blake2",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-c"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "openkeri",
  "openkeri-json",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-tsp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "openkeri",
  "proptest",

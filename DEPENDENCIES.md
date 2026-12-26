@@ -84,7 +84,7 @@ crates was not read.
 | `aead` | 0.6 | openkeri: hpke | team RustCrypto/traits | 2026-06-17 | 140 M | forbidden |  | keep |
 | `ahash` | 0.8 | openkeri: schema | one person: tkaitchuck | 2026-12-10 | 250 M | 22 | build script | keep |
 | `aho-corasick` | 1 | openkeri: schema | one person: BurntSushi | 2026-08-03 | 447 M | 213 |  | keep |
-| `allocator-api2` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: zakarumych | 2026-11-26 | 249 M | 214 |  | keep |
+| `allocator-api2` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: zakarumych | 2026-11-26 | 249 M | 214 |  | keep |
 | `anstyle` | 1 | openkeri-cli: always | team rust-cli/maintainers | 2026-12-02 | 309 M | 1 |  | keep |
 | `argon2` | 0.5 | openkeri: argon2 | team RustCrypto/kdfs | 2026-08-27 | 44.2 M | 2 |  | see flagged |
 | `arrayvec` | 0.7 | openkeri: always | team rust-bus/maintainers | 2026-11-28 | 244 M | 55 |  | keep |
@@ -147,7 +147,7 @@ crates was not read.
 | `ed448-goldilocks-plus` | 0.18 | openkeri: ed448 | one person: mikelodder7 (fork of crate-crypto/Ed448-Goldilocks) | 2026-12-03 | 0.2 M | 4 |  | see flagged |
 | `elliptic-curve` | 0.14 | openkeri: ed448, secp256k1, secp256r1 | team RustCrypto/elliptic-curves | 2026-10-25 | 124 M | 4 |  | keep |
 | `email_address` | 0.2 | openkeri: schema | one person: johnstonskj | 2026-12-18 | 68.4 M | none |  | keep |
-| `equivalent` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: cuviper | 2026-10-13 | 449 M | none |  | keep |
+| `equivalent` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: cuviper | 2026-10-13 | 449 M | none |  | keep |
 | `errno` | 0.3 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | lambda-fairy, sunfishcode | 2026-11-12 | 405 M | 12 |  | keep |
 | `fancy-regex` | 0.20 | openkeri: schema | team fancy-regex/crate-owners | 2026-12-21 | 149 M | none |  | keep |
 | `ff` | 0.14 | openkeri: ed448, secp256k1, secp256r1 | ebfull, str4d | 2026-05-30 | 126 M | forbidden |  | keep |
@@ -155,7 +155,7 @@ crates was not read.
 | `fiat-crypto` | 0.3 | openkeri: always | one person: JasonGross | 2025-06-04 | 70.8 M | none |  | keep |
 | `find-msvc-tools` | 0.1 | openkeri: always; openkeri-net: always | the Rust project | 2026-12-11 | 444 M | 60 |  | keep |
 | `fluent-uri` | 0.4 | openkeri: schema | one person: yescallop | 2025-11-04 | 74.3 M | forbidden |  | keep |
-| `foldhash` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: orlp | 2025-08-23 | 478 M | 10 |  | keep |
+| `foldhash` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: orlp | 2025-08-23 | 478 M | 10 |  | keep |
 | `fs_extra` | 1 | openkeri-net: always | one person: webdesus | 2023-02-03 | 156 M | none |  | keep |
 | `funty` | 2 | openkeri: ed448, secp256k1, secp256r1 | team ferrilab/maintainers | 2023-01-29 | 83.1 M | none |  | keep |
 | `futures-core` | 0.3 | openkeri: always; openkeri-net: always | the Rust project | 2026-08-11 | 410 M | 5 |  | keep |
@@ -168,7 +168,7 @@ crates was not read.
 | `group` | 0.14 | openkeri: ed448, secp256k1, secp256r1 | ebfull, str4d | 2026-06-01 | 125 M | none |  | keep |
 | `half` | 2 | openkeri: cbor | one person: VoidStarKat | 2025-10-14 | 203 M | 84 |  | keep |
 | `hash2curve` | 0.14 | openkeri: ed448 | tarcieri, mikelodder7 | 2026-06-24 | 1.9 M | forbidden |  | keep |
-| `hashbrown` | 0.17 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | the Rust project | 2026-11-22 | 1178 M | 442 |  | keep |
+| `hashbrown` | 0.17 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | the Rust project | 2026-11-22 | 1178 M | 442 |  | keep |
 | `heck` | 0.5 | openkeri: schema; openkeri-cli: always | withoutboats, jplatte | 2024-03-12 | 480 M | forbidden |  | keep |
 | `hkdf` | 0.13 | openkeri: hpke | team RustCrypto/kdfs | 2026-03-30 | 169 M | none |  | keep |
 | `hmac` | 0.13 | openkeri: codes, hkdf, secp256k1, secp256r1 | team RustCrypto/macs | 2026-03-29 | 321 M | none |  | keep |
@@ -181,10 +181,10 @@ crates was not read.
 | `hybrid-array` | 0.4 | openkeri: always | team RustCrypto/utils | 2026-12-09 | 234 M | 37 |  | keep |
 | `hyper` | 1 | openkeri-net: always | team hyperium/core | 2026-12-07 | 372 M | 57 |  | keep |
 | `hyper-util` | 0.1 | openkeri-net: always | one person: seanmonstar | 2026-12-09 | 297 M | 17 |  | keep |
-| `indexmap` | 2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | bluss, cuviper | 2026-12-12 | 624 M | 12 |  | keep |
+| `indexmap` | 2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | bluss, cuviper | 2026-12-12 | 624 M | 12 |  | keep |
 | `inout` | 0.1 | openkeri: x25519 | team RustCrypto/utils | 2026-11-07 | 202 M | 22 |  | keep |
 | `inout` | 0.2 | openkeri: hpke | team RustCrypto/utils | 2026-11-07 | 202 M | 30 |  | keep |
-| `itoa` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-11-09 | 568 M | none |  | keep |
+| `itoa` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-11-09 | 568 M | none |  | keep |
 | `jobserver` | 0.1 | openkeri: always; openkeri-net: always | the Rust project | 2026-12-16 | 268 M | 30 |  | keep |
 | `js-sys` | 0.3 | openkeri: always; openkeri-net: always | team wasm-bindgen/wasm-bindgen-publish | 2026-10-30 | 217 M | 22 |  | keep |
 | `jsonschema` | 0.64 | openkeri: schema | one person: Stranger6667 | 2026-12-20 | 64.6 M | none |  | see flagged |
@@ -197,7 +197,7 @@ crates was not read.
 | `libc` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-store: always | the Rust project | 2026-12-20 | 629 M | 727 | build script | keep |
 | `linux-raw-sys` | 0.12 | openkeri-cli: always | one person: sunfishcode | 2025-12-23 | 452 M | 6930 |  | keep |
 | `lock_api` | 0.4 | openkeri: schema | faern, Amanieu | 2026-10-21 | 370 M | 297 |  | keep |
-| `memchr` | 2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: BurntSushi | 2026-12-06 | 600 M | 316 |  | keep |
+| `memchr` | 2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: BurntSushi | 2026-12-06 | 600 M | 316 |  | keep |
 | `micromap` | 0.3 | openkeri: schema | one person: yegor256 | 2026-03-11 | 41.7 M | 59 |  | keep |
 | `mio` | 1 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team tokio-rs/mio-core | 2026-12-11 | 414 M | 146 |  | keep |
 | `ml-dsa` | 0.1 | openkeri: ml-dsa | team RustCrypto/signatures | 2026-12-09 | 8.7 M | none |  | see flagged |
@@ -223,8 +223,8 @@ crates was not read.
 | `poly1305` | 0.9 | openkeri: hpke | team RustCrypto/macs | 2026-07-08 | 75.6 M | 50 |  | keep |
 | `primefield` | 0.14 | openkeri: secp256k1, secp256r1 | one person: tarcieri | 2026-06-24 | 37.5 M | forbidden |  | keep |
 | `primeorder` | 0.14 | openkeri: secp256k1, secp256r1 | team RustCrypto/elliptic-curves | 2026-07-03 | 103 M | none |  | keep |
-| `proc-macro2` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-07-19 | 621 M | 4 | build script | keep |
-| `quote` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-07-19 | 629 M | none | build script | keep |
+| `proc-macro2` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-07-19 | 621 M | 4 | build script | keep |
+| `quote` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-07-19 | 629 M | none | build script | keep |
 | `r-efi` | 5 | openkeri: schema | one person: dvdhrm | 2026-11-13 | 307 M | 6 |  | keep |
 | `r-efi` | 6 | openkeri: always; openkeri-net: always | one person: dvdhrm | 2026-11-13 | 307 M | 323 |  | keep |
 | `radium` | 0.7 | openkeri: ed448, secp256k1, secp256r1 | team ferrilab/maintainers | 2025-07-09 | 84.3 M | none | build script | keep |
@@ -253,10 +253,10 @@ crates was not read.
 | `scopeguard` | 1 | openkeri: schema | bluss, Amanieu | 2023-07-17 | 360 M | none |  | keep |
 | `sec1` | 0.8 | openkeri: ed448, secp256k1, secp256r1 | team RustCrypto/formats | 2026-03-31 | 124 M | forbidden |  | keep |
 | `semver` | 1 | openkeri: always | one person: dtolnay | 2026-04-04 | 380 M | 47 |  | keep |
-| `serde` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | team serde-rs/publish | 2026-12-08 | 567 M | 1 | build script | keep |
-| `serde_core` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | team serde-rs/publish | 2026-12-08 | 526 M | 1 | build script | keep |
-| `serde_derive` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | team serde-rs/publish | 2026-12-08 | 552 M | none | macro | keep |
-| `serde_json` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | team serde-rs/publish | 2026-12-07 | 571 M | 9 | build script | keep |
+| `serde` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 567 M | 1 | build script | keep |
+| `serde_core` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 526 M | 1 | build script | keep |
+| `serde_derive` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-08 | 552 M | none | macro | keep |
+| `serde_json` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | team serde-rs/publish | 2026-12-07 | 571 M | 9 | build script | keep |
 | `sha1` | 0.11 | openkeri: codes | team RustCrypto/hashes | 2026-07-10 | 310 M | 7 |  | keep |
 | `sha2` | 0.11 | openkeri: always | team RustCrypto/hashes | 2026-11-30 | 533 M | 40 |  | keep |
 | `sha3` | 0.10 | openkeri: sha3 | team RustCrypto/hashes | 2026-05-15 | 78.7 M | forbidden |  | keep |
@@ -274,7 +274,7 @@ crates was not read.
 | `strum_macros` | 0.28 | openkeri: schema | one person: Peternator7 | 2026-02-22 | 249 M | none | macro | keep |
 | `subtle` | 2 | openkeri: always; openkeri-net: always | team dalek-cryptography/subtle-maintainers | 2024-06-24 | 330 M | 2 |  | see flagged |
 | `syn` | 2 | openkeri: always | one person: dtolnay | 2026-11-09 | 1195 M | 36 |  | keep |
-| `syn` | 3 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-11-09 | 1195 M | 37 |  | keep |
+| `syn` | 3 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-11-09 | 1195 M | 37 |  | keep |
 | `tap` | 1 | openkeri: ed448, secp256k1, secp256r1 | myrrlyn, darfink (fork of darfink/tap-rs) | 2021-02-13 | 87.2 M | none |  | keep |
 | `terminal_size` | 0.4 | openkeri-cli: always | one person: eminence | 2026-03-23 | 62.2 M | 6 |  | keep |
 | `tokio` | 1 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team tokio-rs/core | 2026-12-20 | 401 M | 1047 |  | keep |
@@ -284,7 +284,7 @@ crates was not read.
 | `turboshake` | 0.7 | openkeri: hpke, only with `--cfg openkeri_unstable` | newpavlov, team RustCrypto/hashes | 2026-05-15 | 2.1 M | forbidden |  | keep |
 | `typenum` | 1 | openkeri: always | one person: paholg | 2026-05-29 | 419 M | forbidden |  | keep |
 | `unicode-general-category` | 1 | openkeri: schema | team yeslogic/developers-prince | 2025-09-16 | 65.4 M | none | build script | keep |
-| `unicode-ident` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-10-12 | 615 M | 2 |  | keep |
+| `unicode-ident` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-10-12 | 615 M | 2 |  | keep |
 | `universal-hash` | 0.5 | openkeri: x25519 | team RustCrypto/traits | 2026-02-27 | 138 M | 1 |  | keep |
 | `universal-hash` | 0.6 | openkeri: hpke | team RustCrypto/traits | 2026-02-27 | 138 M | forbidden |  | keep |
 | `untrusted` | 0.9 | openkeri-net: always | one person: briansmith | 2021-07-13 | 371 M | none |  | keep |
@@ -310,7 +310,7 @@ crates was not read.
 | `zerocopy-derive` | 0.8 | openkeri: cbor, schema | one person: joshlf | 2026-11-25 | 299 M | 819 | macro | keep |
 | `zeroize` | 1 | openkeri: always; openkeri-c: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always | team RustCrypto/utils | 2026-11-17 | 361 M | 18 |  | keep |
 | `zeroize_derive` | 1 | openkeri: hpke | team RustCrypto/utils | 2026-06-12 | 167 M | forbidden | macro | keep |
-| `zmij` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always | one person: dtolnay | 2026-07-13 | 477 M | 4 | build script | keep |
+| `zmij` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always; openkeri-webs: always; openkeri-webs-net: always | one person: dtolnay | 2026-07-13 | 477 M | 4 | build script | keep |
 
 ## Dependencies of tests and tools only
 

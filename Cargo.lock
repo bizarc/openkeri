@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "openkeri-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "openkeri",
@@ -1377,6 +1377,8 @@ dependencies = [
  "openkeri-serve",
  "openkeri-store",
  "openkeri-vlei",
+ "openkeri-webs",
+ "openkeri-webs-net",
  "rpassword",
  "serde_json",
  "tokio",
@@ -1478,6 +1480,17 @@ dependencies = [
  "openkeri",
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "openkeri-webs-net"
+version = "0.1.0"
+dependencies = [
+ "openkeri",
+ "openkeri-net",
+ "openkeri-webs",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

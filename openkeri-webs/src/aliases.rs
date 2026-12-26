@@ -25,8 +25,9 @@ pub fn schema() -> &'static str {
     include_str!("designated-aliases-schema.json")
 }
 
-/// The rules section, without its digest.
-fn rules() -> Value {
+/// The rules section of the schema, with its digest left empty for the credential's maker to
+/// fill in: the four rules every designated aliases credential has.
+pub fn rules() -> Value {
     let rule = |text: &str| json!({ "l": text });
     json!({
         "d": "",

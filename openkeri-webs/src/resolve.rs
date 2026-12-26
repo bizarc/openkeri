@@ -112,7 +112,9 @@ pub struct Resolution {
 }
 
 impl Resolution {
-    fn failed(fault: Fault, detail: impl Into<String>) -> Self {
+    /// A resolution that failed before its files could be read, as when one was not fetched:
+    /// no document, and the error with these words as its detail.
+    pub fn failed(fault: Fault, detail: impl Into<String>) -> Self {
         Self {
             document: None,
             metadata: None,

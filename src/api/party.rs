@@ -1416,6 +1416,33 @@ pub(super) fn run(operation: &str, args: &Args) -> Option<Result<Value>> {
             }
             Ok(json!({ "stream": given(&stream) }))
         }),
+        "replies" => with(args, |party| {
+            // The signed replies behind the services of an identifier: the URLs of its
+            // witnesses, and whoever it authorized as its mailbox or agent with their URLs.
+            let pre = text(args, "pre")?;
+            let Kind::Controller(c) = &party.kind else {
+                return err("only a controller gives the replies behind an identifier");
+            };
+            let Some(kel) = c.log.read(&pre)? else {
+                return err(format!("the party holds no log of {pre}"));
+            };
+            let mut replies: Vec<Vec<u8>> = Vec::new();
+            if let Some(state) = kel.state() {
+                for witness in &state.witnesses {
+                    replies.extend(c.endpoints.location_proofs(witness)?);
+                }
+            }
+            for role in ["mailbox", "agent"] {
+                replies.extend(c.endpoints.proofs(&pre, role, &c.log)?);
+            }
+            let mut stream = Vec::new();
+            for (at, reply) in replies.iter().enumerate() {
+                if !replies[..at].contains(reply) {
+                    stream.extend(reply);
+                }
+            }
+            Ok(json!({ "stream": given(&stream) }))
+        }),
         "notice" => with(args, |party| {
             let pre = text(args, "pre")?;
             let Some(kel) = party.log().read(&pre)? else {

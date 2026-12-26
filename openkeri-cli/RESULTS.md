@@ -25,7 +25,7 @@ is no one to learn from the time.
 
 | Fact | Command |
 |---|---|
-| 209 crates of other people in a build with every feature, on every platform | `cargo tree -p openkeri-cli -e normal,build --target all --all-features --prefix none \| sed 's/ (.*//' \| sort -u` |
+| 226 crates of other people in a build with every feature, on every platform | `cargo tree -p openkeri-cli -e normal,build --target all --all-features --prefix none \| sed 's/ (.*//' \| sort -u \| grep -vc '^openkeri'` |
 | Each crate in a lock file has a row in [DEPENDENCIES.md](../DEPENDENCIES.md) | `python3 tools/check-dependencies.py` |
 | Owners, last release, downloads, `unsafe` and build scripts, gathered again | `python3 tools/dependency-facts.py` |
 | No known vulnerability, no other registry, no license outside the list | `cargo deny --locked check` |

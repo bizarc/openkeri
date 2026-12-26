@@ -1,0 +1,22 @@
+[package]
+name = "openkeri-webs-net"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "The did:webs DID method over the web: did.json and keri.cesr fetched over HTTPS and resolved, and the two files of an identifier served."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "did", "did-webs", "https", "resolver"]
+categories = ["authentication", "network-programming"]
+
+[dependencies]
+openkeri = { path = "..", version = "0.14.6", default-features = false }
+openkeri-net = { path = "../openkeri-net", version = "0.12.0", default-features = false }
+openkeri-webs = { path = "../openkeri-webs", version = "0.1.0" }
+tokio = { version = "1", features = ["macros", "net"] }
+
+[dev-dependencies]
+openkeri = { path = ".." }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

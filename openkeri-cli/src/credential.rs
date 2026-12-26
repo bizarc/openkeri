@@ -194,6 +194,46 @@ pub struct Issue {
     spreading: Spreading,
 }
 
+impl Issue {
+    /// The terms of a credential with no recipient, edges or nonces: as the command line
+    /// would be given them.
+    pub(crate) fn of(
+        issuer: &str,
+        registry: &str,
+        schema: &str,
+        data: &Value,
+        rules: &Value,
+        wait: u64,
+    ) -> Self {
+        Self {
+            issuer: issuer.into(),
+            registry: Some(registry.into()),
+            schema: schema.into(),
+            data: data.to_string(),
+            recipient: None,
+            edges: None,
+            rules: Some(rules.to_string()),
+            private: false,
+            copies: None,
+            spreading: Spreading { wait },
+        }
+    }
+}
+
+/// Holds a schema under its digest, as `schema add` does, where it is not held yet.
+pub(crate) fn hold_schema(session: &mut Session, schema: &Value) -> Result<String> {
+    let checked = party::call("schema.check", json!({ "schema": schema }))?;
+    let said = plain(&checked["said"]);
+    if record(session, SCHEMA, &said)?.is_none() {
+        session.call(
+            "party.hold",
+            json!({ "credentials": [], "schemas": [schema] }),
+        )?;
+        session.put(SCHEMA, &said, &schema.to_string());
+    }
+    Ok(said)
+}
+
 #[derive(Args)]
 pub struct Revoke {
     /// The issuer: the identifier that issued the credential.
@@ -731,7 +771,11 @@ fn publish(
     Ok(given_to)
 }
 
-fn registry_stream(session: &Session, registry: &str, credential: Option<&str>) -> Result<Vec<u8>> {
+pub(crate) fn registry_stream(
+    session: &Session,
+    registry: &str,
+    credential: Option<&str>,
+) -> Result<Vec<u8>> {
     let mut args = json!({ "registry": registry });
     if let Some(credential) = credential {
         args["credential"] = json!(credential);
@@ -1366,7 +1410,7 @@ fn follows(schema: &Value, credential: &Value) -> Result<()> {
     }
 }
 
-fn issue(c: Issue, global: &Global) -> Result<()> {
+pub(crate) fn issue(c: Issue, global: &Global) -> Result<()> {
     if let Some(copies) = c.copies {
         return issue_copies(c, copies, global);
     }

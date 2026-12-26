@@ -21,7 +21,9 @@ it follows.
 **Two of four stages are built.** This version reads and writes an identifier, derives the
 document and its metadata from a log, issues and reads the designated aliases credential,
 writes the two files a controller publishes, and resolves an identifier from the bytes of the
-two files. It does not fetch them: see [What is not built](#what-is-not-built).
+two files. It has no network code: the sibling crate
+[`openkeri-webs-net`](../openkeri-webs-net/README.md) fetches and serves the files, and
+`openkeri did webs` in [`openkeri-cli`](../openkeri-cli/README.md) has the commands.
 
 The crate opens no connection and reads no clock, and it builds to WebAssembly. Its
 dependencies are [`openkeri`](../README.md) and `serde_json`.
@@ -320,8 +322,6 @@ another way.
 
 ## What is not built
 
-- **Fetching and serving.** A sibling crate will fetch the two files over HTTPS and serve
-  them, with commands in `openkeri-cli`. This crate stays without network code.
 - **An exchange with the reference implementation.** It is the next stage, in CI. Until then
   no file made by keripy was read here.
 - **Other forms of `transformKeys`,** following an `equivalentId` to a new location, and

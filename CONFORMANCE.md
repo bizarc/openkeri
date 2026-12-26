@@ -17,9 +17,10 @@ Two ACDC requirements are out of scope.
 
 A fourth table is of a sibling crate, and its rows are not counted above:
 [`conformance/did-webs.md`](conformance/did-webs.md) holds `openkeri-webs` to
-the `did:webs` specification at its draft v0.10.3. Of 154 requirements, 117 are
-done, 8 partial and 20 missing, and 9 bind a party that is not the crate. Row
-K28 of the roadmap builds the method in four stages, and two are built.
+the `did:webs` specification at its draft v0.10.3. Of 154 requirements, 133 are
+done, 7 partial and 5 missing, and 9 bind a party that is not the crate. Row
+K28 of the roadmap builds the method in four stages, and three are built. CI
+exchanges files with the reference implementation in both directions.
 
 Four rows of the roadmap moved no row of these tables, since no
 specification defines what they built:

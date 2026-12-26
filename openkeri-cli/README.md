@@ -470,6 +470,38 @@ record when a registry was last asked for, so `--asked` states it.
 A chain issued with GLEIF's current scripts is refused, since its rules
 sections state a wrong digest.
 
+### did:webs
+
+| command | does |
+|---|---|
+| `did webs alias <id> <did>... --registry R` | designates each `did:webs` of the identifier, with its `did:web` form, in a designated aliases credential |
+| `did webs publish <id> <did> --out DIR` | writes `did.json` and `keri.cesr` of a designated `did:webs` into a directory |
+| `... --delegator-oobi URL` | for a delegated identifier: the introduction of its delegator, for the document's service |
+| `did webs resolve <did>` | fetches the two files over HTTPS, verifies them, and prints the result of DID Resolution |
+| `... --did-json FILE --keri-cesr FILE` | resolves from two files on disk and fetches nothing |
+
+A `did:webs` is an identifier published at a web address:
+`did:webs:example.com:<prefix>`, with a port as `example.com%3A8443` and a path
+as `example.com:users:alice:<prefix>`. [`openkeri-webs`](../openkeri-webs/README.md)
+has the method, and [`openkeri-webs-net`](../openkeri-webs-net/README.md) the
+fetching.
+
+`alias` issues a credential from a registry of the identifier, with backers or
+without. The schema of the method comes with the command. To take an address
+away, revoke the credential with `credential revoke`.
+
+`publish` reads what the store holds as a resolver would read it, so nothing is
+written that does not verify, and checks that the two files resolve before it
+writes them. Serve the directory at the address of the identifier, with
+`keri.cesr` as `application/cesr`. Run `publish` again after each new event of
+the identifier: a rotation, an interaction, a new alias or a revocation. A
+resolver refuses a document that the stream beside it does not give.
+
+`resolve` needs no store and no passcode. It asks over HTTPS only and follows
+no redirect. `?versionId=N` gives the document as it stood at event `N`, and
+`?transformKeys=CesrKey` the keys as KERI writes them. The command fails where
+the resolution fails, with the error of DID Resolution in its message.
+
 ### Exchange
 
 | command | does |
@@ -596,6 +628,9 @@ gives keripy a log whose rotations an offline key signs, one of them a
 recovery.
 [`tests/KERIPY.md`](../tests/KERIPY.md) lists every flow the job runs against
 keripy, in each direction, and what is not run and why.
+
+The `did:webs` tests designate, publish and resolve from disk, with a witnessed identifier and
+after a rotation and a revocation.
 
 The witness, code, introduction, watcher, delegation, group and credential tests run openkeri's own
 witnesses and watchers (`openkeri-serve`) in the test process, on ports of

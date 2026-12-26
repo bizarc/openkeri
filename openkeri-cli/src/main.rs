@@ -30,6 +30,7 @@ mod pending;
 mod stream;
 mod vlei;
 mod watcher;
+mod webs;
 #[cfg(test)]
 mod wiped;
 mod witness;
@@ -127,6 +128,9 @@ enum Command {
     /// vLEIs: whether a credential is a valid one, under the GLEIF root you name.
     #[command(subcommand)]
     Vlei(vlei::Vlei),
+    /// DIDs: an identifier published and resolved as a `did:webs`.
+    #[command(subcommand)]
+    Did(webs::Did),
     /// The credential exchange (IPEX): apply, offer, agree, grant, admit and spurn, each sent
     /// to the other party's mailbox.
     #[command(subcommand)]
@@ -219,6 +223,7 @@ fn run(command: Command, global: &Global) -> Result<()> {
         Command::Registry(c) => credential::run_registry(c, global),
         Command::Credential(c) => credential::run(c, global),
         Command::Vlei(c) => vlei::run(c, global),
+        Command::Did(c) => webs::run(c, global),
         Command::Exchange(c) => exchange::run(c, global),
         Command::Pending(c) => pending::run(c, global),
         Command::Salt(c) => keys::run_salt(c, global),

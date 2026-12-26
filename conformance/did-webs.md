@@ -1,7 +1,7 @@
 # did:webs conformance table
 
 How `openkeri-webs` stands against the `did:webs` specification, one row per requirement. Row K28 of
-`ROADMAP.md` builds the method in four stages, and this table is of the first two.
+`ROADMAP.md` builds the method in four stages, and this table is of the first three.
 
 ## What was read
 
@@ -34,7 +34,8 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
   where the requirement binds a party that is not this crate and nothing can be tested here.
 - `evidence`: `DI` is `openkeri-webs/tests/did.rs`, `DO` is `tests/document.rs`, `TR` is
   `tests/transform.rs`, `PR` is `tests/properties.rs`, `AL` is `tests/aliases.rs`, `RE` is
-  `tests/resolve.rs`.
+  `tests/resolve.rs`. `NE` is `openkeri-webs-net/tests/net.rs` and `CL` is
+  `openkeri-cli/tests/webs.rs`.
 - Stage 2 is the designated aliases credential, the `keri.cesr` stream and resolving from bytes. Stage 3
   is fetching and serving over HTTPS, the commands of the CLI and the exchange with the reference
   implementation. Stage 4 is the delegator's service by rule, other key formats, following an
@@ -44,7 +45,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | requirements | done | partial | missing | not owed |
 |---|---|---|---|---|
-| 154 | 117 | 8 | 20 | 9 |
+| 154 | 133 | 7 | 5 | 9 |
 
 ## The identifier
 
@@ -67,14 +68,14 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 
 | § | requirement | level | binds | status | evidence |
 |---|---|---|---|---|---|
-| Target System(s) | Data is read from the web server at the host of the identifier | MUST | resolver | missing | stage 3 |
-| Target System(s) | The DID resolves to a DID document with a simple HTTPS GET | MUST | resolver | missing | stage 3 |
+| Target System(s) | Data is read from the web server at the host of the identifier | MUST | resolver | done | `NE::an_identifier_is_resolved_over_https` |
+| Target System(s) | The DID resolves to a DID document with a simple HTTPS GET | MUST | resolver | done | `NE::an_identifier_is_resolved_over_https`; `NE::what_is_no_did_webs_is_refused_before_any_request`: one GET for each file |
 | Target System(s) | Each `did:webs` with the same AID returns the same document, but for the identifiers in it | SHOULD | controller | done | `DO::the_designated_aliases_example_of_the_specification`: the document of each alias differs only in `id`, `controller` and `alsoKnownAs` |
 | Target System(s) | The URL of the document: `https://`, colons to slashes, the port's colon restored, `/did.json` appended | MUST | all | done | `DI::the_sample_identifiers_of_the_specification_give_its_urls`; `PR::every_identifier_of_the_grammar_is_read` |
-| Target System(s) | A GET on that URL returns the DID document | MUST | host | missing | stage 3, serving |
+| Target System(s) | A GET on that URL returns the DID document | MUST | host | done | `NE::a_site_answers_a_get_for_a_file_it_holds_and_nothing_else` |
 | Target System(s) | The URL of the stream: `/keri.cesr` in place of `/did.json` | MUST | all | done | the same two tests |
-| Target System(s) | A GET on that URL returns the KERI event stream of the AID | MUST | host | missing | stage 3, serving |
-| Target System(s) | The stream is CESR, has the media type `application/cesr`, and its events are verifiable | MUST | host, resolver | partial | `RE::a_stream_that_does_not_verify_fails`: the stream is read as CESR and each event verified. The media type is stage 3 |
+| Target System(s) | A GET on that URL returns the KERI event stream of the AID | MUST | host | done | the same test |
+| Target System(s) | The stream is CESR, has the media type `application/cesr`, and its events are verifiable | MUST | host, resolver | done | `NE::an_answer_that_is_not_the_file_is_refused`: a stream of another media type is refused; `RE::a_stream_that_does_not_verify_fails` |
 | Target System(s) | The `did:web` form is the same identifier without the `s` | MUST | all | done | `DI::an_identifier_is_a_host_a_port_a_path_and_a_keri_identifier`; `PR::every_identifier_of_the_grammar_is_read` |
 
 ## One identifier at several addresses
@@ -104,10 +105,10 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Create | Add the KERI events that the document is derived from | MUST | controller | done | openkeri: `event::incept`, `Log` |
 | Create | Derive the document from the stream | MUST | controller | done | `DO::the_document_of_one_key` |
 | Create | Transform the derived document to the `did:web` document | MUST | controller | done | `TR::the_did_web_example_of_the_specification` |
-| Create | Make `did.json` and `keri.cesr` available at the URL | MUST | controller | partial | `publish` makes both files: `RE::the_stream_is_written_in_the_order_of_the_reference_implementation`. Serving them is stage 3 |
+| Create | Make `did.json` and `keri.cesr` available at the URL | MUST | controller | done | `Site::publish`, and `openkeri did webs publish`: `CL::an_identifier_is_designated_published_and_resolved` |
 | Read (Resolve) | A failed step returns no document, and an `error` in `didResolutionMetadata` | MUST | resolver | done | `RE`, the `fails` helper of every refusal: no document, no document metadata, and the error object |
 | Read (Resolve) | A DID that is not a valid `did:webs` fails | MUST | resolver | done | `RE::a_text_that_is_not_a_did_webs_fails_as_did_resolution_names_it` |
-| Read (Resolve) | A file that cannot be fetched, or has no body, fails | MUST | resolver | missing | stage 3 |
+| Read (Resolve) | A file that cannot be fetched, or has no body, fails | MUST | resolver | done | `NE::an_answer_that_is_not_the_file_is_refused`; `NE::a_host_that_is_not_trusted_or_not_https_is_not_asked` |
 | Read (Resolve) | `did.json` is a `did:web` document that can be transformed | MUST | resolver | done | `TR::a_document_the_transformation_cannot_be_applied_to_is_refused` |
 | Read (Resolve) | `keri.cesr` is a CESR stream, and a failed verification fails | MUST | resolver | done | `RE::a_stream_that_does_not_verify_fails`; `RE::a_witnessed_log_needs_its_receipts`; `RE::every_message_of_the_stream_is_needed` |
 | Read (Resolve) | A fork or a divergence in the stream fails | MUST | resolver | done | `RE::a_fork_in_the_log_fails` |
@@ -117,15 +118,15 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Read (Resolve) | The derived document equals the transformed one, or resolution fails | MUST | resolver | done | `RE::a_document_that_is_not_the_one_the_stream_gives_fails`; `PR::no_changed_file_resolves_to_another_document` |
 | Read (Resolve) | A KERI-aware application may use the stream for more | MAY | resolver | not owed | - |
 | Update | The identifier string does not change | MUST NOT | controller | done | `Did` has no way to change a part |
-| Update | A change is reflected by deriving again and publishing again | MUST | controller | missing | stage 3, the `publish` command |
+| Update | A change is reflected by deriving again and publishing again | MUST | controller | done | `CL::an_identifier_is_designated_published_and_resolved`: published again after a rotation |
 | Key rotation update | A transferable AID updates its keys by KERI rotation | MUST | controller | done | openkeri: `event::rotate` |
 | Key rotation update | A rotation changes the keys in the document and the `versionId` | MUST | controller | done | `DO::a_version_is_the_document_at_that_sequence_number` |
 | Designated alias update | Aliases change by revoking or issuing designated aliases ACDCs | MUST | controller | done | `RE::two_designations_are_one_list_and_a_revoked_one_leaves_it` |
-| Designated alias update | The document is derived and published again | MUST | controller | missing | stage 3 |
+| Designated alias update | The document is derived and published again | MUST | controller | done | `CL::an_identifier_is_designated_published_and_resolved`: published again after a second alias and after a revocation |
 | Service endpoint update | Endpoints change by adding KERI records | MUST | controller | done | `DO::a_mailbox_and_an_agent_are_services_once_authorized_and_located`: a cut removes the service |
-| Service endpoint update | The document is derived and published again | MUST | controller | missing | stage 3 |
+| Service endpoint update | The document is derived and published again | MUST | controller | done | `CL::a_witnessed_identifier_is_published_with_its_witness`: the services come from the replies held when `publish` runs |
 | Deactivate | The controller rotates to no next keys | MUST | controller | done | `DO::an_identifier_with_no_next_keys_is_deactivated` |
-| Deactivate | The controller publishes the final state | MUST | controller | missing | stage 3 |
+| Deactivate | The controller publishes the final state | MUST | controller | partial | `publish` writes the files of any state. An identifier with no keys left was not tried |
 | Deactivate | The controller does not remove the files so as to deactivate | MUST NOT | controller | not owed | - |
 
 ## The document
@@ -238,12 +239,12 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Common security threats | Controllers and resolvers use witnesses and watchers against duplicity | SHOULD | all | missing | stage 4 |
 | Common security threats | Controllers keep publishing; resolvers may find other locations through aliases | MUST, MAY | all | missing | stages 3 and 4 |
 | Common security threats | Resolvers apply KERI verification against replay | MUST | resolver | done | `RE::rotated_keys_need_the_document_published_again`: files of two times do not resolve together. Old files that belong together do: stage 4, watchers |
-| Using HTTPS | The files are hosted over HTTPS | SHOULD | host | missing | stage 3: HTTPS only, with no fall back to HTTP |
-| Using HTTPS | The server's certificate matches the host name of the identifier | MUST | resolver | missing | stage 3 |
-| Using HTTPS | An IP address may be the host, and then the certificate names it | MAY, MUST | resolver | missing | stage 3 |
-| Using HTTPS | The URL and the certificate do not contradict each other | MUST NOT | resolver | missing | stage 3 |
-| Using HTTPS | A certificate may be self-issued or of an unknown authority, and is valid for the client: trusted, signed, not expired or revoked, with a whole chain | MAY, MUST | resolver | missing | stage 3 |
-| Using HTTPS | Each URL of a redirect chain meets the same rules | MUST | resolver | missing | stage 3 |
+| Using HTTPS | The files are hosted over HTTPS | SHOULD | host | done | `serve` has no plain form, and the resolver asks over HTTPS only: `NE::a_host_that_is_not_trusted_or_not_https_is_not_asked` |
+| Using HTTPS | The server's certificate matches the host name of the identifier | MUST | resolver | done | `NE::the_certificate_names_the_host_of_the_identifier`; the check is rustls |
+| Using HTTPS | An IP address may be the host, and then the certificate names it | MAY, MUST | resolver | done | the same test |
+| Using HTTPS | The URL and the certificate do not contradict each other | MUST NOT | resolver | done | the same test |
+| Using HTTPS | A certificate may be self-issued or of an unknown authority, and is valid for the client: trusted, signed, not expired or revoked, with a whole chain | MAY, MUST | resolver | done | `Resolver::with_roots`: `NE::a_host_that_is_not_trusted_or_not_https_is_not_asked`. Revocation of a certificate is not asked for: rustls checks none without a list |
+| Using HTTPS | Each URL of a redirect chain meets the same rules | MUST | resolver | done | no redirect is followed: `NE::an_answer_that_is_not_the_file_is_refused` |
 | International Domain Names | The identifier keeps the syntax of DID Core; punycode or percent encoding may hold other characters | MUST, MAY | all | done | `DI::a_host_is_held_to_the_grammar_and_to_the_rules_for_a_host_name`: a punycode label is read, and a character outside the grammar is refused |
 | International Domain Names | Treat the identifier as a URL, with caution about IRIs | RECOMMENDED | all | not owed | - |
 | Concepts for securing | Data of the highest security is anchored to a KEL, directly or through a TEL | MUST | all | done | `RE::a_stream_that_does_not_verify_fails`: a registry event with no anchor is refused |

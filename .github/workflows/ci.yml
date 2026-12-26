@@ -57,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -72,7 +72,7 @@ jobs:
         run: 'cargo test --locked --features wasm --lib wasm::'
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-c -p openkeri-stress
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-c -p openkeri-stress
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -243,6 +243,53 @@ jobs:
           export OPENKERI_ML_DSA_KERIPYS="$RUNNER_TEMP/keripys.json"
           python tools/ml-dsa/keripy_exchange.py make "$OPENKERI_ML_DSA_KERIPYS"
           cargo test --locked --features ml-dsa --test ml_dsa_keripy -- --ignored --nocapture this_crate_reads
+
+  # did:webs (roadmap row K28) against the reference implementation, did-webs-resolver at the
+  # release tools/webs/requirements.in names, over keripy 1.2. The reference makes an
+  # identifier and its two files, and openkeri-webs reads them; the command line publishes an
+  # identifier, and keripy and the reference read its files. The reference is behind the
+  # specification, so each side's did.json differs from the other's: both directions hold the
+  # difference to the known one and fail on any other.
+  did-webs-reference:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Every package comes by hash.
+      - name: Install the reference implementation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium23
+          pip install --require-hashes -r tools/webs/requirements.txt
+          pip show did-webs-resolver keri | grep -E "^(Name|Version):"
+
+      - name: This crate reads what the reference writes
+        run: |
+          export OPENKERI_WEBS_REFERENCE="$RUNNER_TEMP/reference"
+          python tools/webs/reference_exchange.py make "$OPENKERI_WEBS_REFERENCE"
+          cargo test --locked -p openkeri-webs --test reference -- --ignored --nocapture
+
+      - name: The reference reads what the command line publishes
+        run: |
+          cargo build --locked -p openkeri-cli
+          openkeri="$PWD/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/ours.redb" OPENKERI_PASSCODE="ApasscodeForTheExchange0"
+          "$openkeri" keeper new --tier test
+          pre="$("$openkeri" id new acme --json | python -c 'import json,sys; print(json.load(sys.stdin)["pre"])')"
+          "$openkeri" registry new acme reg
+          did="did:webs:example.com:$pre"
+          "$openkeri" did webs alias acme "$did" --registry reg
+          "$openkeri" id rotate acme
+          "$openkeri" did webs publish acme "$did" --out "$RUNNER_TEMP/ours"
+          python tools/webs/reference_exchange.py check "$RUNNER_TEMP/ours" "$did"
 
   # Test plan item 6.1, the same keys everywhere. tests/same_keys.rs makes every vector in
   # tests/data/same-keys/ again, the costly Argon2id tiers too. Then the crate's WebAssembly,

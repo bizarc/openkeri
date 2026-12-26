@@ -3,8 +3,8 @@
 //! signature).
 //!
 //! An experiment: this module exists only in a build with the feature `pq` and
-//! `--cfg openkeri_unstable`, and it is outside the version guarantees. The text itself marks
-//! the signature's code as provisional, and the KEM's HPKE entry is an Internet-Draft.
+//! `--cfg openkeri_unstable`, and it is outside the version guarantees. In the text itself the
+//! signature's code is provisional, and the KEM's HPKE entry is an Internet-Draft.
 //!
 //! # What the text gives
 //!

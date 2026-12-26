@@ -25,6 +25,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # (the `unstable` job in CI). Without both, the targets are what they were.
 [features]
 ml-dsa = ["openkeri/ml-dsa"]
+# The post-quantum suite of the Trust Spanning Protocol, the same kind of experiment:
+# `tsp_message` then also opens messages between two identifiers with such keys.
+pq = ["ml-dsa", "openkeri-tsp/pq"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(openkeri_unstable)'] }

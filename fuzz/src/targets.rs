@@ -1378,6 +1378,8 @@ pub fn tsp_message(data: &[u8]) {
     let Ok(message) = Message::parse(data) else {
         return;
     };
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    tsp_pq_opened(data, &message);
     let bob = Receiver {
         keys: &world.bob,
         private: &world.bob_private,
@@ -1398,6 +1400,101 @@ pub fn tsp_message(data: &[u8]) {
                 && [0, 3, 6].contains(&(data.len() - part.len()).wrapping_sub(TSP_ATTACHED))
         });
         assert!(signed, "a message opened that Alice did not sign");
+        tsp_read(&payload);
+    }
+}
+
+/// Two parties with the keys of the protocol's post-quantum suite, and what one of them
+/// sent the other: a message under the hybrid KEM and one in the clear.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+pub struct TspPqWorld {
+    pub alice: openkeri_tsp::Keys,
+    pub bob: openkeri_tsp::Keys,
+    bob_private: String,
+    pub messages: Vec<Vec<u8>>,
+    pub long_form: String,
+}
+
+/// What follows the signed part of a message with one ML-DSA-65 signature: the two count
+/// codes, three bytes each, and the 3,312 bytes of the signature with its code.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+const TSP_PQ_ATTACHED: usize = 3318;
+
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+fn tsp_pq_party(n: u8) -> (openkeri_tsp::Keys, openkeri::keys::Signer, String, String) {
+    use openkeri::keys::{Algorithm, Signer};
+    let signer = Signer::new(Algorithm::MlDsa65, &[n; 32], true).expect("a signer");
+    let private = openkeri_tsp::pq::private_key(&[n; 32]).expect("a private key");
+    let encryption = openkeri_tsp::pq::encryption_key_of(&private).expect("a key");
+    let long = openkeri_tsp::peer::long_form(&signer.public_key(), &encryption, "tsp://")
+        .expect("a long form");
+    let keys = openkeri_tsp::peer::resolve(&long).expect("its keys");
+    (keys, signer, private.to_string(), long)
+}
+
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+thread_local! {
+    static TSP_PQ_WORLD: RefCell<Option<&'static TspPqWorld>> = const { RefCell::new(None) };
+}
+
+/// The post-quantum world, made once per process.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+pub fn tsp_pq_world() -> &'static TspPqWorld {
+    TSP_PQ_WORLD.with(|w| {
+        *w.borrow_mut().get_or_insert_with(|| {
+            use openkeri_tsp::{seal, sign, Sender, Suite};
+            let (alice, signer, _, long_form) = tsp_pq_party(63);
+            let (bob, _, bob_private, _) = tsp_pq_party(64);
+            let signers = [(0, &signer)];
+            let sender = Sender {
+                keys: &alice,
+                signers: &signers,
+            };
+            let messages = vec![
+                seal(&sender, &bob, b"under the hybrid", 3, Suite::Hpke, &[1; 32]),
+                sign(&sender, Some(&bob.vid), b"in the clear", 2),
+            ]
+            .into_iter()
+            .map(|m| m.expect("a message"))
+            .collect();
+            Box::leak(Box::new(TspPqWorld {
+                alice,
+                bob,
+                bob_private,
+                messages,
+                long_form,
+            }))
+        })
+    })
+}
+
+/// As the rest of [`tsp_message`], with the post-quantum world's keys: whatever opens is
+/// one of that world's messages, its signed part byte for byte what its Alice signed.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+fn tsp_pq_opened(data: &[u8], message: &openkeri_tsp::Message) {
+    let world = tsp_pq_world();
+    let bob = openkeri_tsp::Receiver {
+        keys: &world.bob,
+        private: &world.bob_private,
+    };
+    for (keys, receiver) in [
+        (&world.alice, Some(&bob)),
+        (&world.alice, None),
+        (&world.bob, Some(&bob)),
+    ] {
+        let Ok(payload) = message.open(keys, receiver) else {
+            continue;
+        };
+        assert_eq!(keys.vid, world.alice.vid, "Bob signed nothing");
+        let signed = world.messages.iter().any(|sent| {
+            let part = &sent[..sent.len() - TSP_PQ_ATTACHED];
+            data.starts_with(part)
+                && [0, 3, 6].contains(&(data.len() - part.len()).wrapping_sub(TSP_PQ_ATTACHED))
+        });
+        assert!(
+            signed,
+            "a message opened that the post-quantum Alice did not sign"
+        );
         tsp_read(&payload);
     }
 }
@@ -1697,6 +1794,12 @@ pub fn tsp_seeds() -> Vec<Vec<u8>> {
     );
     seeds.push(world.long_form.clone().into_bytes());
     seeds.push(world.alice.vid.as_str().as_bytes().to_vec());
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    {
+        let world = tsp_pq_world();
+        seeds.extend(world.messages.iter().cloned());
+        seeds.push(world.long_form.clone().into_bytes());
+    }
     seeds
 }
 

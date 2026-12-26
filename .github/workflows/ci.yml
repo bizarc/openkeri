@@ -173,11 +173,13 @@ jobs:
       - name: The vectors are what keripy makes
         run: python tools/acdc-vectors/acdc_v2_keripy.py --check
 
-  # The ML-DSA-65 experiment (roadmap row K25). No other job builds it: it needs the feature
-  # `ml-dsa` and `--cfg openkeri_unstable` together. Here the crate's whole suite runs with the
-  # experiment built, the fuzz crate replays its findings with it, and keys, signatures and a
-  # log are exchanged both ways with keripy's development branch, at the commit that
-  # tools/ml-dsa/requirements.in names. No release of keripy has the codes.
+  # The ML-DSA-65 experiment (roadmap row K25), and with it the hybrid KEM and the post-quantum
+  # suite of the Trust Spanning Protocol (row K27). No other job builds them but `tsp`, for its
+  # exchange: each needs its feature and `--cfg openkeri_unstable` together. Here the crate's
+  # whole suite and openkeri-tsp's run with the experiments built, the fuzz crate replays its
+  # findings with them, and keys, signatures and a log are exchanged both ways with keripy's
+  # development branch, at the commit that tools/ml-dsa/requirements.in names. No release of
+  # keripy has the codes.
   unstable:
     runs-on: ubuntu-latest
     defaults:
@@ -192,17 +194,25 @@ jobs:
           components: clippy
 
       - name: Lint
-        run: cargo clippy --locked --all-targets --features ml-dsa -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --features ml-dsa,ml-kem -- -D warnings
+          cargo clippy --locked -p openkeri-tsp --all-targets --features pq -- -D warnings
 
       # tests/ml_dsa.rs holds the known answers; the rest of the suite shows that a fifth
       # algorithm changes nothing else.
       - name: Test
-        run: cargo test --locked --features ml-dsa
+        run: cargo test --locked --features ml-dsa,ml-kem
+
+      # The post-quantum suite of the Trust Spanning Protocol (roadmap row K27): the whole
+      # suite of openkeri-tsp with it built, tests/pq.rs among it. The `tsp` job exchanges
+      # its messages with tsp_sdk.
+      - name: Test openkeri-tsp with the post-quantum suite
+        run: cargo test --locked -p openkeri-tsp --features pq
 
       - name: Lint the fuzz crate and replay its findings
         run: |
-          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features ml-dsa -- -D warnings
-          cargo test --locked --manifest-path fuzz/Cargo.toml --features ml-dsa
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features pq -- -D warnings
+          cargo test --locked --manifest-path fuzz/Cargo.toml --features pq
 
       # keripy 2.1.0.dev4 asks for Python 3.14.
       - uses: actions/setup-python@v5
@@ -2040,13 +2050,14 @@ jobs:
           git -C "$RUNNER_TEMP/tsp" checkout -q FETCH_HEAD
           cp tools/tsp/exchange.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_exchange.rs"
           cp tools/tsp/wire.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_wire.rs"
+          cp tools/tsp/pq.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_pq.rs"
 
       - name: Build this crate's side and tsp_sdk's
         run: |
           cargo test --locked -p openkeri-tsp --test tsp_sdk --no-run
           cargo test --locked -p openkeri-tsp-net --test tsp_sdk --no-run
           cd "$RUNNER_TEMP/tsp"
-          cargo build --locked -p tsp_sdk --example openkeri_exchange --example openkeri_wire
+          cargo build --locked -p tsp_sdk --example openkeri_exchange --example openkeri_wire --example openkeri_pq
 
       - name: tsp_sdk makes its identifiers, its messages, two invites, a nested invite and a routed message
         run: |
@@ -2076,6 +2087,31 @@ jobs:
           OPENKERI_TSP_SDK: ${{ runner.temp }}/tsp
           OPENKERI_TSP_WIRE: ${{ runner.temp }}/tsp/target/debug/examples/openkeri_wire
         run: cargo test --locked -p openkeri-tsp-net --test tsp_sdk -- --ignored --nocapture
+
+      # The post-quantum suite, an experiment that openkeri-tsp builds only with the feature
+      # `pq` and `--cfg openkeri_unstable`: ML-DSA-65 signatures and HPKE with the hybrid KEM.
+      # Each side makes its own identifiers and gives the other their long forms. tsp_sdk's
+      # side is run as it was built above: the flag is given to this crate's build alone.
+      - name: The post-quantum suite crosses between openkeri-tsp and tsp_sdk, both ways
+        env:
+          OPENKERI_TSP_PQ_THEIRS: ${{ github.workspace }}/target/tsp-pq-theirs.json
+          OPENKERI_TSP_PQ_OURS: ${{ github.workspace }}/target/tsp-pq-ours.json
+          OPENKERI_TSP_PQ_ANSWERS: ${{ github.workspace }}/target/tsp-pq-answers.json
+        run: |
+          theirs="$RUNNER_TEMP/tsp/target/debug/examples/openkeri_pq"
+          ours() {
+            RUSTFLAGS="--cfg openkeri_unstable" cargo test --locked -p openkeri-tsp --features pq \
+              --test tsp_sdk_pq -- --ignored --nocapture "$1"
+          }
+          "$theirs" make "$OPENKERI_TSP_PQ_THEIRS"
+          ours this_crate_writes_its_post_quantum_messages
+          "$theirs" check "$OPENKERI_TSP_PQ_OURS" "$OPENKERI_TSP_PQ_ANSWERS"
+          ours this_crate_reads_tsp_sdks_post_quantum_answers
+
+      # The feature without the flag: the crate's suite is what it is in an ordinary build,
+      # and tests/vectors.rs finds the post-quantum identifiers and message refused.
+      - name: The feature pq alone changes nothing
+        run: cargo test --locked -p openkeri-tsp --features pq
 
       # The transport crate alone, with the features it asks for itself and none that
       # another crate of the workspace turns on.

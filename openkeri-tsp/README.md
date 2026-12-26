@@ -433,15 +433,80 @@ implementation may choose otherwise:
 | What a generic control message is for. The text reserves the type to itself and defines no content for it. | The bytes are given to the caller and not read. It is held to the rules of an application message, and it comes sealed. `tsp_sdk` gives it to the caller the same way. |
 | Which digest a message has. The text allows SHA2-256 and Blake2b-256. | SHA2-256 under HPKE and Blake2b-256 under the sealed box, as `tsp_sdk` does. Either is read. |
 
+## The post-quantum suite, an experiment
+
+The text requires two more algorithms of an implementation: ML-DSA-65 signatures (FIPS 204)
+and HPKE with the hybrid KEM MLKEM768-X25519, also called X-Wing. This crate has them only
+in a build given the feature `pq` and `--cfg openkeri_unstable` together:
+
+```text
+RUSTFLAGS="--cfg openkeri_unstable" cargo build -p openkeri-tsp --features pq
+```
+
+Only whoever builds the final program can give the flag, so no dependency turns the
+experiment on for another crate. It is outside the version guarantees, for two reasons that
+are the text's own. In the text the signature's code, `1AAQ`, and its place in the signature
+group are provisional. And the KEM's entry in HPKE is an Internet-Draft.
+
+With the experiment built:
+
+- **Signatures.** An identifier whose signing key is ML-DSA-65 signs in the pure form with
+  an empty context, and the signature is 3,309 bytes under `1AAQ` in the same `-K` group. An
+  identifier whose key is Ed25519 signs as before.
+- **Ciphers.** A message to an identifier whose encryption key is of the hybrid KEM is
+  sealed with that KEM: `Suite::Hpke`, the same `4F` codes, the same binding to the
+  envelope. The KEM is the one of the receiver's key, and the sender's kind of key plays no
+  part. A sealed box to such a key is refused, since the text has no hybrid form of it.
+- **Identifiers.** `peer::long_form` and `peer::resolve` write and read a `did:peer:4` with
+  either kind of each key. Relationships, nested messages and routed messages need no other
+  change.
+
+```rust,ignore
+use openkeri::keys::{Algorithm, Signer};
+use openkeri_tsp::{peer, pq, Receiver};
+
+let signer = Signer::new(Algorithm::MlDsa65, &seed, true)?;
+let private = pq::private_key(&kem_seed)?;
+let encryption = pq::encryption_key_of(&private)?;
+let long = peer::long_form(&signer.public_key(), &encryption, "tcp://127.0.0.1:1337")?;
+let keys = peer::resolve(&long)?;
+let receiver = Receiver { keys: &keys, private: &private };
+```
+
+What is this crate's own, where the text is silent:
+
+- **The form of the keys.** The signing key is the primitive keripy's development branch
+  has for ML-DSA-65 (`2AAE`), as in openkeri. No CESR code exists for a key of the hybrid
+  KEM and none is invented here: `Keys::encryption` holds the 1,216 bytes of the public key
+  in CESR's primitive for bytes, and `Receiver::private` the 32 bytes of the seed in the
+  same primitive. Neither form is ever in a message.
+- **One signing key.** A signature without an index cannot name its key. An identifier that
+  signs with ML-DSA-65 has exactly one signing key, and its signature is the only one in
+  the group.
+- **`did:peer:4` only.** The two key prefixes are those `tsp_sdk` writes, which are in the
+  private-use range of the multicodec table. A KERI identifier with an ML-DSA-65 key is
+  refused: its log publishes no key of the hybrid KEM, and no text defines where it would.
+- **The randomness of the encapsulation.** The KEM takes 64 bytes and the functions of this
+  crate take 32 that were never used before. The 64 are the SHA2-512 digest of a fixed label
+  and the 32. A receiver cannot tell how they were made.
+- **A share that contributes nothing.** Opening refuses an encapsulation whose X25519 part
+  gives a shared secret of zeros. The KEM's draft requires no such check.
+
+Two things outside this crate may change the suite. Pull request 88 of the protocol's
+repository would move the signature to a code with an index. It was open on 25 December
+2026, and this crate reads the code the text has. And keripy's table gives the code `1AAQ` to
+another primitive, which the CESR specification will have to settle.
+
 ## What is not built
 
 - **Discovering a route.** The text leaves it out of scope. A route is given to
   `Table::set_route`, or made from a reply path by `Table::set_route_back`. How a source
   learns the intermediaries of a destination, from an out-of-band introduction or otherwise,
   is the caller's.
-- **ML-DSA-65 signatures and the MLKEM768-X25519 key encapsulation.** The text requires both
-  of an implementation. An identifier with such a key is refused, and so is a message signed
-  with one.
+- **ML-DSA-65 signatures and the MLKEM768-X25519 key encapsulation, in an ordinary build.**
+  The text requires both of an implementation. They are built as an experiment, behind a
+  flag ([the post-quantum suite](#the-post-quantum-suite-an-experiment)). In every other
+  build an identifier with such a key is refused, and so is a message signed with one.
 - **More than 64 signing keys.** The text gives an Ed25519 signature one character for the
   index of its key, so only the first 64 keys of an identifier can sign.
 - **Transports**, in this crate. A message is bytes here, and

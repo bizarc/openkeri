@@ -22,9 +22,10 @@ with no network code) and `getrandom` (the operating system's
 randomness). Everything after `serde_json` sits behind a feature of its
 own (`cbor`, `msgpack`, `secp256k1`, `secp256r1`, `ed448`, `blake2`, `sha2`, `sha3`,
 `x25519`, `hpke`, `argon2`, `hkdf`, `schema`, `entropy`, `codes`), each on unless a build
-turns it off. One more feature, `ml-dsa`, is off unless asked for and does nothing alone: it
-is an experiment that also needs `--cfg openkeri_unstable`, and it brings in the crate `ml-dsa`
-(the limits below, and roadmap row K25).
+turns it off. Two more features, `ml-dsa` and `ml-kem`, are off unless asked for and do
+nothing alone: each is an experiment that also needs `--cfg openkeri_unstable`. With the flag
+the first brings in the crate `ml-dsa`, and `hpke` brings in `ml-kem` and `x-wing` (the limits
+below, and roadmap rows K25 and K27).
 
 ## What is built
 
@@ -150,6 +151,14 @@ None of it is owed work. Neither list changes what is here.
   An identifier that is meant to last should not be made with such a key.
   The JSON interface and the language packages do not have it.
   Roadmap: row K25.
+- **The hybrid KEM is an experiment behind the same flag.** A build given
+  the feature `ml-kem` and `--cfg openkeri_unstable` together seals and
+  opens HPKE base-mode ciphers with MLKEM768-X25519 (X-Wing), the KEM the
+  Trust Spanning Protocol requires for its post-quantum suite:
+  `cipher::seal_base_hybrid` and `cipher::open_base_hybrid`. Its HPKE entry
+  is an Internet-Draft, and no CESR code exists for its keys, which are
+  bytes here. The flag is outside the version guarantees, and no other
+  build has the functions or builds the KEM's crates. Roadmap: row K27.
 - **HPKE is one suite, to X25519 keys.** CESR gives the `4F` family of
   codes to HPKE base-mode ciphers and names no suite. `cipher` computes the
   one the Trust Spanning Protocol (Release 1.0) names for those codes:
@@ -500,7 +509,10 @@ implementation: each of the two forms and ends a relationship the other
 began, accepts a nested relationship the other invited, and sends the other's
 routed message on.
 
-These are its three stages. The post-quantum algorithms are not built.
+These are its three stages. The protocol's post-quantum suite, ML-DSA-65
+signatures and HPKE with the hybrid KEM MLKEM768-X25519, is an experiment
+there behind the same flag as above, for `did:peer:4` (roadmap row K27).
+No other build has it.
 
 A second sibling crate, `openkeri-tsp-net`, sends and receives those messages
 over TCP, TLS, HTTP and HTTPS. The protocol's text defines no transport, so

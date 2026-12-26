@@ -201,3 +201,46 @@ fn two_parties_with_did_peer_identifiers_exchange_a_message() {
         assert_eq!(payload.receiver, Some(bob.keys.vid.clone()));
     }
 }
+
+#[test]
+fn the_address_of_a_did_peer_is_the_uri_of_its_one_tsp_service() {
+    let alice = party(1);
+    let signing = alice.keys.signing[0].clone();
+    let encryption = alice.keys.encryption.clone().unwrap();
+    let long = peer::long_form(&signing, &encryption, "https://example.com/tsp").unwrap();
+    assert_eq!(peer::endpoint(&long).unwrap(), "https://example.com/tsp");
+    // It is given as it is written: what sends to it reads it.
+    let odd = peer::long_form(&signing, &encryption, "not an address").unwrap();
+    assert_eq!(peer::endpoint(&odd).unwrap(), "not an address");
+    // The short form has no document, and a changed one is not the one the hash names.
+    let short = peer::short_form(&long).unwrap();
+    assert!(peer::endpoint(short.as_str()).is_err());
+    let mut changed = long.clone();
+    changed.pop();
+    changed.push(if long.ends_with('1') { '2' } else { '1' });
+    assert!(peer::endpoint(&changed)
+        .unwrap_err()
+        .0
+        .contains("not the one its hash names"));
+
+    let address = |document: Value| peer::endpoint(&peer::of_document(&document).unwrap());
+    let why = |document: Value| address(document).unwrap_err().0;
+    let tsp = |uri: &str| json!({"id": "#tsp", "type": "tsp", "serviceEndpoint": {"uri": uri}});
+    let other = json!({"id": "#x", "type": "other", "serviceEndpoint": {"uri": "tcp://x:1"}});
+    // A service of another type is passed over.
+    let found = address(json!({"service": [other, tsp("tcp://example.com:4000")]}));
+    assert_eq!(found.unwrap(), "tcp://example.com:4000");
+    let one = "exactly one service of type tsp";
+    assert!(why(json!({})).contains(one));
+    assert!(why(json!({"service": []})).contains(one));
+    assert!(why(json!({"service": [other]})).contains(one));
+    assert!(why(json!({"service": [tsp("tcp://a:1"), tsp("tcp://b:1")]})).contains(one));
+    let no_uri = "has no uri";
+    assert!(why(json!({"service": [{"type": "tsp"}]})).contains(no_uri));
+    assert!(
+        why(json!({"service": [{"type": "tsp", "serviceEndpoint": "tcp://a:1"}]})).contains(no_uri)
+    );
+    assert!(
+        why(json!({"service": [{"type": "tsp", "serviceEndpoint": {"uri": 5}}]})).contains(no_uri)
+    );
+}

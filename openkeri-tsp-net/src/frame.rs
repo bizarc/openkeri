@@ -128,7 +128,7 @@ async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, message: &[u8]) -> s
 
 /// The next frame of a connection. `Ok(None)` where the peer closed it between frames or
 /// sent nothing for `limits.idle`.
-async fn read_frame<S: AsyncRead + Unpin>(
+pub(crate) async fn read_frame<S: AsyncRead + Unpin>(
     stream: &mut S,
     limits: Limits,
 ) -> std::result::Result<Option<Vec<u8>>, String> {

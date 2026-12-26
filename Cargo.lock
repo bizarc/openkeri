@@ -1426,6 +1426,7 @@ dependencies = [
  "hyper-util",
  "openkeri",
  "openkeri-tsp",
+ "proptest",
  "tokio",
  "tokio-rustls",
  "webpki-roots",

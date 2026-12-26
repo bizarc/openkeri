@@ -74,6 +74,8 @@ fn each_identifier_resolves_to_its_keys_and_is_made_again() {
 
         // The same keys and endpoint give the same identifier, document and all.
         let endpoint = vid["transport"].as_str().unwrap();
+        // The address this crate reads from the document is the one the file gives.
+        assert_eq!(peer::endpoint(long).unwrap(), endpoint, "{name}");
         assert_eq!(
             peer::long_form(&signing, &encryption, endpoint).unwrap(),
             long

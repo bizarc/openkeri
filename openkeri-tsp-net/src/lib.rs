@@ -40,6 +40,9 @@ mod address;
 mod frame;
 mod http;
 
+#[doc(hidden)]
+pub mod parts;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;

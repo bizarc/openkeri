@@ -265,19 +265,78 @@ struct Pending {
     id: Option<String>,
 }
 
+/// The events of a stream, read as its bytes come: the part of a subscription that parses.
+pub(crate) struct Events {
+    peer: String,
+    last: Option<u64>,
+    buffer: Vec<u8>,
+    pending: Pending,
+}
+
+impl Events {
+    pub(crate) fn new(peer: String, after: Option<u64>) -> Self {
+        Self {
+            peer,
+            last: after,
+            buffer: Vec::new(),
+            pending: Pending::default(),
+        }
+    }
+
+    /// Takes more bytes of the stream and gives what the events that are now whole give.
+    /// An error is a line, or the data of one event, longer than a message can be: the
+    /// stream is read no further.
+    pub(crate) fn feed(
+        &mut self,
+        bytes: &[u8],
+        arrivals: &mut Vec<Arrival>,
+    ) -> std::result::Result<(), String> {
+        self.buffer.extend_from_slice(bytes);
+        // Whole lines are taken off the front. A line ends with a line feed, a carriage
+        // return, or both; a carriage return at the very end waits for what follows it.
+        let mut from = 0;
+        while let Some(length) = self.buffer[from..]
+            .iter()
+            .position(|b| *b == b'\n' || *b == b'\r')
+        {
+            let end = from + length;
+            if self.buffer[end] == b'\r' && end + 1 == self.buffer.len() {
+                break;
+            }
+            let both = self.buffer[end] == b'\r' && self.buffer[end + 1] == b'\n';
+            let line = &self.buffer[from..end];
+            from = end + 1 + usize::from(both);
+            if !line.is_empty() {
+                field(&mut self.pending, line);
+                let held = self.pending.data.as_ref().map_or(0, String::len);
+                if held > MAX_LINE {
+                    return Err("the data of an event is longer than a message can be".into());
+                }
+                continue;
+            }
+            // An empty line ends an event.
+            let event = std::mem::take(&mut self.pending);
+            arrivals.extend(dispatch(event, &self.peer, &mut self.last));
+        }
+        self.buffer.drain(..from);
+        match self.buffer.len() > MAX_LINE {
+            true => Err("a line of the stream is longer than a message can be".into()),
+            false => Ok(()),
+        }
+    }
+}
+
 /// Reads the events of a subscription and gives the message of each.
 pub(crate) async fn read_events(
-    mut events: Incoming,
+    mut stream: Incoming,
     address: Address,
     after: Option<u64>,
     arrived: mpsc::Sender<Arrival>,
 ) {
-    let peer = address.authority();
-    let mut last = after;
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut pending = Pending::default();
+    let mut events = Events::new(address.authority(), after);
+    let mut arrivals = Vec::new();
     let why = loop {
-        let part = match events.frame().await {
+        let part = match stream.frame().await {
             Some(Ok(frame)) => frame,
             Some(Err(e)) => break format!("the stream failed: {e}"),
             None => break "the server closed the stream".to_string(),
@@ -285,31 +344,14 @@ pub(crate) async fn read_events(
         let Some(data) = part.data_ref() else {
             continue;
         };
-        buffer.extend_from_slice(data);
-        // Whole lines are taken off the front. A line ends with a line feed, a carriage
-        // return, or both; a carriage return at the very end waits for what follows it.
-        while let Some(end) = buffer.iter().position(|b| *b == b'\n' || *b == b'\r') {
-            let both = buffer[end] == b'\r' && buffer.get(end + 1) == Some(&b'\n');
-            if buffer[end] == b'\r' && end + 1 == buffer.len() {
-                break;
-            }
-            let line: Vec<u8> = buffer.drain(..end + 1 + usize::from(both)).collect();
-            let line = &line[..end];
-            if !line.is_empty() {
-                field(&mut pending, line);
-                continue;
-            }
-            // An empty line ends an event.
-            let event = std::mem::take(&mut pending);
-            let Some(arrival) = dispatch(event, &peer, &mut last) else {
-                continue;
-            };
+        let fault = events.feed(data, &mut arrivals).err();
+        for arrival in arrivals.drain(..) {
             if arrived.send(arrival).await.is_err() {
                 return;
             }
         }
-        if buffer.len() > MAX_LINE {
-            break "a line of the stream is longer than a message can be".to_string();
+        if let Some(why) = fault {
+            break why;
         }
     };
     let _ = arrived.send(Arrival::Event(Event::Ended { why })).await;

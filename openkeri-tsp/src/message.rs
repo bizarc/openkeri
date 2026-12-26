@@ -161,9 +161,38 @@ pub(crate) fn head_text(sender: &Vid, receiver: Option<&Vid>) -> Result<String> 
 
 /// The application's payload: the type, the sender, `pad` zero bytes of padding, the bytes.
 fn payload_text(sender: Option<&Vid>, pad: usize, body: &[u8]) -> Result<Zeroizing<String>> {
+    body_text(Kind::Application, sender, pad, body)
+}
+
+/// A payload whose body is one primitive of bytes that the protocol does not read: the
+/// application's (`XSCS`) or the generic control payload (`XCTL`).
+fn body_text(
+    kind: Kind,
+    sender: Option<&Vid>,
+    pad: usize,
+    body: &[u8],
+) -> Result<Zeroizing<String>> {
     let bytes = group('A', &field('B', body)?)?;
     let fields = Zeroizing::new([field('B', &vec![0; pad])?.as_str(), bytes.as_str()].concat());
-    payload_group(Kind::Application, sender, &fields)
+    payload_group(kind, sender, &fields)
+}
+
+/// A generic control message from `sender` to `receiver`: `body` under the type `XCTL`,
+/// sealed and signed as [`seal`] does an application message.
+///
+/// The text gives this type the layout of an application payload and reserves its use to
+/// itself, and it defines no content for it. So `body` means what the two ends agree it
+/// means, and nothing in this crate reads it.
+pub fn seal_control(
+    sender: &Sender,
+    receiver: &Keys,
+    body: &[u8],
+    pad: usize,
+    suite: Suite,
+    once: &[u8; 32],
+) -> Result<Vec<u8>> {
+    let payload = body_text(Kind::Control, Some(&sender.keys.vid), pad, body)?;
+    seal_payload(sender, receiver, &payload, suite, once)
 }
 
 /// A payload group: the type, the sender field, and `fields` after them.
@@ -668,14 +697,27 @@ impl Payload {
     /// refused, with its type named.
     pub fn application(&self) -> Result<Zeroizing<Vec<u8>>> {
         self.of(Kind::Application, "the application's")?;
+        self.body("the application's bytes")
+    }
+
+    /// The bytes of a generic control payload, which this crate does not read further. The
+    /// padding is dropped unread. A payload of any other type is refused, with its type
+    /// named.
+    pub fn control(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.of(Kind::Control, "a generic control payload")?;
+        self.body("the control payload's bytes")
+    }
+
+    /// The body after the padding field: one group around exactly one primitive of bytes.
+    fn body(&self, what: &str) -> Result<Zeroizing<Vec<u8>>> {
         let fields = &self.text[self.fields..];
         let (mut padding, used) = bytes_field('B', fields, "the padding field")?;
         padding.zeroize();
-        let stream = whole_group('A', &fields[used..], "the application's bytes")?;
-        let (body, used) = bytes_field('B', stream, "the application's bytes")?;
+        let stream = whole_group('A', &fields[used..], what)?;
+        let (body, used) = bytes_field('B', stream, what)?;
         let body = Zeroizing::new(body);
         if used != stream.len() {
-            return err("the application's bytes are one primitive, and more follows it");
+            return err(format!("{what} are one primitive, and more follows it"));
         }
         Ok(body)
     }

@@ -980,7 +980,7 @@ fn an_accept_and_a_decline_are_held_to_their_layouts() {
 }
 
 #[test]
-fn a_relationship_message_in_the_clear_and_the_type_not_built_are_refused() {
+fn a_relationship_message_in_the_clear_is_refused() {
     let (mut alice, mut bob, digest, _) = related();
     let head = head(alice.vid().as_str(), bob.vid().as_str());
     let held = bob.state(&alice);
@@ -994,16 +994,15 @@ fn a_relationship_message_in_the_clear_and_the_type_not_built_are_refused() {
     );
     assert_eq!(bob.state(&alice), held);
 
+    // So is a generic control message in the clear.
     let field = bytes(alice.vid().as_str().as_bytes());
     let payload = group('Z', &format!("XCTL{field}4BAA{}", group('A', &bytes(b"x"))));
-    let text = signed(
-        &format!("{head}{}", hpke(&head, &payload, &bob.party)),
-        &alice.party.signer,
-    );
+    let text = signed(&format!("{head}{payload}"), &alice.party.signer);
     refused(
         bob.take_text(&alice, &text),
-        "a payload of type XCTL is not built",
+        "a message of type XCTL comes sealed, and this one is in the clear",
     );
+    assert_eq!(bob.state(&alice), held);
 
     // A message Bob cannot verify changes nothing either: it is signed by someone else.
     let carol = end(3);
@@ -1346,4 +1345,92 @@ fn a_did_peer_is_introduced_by_its_long_form_and_known_by_its_short_form_after()
     ));
     assert_eq!(alice.state(&bob), bob.state(&alice));
     assert!(matches!(alice.state(&bob), Some(State::Both { .. })));
+}
+
+#[test]
+fn a_generic_control_message_is_taken_under_a_relationship_and_held_to_its_layout() {
+    let (alice, mut bob) = (end(1), end(2));
+    let signers = [(0, &alice.party.signer)];
+    let from = sender(&alice.party, &signers);
+    let body = b"what the two ends agree it means";
+
+    // Before any invite the table makes none and takes none.
+    refused(
+        alice
+            .table
+            .seal_control(&from, &bob.party.keys, body, 0, Suite::Hpke, &[31; 32]),
+        "has not invited",
+    );
+    let early = openkeri_tsp::seal_control(&from, &bob.party.keys, body, 0, Suite::Hpke, &[31; 32])
+        .unwrap();
+    refused(bob.take(&alice, &early), "no invite of theirs was taken");
+    assert_eq!(bob.state(&alice), None);
+
+    let (alice, mut bob, ..) = related();
+    let signers = [(0, &alice.party.signer)];
+    let from = sender(&alice.party, &signers);
+    let held = bob.state(&alice);
+    for (suite, pad) in [(Suite::Hpke, 0), (Suite::SealedBox, 7)] {
+        let message = alice
+            .table
+            .seal_control(&from, &bob.party.keys, body, pad, suite, &[32; 32])
+            .unwrap();
+        // It is its own type: the reader of an application message refuses it, and the
+        // reader of a control message refuses an application message.
+        let parsed = Message::parse(&message).unwrap();
+        let payload = parsed
+            .open(&alice.party.keys, Some(&bob.party.receiver()))
+            .unwrap();
+        assert_eq!(payload.kind, openkeri_tsp::Kind::Control);
+        assert_eq!(&payload.control().unwrap()[..], body);
+        refused(
+            payload.application().map(|_| ()),
+            "type XCTL is not the application's",
+        );
+        let event = bob.take(&alice, &message).unwrap();
+        assert_eq!(event, Event::Control(body.to_vec().into()));
+        assert_eq!(bob.state(&alice), held);
+    }
+    let said = alice.say(&bob, body).unwrap();
+    let parsed = Message::parse(&said).unwrap();
+    let payload = parsed
+        .open(&alice.party.keys, Some(&bob.party.receiver()))
+        .unwrap();
+    refused(
+        payload.control().map(|_| ()),
+        "type XSCS is not a generic control payload",
+    );
+
+    // The body is one group around exactly one primitive of bytes, after the padding field.
+    let head = head(alice.vid().as_str(), bob.vid().as_str());
+    let field = bytes(alice.vid().as_str().as_bytes());
+    let one = bytes(b"x");
+    for (fields, why) in [
+        (String::new(), "the text ends inside a primitive"),
+        ("4BAA".to_string(), "does not start with a count code"),
+        (
+            format!("4BAA{}", group('A', &format!("{one}{one}"))),
+            "one primitive, and more follows it",
+        ),
+        (
+            format!("4BAA{}", group('A', "")),
+            "the text ends inside a primitive",
+        ),
+        (
+            format!("4BAA{}{one}", group('A', &one)),
+            "the count code of the control payload's bytes counts 2 groups, and 4 follow it",
+        ),
+        (
+            group('A', &one).to_string(),
+            "a count code where a primitive is expected",
+        ),
+    ] {
+        let payload = group('Z', &format!("XCTL{field}{fields}"));
+        let text = signed(
+            &format!("{head}{}", hpke(&head, &payload, &bob.party)),
+            &alice.party.signer,
+        );
+        refused(bob.take_text(&alice, &text), why);
+        assert_eq!(bob.state(&alice), held);
+    }
 }

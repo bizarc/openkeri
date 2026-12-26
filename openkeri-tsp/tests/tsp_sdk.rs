@@ -243,6 +243,17 @@ fn relationships(file: &Value) -> (Value, Table<Memory>, Table<Memory>) {
     let message = bob_table
         .seal(&from_bob, &alice.keys, body, 5, Suite::Hpke, &[12; 32])
         .unwrap();
+    let control_body = b"openkeri to tsp_sdk, a generic control message";
+    let control = bob_table
+        .seal_control(
+            &from_bob,
+            &alice.keys,
+            control_body,
+            3,
+            Suite::Hpke,
+            &[24; 32],
+        )
+        .unwrap();
     let pad = padding(
         &from_bob,
         &alice.keys,
@@ -295,6 +306,8 @@ fn relationships(file: &Value) -> (Value, Table<Memory>, Table<Memory>) {
         "message": b64(&message),
         "body": b64(body),
         "padding": b64(&pad),
+        "control": b64(&control),
+        "control_body": b64(control_body),
         "decline": b64(&decline),
         "invite": b64(&invite),
         "invite_digest": b64(&cesr::decode(&digest).unwrap().1),
@@ -543,6 +556,22 @@ fn this_crate_reads_tsp_sdks_answers() {
     assert_eq!(&body[..], &unb64(answers["body"].as_str().unwrap())[..]);
     println!(
         "this crate took tsp_sdk's message under the relationship: {} bytes",
+        body.len()
+    );
+
+    // Her generic control message is taken too, as its own type.
+    let event = bob_table
+        .receive(&message("control"), &alice.keys, &bob.receiver())
+        .unwrap();
+    let Event::Control(body) = event else {
+        panic!("tsp_sdk's control message is not a generic control message: {event:?}");
+    };
+    assert_eq!(
+        &body[..],
+        &unb64(answers["control_body"].as_str().unwrap())[..]
+    );
+    println!(
+        "this crate took tsp_sdk's generic control message: {} bytes",
         body.len()
     );
 

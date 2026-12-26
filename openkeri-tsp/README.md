@@ -513,6 +513,9 @@ another primitive, which the CESR specification will have to settle.
   [`openkeri-tsp-net`](../openkeri-tsp-net/README.md) sends and receives them.
 - **Resolving a `did:webs` or any identifier over a network.**
 
+[`FOLLOW-UPS.md`](FOLLOW-UPS.md), in the repository, lists what is left for later, with the exchanges
+with `tsp_sdk` that were not run.
+
 ## Results
 
 [`RESULTS.md`](RESULTS.md) has what was tested and what the tests do not show: the protocol's

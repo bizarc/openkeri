@@ -14,12 +14,19 @@ pub const DOCUMENT_TYPE: &str = "application/json";
 
 /// The files of the identifiers published at one host: for each, `did.json` and `keri.cesr`
 /// under the path the identifier gives. It answers a `GET` for a file it holds and nothing
-/// else.
+/// else. For an identifier that moved, it answers each of the two with a redirect to the file
+/// at the new location.
 ///
 /// A site holds the files of every host and port alike, by path: the host is the listener's.
 #[derive(Default)]
 pub struct Site {
-    files: RwLock<BTreeMap<String, (&'static str, Vec<u8>)>>,
+    files: RwLock<BTreeMap<String, Held>>,
+}
+
+/// What a site holds at a path: a file and its media type, or the URL the file moved to.
+enum Held {
+    File(&'static str, Vec<u8>),
+    Moved(String),
 }
 
 impl Site {
@@ -34,8 +41,25 @@ impl Site {
     pub fn publish(&self, did: &Did, files: &Published) {
         let (document, stream) = paths(did);
         let mut held = self.files.write().unwrap_or_else(|e| e.into_inner());
-        held.insert(document, (DOCUMENT_TYPE, files.did_json.clone()));
-        held.insert(stream, (STREAM_TYPE, files.keri_cesr.clone()));
+        held.insert(document, Held::File(DOCUMENT_TYPE, files.did_json.clone()));
+        held.insert(stream, Held::File(STREAM_TYPE, files.keri_cesr.clone()));
+    }
+
+    /// Redirects the two files of `old` to those of `to`, in place of what is held for `old`:
+    /// the identifier moved, and `to` is its new location. Each file is answered with the
+    /// status 308 and the URL of the same file of `to`. It is an error where the two are not
+    /// of one KERI identifier, or are one identifier.
+    pub fn redirect(&self, old: &Did, to: &Did) -> openkeri_webs::Result<()> {
+        if old.aid() != to.aid() || old == to {
+            return Err(openkeri_webs::Error(format!(
+                "{old} moves to another location of the same KERI identifier, and {to} is not one"
+            )));
+        }
+        let (document, stream) = paths(old);
+        let mut held = self.files.write().unwrap_or_else(|e| e.into_inner());
+        held.insert(document, Held::Moved(to.document_url()));
+        held.insert(stream, Held::Moved(to.stream_url()));
+        Ok(())
     }
 
     /// Takes the files of an identifier away. True where they were held.
@@ -72,8 +96,14 @@ impl Handler for Site {
         // A file has no query: the path alone names it.
         let path = request.path.split('?').next().unwrap_or("");
         let held = self.files.read().unwrap_or_else(|e| e.into_inner());
-        let Some((media_type, bytes)) = held.get(path) else {
-            return Response::status(404);
+        let (media_type, bytes) = match held.get(path) {
+            Some(Held::File(media_type, bytes)) => (media_type, bytes),
+            Some(Held::Moved(to)) => {
+                let mut answer = Response::status(308);
+                answer.headers.push(("Location".into(), to.clone()));
+                return answer;
+            }
+            None => return Response::status(404),
         };
         let mut answer = Response::status(200);
         answer.headers = vec![

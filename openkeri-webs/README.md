@@ -184,9 +184,25 @@ November 2026), with a `type` URL, a `title` and a `detail` in words:
 | `INVALID_DID` | The text is not a `did:webs`. |
 | `METHOD_NOT_SUPPORTED` | The text is a DID of another method. |
 | `INVALID_DID_URL` | A parameter other than the two of this method, a parameter stated twice or with a value that cannot be read, or a fragment. |
-| `FEATURE_NOT_SUPPORTED` | A value of `transformKeys` other than `JsonWebKey` and `CesrKey`. |
+| `FEATURE_NOT_SUPPORTED` | A value of `transformKeys` that is not one of the four here, or a form that a key of the document does not have. |
 | `NOT_FOUND` | A file was not fetched or is empty, or the stream has no event with the `versionId` asked for. |
-| `INVALID_DID_DOCUMENT` | Every other failure: the stream does not verify, the identifier is not a designated alias, or `did.json` is not the document the stream gives. |
+| `INVALID_DID_DOCUMENT` | Every other failure: the stream does not verify, the identifier is not a designated alias, `did.json` is not the document the stream gives, or the stream is one side of a fork. |
+
+### Forks
+
+The specification has two streams of one identifier agree: the smaller is a prefix of the
+larger. Two that diverge make both streams, and every `did:webs` of the identifier, invalid.
+One stream cannot show that by itself, so `resolve_with` takes what a caller holds from
+elsewhere:
+
+- **the streams of other locations.** The metadata lists them as `equivalentId`. Each stream
+  that verifies is held to the one resolved by `stream::agree`: the same event at each
+  sequence number that both have, for the identifier and for each delegator above it.
+- **key state notices from watchers.** A notice names the last event its watcher holds, and
+  `stream::watched` holds the stream to it.
+
+A fork fails with `INVALID_DID_DOCUMENT`. A stream that does not verify is no history of the
+identifier and is passed over. `openkeri-webs-net` fetches the other streams itself.
 
 ## The identifier
 
@@ -205,7 +221,8 @@ port's colon are both kept, since the designated alias is compared as text.
 
 `Asked::parse` reads an identifier with the two parameters of this method. `versionId` is a
 sequence number in lower-case hexadecimal with no leading zero, as the `s` field of an event
-is written. `transformKeys` is `JsonWebKey` or `CesrKey`. A parameter that is repeated, a
+is written. `transformKeys` is `JsonWebKey`, `CesrKey`, `Multikey` or
+`Ed25519VerificationKey2020`. A parameter that is repeated, a
 parameter of another name and a fragment are refused.
 
 ## The document
@@ -235,6 +252,22 @@ A key is written as a JSON Web Key:
 With `KeyFormat::CesrKey` each method has the type `CesrKey` and the key as CESR text in
 `publicKeyCesr`.
 
+With `KeyFormat::Multikey` each method has the type `Multikey` (W3C Controlled Identifiers
+1.0) and the key in `publicKeyMultibase`: the multicodec header of its algorithm, the key
+(compressed, where it is on a curve), and the whole in base-58-btc after a `z`.
+
+| Algorithm | Header | The text begins |
+|---|---|---|
+| Ed25519 | `0xed01` | `z6Mk` |
+| secp256r1 | `0x8024` | `zDn` |
+| secp256k1 | `0xe701` | `zQ3s` |
+| Ed448 | `0x8324` | `z` |
+
+`KeyFormat::Ed25519VerificationKey2020` is the older form that `Multikey` supersedes, with
+the same text, for a document whose keys are all Ed25519. Asked of a document with a key of
+another algorithm, a resolver gives `FEATURE_NOT_SUPPORTED`. In every form the `id` of a
+method is `#` and the key as the log has it, and the method of a threshold does not change.
+
 A threshold that is a number `n` above 1 gives `threshold: n` and the keys in
 `conditionThreshold`. A weighted threshold gives the lowest common denominator of its weights
 as `threshold`, and each key with its numerator over that denominator in
@@ -256,8 +289,11 @@ where the log abandoned its keys.
 - the threshold has more than one clause, or a weight that is itself a group of weights, or
   weights whose common denominator does not fit 64 bits: `ConditionalProof2022` as the
   specification uses it has one list of conditions;
-- the identifier is delegated and no introduction to its delegator was given, or the
-  introduction is not an OOBI URL for the delegator.
+- the identifier is delegated, and the introduction given is not an OOBI URL for the
+  delegator, or names a witness that is not the delegator's, or names a witness at a place
+  that the witness did not sign for;
+- the identifier is delegated, no introduction was given, and no witness of the delegator
+  has a signed location held to make one from.
 
 `to_web` and `to_webs` give no document where the `id` is not of the method to transform
 from, the `controller` is not the `id`, or `alsoKnownAs` does not have the other form of the
@@ -298,9 +334,21 @@ another way.
   same order. The specification gives none for services. Here it is witnesses in the log's
   order, mailboxes and agents each sorted by identifier, then the delegator.
 - **The delegator's service.** The specification requires an OOBI and does not define which
-  one. Here the caller gives the URL, and it must be an OOBI URL that names the delegator.
-  The `id` is the digest in the delegator's seal, which is the digest of the delegated
-  inception event.
+  one. A caller gives the URL, and it must be an OOBI URL that names the delegator. With
+  none given, `delegator_oobi` makes one by a rule: the first witness of the delegator, in
+  its log's order, with a signed location held, at `https` before `http`, and the path
+  `/oobi/{delegator}/witness/{witness}`, which is where a keripy witness serves the log. A
+  URL that names a witness is held to the same: the witness is the delegator's, and the URL
+  is at a location that the witness signed, where one is held. The stream has that
+  location, so a resolver holds `did.json` to it. No request is made to the URL. The `id` is
+  the digest in the delegator's seal, which is the digest of the delegated inception event.
+- **Other key formats.** The specification names `Ed25519VerificationKey2020` and refers to
+  the `transformKeys` extension, a work in progress that lists no formats and no rule for a
+  key that a format cannot write. Here the formats are the four above. Controlled
+  Identifiers 1.0 has the Multikey header of an Ed25519 and of a P-256 key. For secp256k1
+  and Ed448 the header is the varint of the key's code in the multicodec table (`0xe7`,
+  `0x1203`), as `did:key` writes them. The values `jwk` and `jwks` of the extension, which
+  ask for a key set in place of a document, are refused.
 - **A `versionId` and the two files.** A web server has one `did.json`, the current one, and
   the specification's steps would compare it with the document of an earlier event, which
   differs after any rotation. Here the files are first held to each other as they stand now,
@@ -315,6 +363,15 @@ another way.
   the identifier in a list is passed over, since every document has it.
 - **The delegator's URL when resolving.** The stream does not have it. A resolver takes it
   from `did.json`, holds it to the rule above, and then compares the documents.
+- **Where the second stream comes from.** The specification has two streams that diverge
+  invalid and does not state how a resolver comes by both. `resolve_with` takes them from
+  the caller. A notice from a watcher that is ahead of the stream does not fail the
+  resolution, since a shorter stream is a prefix of a longer one. The caller reads the
+  sequence number of the notice beside the `versionId` of the result.
+- **A redirect in the metadata.** The specification has a resolver that took a newly named
+  identifier note it in the resolution metadata and names no property. `Resolution` has
+  `redirect`, written as `redirect` in `didResolutionMetadata`. This crate fetches nothing
+  and leaves it empty.
 - **The specification's own examples.** Two Ed25519 examples and two secp256k1 examples have
   coordinates that are not those of their keys, and one example identifier is not a valid
   CESR primitive. The tests take the key and the structure from each example and the correct
@@ -322,8 +379,11 @@ another way.
 
 ## What is not built
 
-- **Other forms of `transformKeys`,** following an `equivalentId` to a new location, and
-  asking watchers whether a log has a fork.
+- **Fetching.** This crate takes bytes. `openkeri-webs-net` fetches the two files, follows
+  an identifier that moved, and fetches the streams of its other locations.
+- **Asking a watcher.** A caller asks its watchers with `openkeri-net` and gives the notices
+  to `resolve_with`.
+- **The values `jwk` and `jwks` of `transformKeys`,** and the formats of other suites.
 - **`did:keri`.** The alias `did:keri:<identifier>` is written in each document, and the
   method itself is not resolved.
 
@@ -335,7 +395,8 @@ another way.
   accept a document the log does not prove.
 - **Old files verify.** A server that serves an old `did.json` with the `keri.cesr` of that
   time gives a document that was once right: before a rotation, or before a revocation of
-  the alias. Witnesses and watchers detect that, and this crate does not ask them.
+  the alias. A watcher's notice of a later event shows it to a caller that asks one, and the
+  resolution itself does not fail.
 
 ## Tests
 

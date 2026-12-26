@@ -27,9 +27,9 @@ pub mod stream;
 mod transform;
 
 pub use did::{sn_text, Asked, Did, KeyFormat};
-pub use document::{document, verification_methods, Derived, Held, Metadata};
+pub use document::{delegator_oobi, document, verification_methods, Derived, Held, Metadata};
 pub use openkeri::{Error, Result};
-pub use resolve::{publish, resolve, Fault, Published, Resolution};
+pub use resolve::{publish, resolve, resolve_with, Elsewhere, Fault, Published, Resolution};
 pub use stream::Controller;
 pub use transform::{to_web, to_webs};
 

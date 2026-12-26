@@ -1,11 +1,12 @@
-# Results: the specification's examples, the rules, resolving, and dependencies of openkeri-webs
+# Results: the specification's examples, the rules, resolving, forks, and dependencies of openkeri-webs
 
-What was checked in openkeri-webs, with the command for each result and what the check does not show. 25
+What was checked in openkeri-webs, with the command for each result and what the check does not show. 26
 December 2026. These are the checks of the project itself, and not an independent audit.
 
 The crate follows the `did:webs` specification at its draft v0.10.3, commit `2d84ef2b` of 11 August 2026.
-This version has two of four stages: the identifier, the derived document, the two transformations, the
-designated aliases credential, the two published files, and resolving from their bytes. It fetches nothing.
+This version has the method whole, as roadmap row K28 has it: the identifier, the derived document, the two
+transformations, the designated aliases credential, the two published files, resolving from their bytes,
+four key formats, the delegator's service by a rule, and the checks for a fork. It fetches nothing.
 The exchange with the reference implementation runs in CI.
 
 ## The examples of the specification
@@ -58,11 +59,11 @@ breaks it alone and is refused.**
 
 | What | Command |
 |---|---|
-| 12 tests of the identifier and its parameters: the method name, the host, the port, the path, the KERI identifier, `versionId`, `transformKeys` | `cargo test -p openkeri-webs --test did` |
-| 25 tests of the document: keys of four algorithms, thresholds, relationships, witnesses, mailboxes, agents, a delegator, aliases, versions, deactivation | `cargo test -p openkeri-webs --test document` |
+| 13 tests of the identifier and its parameters: the method name, the host, the port, the path, the KERI identifier, `versionId`, `transformKeys`, the identifier of a document's URL | `cargo test -p openkeri-webs --test did` |
+| 28 tests of the document: keys of four algorithms in four formats, thresholds, relationships, witnesses, mailboxes, agents, a delegator and the rule for its service, aliases, versions, deactivation | `cargo test -p openkeri-webs --test document` |
 | 5 tests of the transformations | `cargo test -p openkeri-webs --test transform` |
 | 5 tests of the designated aliases credential: the schema by its digest, the rules section, the reader against the schema, issuance and revocation, a registry of another identifier | `cargo test -p openkeri-webs --test aliases` |
-| 20 tests of publishing and resolving: see the next section | `cargo test -p openkeri-webs --test resolve` |
+| 26 tests of publishing and resolving: see the next two sections | `cargo test -p openkeri-webs --test resolve` |
 | The two examples of the guide | `cargo test -p openkeri-webs --doc` |
 | The list of the specification's requirements, each with its status | [`conformance/did-webs.md`](../conformance/did-webs.md) |
 
@@ -97,9 +98,38 @@ More that the tests show:
 
 - A resolver given old files that belong together resolves them: the tests show it, and the guide lists it
   under what the method depends on.
-- The delegator's URL is taken from `did.json` and held to its form. That the URL answers is not checked.
+- The delegator's URL is taken from `did.json` and held to its rule. That the URL answers is not checked.
 - The files in these tests come from this crate's own publisher. The exchange below reads the
   reference implementation's.
+
+## Key formats, the delegator's service, forks and deactivation
+
+**Result: a key of each algorithm is written in each format that has it, the delegator's service is made
+and held by its rule, a second history of an identifier fails the resolution, and a deactivated identifier
+resolves in its final state.**
+
+| What | The tests show | Test |
+|---|---|---|
+| `Multikey` | For a key of each of the four algorithms: the header of Controlled Identifiers 1.0 or of the multicodec table, the key's own bytes after it, and the first characters that `did:key` has for that algorithm. The base-58 reader of the test is held to the two vectors of the Bitcoin alphabet's draft | `document::a_key_of_each_algorithm_as_a_multikey` |
+| `Ed25519VerificationKey2020` | The same text for an Ed25519 key. A key of another algorithm is refused, and a resolver gives `FEATURE_NOT_SUPPORTED`, now and at a `versionId` | the same, and `resolve::a_key_format_the_keys_do_not_have_is_not_supported` |
+| A threshold | Its own method is the same in each format, and its conditions name the same keys | `document::a_threshold_keeps_its_method_in_every_key_format` |
+| The delegator's service by the rule | No location held: no document. Then the first witness of the delegator's log with a signed location, `https` before `http`. A URL that is given is taken as given. One that names a witness at another place, or a key that is no witness of the delegator, is refused | `document::the_rule_gives_the_introduction_to_a_delegator_with_witnesses` |
+| The same through the two files | The stream has the witness's signed location. `did.json` with the service at another host, or with another witness, does not resolve | `resolve::the_delegators_service_is_made_and_held_by_the_rule` |
+| Two streams | The same stream, a longer and a shorter one agree. A stream with another event at a sequence number fails the resolution, with the sequence number in the error. Bytes that are no stream are passed over | `resolve::two_streams_of_one_identifier_must_agree` |
+| A watcher's notice | A watcher at the same event, behind or ahead leaves the resolution as it is. Another event at the last sequence number, at an earlier one, or before the one the watcher is ahead by, fails it. So does a notice of another identifier | `resolve::a_watchers_notice_of_another_history_is_a_fork` |
+| Deactivation | After a rotation to no next keys the files made again resolve, with `deactivated` in the metadata and the last keys in the document. The version before is not deactivated. The old `did.json` beside the new stream does not resolve | `resolve::a_deactivated_identifier_is_published_in_its_final_state` |
+
+### Limits
+
+- A `Multikey` written here was read by the tests of this crate alone. The headers of a secp256k1 key and of an Ed448
+  key are from the multicodec table, where both codes have the status "draft", and Controlled Identifiers
+  1.0 lists neither.
+- The notices in the tests are made by the test from a log. No watcher was asked: asking is the
+  caller's, with openkeri-net, whose tests cover the query.
+- A notice from a watcher that is ahead does not fail the resolution, so these checks do not refuse old
+  files that belong together.
+- The delegator's service by the rule names a witness of the delegator. No request is made to the URL,
+  and keripy was not asked whether its witness serves that path for a delegator's log.
 
 ## The exchange with the reference implementation
 
@@ -169,8 +199,8 @@ CI runs the last two on each change.
 ## What these results do not show
 
 - That another implementation derives the same document. The reference implementation,
-  `did-webs-resolver` 0.3.7, is behind this revision of the specification, and the exchange with it is a
-  later stage.
+  `did-webs-resolver` 0.3.7, is behind this revision of the specification, and the exchange holds the
+  two documents to four known differences.
 - That an identifier resolves over the web. Nothing here fetches a file, follows a redirect or checks a
-  certificate.
+  certificate: [openkeri-webs-net](../openkeri-webs-net/RESULTS.md) has those results.
 - That the draft stays as it is. A later revision of the specification can change a derived document.

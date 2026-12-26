@@ -476,7 +476,7 @@ sections state a wrong digest.
 |---|---|
 | `did webs alias <id> <did>... --registry R` | designates each `did:webs` of the identifier, with its `did:web` form, in a designated aliases credential |
 | `did webs publish <id> <did> --out DIR` | writes `did.json` and `keri.cesr` of a designated `did:webs` into a directory |
-| `... --delegator-oobi URL` | for a delegated identifier: the introduction of its delegator, for the document's service |
+| `... --delegator-oobi URL` | for a delegated identifier: the introduction of its delegator, for the document's service. Without it the introduction is made from the first witness of the delegator whose signed location the store holds |
 | `did webs resolve <did>` | fetches the two files over HTTPS, verifies them, and prints the result of DID Resolution |
 | `... --did-json FILE --keri-cesr FILE` | resolves from two files on disk and fetches nothing |
 
@@ -497,10 +497,14 @@ writes them. Serve the directory at the address of the identifier, with
 the identifier: a rotation, an interaction, a new alias or a revocation. A
 resolver refuses a document that the stream beside it does not give.
 
-`resolve` needs no store and no passcode. It asks over HTTPS only and follows
-no redirect. `?versionId=N` gives the document as it stood at event `N`, and
-`?transformKeys=CesrKey` the keys as KERI writes them. The command fails where
-the resolution fails, with the error of DID Resolution in its message.
+`resolve` needs no store and no passcode. It asks over HTTPS only. Where the
+address redirects to another address of the same identifier, it resolves that
+one, and the result names it as `redirect`. It then fetches the stream of each
+other address the identifier designated, and fails where two of them have
+another event at one sequence number. `?versionId=N` gives the document as it
+stood at event `N`. `?transformKeys=` gives the keys as `CesrKey`, `Multikey`
+or `Ed25519VerificationKey2020`. The command fails where the resolution fails,
+with the error of DID Resolution in its message. It asks no watcher.
 
 ### Exchange
 

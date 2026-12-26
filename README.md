@@ -529,17 +529,18 @@ This crate verifies a log and has no DID method. The sibling crate
 `openkeri-webs` builds the `did:webs` method (Trust over IP, draft v0.10.3): a
 KERI identifier with a web address in front of it, whose DID document a
 resolver derives from the log and does not take on trust from the web server.
-Three of four stages are built. It reads and writes an identifier, derives the
+It reads and writes an identifier, derives the
 document and its metadata from a log, and transforms a document between its
 `did:webs` and `did:web` forms. It makes the designated aliases credential,
 writes the two files a controller publishes, and resolves an identifier from
 the bytes of the two files, by the eight steps of the specification. It makes
 the examples of the specification again byte for byte, where they compute. The
 sibling crate [`openkeri-webs-net`](openkeri-webs-net/README.md) fetches the
-two files over HTTPS only and serves them, and `openkeri did webs` in the
-command line designates, publishes and resolves. CI exchanges
-files with the reference implementation in both directions. The last stage is
-still to come (roadmap row K28).
+two files over HTTPS only and serves them, follows an identifier that moved
+to another address, and fails where two addresses of one identifier serve two
+histories. `openkeri did webs` in the command line designates, publishes and
+resolves. CI exchanges files with the reference implementation in both
+directions (roadmap row K28).
 [`openkeri-webs/README.md`](openkeri-webs/README.md) has the guide, what is
 refused, and the points where the specification is silent or its examples
 differ.

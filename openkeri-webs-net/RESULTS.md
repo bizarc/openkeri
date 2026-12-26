@@ -1,7 +1,7 @@
 # Results: fetching, serving and dependencies of openkeri-webs-net
 
 What was checked in openkeri-webs-net, with the command for each result and what the check does not show.
-25 December 2026, with rustc 1.101.0. The method itself is in openkeri-webs, and
+26 December 2026, with rustc 1.101.0. The method itself is in openkeri-webs, and
 [its page](../openkeri-webs/RESULTS.md) has the results on the identifier, the document and the procedure
 of a resolver. These are the checks of the project itself, and not an independent audit.
 
@@ -12,7 +12,7 @@ two files gives a document.**
 
 | Check | Command |
 |---|---|
-| 6 tests over sockets on the loopback address | `cargo test -p openkeri-webs-net --test net` |
+| 9 tests over sockets on the loopback address | `cargo test -p openkeri-webs-net --test net` |
 | The two examples of the guide compile | `cargo test -p openkeri-webs-net --doc` |
 
 | What a host does | What the resolver gives |
@@ -22,7 +22,18 @@ two files gives a document.**
 | Speaks plain HTTP on the port | `NOT_FOUND`: the resolver asks over HTTPS only |
 | Is not there | `NOT_FOUND` |
 | Answers 201, 203, 206, 404 or 500, with the file as the body | `NOT_FOUND` |
-| Answers 302 to a place that has the files | `NOT_FOUND`, with one request for each file and none to that place |
+| Answers 302 to the stream of the identifier elsewhere, to the document of another identifier, to a place without HTTPS, or to what is no URL | `NOT_FOUND`, with one request for each file and none to that place |
+| Redirects the stream alone | `NOT_FOUND` |
+| Redirects both files to another location of the identifier, which has them | The document of the new identifier, with `redirect` in the resolution metadata; also with `versionId` and `transformKeys` |
+| Redirects through three locations to the files | The same |
+| Redirects through four | `NOT_FOUND` |
+| Redirects with a path as the `Location` | The identifier at that path of the same host is resolved |
+| Serves a stream, while another location of the identifier serves a longer or a shorter one | The derived document |
+| Serves a stream, while another location serves one with another event at a sequence number | `INVALID_DID_DOCUMENT`, at either location. A resolver made with `without_equivalents` gives the document |
+| Serves a stream, while another location is gone or serves what is no stream | The derived document |
+
+A key state notice of the last event of the stream leaves the resolution as it is. A notice of another
+event at that sequence number gives `INVALID_DID_DOCUMENT`.
 | Answers with no body | `NOT_FOUND` |
 | Serves the stream as `application/octet-stream`, `text/plain`, `application/json`, `application/cesr+json` or with no type | `INVALID_DID_DOCUMENT` |
 | Serves the document of the same identifier as published at another port, or the stream of it | `INVALID_DID_DOCUMENT` |
@@ -60,7 +71,9 @@ CI runs the last two on each change.
 ## What these results do not show
 
 - That a host serves the newest files. A host can serve old files that belong together, and a resolver
-  then gives the document of that time. Watchers are the answer of KERI to that, and asking them is the
-  last stage of roadmap row K28.
+  then gives the document of that time. A watcher's notice of a later event shows it to the caller, who
+  asks the watcher: no watcher was asked in these tests, and each notice was made in the test.
+- That every location of an identifier was compared. The locations are the `equivalentId` of the
+  stream that was fetched, so a location that the stream does not designate is not asked.
 - That a resolution is private. The host learns which identifier is resolved, and so does anyone who
   reads the name of the host from the connection.

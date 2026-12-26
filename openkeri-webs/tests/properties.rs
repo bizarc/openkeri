@@ -125,6 +125,9 @@ proptest! {
             prop_assert!(did.document_url().ends_with(&document));
             prop_assert!(did.stream_url().ends_with(&stream));
             prop_assert!(did.same_aid(&text) && did.same_aid(&did.web()));
+            // The URL of the document names the identifier, and no other URL does.
+            prop_assert_eq!(Did::of_document_url(&did.document_url()), Ok(did.clone()));
+            prop_assert!(Did::of_document_url(&did.stream_url()).is_err());
         }
         if let Ok(asked) = Asked::parse(&text) {
             prop_assert!(text.starts_with(asked.did.as_str()));

@@ -1,7 +1,7 @@
 # did:webs conformance table
 
 How `openkeri-webs` stands against the `did:webs` specification, one row per requirement. Row K28 of
-`ROADMAP.md` builds the method in four stages, and this table is of the first three.
+`ROADMAP.md` builds the method in four stages, and this table is of all four.
 
 ## What was read
 
@@ -30,7 +30,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 - `level`: MUST, SHOULD, MAY as the text states it; `definition` where the text defines a shape without a
   keyword.
 - `binds`: controller (who creates and publishes), resolver, host (the web server), or all.
-- `status`: `done`; `partial`, with what is lacking; `missing`, with the stage that builds it; `not owed`,
+- `status`: `done`; `partial`, with what is lacking; `missing`; `not owed`,
   where the requirement binds a party that is not this crate and nothing can be tested here.
 - `evidence`: `DI` is `openkeri-webs/tests/did.rs`, `DO` is `tests/document.rs`, `TR` is
   `tests/transform.rs`, `PR` is `tests/properties.rs`, `AL` is `tests/aliases.rs`, `RE` is
@@ -38,14 +38,14 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
   `openkeri-cli/tests/webs.rs`.
 - Stage 2 is the designated aliases credential, the `keri.cesr` stream and resolving from bytes. Stage 3
   is fetching and serving over HTTPS, the commands of the CLI and the exchange with the reference
-  implementation. Stage 4 is the delegator's service by rule, other key formats, following an
-  `equivalentId` and watchers.
+  implementation. Stage 4 is the delegator's service by rule, other key formats, following a
+  redirect to another location, the streams of other locations and watchers.
 
 ### Count
 
 | requirements | done | partial | missing | not owed |
 |---|---|---|---|---|
-| 154 | 133 | 7 | 5 | 9 |
+| 154 | 144 | 2 | 0 | 8 |
 
 ## The identifier
 
@@ -84,16 +84,16 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 |---|---|---|---|---|---|
 | AID controlled identifiers | Addresses may differ in how soon they show the current state | MAY | host | not owed | - |
 | AID controlled identifiers | Versions of the document and the stream may be at different locations | MAY | controller | not owed | - |
-| AID controlled identifiers | Of two streams of one AID, the smaller is a prefix of the larger | MUST | resolver | missing | stage 4: openkeri's log refuses a second event at a sequence number; comparing two addresses is not built |
-| AID controlled identifiers | Streams that diverge make both streams and both DIDs invalid | MUST | resolver | partial | `RE::a_fork_in_the_log_fails`: a fork inside one stream. Comparing the streams of two addresses is stage 4 |
-| AID controlled identifiers | Verification provides ways to detect a fork, such as witnesses and watchers | SHOULD | resolver | partial | `RE::a_witnessed_log_needs_its_receipts`: an event needs its witnesses. Watchers are stage 4 |
+| AID controlled identifiers | Of two streams of one AID, the smaller is a prefix of the larger | MUST | resolver | done | `RE::two_streams_of_one_identifier_must_agree`: `resolve_with` holds the stream to each other stream of the identifier it is given. `NE::the_streams_of_the_other_locations_of_an_identifier_must_agree`: the resolver fetches the stream of each `equivalentId` |
+| AID controlled identifiers | Streams that diverge make both streams and both DIDs invalid | MUST | resolver | done | The same two tests: the resolution fails at either address. `RE::a_fork_in_the_log_fails`: a fork inside one stream |
+| AID controlled identifiers | Verification provides ways to detect a fork, such as witnesses and watchers | SHOULD | resolver | done | `RE::a_witnessed_log_needs_its_receipts`: an event needs its witnesses. `RE::a_watchers_notice_of_another_history_is_a_fork`, `NE::a_watchers_notice_is_held_to_the_stream`: a key state notice from a watcher is held to the stream. The caller asks its watchers |
 | Handling Web Redirection | A DID may stay stable while its address moves | MAY | controller | not owed | - |
 | Handling Web Redirection | The AID does not change | MUST NOT | controller | done | `DO::an_alias_of_another_identifier_or_another_method_is_refused` |
 | Handling Web Redirection | The same stream verifies the document at each address | MUST | resolver | done | `RE::two_designations_are_one_list_and_a_revoked_one_leaves_it`: one stream resolves both addresses |
-| Handling Web Redirection | A resolver may redirect to an `equivalentId` | MAY | resolver | missing | stage 4 |
+| Handling Web Redirection | A resolver may redirect to an `equivalentId` | MAY | resolver | done | `NE::an_identifier_that_moved_is_followed_to_its_new_location`: a redirect from the `did.json` of one location to that of another location of the same KERI identifier is followed, at most three times, and the result names the new identifier |
 | Handling Web Redirection | After a move, `id` is the new location | MUST | controller | done | `DO::the_designated_aliases_example_of_the_specification`: `id` is the DID asked for |
 | Handling Web Redirection | An `equivalentId` of the old location remains | SHOULD | controller | done | the same test: each other designated `did:webs` is in `equivalentId` |
-| Handling Web Redirection | The controller may use web redirects | MAY | controller | not owed | - |
+| Handling Web Redirection | The controller may use web redirects | MAY | controller | done | `Site::redirect` answers the two files of the old location with a redirect to those of the new: `NE::an_identifier_that_moved_is_followed_to_its_new_location` |
 
 ## Create, read, update, deactivate
 
@@ -126,7 +126,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Service endpoint update | Endpoints change by adding KERI records | MUST | controller | done | `DO::a_mailbox_and_an_agent_are_services_once_authorized_and_located`: a cut removes the service |
 | Service endpoint update | The document is derived and published again | MUST | controller | done | `CL::a_witnessed_identifier_is_published_with_its_witness`: the services come from the replies held when `publish` runs |
 | Deactivate | The controller rotates to no next keys | MUST | controller | done | `DO::an_identifier_with_no_next_keys_is_deactivated` |
-| Deactivate | The controller publishes the final state | MUST | controller | partial | `publish` writes the files of any state. An identifier with no keys left was not tried |
+| Deactivate | The controller publishes the final state | MUST | controller | done | `RE::a_deactivated_identifier_is_published_in_its_final_state` |
 | Deactivate | The controller does not remove the files so as to deactivate | MUST NOT | controller | not owed | - |
 
 ## The document
@@ -160,7 +160,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Thresholds | A number above 1: `threshold` is the number, and `conditionThreshold` has each key's URL | MUST | all | done | the same test, byte for byte |
 | Thresholds | Weights: `threshold` is the lowest common denominator, and `conditionWeightedThreshold` has a `condition` and a `weight` for each key | MUST | all | done | `DO::the_weighted_threshold_example_of_the_specification`, byte for byte; `PR::each_weight_over_the_threshold_is_the_weight_of_the_log` |
 | Thresholds | A threshold of several clauses, or of nested weights | definition | all | not owed | The text has no rule. `DO::a_threshold_the_specification_has_no_rule_for_is_refused` |
-| Verification Methods | Other formats may be returned through `transformKeys` | MAY | resolver | partial | `CesrKey` is built: `DO::the_cesr_key_example_of_the_specification`. Others are stage 4 |
+| Verification Methods | Other formats may be returned through `transformKeys` | MAY | resolver | done | `CesrKey`: `DO::the_cesr_key_example_of_the_specification`. `Multikey` and `Ed25519VerificationKey2020`: `DO::a_key_of_each_algorithm_as_a_multikey`, `RE::the_keys_come_in_the_form_asked_for` |
 | Verification Relationships | The document has `authentication` and `assertionMethod` | MUST | all | done | `DO::the_document_of_one_key` |
 | Verification Relationships | With `kt` of 1, each key is in both | MUST | all | done | `DO::with_a_threshold_of_one_each_key_authenticates_and_asserts` |
 | Verification Relationships | With a higher or weighted threshold, the conditional proof is in both | MUST | all | done | `DO::with_a_threshold_above_one_or_weights_the_conditional_proof_authenticates_and_asserts` |
@@ -172,7 +172,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Delegator Service Endpoint | A delegated AID has a service that names its delegator | MUST | all | done | `DO::a_delegated_identifier_without_an_introduction_to_its_delegator_has_no_document` |
 | Delegator Service Endpoint | Its `type` is `DelegatorOOBI` | MUST | all | done | `DO::a_delegated_identifier_names_an_introduction_to_its_delegator` |
 | Delegator Service Endpoint | Its `id` is the SAID of the delegation seal | MUST | all | done | the same test: the `d` of the seal in the delegator's log |
-| Delegator Service Endpoint | Its `serviceEndpoint` is a valid OOBI of the delegator | MUST | all | partial | The same tests hold the URL to the form of an OOBI that names the delegator. The caller gives it; deriving it by rule is stage 4 |
+| Delegator Service Endpoint | Its `serviceEndpoint` is a valid OOBI of the delegator | MUST | all | done | The same tests hold a URL that is given to the form of an OOBI that names the delegator. `DO::the_rule_gives_the_introduction_to_a_delegator_with_witnesses`, `RE::the_delegators_service_is_made_and_held_by_the_rule`, `CL::a_delegated_identifier_is_published_with_its_delegators_service_by_the_rule`: with none given it is made from the location a witness of the delegator signed, and one that names a witness is held to that. No request is made to the URL |
 | Delegator Service Endpoint | The service is not proof of the delegation | MUST NOT | resolver | done | The delegation is proved by the seal in the delegator's log, which openkeri verifies before the event is in the log |
 
 ## The transformations
@@ -218,7 +218,7 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 |---|---|---|---|---|---|
 | Support for `versionId` | A value is the sequence number of an event of the stream | MUST | resolver | done | `DI::the_parameters_of_a_resolver_are_read`; `DO::a_version_is_the_document_at_that_sequence_number`: a number beyond the log is refused |
 | Support for `versionId` | The document is built from the events up to and with that one | MUST | resolver | done | the same test |
-| Support for `transformKeys` | The parameter is implemented | MUST | resolver | partial | `JsonWebKey` and `CesrKey`: `DI::the_parameters_of_a_resolver_are_read`. Other values are refused until stage 4 |
+| Support for `transformKeys` | The parameter is implemented | MUST | resolver | done | `JsonWebKey`, `CesrKey`, `Multikey` and `Ed25519VerificationKey2020`: `DI::the_parameters_of_a_resolver_are_read`, `RE::the_keys_come_in_the_form_asked_for`. Another value, and a form the keys do not have, is `FEATURE_NOT_SUPPORTED`: `RE::a_key_format_the_keys_do_not_have_is_not_supported` |
 | `CesrKey` and `publicKeyCesr` | The type `CesrKey` with the property `publicKeyCesr` may be available | MAY | resolver | done | `DO::the_cesr_key_example_of_the_specification` |
 | Use of `versionId` | The metadata's `versionId` is the `s` of the last event used | MUST | resolver | done | `DO::a_version_is_the_document_at_that_sequence_number`. Written in hexadecimal, as `s` is |
 | Use of `versionId` | It equals the parameter where one was given | MUST | resolver | done | the same test |
@@ -236,17 +236,17 @@ How `openkeri-webs` stands against the `did:webs` specification, one row per req
 | Common security threats | A document is accepted only when derived from a verified stream; hosted JSON alone is not trusted | MUST | resolver | done | the same tests |
 | Common security threats | A host or path is not an alias unless designated | MUST NOT | resolver | done | `RE::an_identifier_that_is_not_a_designated_alias_does_not_resolve` |
 | Common security threats | Controllers use pre-rotation and rotate after a compromise | SHOULD | controller | not owed | - |
-| Common security threats | Controllers and resolvers use witnesses and watchers against duplicity | SHOULD | all | missing | stage 4 |
-| Common security threats | Controllers keep publishing; resolvers may find other locations through aliases | MUST, MAY | all | missing | stages 3 and 4 |
-| Common security threats | Resolvers apply KERI verification against replay | MUST | resolver | done | `RE::rotated_keys_need_the_document_published_again`: files of two times do not resolve together. Old files that belong together do: stage 4, watchers |
+| Common security threats | Controllers and resolvers use witnesses and watchers against duplicity | SHOULD | all | done | As the three rows of "AID controlled identifiers": receipts, the streams of the other locations, and watchers' notices |
+| Common security threats | Controllers keep publishing; resolvers may find other locations through aliases | MUST, MAY | all | done | `RE::a_deactivated_identifier_is_published_in_its_final_state`; `equivalentId` lists the other locations, and a redirect to one is followed: `NE::an_identifier_that_moved_is_followed_to_its_new_location` |
+| Common security threats | Resolvers apply KERI verification against replay | MUST | resolver | done | `RE::rotated_keys_need_the_document_published_again`: files of two times do not resolve together. Old files that belong together do resolve: a shorter stream is a prefix of a longer one, and a watcher's notice of a later event does not refuse it |
 | Using HTTPS | The files are hosted over HTTPS | SHOULD | host | done | `serve` has no plain form, and the resolver asks over HTTPS only: `NE::a_host_that_is_not_trusted_or_not_https_is_not_asked` |
 | Using HTTPS | The server's certificate matches the host name of the identifier | MUST | resolver | done | `NE::the_certificate_names_the_host_of_the_identifier`; the check is rustls |
 | Using HTTPS | An IP address may be the host, and then the certificate names it | MAY, MUST | resolver | done | the same test |
 | Using HTTPS | The URL and the certificate do not contradict each other | MUST NOT | resolver | done | the same test |
 | Using HTTPS | A certificate may be self-issued or of an unknown authority, and is valid for the client: trusted, signed, not expired or revoked, with a whole chain | MAY, MUST | resolver | done | `Resolver::with_roots`: `NE::a_host_that_is_not_trusted_or_not_https_is_not_asked`. Revocation of a certificate is not asked for: rustls checks none without a list |
-| Using HTTPS | Each URL of a redirect chain meets the same rules | MUST | resolver | done | no redirect is followed: `NE::an_answer_that_is_not_the_file_is_refused` |
+| Using HTTPS | Each URL of a redirect chain meets the same rules | MUST | resolver | done | A redirect is followed only to the `https` URL of a `did.json`, and each request is made with the same roots and limits: `NE::an_identifier_that_moved_is_followed_to_its_new_location`. A redirect to a place without HTTPS is not followed: `NE::an_answer_that_is_not_the_file_is_refused` |
 | International Domain Names | The identifier keeps the syntax of DID Core; punycode or percent encoding may hold other characters | MUST, MAY | all | done | `DI::a_host_is_held_to_the_grammar_and_to_the_rules_for_a_host_name`: a punycode label is read, and a character outside the grammar is refused |
 | International Domain Names | Treat the identifier as a URL, with caution about IRIs | RECOMMENDED | all | not owed | - |
 | Concepts for securing | Data of the highest security is anchored to a KEL, directly or through a TEL | MUST | all | done | `RE::a_stream_that_does_not_verify_fails`: a registry event with no anchor is refused |
 | Concepts for securing | Discovery data is ordered by BADA-RUN, with its date and the key state | MUST | all | done | `DO::a_mailbox_and_an_agent_are_services_once_authorized_and_located`: openkeri's endpoint records; `conformance/keri.md` |
-| Concepts for securing | A resolver uses KRAM for what it is served | SHOULD | resolver | missing | stage 4 |
+| Concepts for securing | A resolver uses KRAM for what it is served | SHOULD | resolver | partial | The resolver fetches the two files by a `GET`, as "Read (Resolve)" has it, and a file has no signed request. It asks no service endpoint itself. A caller asks its watchers with `openkeri_net::Client::key_state`, which signs a query with its time, and gives the notices to the resolver |

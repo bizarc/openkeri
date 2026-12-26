@@ -142,6 +142,45 @@ impl Did {
         format!("{}/did.json", self.base())
     }
 
+    /// The identifier whose DID document is at `url`: the inverse of [`Did::document_url`].
+    /// The URL is `https://`, a host with or without a port, a path whose last segment is a
+    /// KERI identifier, and `/did.json`, with no query and no fragment.
+    pub fn of_document_url(url: &str) -> Result<Self> {
+        let not = || {
+            err(format!(
+                "'{url}' is not the URL of the document of a did:webs"
+            ))
+        };
+        let Some(rest) = url.strip_prefix("https://") else {
+            return not();
+        };
+        let Some(rest) = rest.strip_suffix("/did.json") else {
+            return not();
+        };
+        if rest.contains(['?', '#', '@']) {
+            return not();
+        }
+        let mut segments = rest.split('/');
+        let authority = segments.next().unwrap_or("");
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => match port.parse::<u16>() {
+                Ok(port) => (host, Some(port)),
+                Err(_) => return not(),
+            },
+            None => (authority, None),
+        };
+        let mut path: Vec<&str> = segments.collect();
+        let Some(aid) = path.pop() else {
+            return not();
+        };
+        let did = Self::new(host, port, &path, aid)?;
+        // Only the URL that the identifier itself gives is its document's.
+        if did.document_url() != url {
+            return not();
+        }
+        Ok(did)
+    }
+
     /// The URL of the KERI event stream: the same with `/keri.cesr`.
     pub fn stream_url(&self) -> String {
         format!("{}/keri.cesr", self.base())
@@ -162,6 +201,12 @@ pub enum KeyFormat {
     JsonWebKey,
     /// `CesrKey` with `publicKeyCesr`: the key as the log has it.
     CesrKey,
+    /// `Multikey` with `publicKeyMultibase` (Controlled Identifiers 1.0): the multicodec
+    /// header of the algorithm and the key, in base-58-btc after a `z`.
+    Multikey,
+    /// `Ed25519VerificationKey2020` with `publicKeyMultibase`: the form that `Multikey`
+    /// supersedes, for a document whose keys are all Ed25519.
+    Ed25519VerificationKey2020,
 }
 
 impl KeyFormat {
@@ -169,6 +214,8 @@ impl KeyFormat {
         match self {
             Self::JsonWebKey => "JsonWebKey",
             Self::CesrKey => "CesrKey",
+            Self::Multikey => "Multikey",
+            Self::Ed25519VerificationKey2020 => "Ed25519VerificationKey2020",
         }
     }
 
@@ -176,8 +223,11 @@ impl KeyFormat {
         match name {
             "JsonWebKey" => Ok(Self::JsonWebKey),
             "CesrKey" => Ok(Self::CesrKey),
+            "Multikey" => Ok(Self::Multikey),
+            "Ed25519VerificationKey2020" => Ok(Self::Ed25519VerificationKey2020),
             other => err(format!(
-                "transformKeys is 'JsonWebKey' or 'CesrKey' here, not '{other}'"
+                "transformKeys is 'JsonWebKey', 'CesrKey', 'Multikey' or \
+                 'Ed25519VerificationKey2020' here, not '{other}'"
             )),
         }
     }

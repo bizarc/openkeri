@@ -64,7 +64,7 @@ A `Table` has a thread of its own, as a `Party` has.
 For iOS and macOS, in Xcode or in a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/bizarc/openkeri-swift", from: "0.1.1")
+.package(url: "https://github.com/bizarc/openkeri-swift", from: "0.2.0")
 ```
 
 ## Build

@@ -1896,3 +1896,124 @@ pub fn tsp_wire_seeds() -> Vec<Vec<u8>> {
     }
     seeds
 }
+
+/// What a resolver of a `did:webs` is given before anything is verified: the identifier as
+/// text, alone or with its parameters, and a `did.json` to transform.
+///
+/// An identifier that is read is written back as it came, is ASCII, and gives two HTTPS URLs
+/// with its KERI identifier as their last folder; one made again from its parts is the same
+/// identifier. A document that is transformed has the other method in its `id`, the same
+/// fields, and is refused by the same transformation a second time.
+pub fn webs(data: &[u8]) {
+    use openkeri_webs::{to_web, to_webs, Asked, Did};
+    let Some((kind, rest)) = data.split_first() else {
+        return;
+    };
+    match kind % 2 {
+        0 => {
+            let Some(text) = text(rest) else {
+                return;
+            };
+            if let Ok(did) = Did::parse(text) {
+                assert_eq!(did.as_str(), text);
+                assert!(text.is_ascii());
+                for (url, file) in [
+                    (did.document_url(), "did.json"),
+                    (did.stream_url(), "keri.cesr"),
+                ] {
+                    assert!(url.starts_with("https://"));
+                    assert!(url.ends_with(&format!("/{}/{file}", did.aid())));
+                    assert!(url.bytes().all(|b| b.is_ascii_graphic()));
+                    assert!(!url.contains(['?', '#', '%', '@', '\\']));
+                }
+                let path: Vec<&str> = did.path().iter().map(String::as_str).collect();
+                let again = Did::new(did.host(), did.port(), &path, did.aid()).expect("its parts");
+                assert_eq!(again.document_url(), did.document_url());
+                assert!(did.same_aid(&did.web()) && did.same_aid(text));
+                assert_eq!(Asked::parse(text).map(|asked| asked.did), Ok(did));
+            }
+            if let Ok(asked) = Asked::parse(text) {
+                let did = text.split('?').next().unwrap_or(text);
+                assert_eq!(asked.did.as_str(), did);
+                assert!(Did::parse(did).is_ok());
+            }
+        }
+        _ => {
+            let Ok(document) = serde_json::from_slice::<serde_json::Value>(rest) else {
+                return;
+            };
+            type Transform = fn(&serde_json::Value) -> openkeri::Result<serde_json::Value>;
+            let ways: [(Transform, &str, &str); 2] = [
+                (to_web, "did:webs:", "did:web:"),
+                (to_webs, "did:web:", "did:webs:"),
+            ];
+            for (transform, from, to) in ways {
+                let Ok(out) = transform(&document) else {
+                    continue;
+                };
+                let (before, after) = (document["id"].as_str(), out["id"].as_str());
+                let (before, after) = (before.expect("an id"), after.expect("an id"));
+                assert!(before.starts_with(from) && after.starts_with(to));
+                assert_eq!(before[from.len()..], after[to.len()..]);
+                assert_eq!(out["controller"], out["id"]);
+                let names = |value: &serde_json::Value| -> Vec<String> {
+                    value.as_object().expect("a map").keys().cloned().collect()
+                };
+                assert_eq!(names(&document), names(&out));
+                assert!(out["alsoKnownAs"]
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .any(|known| known == before));
+                assert!(transform(&out).is_err());
+            }
+        }
+    }
+}
+
+/// Seeds for [`webs`]: identifiers with and without a port, a path and parameters, some that
+/// are refused, and the two documents of the specification's transformation examples.
+pub fn webs_seeds() -> Vec<Vec<u8>> {
+    const AID: &str = "ENro7uf0ePmiK3jdTo2YCdXLqW7z7xoP6qhhBou6gBLe";
+    let mut seeds: Vec<Vec<u8>> = Vec::new();
+    for did in [
+        format!("did:webs:example.com:{AID}"),
+        format!("did:webs:example.com%3a3000:users:alice:{AID}"),
+        format!("did:webs:127.0.0.1%3A7676:{AID}?versionId=1f&transformKeys=CesrKey"),
+        format!("did:webs:w3c-ccg.github.io:user:alice:{AID}?versionId=0"),
+        format!("did:webs:example.com:0D{}", "A".repeat(86)),
+        format!("did:web:example.com:{AID}"),
+        format!("did:webs:example.com:3000:{AID}#key"),
+        "did:webs:example.com:Ew-o5dU5WjDrxDBK4b4HrF82_rYb6MX6xsegjq4n0Y7M".to_string(),
+    ] {
+        seeds.push([&[0u8][..], did.as_bytes()].concat());
+    }
+    for (method, other) in [("did:webs:", "did:web:"), ("did:web:", "did:webs:")] {
+        let subject = format!("{method}did-webs-service%3a7676:{AID}");
+        let document = serde_json::json!({
+            "id": subject,
+            "controller": subject,
+            "verificationMethod": [{
+                "id": "#DHr0-I-mMN7h6cLMOTRJkkfPuMd0vgQPrOk4Y3edaHjr",
+                "type": "JsonWebKey",
+                "controller": subject,
+                "publicKeyJwk": {
+                    "kid": "DHr0-I-mMN7h6cLMOTRJkkfPuMd0vgQPrOk4Y3edaHjr",
+                    "kty": "OKP",
+                    "crv": "Ed25519",
+                    "x": "evT4j6Yw3uHpwsw5NEmSR8-4x3S-BA-s6Thjd51oeOs",
+                },
+            }],
+            "authentication": ["#DHr0-I-mMN7h6cLMOTRJkkfPuMd0vgQPrOk4Y3edaHjr"],
+            "assertionMethod": ["#DHr0-I-mMN7h6cLMOTRJkkfPuMd0vgQPrOk4Y3edaHjr"],
+            "service": [],
+            "alsoKnownAs": [
+                format!("{other}did-webs-service%3a7676:{AID}"),
+                format!("did:web:example.com:{AID}"),
+                format!("did:keri:{AID}"),
+            ],
+        });
+        seeds.push([&[1u8][..], document.to_string().as_bytes()].concat());
+    }
+    seeds
+}

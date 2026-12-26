@@ -13,6 +13,7 @@
 !openkeri-tsp
 !openkeri-tsp-net
 !openkeri-vlei
+!openkeri-webs
 !tools/stress
 !tools/timing
 **/target

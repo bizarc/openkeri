@@ -1,0 +1,19 @@
+[package]
+name = "openkeri-webs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "The did:webs DID method (Trust over IP, draft v0.10.3): a did:webs identifier read and written, and its DID document derived from a verified KERI event log."
+repository = "https://github.com/bizarc/openkeri"
+readme = "README.md"
+keywords = ["keri", "did", "did-webs", "identity", "cesr"]
+categories = ["authentication", "cryptography"]
+
+[dependencies]
+openkeri = { path = "..", version = "0.14.6", default-features = false, features = ["secp256k1", "secp256r1", "ed448"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+openkeri = { path = ".." }
+proptest = { version = "1", default-features = false, features = ["std"] }

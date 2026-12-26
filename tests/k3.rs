@@ -296,3 +296,71 @@ fn a_sealed_box_opens_only_with_the_private_key() {
     assert!(cipher::encrypt('F', &public, b"x", &[7u8; 32]).is_err());
     assert!(cipher::public_from_signing_key(&sealed).is_err());
 }
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The private key 1 has the curve's base point as its public key: the coordinates the
+/// standards of the two curves print (SEC 2, section 2.4.1; FIPS 186-4, D.1.2.3).
+#[test]
+fn an_ecdsa_key_is_written_out_as_its_two_coordinates() {
+    let mut one = [0u8; 32];
+    one[31] = 1;
+    for (algorithm, x, y) in [
+        (
+            Algorithm::Secp256k1,
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+        ),
+        (
+            Algorithm::Secp256r1,
+            "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+        ),
+    ] {
+        for transferable in [true, false] {
+            let key = Signer::new(algorithm, &one, transferable)
+                .unwrap()
+                .public_key();
+            let (got_x, got_y) = keys::point(&key).unwrap();
+            assert_eq!((got_x.to_vec(), got_y.to_vec()), (hex(x), hex(y)));
+        }
+        // Any other key: the compressed form is the first coordinate and the parity of the
+        // second.
+        let key = ecdsa(algorithm, 9, true).public_key();
+        let (x, y) = keys::point(&key).unwrap();
+        let (_, raw) = openkeri::cesr::decode(&key).unwrap();
+        assert_eq!(raw[0], 2 + (y[31] & 1));
+        assert_eq!(raw[1..], x);
+    }
+}
+
+/// A key that is no point of its curve, and a key of an algorithm with no curve point of two
+/// coordinates, have none.
+#[test]
+fn a_key_that_is_not_a_point_of_a_curve_has_no_coordinates() {
+    // A first coordinate of all ones is above the field of either curve.
+    for code in ["1AAB", "1AAJ"] {
+        let mut raw = [0xffu8; 33];
+        raw[0] = 2;
+        let key = openkeri::cesr::encode(code, &raw).unwrap();
+        let error = keys::point(&key).unwrap_err().to_string();
+        assert!(error.contains("public key"), "{error}");
+    }
+    let ed25519 = Signer::from_seed(&[7; 32], true).public_key();
+    let error = keys::point(&ed25519).unwrap_err().to_string();
+    assert!(
+        error.contains("not a point with two coordinates"),
+        "{error}"
+    );
+    let ed448 = Signer::new(Algorithm::Ed448, &[7; 57], true)
+        .unwrap()
+        .public_key();
+    assert!(keys::point(&ed448).is_err());
+    assert!(keys::point("").is_err());
+    assert!(keys::point("EKTh4PkRBiNWHQd263Eueu39gWmg7AfIfnEmNy6jinGR").is_err());
+}

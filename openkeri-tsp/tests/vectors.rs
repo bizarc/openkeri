@@ -49,6 +49,10 @@ fn each_identifier_resolves_to_its_keys_and_is_made_again() {
     for (name, vid) in file["vids"].as_object().unwrap() {
         let long = vid["idLongForm"].as_str().unwrap();
         if !classical(vid) {
+            // With the experiment built these resolve: tests/pq.rs reads them.
+            if cfg!(all(openkeri_unstable, feature = "pq")) {
+                continue;
+            }
             let refused = peer::resolve(long).unwrap_err().0;
             assert!(
                 refused.contains("is not an Ed25519 key"),
@@ -114,7 +118,11 @@ fn each_message_verifies_and_opens_to_the_payload_the_file_gives() {
         let name = vector["name"].as_str().unwrap();
         let text = vector["message"].as_str().unwrap();
         if vector["expect"]["signature"] == "MlDsa65" {
-            // The post-quantum vector: its signature is under a code this stage does not read.
+            // The post-quantum vector: its signature is under a code this crate does not read
+            // unless the experiment is built, and then tests/pq.rs reads it.
+            if cfg!(all(openkeri_unstable, feature = "pq")) {
+                continue;
+            }
             let refused = Message::parse_text(text).err().unwrap().0;
             assert!(refused.contains("indexed signature code"), "{refused}");
             continue;

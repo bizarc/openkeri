@@ -121,10 +121,18 @@ impl Sender<'_> {
 }
 
 /// The party a confidential message is sealed to: its keys, and the X25519 private key (`O...`)
-/// that goes with its encryption key.
+/// that goes with its encryption key. In a build with the experiment of the module `pq`, the
+/// private key of a hybrid KEM key is what `pq::private_key` writes.
 pub struct Receiver<'a> {
     pub keys: &'a Keys,
     pub private: &'a str,
+}
+
+/// Whether messages to these keys are sealed with the hybrid KEM.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+fn hybrid(keys: &Keys) -> bool {
+    let key = keys.encryption.as_deref();
+    key.is_some_and(|key| crate::pq::public(key).is_some())
 }
 
 /// A variable-size primitive of a family in text. What it is made from is wiped.
@@ -218,6 +226,14 @@ pub(crate) fn signatures_text(sender: &Sender, indices: &[u32], signed: &[u8]) -
     let mut signatures = String::new();
     for index in indices {
         let signer = self::signer(sender, *index);
+        // An ML-DSA-65 signature has no index: it is the one signature of the identifier's
+        // one key.
+        #[cfg(all(openkeri_unstable, feature = "pq"))]
+        if signer.algorithm() == keys::Algorithm::MlDsa65 {
+            signatures.push_str(crate::pq::SIGNATURE);
+            signatures.push_str(&cesr::b64_encode(&signer.sign(signed)));
+            continue;
+        }
         signatures.push_str(
             &Indexed {
                 code: SIGNATURE.into(),
@@ -268,8 +284,21 @@ pub(crate) fn seal_payload(
     };
     let head = head_text(&sender.keys.vid, Some(&receiver.vid))?;
     let plain = Zeroizing::new(cesr::to_binary(payload)?);
+    let aad = cesr::to_binary(&head)?;
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    if let Some(hybrid) = crate::pq::public(public) {
+        // The KEM is the one of the receiver's key; the sealed box has no hybrid form.
+        if suite != Suite::Hpke {
+            return err(format!(
+                "{} has a key of the hybrid KEM, which a sealed box cannot seal to",
+                receiver.vid
+            ));
+        }
+        let sealed = crate::pq::seal(&hybrid, INFO, &aad, &plain, once)?;
+        return finish(sender, &indices, &[head, sealed].concat());
+    }
     let sealed = match suite {
-        Suite::Hpke => cipher::encrypt_hpke(public, INFO, &cesr::to_binary(&head)?, &plain, once)?,
+        Suite::Hpke => cipher::encrypt_hpke(public, INFO, &aad, &plain, once)?,
         Suite::SealedBox => cipher::encrypt('C', public, &plain, once)?,
     };
     finish(sender, &indices, &[head, sealed].concat())
@@ -307,6 +336,15 @@ pub(crate) fn signatures_of(attached: &str, what: &str) -> Result<Vec<(u32, Vec<
     let mut indexed = whole_group('K', group, "the signature group")?;
     let mut signatures: Vec<(u32, Vec<u8>)> = Vec::new();
     while !indexed.is_empty() {
+        #[cfg(all(openkeri_unstable, feature = "pq"))]
+        if let Some(raw) = indexed.strip_prefix(crate::pq::SIGNATURE) {
+            if !signatures.is_empty() || indexed.len() != crate::pq::SIGNATURE_CHARS {
+                return err(
+                    "an ML-DSA-65 signature names no key, so it is the one signature of its group",
+                );
+            }
+            return Ok(vec![(0, cesr::b64_decode(raw)?)]);
+        }
         let (signature, used) = Indexed::parse_text(indexed)?;
         if signature.code != SIGNATURE {
             return err(format!(
@@ -572,6 +610,18 @@ impl Message {
             }
             (Body::Sealed(suite, sealed), Some(receiver)) => {
                 let plain = match suite {
+                    #[cfg(all(openkeri_unstable, feature = "pq"))]
+                    _ if hybrid(receiver.keys) => {
+                        if *suite != Suite::Hpke {
+                            return err("a sealed box has no hybrid form, and the receiver's key is of the hybrid KEM");
+                        }
+                        crate::pq::open(
+                            sealed,
+                            receiver.private,
+                            INFO,
+                            &cesr::to_binary(&self.head)?,
+                        )?
+                    }
                     Suite::Hpke => cipher::decrypt_hpke(
                         sealed,
                         receiver.private,

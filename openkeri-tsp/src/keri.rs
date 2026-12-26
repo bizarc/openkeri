@@ -54,6 +54,15 @@ pub fn keys(vid: &Vid, state: &KeyState) -> Result<Keys> {
     if aid_of(vid)? != state.pre {
         return err(format!("{vid} is not the identifier of this key state"));
     }
+    // The experiment of the module `pq` is for did:peer:4 alone.
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    for key in &state.keys {
+        if openkeri::keys::Algorithm::of_key(key)?.0 == openkeri::keys::Algorithm::MlDsa65 {
+            return err(format!(
+                "{vid} has an ML-DSA-65 key, and the log of a KERI identifier publishes no key of the hybrid KEM"
+            ));
+        }
+    }
     let mut keys = Keys {
         vid: vid.clone(),
         signing: state.keys.clone(),

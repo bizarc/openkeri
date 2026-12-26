@@ -1,6 +1,6 @@
 # Dependencies
 
-Each crate that a lock file of this repository names: the workspace (openkeri, the five crates beside it and two tools), the fuzz targets and the Rust samples of the site. The npm lock files of the site and of `tools/same-keys` are not listed here, since no crate contains what they name. There are 248, counted by crate and version line: 227 that a published crate can build, 8 that only tests and tools build, and 13 that a lock file names and nothing builds. A row carries the recommendation, and the maintainer decides.
+Each crate that a lock file of this repository names: the workspace (openkeri, the five crates beside it and two tools), the fuzz targets and the Rust samples of the site. The npm lock files of the site and of `tools/same-keys` are not listed here, since no crate contains what they name. There are 252, counted by crate and version line: 231 that a published crate can build, 8 that only tests and tools build, and 13 that a lock file names and nothing builds. A row carries the recommendation, and the maintainer decides.
 
 **Decided by the maintainer on 24 December 2026:** every recommendation here is accepted. The flagged crates have one decision each, and the rest are kept.
 
@@ -20,6 +20,7 @@ Each crate that a lock file of this repository names: the workspace (openkeri, t
 | `blake3` | The digest of each event. One owner on crates.io, 242 uses of `unsafe`, and a build script that compiles C and assembly. | keep | It is the reference implementation, from the authors of BLAKE3. | keep |
 | `hpke` | Seals and opens HPKE base-mode ciphers (feature `hpke`). One owner on crates.io. With it come 9 crates that nothing else here builds, all of RustCrypto or dalek-cryptography teams: `chacha20poly1305`, `hkdf`, `x25519-dalek` and what they need. | keep | It is the construction of RFC 9180 and ships that RFC's test vectors; the other Rust implementation of the Trust Spanning Protocol rests on it too. Its last release is from December 2026, it has no `unsafe` and no build script, and the features for system randomness and the post-quantum suites are off. The other choice is to write the key schedule here over the same primitives, which is new cryptographic code. `tests/hpke.rs` holds it to the vector of RFC 9180 for the suite. Look again if a year passes without a release. | keep (decided on 25 December 2026) |
 | `ml-dsa`, with `module-lattice` | Makes, signs with and verifies ML-DSA-65 keys (feature `ml-dsa`, and only in a build given `--cfg openkeri_unstable`: an experiment, off unless asked for). Its README says it was never independently audited. Its first stable release is from 2026. | keep | The RustCrypto team owns both, and neither has `unsafe` or a build script. The crate ships FIPS 204's test vectors, and the tests here hold it to NIST's key generation vectors and Wycheproof's signing and verifying vectors. No default build compiles it. The other choice, `fips204`, has one owner. Look again when the experiment becomes an ordinary feature, and at each new release. | keep (decided on 25 December 2026) |
+| `ml-kem` and `x-wing`, with `kem` and `turboshake` | Seal and open HPKE ciphers with the hybrid KEM MLKEM768-X25519, through `hpke` (feature `ml-kem`, and only in a build given `--cfg openkeri_unstable`: an experiment, off unless asked for). The READMEs of `ml-kem` and `x-wing` have each as never independently audited. `x-wing` follows an Internet-Draft. | keep | The RustCrypto team owns all four, and none has `unsafe` or a build script. `hpke` ships the draft's test vectors for this KEM, and the tests here open the Trust Spanning Protocol's own vector with it and exchange messages with that protocol's reference implementation, which rests on the same crates. The other choice is to write the combiner here over `ml-kem`, which is new cryptographic code. No default build uses them. Look again when the draft is an RFC, when the experiment becomes an ordinary feature, and at each new release. | keep (decided on 25 December 2026) |
 | `subtle` | Compares secrets in constant time, and most of the cryptographic crates here use it. No release since June 2024. | keep | It is small and finished, and a team owns it. | keep |
 
 ## The packages for other languages
@@ -192,6 +193,7 @@ crates was not read.
 | `k256` | 0.14 | openkeri: secp256k1 | team RustCrypto/elliptic-curves | 2026-07-08 | 31.9 M | forbidden |  | see flagged |
 | `keccak` | 0.1 | openkeri: sha3 | team RustCrypto/hashes | 2026-12-16 | 76.1 M | 5 |  | keep |
 | `keccak` | 0.2 | openkeri: ed448 | team RustCrypto/hashes | 2026-12-16 | 76.1 M | 10 |  | keep |
+| `kem` | 0.3 | openkeri: ml-kem | tarcieri, newpavlov, team RustCrypto/traits | 2026-04-03 | 18.5 M | forbidden |  | keep |
 | `libc` | 0.2 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-store: always | the Rust project | 2026-12-20 | 629 M | 727 | build script | keep |
 | `linux-raw-sys` | 0.12 | openkeri-cli: always | one person: sunfishcode | 2025-12-23 | 452 M | 6930 |  | keep |
 | `lock_api` | 0.4 | openkeri: schema | faern, Amanieu | 2026-10-21 | 370 M | 297 |  | keep |
@@ -199,6 +201,7 @@ crates was not read.
 | `micromap` | 0.3 | openkeri: schema | one person: yegor256 | 2026-03-11 | 41.7 M | 59 |  | keep |
 | `mio` | 1 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team tokio-rs/mio-core | 2026-12-11 | 414 M | 146 |  | keep |
 | `ml-dsa` | 0.1 | openkeri: ml-dsa | team RustCrypto/signatures | 2026-12-09 | 8.7 M | none |  | see flagged |
+| `ml-kem` | 0.3 | openkeri: ml-kem | tarcieri, team RustCrypto/kems | 2026-12-12 | 18.4 M | none |  | see flagged |
 | `module-lattice` | 0.2 | openkeri: ml-dsa | team RustCrypto/signatures, RustCrypto/kems | 2026-12-12 | 17.4 M | none |  | keep |
 | `num-bigint` | 0.4 | openkeri: schema | one person: cuviper | 2026-07-05 | 303 M | 8 |  | keep |
 | `num-cmp` | 0.1 | openkeri: schema | one person: lifthrasiir | 2017-03-02 | 56.4 M | none |  | keep |
@@ -278,6 +281,7 @@ crates was not read.
 | `tokio-macros` | 2 | openkeri-cli: always; openkeri-net: always; openkeri-serve: always | team tokio-rs/core | 2026-07-29 | 335 M | none | macro | keep |
 | `tokio-rustls` | 0.26 | openkeri-net: always | team rustls/publishers | 2026-09-28 | 312 M | none |  | keep |
 | `try-lock` | 0.2 | openkeri-net: always | one person: seanmonstar | 2023-12-07 | 276 M | 1 |  | keep |
+| `turboshake` | 0.7 | openkeri: ml-kem | newpavlov, team RustCrypto/hashes | 2026-05-15 | 2.1 M | forbidden |  | keep |
 | `typenum` | 1 | openkeri: always | one person: paholg | 2026-05-29 | 419 M | forbidden |  | keep |
 | `unicode-general-category` | 1 | openkeri: schema | team yeslogic/developers-prince | 2025-09-16 | 65.4 M | none | build script | keep |
 | `unicode-ident` | 1 | openkeri: always; openkeri-cli: always; openkeri-net: always; openkeri-serve: always; openkeri-tsp: always; openkeri-vlei: always | one person: dtolnay | 2026-10-12 | 615 M | 2 |  | keep |
@@ -300,6 +304,7 @@ crates was not read.
 | `wit-bindgen` | 0.57 | openkeri: schema | Bytecode Alliance | 2026-12-11 | 185 M | 244 | build script | keep |
 | `wnaf` | 0.14 | openkeri: secp256k1, secp256r1 | one person: tarcieri | 2026-09-03 | 35.9 M | forbidden |  | keep |
 | `wyz` | 0.5 | openkeri: ed448, secp256k1, secp256r1 | one person: myrrlyn | 2022-11-16 | 83.5 M | 16 |  | keep |
+| `x-wing` | 0.1 | openkeri: ml-kem | tarcieri, team RustCrypto/kems | 2026-10-01 | 3.6 M | none |  | see flagged |
 | `x25519-dalek` | 3 | openkeri: hpke | team dalek-cryptography/x25519-maintainers | 2026-07-06 | 53.9 M | none |  | keep |
 | `zerocopy` | 0.8 | openkeri: cbor, schema | jswrenn, joshlf | 2026-11-25 | 428 M | 495 | build script | keep |
 | `zerocopy-derive` | 0.8 | openkeri: cbor, schema | one person: joshlf | 2026-11-25 | 299 M | 819 | macro | keep |

@@ -49,6 +49,8 @@ mod hop;
 pub mod keri;
 mod message;
 pub mod peer;
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+pub mod pq;
 mod relationship;
 mod vid;
 

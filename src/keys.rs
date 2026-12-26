@@ -193,6 +193,11 @@ pub fn is_transferable(key: &str) -> Result<bool> {
     Ok(Algorithm::of_key(key)?.1)
 }
 
+// With the other curves off, the boxed ML-DSA-65 key is far the smallest variant.
+#[cfg_attr(
+    all(openkeri_unstable, feature = "ml-dsa"),
+    allow(clippy::large_enum_variant)
+)]
 enum Key {
     Ed25519(ed25519_dalek::SigningKey),
     #[cfg(feature = "secp256k1")]

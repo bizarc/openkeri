@@ -1914,6 +1914,10 @@ pub fn webs(data: &[u8]) {
             let Some(text) = text(rest) else {
                 return;
             };
+            // A URL that is read as the document's is the one its identifier gives.
+            if let Ok(did) = Did::of_document_url(text) {
+                assert_eq!(did.document_url(), text);
+            }
             if let Ok(did) = Did::parse(text) {
                 assert_eq!(did.as_str(), text);
                 assert!(text.is_ascii());
@@ -1929,6 +1933,8 @@ pub fn webs(data: &[u8]) {
                 let path: Vec<&str> = did.path().iter().map(String::as_str).collect();
                 let again = Did::new(did.host(), did.port(), &path, did.aid()).expect("its parts");
                 assert_eq!(again.document_url(), did.document_url());
+                // The URL gives the identifier back, with the colon of a port as `%3A`.
+                assert_eq!(Did::of_document_url(&did.document_url()), Ok(again));
                 assert!(did.same_aid(&did.web()) && did.same_aid(text));
                 assert_eq!(Asked::parse(text).map(|asked| asked.did), Ok(did));
             }
@@ -2020,7 +2026,7 @@ pub fn webs_seeds() -> Vec<Vec<u8>> {
 
 /// An identifier published as a `did:webs`, made once: the identifier, its two files, and
 /// every document a resolver may give for them, which is one for each event from the
-/// designation on, in each of the two key formats.
+/// designation on, in each key format.
 struct WebsWorld {
     did: String,
     did_json: Vec<u8>,
@@ -2095,7 +2101,12 @@ fn webs_world() -> &'static WebsWorld {
         let files = openkeri_webs::publish(&did, &controller).expect("the two files");
         let mut documents = Vec::new();
         for version in 2..=3 {
-            for keys in ["JsonWebKey", "CesrKey"] {
+            for keys in [
+                "JsonWebKey",
+                "CesrKey",
+                "Multikey",
+                "Ed25519VerificationKey2020",
+            ] {
                 let asked = format!("{did}?versionId={version}&transformKeys={keys}");
                 let resolution =
                     openkeri_webs::resolve(&asked, Some(&files.did_json), Some(&files.keri_cesr));
@@ -2155,6 +2166,13 @@ pub fn webs_resolve(data: &[u8]) {
         }
     }
     let resolution = openkeri_webs::resolve(&asked, did_json, keri_cesr);
+    // With the input as the stream of another location: the same answer, or no document.
+    let elsewhere = openkeri_webs::Elsewhere {
+        streams: &[rest],
+        notices: &[],
+    };
+    let held = openkeri_webs::resolve_with(&asked, did_json, keri_cesr, &elsewhere);
+    assert!(held == resolution || held.document.is_none());
     let result = resolution.to_json();
     match &resolution.document {
         Some(document) => {

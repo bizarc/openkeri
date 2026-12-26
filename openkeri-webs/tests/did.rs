@@ -253,7 +253,7 @@ fn a_parameter_that_is_not_one_of_the_two_or_is_not_well_formed_is_refused() {
             "?transformKeys=CesrKey&transformKeys=CesrKey",
             "stated twice",
         ),
-        ("?transformKeys=Multikey", "transformKeys is"),
+        ("?transformKeys=MultiKey", "transformKeys is"),
         ("?transformKeys=cesrkey", "transformKeys is"),
         (
             "?versionTime=2026-01-01T00:00:00Z",
@@ -268,5 +268,46 @@ fn a_parameter_that_is_not_one_of_the_two_or_is_not_well_formed_is_refused() {
             .expect_err(query)
             .to_string();
         assert!(error.contains(why), "'{query}' was refused with: {error}");
+    }
+}
+
+/// The identifier of a document's URL is the one whose document URL it is, and nothing else
+/// is the URL of a document.
+#[test]
+fn the_identifier_of_a_document_url() {
+    const AID: &str = "EKTh4PkRBiNWHQd263Eueu39gWmg7AfIfnEmNy6jinGR";
+    for text in [
+        format!("did:webs:example.com:{AID}"),
+        format!("did:webs:example.com%3A8443:{AID}"),
+        format!("did:webs:example.com:users:alice:{AID}"),
+        format!("did:webs:127.0.0.1%3A3000:a:{AID}"),
+    ] {
+        let did = Did::parse(&text).unwrap();
+        assert_eq!(Did::of_document_url(&did.document_url()).unwrap(), did);
+    }
+    // Either spelling of a port's colon has one URL, and the URL gives the upper-case one.
+    let lower = Did::parse(&format!("did:webs:example.com%3a8443:{AID}")).unwrap();
+    assert_eq!(
+        Did::of_document_url(&lower.document_url())
+            .unwrap()
+            .as_str(),
+        format!("did:webs:example.com%3A8443:{AID}")
+    );
+    for url in [
+        format!("http://example.com/{AID}/did.json"),
+        format!("https://example.com/{AID}/keri.cesr"),
+        format!("https://example.com/{AID}/did.json?x=1"),
+        format!("https://example.com/{AID}/did.json#x"),
+        format!("https://user@example.com/{AID}/did.json"),
+        format!("https://example.com:port/{AID}/did.json"),
+        format!("https://example.com:99999/{AID}/did.json"),
+        format!("https://example.com//{AID}/did.json"),
+        format!("https://example.com/{AID}/extra/did.json"),
+        "https://example.com/did.json".to_string(),
+        "https://did.json".to_string(),
+        format!("https:///{AID}/did.json"),
+        String::new(),
+    ] {
+        assert!(Did::of_document_url(&url).is_err(), "{url}");
     }
 }

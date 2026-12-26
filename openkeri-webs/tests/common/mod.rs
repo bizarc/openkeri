@@ -188,8 +188,38 @@ pub fn jwk_ed25519(key: &str, x: &str) -> Value {
 /// A delegated identifier and its delegator, in one log: the delegator anchors the delegated
 /// inception in an interaction event.
 pub fn delegated() -> (Subject, String) {
+    delegated_by(single(), &[])
+}
+
+/// One Ed25519 key and three witnesses, two of which must sign; and the witnesses.
+pub fn witnessed() -> (Subject, Vec<Signer>) {
+    let witnesses = vec![witness(61), witness(62), witness(63)];
+    let (now, next) = (signer(1), signer(101));
+    let mut terms = Inception::single(&now.public_key(), &key_digest(&next.public_key()));
+    terms.witnesses = witnesses.iter().map(Signer::public_key).collect();
+    terms.witness_threshold = 2;
+    let icp = incept(&terms).unwrap();
+    let mut log = Log::new();
+    let mut message = Message::new(icp.clone(), vec![now.sign_indexed(&icp.raw, 0)]);
+    for (i, w) in witnesses.iter().enumerate() {
+        message
+            .witness_signatures
+            .push(w.sign_indexed(&icp.raw, i as u32));
+    }
+    assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
+    let s = Subject {
+        log,
+        pre: icp.pre().into(),
+        said: icp.said().into(),
+        now: vec![now],
+        next: vec![next],
+    };
+    (s, witnesses)
+}
+
+/// An identifier delegated by `delegator`, whose `witnesses` sign the event that anchors it.
+pub fn delegated_by(mut delegator: Subject, witnesses: &[Signer]) -> (Subject, String) {
     use openkeri::event::{interact, seal};
-    let mut delegator = single();
     let now = signer(31);
     let next = signer(32);
     let mut terms = Inception::single(&now.public_key(), &key_digest(&next.public_key()));
@@ -202,8 +232,16 @@ pub fn delegated() -> (Subject, String) {
         vec![seal(dip.pre(), 0, dip.said())],
     )
     .unwrap();
-    let by: Vec<&Signer> = delegator.now.iter().collect();
-    accept(&mut delegator.log, &ixn, &by);
+    let mut anchor = Message::new(
+        ixn.clone(),
+        vec![delegator.now[0].sign_indexed(&ixn.raw, 0)],
+    );
+    for (i, w) in witnesses.iter().enumerate() {
+        anchor
+            .witness_signatures
+            .push(w.sign_indexed(&ixn.raw, i as u32));
+    }
+    assert_eq!(delegator.log.process(anchor).unwrap(), Outcome::Accepted);
     let mut message = Message::new(dip.clone(), vec![now.sign_indexed(&dip.raw, 0)]);
     message.seal_source = Some((1, ixn.said().to_string()));
     assert_eq!(delegator.log.process(message).unwrap(), Outcome::Accepted);
@@ -237,27 +275,7 @@ impl World {
 
     /// An identifier with one key and three witnesses, two of which must sign.
     pub fn witnessed() -> Self {
-        let witnesses = vec![witness(61), witness(62), witness(63)];
-        let (now, next) = (signer(1), signer(101));
-        let mut terms = Inception::single(&now.public_key(), &key_digest(&next.public_key()));
-        terms.witnesses = witnesses.iter().map(Signer::public_key).collect();
-        terms.witness_threshold = 2;
-        let icp = incept(&terms).unwrap();
-        let mut log = Log::new();
-        let mut message = Message::new(icp.clone(), vec![now.sign_indexed(&icp.raw, 0)]);
-        for (i, w) in witnesses.iter().enumerate() {
-            message
-                .witness_signatures
-                .push(w.sign_indexed(&icp.raw, i as u32));
-        }
-        assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
-        let s = Subject {
-            log,
-            pre: icp.pre().into(),
-            said: icp.said().into(),
-            now: vec![now],
-            next: vec![next],
-        };
+        let (s, witnesses) = witnessed();
         Self::of(s, witnesses)
     }
 
@@ -265,6 +283,13 @@ impl World {
     pub fn delegated() -> (Self, String) {
         let (s, delegator) = delegated();
         (Self::of(s, vec![]), delegator)
+    }
+
+    /// A delegated identifier whose delegator has three witnesses; and the witnesses.
+    pub fn delegated_by_witnessed() -> (Self, String, Vec<Signer>) {
+        let (delegator, witnesses) = witnessed();
+        let (s, delegator) = delegated_by(delegator, &witnesses);
+        (Self::of(s, vec![]), delegator, witnesses)
     }
 
     pub fn of(s: Subject, witnesses: Vec<Signer>) -> Self {

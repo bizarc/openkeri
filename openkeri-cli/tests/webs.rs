@@ -320,3 +320,144 @@ fn a_witnessed_identifier_is_published_with_its_witness() {
         "{resolved}"
     );
 }
+
+/// A delegated identifier whose delegator has a witness: with no introduction given, the
+/// delegator's service is made from the location that the witness signed, and the stream has
+/// that location, so the files resolve.
+#[test]
+fn a_delegated_identifier_is_published_with_its_delegators_service_by_the_rule() {
+    use common::services::Services;
+    let dir = dir();
+    let services = Services::witnesses(1);
+    let store = dir.join("acme.redb");
+    ok(&openkeri(&store, &["keeper", "new", "--tier", "test"]));
+    ok(&run(
+        &store,
+        None,
+        &["oobi", "resolve", &services.oobi(0), "--alias", "w0"],
+        None,
+    ));
+    let boss = json(&openkeri(
+        &store,
+        &[
+            "id",
+            "new",
+            "boss",
+            "--witness",
+            "w0",
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let made = json(&openkeri(
+        &store,
+        &["id", "new", "sub", "--delegator", "boss", "--json"],
+    ));
+    let pre = text(&made["pre"]);
+    let request = dir.join("request.cesr");
+    ok(&run(
+        &store,
+        None,
+        &[
+            "delegation",
+            "request",
+            "sub",
+            "--out",
+            request.to_str().unwrap(),
+        ],
+        None,
+    ));
+    ok(&openkeri(
+        &store,
+        &[
+            "delegation",
+            "approve",
+            "boss",
+            request.to_str().unwrap(),
+            "--wait",
+            "5",
+        ],
+    ));
+    ok(&run(&store, None, &["delegation", "finish", "sub"], None));
+    ok(&openkeri(&store, &["registry", "new", "sub", "reg"]));
+    let did = format!("did:webs:example.com:{pre}");
+    ok(&openkeri(
+        &store,
+        &["did", "webs", "alias", "sub", &did, "--registry", "reg"],
+    ));
+    let out = dir.join("site");
+    ok(&openkeri(
+        &store,
+        &[
+            "did",
+            "webs",
+            "publish",
+            "sub",
+            &did,
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    ));
+    let resolved = json(&resolve(&dir, &did, &out));
+    let listed = resolved["resolution"]["didDocument"]["service"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(listed.len(), 1, "{resolved}");
+    assert_eq!(listed[0]["type"], "DelegatorOOBI");
+    assert_eq!(listed[0]["id"], made["said"]);
+    let by_rule = format!(
+        "{}/oobi/{}/witness/{}",
+        services.url(0).trim_end_matches('/'),
+        text(&boss["pre"]),
+        services.pre(0)
+    );
+    assert_eq!(text(&listed[0]["serviceEndpoint"]), by_rule, "{resolved}");
+
+    // An introduction that is given is the one published, where it is to the delegator.
+    let given = format!("https://boss.example/oobi/{}", text(&boss["pre"]));
+    ok(&openkeri(
+        &store,
+        &[
+            "did",
+            "webs",
+            "publish",
+            "sub",
+            &did,
+            "--out",
+            out.to_str().unwrap(),
+            "--delegator-oobi",
+            &given,
+        ],
+    ));
+    let resolved = json(&resolve(&dir, &did, &out));
+    assert_eq!(
+        text(&resolved["resolution"]["didDocument"]["service"][0]["serviceEndpoint"]),
+        given
+    );
+    // The witness at a place it did not sign for is refused.
+    let moved = format!(
+        "https://evil.example/oobi/{}/witness/{}",
+        text(&boss["pre"]),
+        services.pre(0)
+    );
+    let why = refused(&openkeri(
+        &store,
+        &[
+            "did",
+            "webs",
+            "publish",
+            "sub",
+            &did,
+            "--out",
+            out.to_str().unwrap(),
+            "--delegator-oobi",
+            &moved,
+        ],
+    ));
+    assert!(
+        why.contains("is not at a location that the witness"),
+        "{why}"
+    );
+}

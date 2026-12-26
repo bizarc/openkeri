@@ -2,14 +2,14 @@
 //! controller holds and read back into logs, registries and replies that verified.
 
 use openkeri::acdc::{Credential, Signed};
-use openkeri::endpoint::{self, Endpoints};
+use openkeri::endpoint::{self, Endpoints, Oobi};
 use openkeri::event::Message;
 use openkeri::kel::{self, Log, Source};
 use openkeri::seal::Seal;
 use openkeri::tel::{Registries, Status};
 
 use crate::aliases::is_designation;
-use crate::{err, Result};
+use crate::{delegator_oobi, err, Result};
 
 /// The media type of `keri.cesr`.
 pub const STREAM_TYPE: &str = "application/cesr";
@@ -22,7 +22,8 @@ pub struct Controller<'a> {
     pub registries: &'a Registries,
     /// The credentials the controller issued. Those of designated aliases are published.
     pub credentials: &'a [Credential],
-    /// For a delegated identifier: an introduction (OOBI URL) to its delegator.
+    /// For a delegated identifier: an introduction (OOBI URL) to its delegator. With none,
+    /// [`crate::delegator_oobi`] makes one from the delegator's witnesses.
     pub delegator_oobi: Option<&'a str>,
 }
 
@@ -79,6 +80,19 @@ pub fn write(aid: &str, source: &Controller) -> Result<Vec<u8>> {
     }
     for role in ["mailbox", "agent"] {
         replies.extend(source.endpoints.proofs(aid, role, source.log)?);
+    }
+    // The location of the delegator's witness that the delegator's service names, so that a
+    // resolver holds the service to it.
+    if let Some(delegator) = &state.delegator {
+        let url = delegator_oobi(
+            source.log,
+            source.endpoints,
+            delegator,
+            source.delegator_oobi,
+        )?;
+        if let Some(witness) = Oobi::parse(&url)?.eid {
+            replies.extend(source.endpoints.location_proofs(&witness)?);
+        }
     }
     for (at, reply) in replies.iter().enumerate() {
         if !replies[..at].contains(reply) {
@@ -233,4 +247,71 @@ pub fn read(bytes: &[u8], aid: &str, upto: Option<u128>) -> Result<Verified> {
         registries,
         credentials,
     })
+}
+
+/// Holds two streams of one identifier to each other, each read and verified by [`read`]: the
+/// specification's rule that the smaller is a prefix of the larger. For `aid` and for each
+/// delegator above it that both streams hold, the two logs must have the same event at each
+/// sequence number that both have.
+///
+/// It is an error where the logs diverge: the specification then has both streams, and each
+/// `did:webs` of the identifier, invalid.
+pub fn agree(aid: &str, one: &Verified, other: &Verified) -> Result<()> {
+    let theirs = chain(&other.log, aid)?;
+    for pre in chain(&one.log, aid)? {
+        if !theirs.contains(&pre) {
+            continue;
+        }
+        let (a, b) = (
+            one.log.read(&pre)?.expect("held: the chain read it"),
+            other.log.read(&pre)?.expect("held: the chain read it"),
+        );
+        let last = |kel: &kel::Kel| kel.state().map(|state| state.sn).unwrap_or(0);
+        for sn in 0..=last(&a).min(last(&b)) {
+            let said = |kel: &kel::Kel| -> Result<Option<String>> {
+                Ok(kel.event_at(sn)?.map(|event| event.said().to_string()))
+            };
+            if said(&a)? != said(&b)? {
+                return err(format!(
+                    "the two streams diverge at sequence number {sn} of {pre}: a fork"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Holds a stream to what a watcher gave of the identifier: a key state notice, which the
+/// caller has verified as its watcher's. The notice names the last event the watcher holds.
+/// Where the stream has an event at that sequence number it must be that event, and where
+/// the stream ends before it the event before must be the one the notice names as prior.
+///
+/// It is an error where the notice is of another identifier and where the two differ: the
+/// watcher holds another history of the identifier, which is a fork.
+pub fn watched(verified: &Verified, aid: &str, notice: &openkeri::notice::Notice) -> Result<()> {
+    if notice.pre != aid {
+        return err(format!(
+            "the key state notice is of {}, and the stream is of {aid}",
+            notice.pre
+        ));
+    }
+    let Some(kel) = verified.log.read(aid)? else {
+        return err(format!("the stream does not have the log of {aid}"));
+    };
+    let last = kel.state().map(|state| state.sn).unwrap_or(0);
+    for (sn, said) in [
+        (Some(notice.sn), &notice.said),
+        (notice.sn.checked_sub(1), &notice.prior),
+    ] {
+        let Some(sn) = sn.filter(|sn| *sn <= last) else {
+            continue;
+        };
+        let held = kel.event_at(sn)?.map(|event| event.said().to_string());
+        if held.as_deref() != Some(said.as_str()) {
+            return err(format!(
+                "a watcher holds another event at sequence number {sn} of {aid}: a fork"
+            ));
+        }
+    }
+    Ok(())
 }

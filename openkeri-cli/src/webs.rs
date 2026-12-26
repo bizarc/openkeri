@@ -67,7 +67,9 @@ pub struct Publish {
     /// The directory to write `did.json` and `keri.cesr` in. It is made where it is missing.
     #[arg(long)]
     out: PathBuf,
-    /// For a delegated identifier: the introduction (OOBI) of its delegator, a URL.
+    /// For a delegated identifier: the introduction (OOBI) of its delegator, a URL. Without
+    /// it the introduction is made from the first witness of the delegator whose signed
+    /// location is held.
     #[arg(long, value_name = "URL")]
     delegator_oobi: Option<String>,
 }
@@ -149,6 +151,7 @@ fn held_stream(session: &Session, pre: &str) -> Result<Vec<u8>> {
     let log_of = |pre: &str| bytes_of(&session.call("party.log", json!({ "pre": pre }))?["stream"]);
     let mut logs = vec![log_of(pre)?];
     let mut at = pre.to_string();
+    let mut delegators: Vec<String> = Vec::new();
     // A delegated identifier names its delegator in its inception.
     while let Some(delegator) = delegator_of(logs.last().map(Vec::as_slice).unwrap_or(&[])) {
         if delegator == at || logs.len() > 16 {
@@ -159,12 +162,20 @@ fn held_stream(session: &Session, pre: &str) -> Result<Vec<u8>> {
                 "the log of the delegator {delegator} is not held: take it in with 'openkeri oobi resolve'"
             ))
         })?);
+        delegators.push(delegator.clone());
         at = delegator;
     }
     let mut out: Vec<u8> = logs.into_iter().rev().flatten().collect();
     out.extend(bytes_of(
         &session.call("party.replies", json!({ "pre": pre }))?["stream"],
     )?);
+    // The locations the delegator's witnesses signed: the delegator's service is made from
+    // them where no introduction is given.
+    if let Some(delegator) = delegators.first() {
+        out.extend(bytes_of(
+            &session.call("party.replies", json!({ "pre": delegator }))?["stream"],
+        )?);
+    }
     let mut registries: Vec<String> = Vec::new();
     for kept in designations(session, pre)? {
         let (registry, said) = (plain(&kept["registry"]), plain(&kept["said"]));

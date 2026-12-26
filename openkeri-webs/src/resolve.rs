@@ -109,6 +109,21 @@ pub struct Resolution {
     pub metadata: Option<Metadata>,
     /// Why it failed, in the terms of DID Resolution and in words.
     pub error: Option<(Fault, String)>,
+    /// The `did:webs` that was resolved, where the location of the one asked for redirects to
+    /// it. This crate fetches nothing and leaves it empty: a resolver that follows a
+    /// redirect sets it.
+    pub redirect: Option<String>,
+}
+
+/// What a resolver holds of an identifier besides its two files, to find a fork with.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Elsewhere<'a> {
+    /// The `keri.cesr` of other `did:webs` identifiers with the same KERI identifier, as the
+    /// `equivalentId` of the metadata lists them.
+    pub streams: &'a [&'a [u8]],
+    /// Key state notices of the identifier that the caller's watchers gave, each verified by
+    /// the caller as its watcher's.
+    pub notices: &'a [openkeri::notice::Notice],
 }
 
 impl Resolution {
@@ -119,6 +134,7 @@ impl Resolution {
             document: None,
             metadata: None,
             error: Some((fault, detail.into())),
+            redirect: None,
         }
     }
 
@@ -132,11 +148,17 @@ impl Resolution {
     /// `title` and `detail` of RFC 9457.
     pub fn to_json(&self) -> Value {
         match (&self.document, &self.metadata, &self.error) {
-            (Some(document), Some(metadata), None) => json!({
-                "didDocument": document,
-                "didResolutionMetadata": { "contentType": "application/did+json" },
-                "didDocumentMetadata": metadata.to_json(),
-            }),
+            (Some(document), Some(metadata), None) => {
+                let mut resolution = json!({ "contentType": "application/did+json" });
+                if let Some(redirect) = &self.redirect {
+                    resolution["redirect"] = redirect.as_str().into();
+                }
+                json!({
+                    "didDocument": document,
+                    "didResolutionMetadata": resolution,
+                    "didDocumentMetadata": metadata.to_json(),
+                })
+            }
             (_, _, error) => {
                 let (fault, detail) = error
                     .clone()
@@ -240,20 +262,29 @@ pub fn resolve(asked_for: &str, did_json: Option<&[u8]>, keri_cesr: Option<&[u8]
             )
         }
         Some(version) if version < last => {
-            let then = stream::read(keri_cesr, did.aid(), Some(version))
-                .and_then(|then| derive(did, &then, oobi.as_deref(), None, asked.keys));
-            match then {
+            let then = match stream::read(keri_cesr, did.aid(), Some(version)) {
+                Ok(then) => then,
+                Err(error) => return invalid(error),
+            };
+            // The document of that event, first with the keys as a document has them.
+            if let Err(error) = derive(did, &then, oobi.as_deref(), None, KeyFormat::JsonWebKey) {
+                return invalid(error);
+            }
+            match derive(did, &then, oobi.as_deref(), None, asked.keys) {
                 Ok(mut then) => {
                     then.metadata.next_version = Some(version + 1);
                     then
                 }
-                Err(error) => return invalid(error),
+                // Only the form of the keys can have failed.
+                Err(error) => return Resolution::failed(Fault::FeatureNotSupported, error.0),
             }
         }
         _ if asked.keys != KeyFormat::JsonWebKey => {
             match derive(did, &verified, oobi.as_deref(), None, asked.keys) {
                 Ok(answer) => answer,
-                Err(error) => return invalid(error),
+                // The same document was derived above with its keys as JSON Web Keys, so only
+                // the form asked for can have failed: these keys do not have it.
+                Err(error) => return Resolution::failed(Fault::FeatureNotSupported, error.0),
             }
         }
         _ => now,
@@ -262,7 +293,50 @@ pub fn resolve(asked_for: &str, did_json: Option<&[u8]>, keri_cesr: Option<&[u8]
         document: Some(answer.document),
         metadata: Some(answer.metadata),
         error: None,
+        redirect: None,
     }
+}
+
+/// Resolves as [`resolve`] does, and then holds the stream to what the caller holds of the
+/// identifier from elsewhere. The specification has a stream that diverges from another stream
+/// of the same identifier invalid, and both identifiers with it.
+///
+/// Each other stream that verifies must agree with this one ([`stream::agree`]); one that
+/// does not verify is not a history of the identifier and is passed over. Each notice must be
+/// of an event this stream has, or of one after its last ([`stream::watched`]). A fork fails
+/// with `INVALID_DID_DOCUMENT`.
+pub fn resolve_with(
+    asked_for: &str,
+    did_json: Option<&[u8]>,
+    keri_cesr: Option<&[u8]>,
+    elsewhere: &Elsewhere,
+) -> Resolution {
+    let resolution = resolve(asked_for, did_json, keri_cesr);
+    let (Some(keri_cesr), None) = (keri_cesr, &resolution.error) else {
+        return resolution;
+    };
+    let invalid =
+        |error: crate::Error| Resolution::failed(Fault::InvalidDidDocument, error.to_string());
+    let (did, verified) = match asked(asked_for)
+        .map_err(|(_, error)| error)
+        .and_then(|asked| Ok((stream::read(keri_cesr, asked.did.aid(), None)?, asked.did)))
+    {
+        Ok((verified, did)) => (did, verified),
+        Err(error) => return invalid(error),
+    };
+    for other in elsewhere.streams {
+        if let Ok(other) = stream::read(other, did.aid(), None) {
+            if let Err(error) = stream::agree(did.aid(), &verified, &other) {
+                return invalid(error);
+            }
+        }
+    }
+    for notice in elsewhere.notices {
+        if let Err(error) = stream::watched(&verified, did.aid(), notice) {
+            return invalid(error);
+        }
+    }
+    resolution
 }
 
 fn usable(file: Option<&[u8]>) -> Option<&[u8]> {

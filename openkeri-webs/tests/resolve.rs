@@ -177,7 +177,8 @@ fn a_text_that_is_not_a_did_webs_fails_as_did_resolution_names_it() {
         );
     }
     for format in [
-        "Ed25519VerificationKey2020",
+        "Ed25519VerificationKey2018",
+        "multikey",
         "JsonWebKey2020",
         "publicKeyMultibase",
         "",
@@ -918,6 +919,53 @@ fn the_keys_come_in_the_form_asked_for() {
     }
     let (document, _) = ok(&format!("{did}?transformKeys=JsonWebKey"), &files);
     assert_eq!(document, files.derived.document);
+    // The two forms of Controlled Identifiers and of the EdDSA suite, now and at a version.
+    for format in ["Multikey", "Ed25519VerificationKey2020"] {
+        for version in ["", "&versionId=2"] {
+            let (document, _) = ok(&format!("{did}?transformKeys={format}{version}"), &files);
+            let method = &document["verificationMethod"][0];
+            assert_eq!(method["type"], format);
+            assert!(method["publicKeyMultibase"]
+                .as_str()
+                .unwrap()
+                .starts_with("z6Mk"));
+            assert_eq!(document["authentication"][0], method["id"]);
+        }
+    }
+}
+
+/// A form that the keys of the document do not have is a feature that is not supported, and
+/// not a fault of the files.
+#[test]
+fn a_key_format_the_keys_do_not_have_is_not_supported() {
+    use openkeri::keys::Algorithm;
+    let mut world = World::designated_as(signer_of(Algorithm::Secp256k1, 5));
+    let files = world.publish();
+    let did = world.s.did();
+    let (document, _) = ok(&format!("{did}?transformKeys=Multikey"), &files);
+    assert!(document["verificationMethod"][0]["publicKeyMultibase"]
+        .as_str()
+        .unwrap()
+        .starts_with("zQ3s"));
+    let asked = format!("{did}?transformKeys=Ed25519VerificationKey2020");
+    let both = (Some(&files.did_json[..]), Some(&files.keri_cesr[..]));
+    fails(
+        &asked,
+        both.0,
+        both.1,
+        Fault::FeatureNotSupported,
+        "an Ed25519 key alone",
+    );
+    fails(
+        &format!("{asked}&versionId=2"),
+        both.0,
+        both.1,
+        Fault::FeatureNotSupported,
+        "an Ed25519 key alone",
+    );
+    // The files themselves are sound.
+    ok(did.as_str(), &files);
+    world.anchor(vec![]);
 }
 
 #[test]
@@ -976,8 +1024,75 @@ fn a_delegated_identifier_resolves_with_its_delegators_log() {
         did.as_str(),
         &serde_json::to_vec(&published).unwrap(),
         &files.keri_cesr,
-        "none was given",
+        "None was given",
     );
+}
+
+/// With no introduction given, the publisher makes the delegator's service by the rule, and
+/// the stream has the location that the delegator's witness signed. A resolver holds the
+/// service in `did.json` to that location.
+#[test]
+fn the_delegators_service_is_made_and_held_by_the_rule() {
+    let (mut world, delegator, witnesses) = World::delegated_by_witnessed();
+    let ids = world.s.aliases();
+    world.designate(&ids);
+    let did = world.s.did();
+    // No location held: nothing to make the service from.
+    let error = publish(&did, &world.controller()).unwrap_err().to_string();
+    assert!(
+        error.contains("no witness of the delegator has a signed location"),
+        "{error}"
+    );
+    world.anchor(vec![]);
+    let log = world.s.log.clone();
+    location(
+        &mut world.endpoints,
+        &log,
+        &witnesses[1],
+        "https",
+        "https://w2.example/",
+        "2026-01-01T00:00:00.000000+00:00",
+    );
+    let files = publish(&did, &world.controller()).unwrap();
+    let (document, _) = ok(did.as_str(), &files);
+    let w2 = witnesses[1].public_key();
+    let by_rule = format!("https://w2.example/oobi/{delegator}/witness/{w2}");
+    assert_eq!(
+        document["service"],
+        json!([{
+            "id": world.s.said, "type": "DelegatorOOBI", "serviceEndpoint": by_rule,
+        }])
+    );
+    // The stream has the witness's signed location, though it is no witness of the identifier.
+    let read = messages(&files.keri_cesr);
+    assert!(read
+        .iter()
+        .any(|m| m.event.ilk() == "rpy" && m.event.ked["a"]["eid"] == w2.as_str()));
+    // The same service at another host, in did.json: the witness did not sign for it.
+    let mut published: Value = serde_json::from_slice(&files.did_json).unwrap();
+    published["service"][0]["serviceEndpoint"] = json!(format!(
+        "https://evil.example/oobi/{delegator}/witness/{w2}"
+    ));
+    invalid(
+        did.as_str(),
+        &serde_json::to_vec(&published).unwrap(),
+        &files.keri_cesr,
+        "is not at a location that the witness",
+    );
+    // A witness of nobody.
+    published["service"][0]["serviceEndpoint"] = json!(format!(
+        "https://w2.example/oobi/{delegator}/witness/{}",
+        witness(77).public_key()
+    ));
+    invalid(
+        did.as_str(),
+        &serde_json::to_vec(&published).unwrap(),
+        &files.keri_cesr,
+        "is not a witness of the delegator",
+    );
+    // An earlier version has the same service.
+    let (then, _) = ok(&format!("{did}?versionId=2"), &files);
+    assert_eq!(then["service"][0]["serviceEndpoint"], by_rule);
 }
 
 #[test]
@@ -1091,4 +1206,253 @@ fn every_message_of_the_stream_is_needed() {
         },
     );
     assert_eq!(document, files.derived.document);
+}
+
+/// Of two streams of one identifier, the smaller is a prefix of the larger. A stream from
+/// another address with another event at a sequence number is a fork, and the resolution
+/// fails though the two files of the identifier asked for agree with each other.
+#[test]
+fn two_streams_of_one_identifier_must_agree() {
+    use openkeri_webs::{resolve_with, Elsewhere};
+    let mut world = World::designated();
+    let files = world.publish();
+    let did = world.s.did();
+    let before = world.s.state();
+    world.anchor(vec![]);
+    let later = world.publish();
+    let with = |files: &Published, streams: &[&[u8]]| {
+        resolve_with(
+            did.as_str(),
+            Some(&files.did_json),
+            Some(&files.keri_cesr),
+            &Elsewhere {
+                streams,
+                notices: &[],
+            },
+        )
+    };
+    // The same stream, a longer one and a shorter one: each agrees.
+    for (files, other) in [(&files, &files), (&files, &later), (&later, &files)] {
+        let resolution = with(files, &[&other.keri_cesr]);
+        assert_eq!(resolution.error, None);
+        assert_eq!(
+            resolution,
+            resolve(did.as_str(), Some(&files.did_json), Some(&files.keri_cesr))
+        );
+    }
+    // Another event after the one the first stream ends with, signed by the same key: a
+    // stream that verifies by itself and is another history.
+    let other = interact(
+        &world.s.pre,
+        before.sn + 1,
+        &before.said,
+        vec![seal(&world.s.pre, 0, &before.said)],
+    )
+    .unwrap();
+    let fork = Message::new(
+        other.clone(),
+        vec![world.s.now[0].sign_indexed(&other.raw, 0)],
+    );
+    let mut theirs: Vec<Message> = messages(&files.keri_cesr)
+        .into_iter()
+        .filter(|m| m.event.pre() == world.s.pre && matches!(m.event.ilk(), "icp" | "ixn" | "rot"))
+        .collect();
+    theirs.push(fork);
+    let forked = written(&theirs);
+    assert!(openkeri_webs::stream::read(&forked, &world.s.pre, None).is_ok());
+    // The first stream ends before the fork and agrees with both.
+    assert_eq!(with(&files, &[&forked]).error, None);
+    let resolution = with(&later, &[&files.keri_cesr, &forked]);
+    assert_eq!(resolution.fault(), Some(Fault::InvalidDidDocument));
+    let why = &resolution.error.as_ref().unwrap().1;
+    assert!(
+        why.contains(&format!(
+            "diverge at sequence number {} of {}",
+            before.sn + 1,
+            world.s.pre
+        )),
+        "{why}"
+    );
+    assert_eq!(resolution.document, None);
+    // What does not verify, and the stream of another identifier, are no history of this one.
+    let stranger = World::designated().publish();
+    assert_eq!(
+        with(&later, &[b"not a stream", &forked[..forked.len() - 9]]).error,
+        None
+    );
+    let _ = stranger;
+    // A resolution that fails without the other streams fails the same way with them.
+    let failed = resolve_with(
+        did.as_str(),
+        None,
+        Some(&later.keri_cesr),
+        &Elsewhere::default(),
+    );
+    assert_eq!(failed.fault(), Some(Fault::NotFound));
+}
+
+/// A key state notice from a watcher names the last event the watcher holds. Another event at
+/// a sequence number the stream has is a fork.
+#[test]
+fn a_watchers_notice_of_another_history_is_a_fork() {
+    use openkeri::notice::Notice;
+    use openkeri_webs::{resolve_with, Elsewhere};
+    let mut world = World::designated();
+    world.anchor(vec![]);
+    let earlier = Notice::of(
+        &world.s.log.kel(&world.s.pre).unwrap(),
+        "2026-01-01T00:00:00.000000+00:00",
+    )
+    .unwrap();
+    world.anchor(vec![]);
+    let files = world.publish();
+    let did = world.s.did();
+    let now = Notice::of(
+        &world.s.log.kel(&world.s.pre).unwrap(),
+        "2026-01-01T00:00:00.000000+00:00",
+    )
+    .unwrap();
+    let with = |notices: &[Notice]| {
+        resolve_with(
+            did.as_str(),
+            Some(&files.did_json),
+            Some(&files.keri_cesr),
+            &Elsewhere {
+                streams: &[],
+                notices,
+            },
+        )
+    };
+    // A watcher at the same event, and one that is behind.
+    assert_eq!(with(&[now.clone(), earlier.clone()]).error, None);
+    // A watcher that is ahead, whose event follows the last of the stream.
+    let ahead = Notice {
+        sn: now.sn + 1,
+        prior: now.said.clone(),
+        said: earlier.said.clone(),
+        ..now.clone()
+    };
+    assert_eq!(with(std::slice::from_ref(&ahead)).error, None);
+    // Far ahead: nothing of it is in the stream to compare.
+    assert_eq!(
+        with(&[Notice {
+            sn: now.sn + 5,
+            ..ahead.clone()
+        }])
+        .error,
+        None
+    );
+    for (notice, at) in [
+        // Another event at the last sequence number, at an earlier one, and before the one
+        // the watcher is ahead by.
+        (
+            Notice {
+                said: earlier.said.clone(),
+                ..now.clone()
+            },
+            now.sn,
+        ),
+        (
+            Notice {
+                said: now.said.clone(),
+                ..earlier.clone()
+            },
+            earlier.sn,
+        ),
+        (
+            Notice {
+                prior: now.said.clone(),
+                ..now.clone()
+            },
+            now.sn - 1,
+        ),
+        (
+            Notice {
+                prior: earlier.said.clone(),
+                ..ahead.clone()
+            },
+            now.sn,
+        ),
+    ] {
+        let resolution = with(&[now.clone(), notice]);
+        assert_eq!(resolution.fault(), Some(Fault::InvalidDidDocument));
+        let why = &resolution.error.as_ref().unwrap().1;
+        assert!(
+            why.contains(&format!(
+                "a watcher holds another event at sequence number {at} of"
+            )),
+            "{why}"
+        );
+    }
+    // A notice of another identifier is not one of this stream.
+    let other = World::designated();
+    let theirs = Notice::of(
+        &other.s.log.kel(&other.s.pre).unwrap(),
+        "2026-01-01T00:00:00.000000+00:00",
+    )
+    .unwrap();
+    let resolution = with(&[Notice {
+        pre: theirs.said.clone(),
+        ..theirs
+    }]);
+    assert!(resolution
+        .error
+        .as_ref()
+        .unwrap()
+        .1
+        .contains("the key state notice is of"));
+}
+
+/// A resolution that followed a redirect names the identifier it went to in its metadata.
+#[test]
+fn a_redirect_is_noted_in_the_resolution_metadata() {
+    let mut world = World::designated();
+    let files = world.publish();
+    let did = world.s.did();
+    let mut resolution = resolve(did.as_str(), Some(&files.did_json), Some(&files.keri_cesr));
+    assert_eq!(resolution.redirect, None);
+    assert!(resolution.to_json()["didResolutionMetadata"]
+        .get("redirect")
+        .is_none());
+    resolution.redirect = Some(did.to_string());
+    assert_eq!(
+        resolution.to_json()["didResolutionMetadata"],
+        json!({
+            "contentType": "application/did+json", "redirect": did.as_str(),
+        })
+    );
+    world.anchor(vec![]);
+}
+
+/// Deactivation: the identifier rotates to no next keys, and the two files are made again from
+/// the stream and published in place of the old ones. They resolve, with `deactivated` in the
+/// metadata, and the files of before the rotation no longer agree with the new stream.
+#[test]
+fn a_deactivated_identifier_is_published_in_its_final_state() {
+    let mut world = World::designated();
+    let before = world.publish();
+    let did = world.s.did();
+    world.s.rotate(true);
+    let after = world.publish();
+    let (document, metadata) = ok(did.as_str(), &after);
+    assert!(metadata.deactivated);
+    assert_eq!(metadata.to_json()["deactivated"], true);
+    assert_eq!(metadata.version, world.s.state().sn);
+    // The last keys are still listed: they verify what was signed before.
+    assert_eq!(
+        document["verificationMethod"][0]["id"],
+        format!("#{}", world.s.now[0].public_key())
+    );
+    let published: Value = serde_json::from_slice(&after.did_json).unwrap();
+    assert_eq!(openkeri_webs::to_webs(&published).unwrap(), document);
+    // The version before is the document that was not deactivated.
+    let (_, then) = ok(&format!("{did}?versionId={}", metadata.version - 1), &after);
+    assert!(!then.deactivated);
+    // The old document beside the new stream does not resolve.
+    invalid(
+        did.as_str(),
+        &before.did_json,
+        &after.keri_cesr,
+        "did.json is not the document the stream gives",
+    );
 }

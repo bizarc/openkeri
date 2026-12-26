@@ -860,14 +860,114 @@ fn a_delegated_identifier_names_an_introduction_to_its_delegator() {
     let kel = s.log.kel(&delegator).unwrap();
     let anchor = kel.event_at(1).unwrap().unwrap();
     assert_eq!(anchor.anchors()[0]["d"], s.said);
-    // Witness form of an introduction, with a role and the witness.
+    // Witness form of an introduction, with a role and a witness: the delegator has none.
     let w = witness(61).public_key();
     let longer = format!("https://wit.example.com/oobi/{delegator}/witness/{w}");
     let held = Held {
         delegator_oobi: Some(&longer),
         ..held
     };
-    assert!(document(&s.did(), &held, None, KeyFormat::JsonWebKey).is_ok());
+    refused(&s, &held, None, "is not a witness of the delegator");
+}
+
+/// With no introduction given, the rule makes one from the delegator's witnesses: the first
+/// in its log's order with a signed location held, at `https` before `http`. One that is
+/// given and names a witness is held to the same witnesses and locations.
+#[test]
+fn the_rule_gives_the_introduction_to_a_delegator_with_witnesses() {
+    let (delegator, witnesses) = witnessed();
+    let (s, delegator) = delegated_by(delegator, &witnesses);
+    let w: Vec<String> = witnesses.iter().map(|w| w.public_key()).collect();
+    let aliases = s.aliases();
+    let url_of = |endpoints: &Endpoints, given: Option<&str>| {
+        let held = Held {
+            log: &s.log,
+            endpoints,
+            aliases: &aliases,
+            delegator_oobi: given,
+        };
+        document(&s.did(), &held, None, KeyFormat::JsonWebKey)
+            .map(|d| {
+                d.document["service"][0]["serviceEndpoint"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .map_err(|e| e.to_string())
+    };
+    let mut endpoints = Endpoints::new();
+    let error = url_of(&endpoints, None).unwrap_err();
+    assert!(
+        error.contains("no witness of the delegator has a signed location"),
+        "{error}"
+    );
+
+    // The second witness alone has a location: the rule takes it, without the last slash.
+    location(
+        &mut endpoints,
+        &s.log,
+        &witnesses[1],
+        "http",
+        "http://w2.example:5642/",
+        "2026-01-01T00:00:00.000000+00:00",
+    );
+    let second = format!("http://w2.example:5642/oobi/{delegator}/witness/{}", w[1]);
+    assert_eq!(url_of(&endpoints, None).unwrap(), second);
+    assert_eq!(
+        openkeri_webs::delegator_oobi(&s.log, &endpoints, &delegator, None).unwrap(),
+        second
+    );
+    // Its https location goes before its http one.
+    location(
+        &mut endpoints,
+        &s.log,
+        &witnesses[1],
+        "https",
+        "https://w2.example",
+        "2026-01-01T00:00:00.000000+00:00",
+    );
+    let secure = format!("https://w2.example/oobi/{delegator}/witness/{}", w[1]);
+    assert_eq!(url_of(&endpoints, None).unwrap(), secure);
+    // The first witness of the log goes before the second.
+    location(
+        &mut endpoints,
+        &s.log,
+        &witnesses[0],
+        "http",
+        "http://w1.example:5642",
+        "2026-01-01T00:00:00.000000+00:00",
+    );
+    let first = format!("http://w1.example:5642/oobi/{delegator}/witness/{}", w[0]);
+    assert_eq!(url_of(&endpoints, None).unwrap(), first);
+
+    // Given: either location of a witness, and a plain introduction, are taken as given.
+    for given in [
+        &second,
+        &secure,
+        &first,
+        &format!("https://delegator.example/oobi/{delegator}"),
+    ] {
+        assert_eq!(&url_of(&endpoints, Some(given)).unwrap(), given);
+    }
+    // The third witness has signed for no location held, so its URL is held to the form.
+    let third = format!("https://anywhere.example/oobi/{delegator}/witness/{}", w[2]);
+    assert_eq!(url_of(&endpoints, Some(&third)).unwrap(), third);
+    // A witness at a place it did not sign for, and a witness of nobody.
+    let moved = format!("https://evil.example/oobi/{delegator}/witness/{}", w[0]);
+    let error = url_of(&endpoints, Some(&moved)).unwrap_err();
+    assert!(
+        error.contains("is not at a location that the witness"),
+        "{error}"
+    );
+    let stranger = format!(
+        "http://w1.example:5642/oobi/{delegator}/witness/{}",
+        witness(77).public_key()
+    );
+    let error = url_of(&endpoints, Some(&stranger)).unwrap_err();
+    assert!(
+        error.contains("is not a witness of the delegator"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -881,7 +981,7 @@ fn a_delegated_identifier_without_an_introduction_to_its_delegator_has_no_docume
         aliases: &aliases,
         delegator_oobi: None,
     };
-    refused(&s, &held, None, "none was given");
+    refused(&s, &held, None, "None was given");
     for url in [
         // An introduction to the delegate, to another identifier, to nobody, and no URL.
         format!("http://example.com:3902/oobi/{}", s.pre),
@@ -917,4 +1017,106 @@ fn an_identifier_that_is_not_delegated_has_no_delegator_service() {
     };
     let derived = document(&s.did(), &held, None, KeyFormat::JsonWebKey).unwrap();
     assert_eq!(derived.document["service"], json!([]));
+}
+
+/// Base-58-btc read back, for the tests of `publicKeyMultibase`.
+fn from_base58(text: &str) -> Vec<u8> {
+    const ALPHABET: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes: Vec<u8> = Vec::new();
+    for character in text.chars() {
+        let mut carry = ALPHABET.find(character).expect("a base-58 character") as u32;
+        for byte in bytes.iter_mut() {
+            carry += u32::from(*byte) * 58;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push(carry as u8);
+            carry >>= 8;
+        }
+    }
+    let zeros = text.chars().take_while(|c| *c == '1').count();
+    bytes.extend(std::iter::repeat_n(0, zeros));
+    bytes.reverse();
+    bytes
+}
+
+/// `transformKeys=Multikey`: each key is the multicodec header of its algorithm and the key,
+/// in base-58-btc after `z`. The headers of an Ed25519 and a P-256 key are those of
+/// Controlled Identifiers 1.0, and the other two are the varints of the multicodec table's
+/// codes. The texts begin as the same keys begin in `did:key`.
+#[test]
+fn a_key_of_each_algorithm_as_a_multikey() {
+    for (algorithm, header, begins, size) in [
+        (Algorithm::Ed25519, [0xed_u8, 0x01], "z6Mk", 32),
+        (Algorithm::Secp256r1, [0x80, 0x24], "zDn", 33),
+        (Algorithm::Secp256k1, [0xe7, 0x01], "zQ3s", 33),
+        (Algorithm::Ed448, [0x83, 0x24], "z", 57),
+    ] {
+        let s = subject(vec![signer_of(algorithm, 3)], Threshold::Simple(1));
+        let did = s.did();
+        let kel = s.log.read(&s.pre).unwrap().unwrap();
+        let state = kel.state().unwrap();
+        let methods = verification_methods(&did, state, KeyFormat::Multikey).unwrap();
+        let key = s.now[0].public_key();
+        let method = &methods[0];
+        assert_eq!(method["id"], format!("#{key}"));
+        assert_eq!(method["type"], "Multikey");
+        assert_eq!(method["controller"], did.as_str());
+        assert_eq!(method.as_object().unwrap().len(), 4);
+        let text = method["publicKeyMultibase"].as_str().unwrap();
+        assert!(text.starts_with(begins), "{algorithm:?}: {text}");
+        let bytes = from_base58(&text[1..]);
+        assert_eq!(bytes[..2], header);
+        assert_eq!(bytes.len(), 2 + size);
+        assert_eq!(bytes[2..], openkeri::cesr::decode(&key).unwrap().1[..]);
+
+        // The older form is for an Ed25519 key alone, with the same text.
+        let older = verification_methods(&did, state, KeyFormat::Ed25519VerificationKey2020);
+        match algorithm {
+            Algorithm::Ed25519 => {
+                let older = older.unwrap();
+                assert_eq!(older[0]["type"], "Ed25519VerificationKey2020");
+                assert_eq!(older[0]["publicKeyMultibase"], text);
+                assert_eq!(older[0]["id"], format!("#{key}"));
+            }
+            _ => {
+                let error = older.unwrap_err().to_string();
+                assert!(
+                    error.contains("is the form of an Ed25519 key alone"),
+                    "{error}"
+                );
+            }
+        }
+    }
+    // Base-58-btc itself: the vectors of the Bitcoin alphabet's draft
+    // (draft-msporny-base58-03, section 5).
+    assert_eq!(from_base58("2NEpo7TZRRrLZSi2U"), b"Hello World!");
+    assert_eq!(from_base58("11233QC4"), [0, 0, 0x28, 0x7f, 0xb4, 0xcd]);
+}
+
+/// A threshold over keys keeps its method in each form, and its conditions name the same ids.
+#[test]
+fn a_threshold_keeps_its_method_in_every_key_format() {
+    let s = subject(vec![signer(1), signer(2)], Threshold::Simple(2));
+    let did = s.did();
+    let kel = s.log.read(&s.pre).unwrap().unwrap();
+    let state = kel.state().unwrap();
+    let as_jwk = verification_methods(&did, state, KeyFormat::JsonWebKey).unwrap();
+    for format in [
+        KeyFormat::Multikey,
+        KeyFormat::Ed25519VerificationKey2020,
+        KeyFormat::CesrKey,
+    ] {
+        let methods = verification_methods(&did, state, format).unwrap();
+        assert_eq!(methods.len(), 3);
+        assert_eq!(
+            methods[0], as_jwk[0],
+            "the threshold's own method does not change"
+        );
+        for (method, jwk) in methods[1..].iter().zip(&as_jwk[1..]) {
+            assert_eq!(method["id"], jwk["id"]);
+            assert_eq!(method["type"], format.name());
+        }
+    }
 }

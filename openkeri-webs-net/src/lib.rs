@@ -8,7 +8,7 @@
 //!   requests for them. [`serve`] puts it behind a listener, over HTTPS.
 //!
 //! Every request is over HTTPS, since the method has no other URL for a file. A redirect is
-//! not followed.
+//! followed only from one location of an identifier to another location of it.
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 

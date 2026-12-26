@@ -22,7 +22,8 @@ pub struct Held<'a> {
     /// the `ids` of a designated aliases credential that the identifier issued and has not
     /// revoked.
     pub aliases: &'a [String],
-    /// For a delegated identifier: an introduction (OOBI URL) to its delegator.
+    /// For a delegated identifier: an introduction (OOBI URL) to its delegator. With none,
+    /// [`delegator_oobi`] makes one from the delegator's witnesses.
     pub delegator_oobi: Option<&'a str>,
 }
 
@@ -71,8 +72,8 @@ pub struct Derived {
 /// It is an error where the log of the identifier is not held, where `did` is not among the
 /// aliases, where an alias is not a `did:webs` or `did:web` of the same KERI identifier, where
 /// the threshold has more than one clause or weighs a group of keys (the specification has a
-/// rule for one list of weights only), and where the identifier is delegated and no
-/// introduction to its delegator is given.
+/// rule for one list of weights only), and where the identifier is delegated and its
+/// introduction to its delegator fails [`delegator_oobi`].
 pub fn document(did: &Did, held: &Held, version: Option<u128>, keys: KeyFormat) -> Result<Derived> {
     let aid = did.aid();
     let Some(kel) = held.log.read(aid)? else {
@@ -111,7 +112,7 @@ pub fn document(did: &Did, held: &Held, version: Option<u128>, keys: KeyFormat) 
         }
     }
     if let Some(delegator) = &state.delegator {
-        services.push(delegator_service(&kel, delegator, held.delegator_oobi)?);
+        services.push(delegator_service(held, &kel, delegator)?);
     }
 
     let (also_known_as, equivalent) = aliases(did, held.aliases)?;
@@ -242,24 +243,75 @@ fn service(endpoints: &Endpoints, eid: &str, role: &str) -> Result<Option<Value>
     })))
 }
 
-/// The service that names where the delegator's log is found. Its `id` is the digest in the
-/// seal of the delegator's log that commits to the delegated inception: the digest of that
-/// inception.
-fn delegator_service(
-    kel: &openkeri::kel::Kel,
+/// The introduction (OOBI URL) to `delegator` that the document of its delegate has.
+///
+/// A URL that is given is held to the form of an introduction that names the delegator. Where
+/// it names a witness (`/oobi/{delegator}/witness/{witness}`), that witness is one of the
+/// delegator's in the log held, and where a location that the witness signed is held, the
+/// URL is that location followed by the path.
+///
+/// With no URL given the rule gives one: the first witness of the delegator, in its log's
+/// order, with a location it signed that is held. The location is its `https` one, or else
+/// its `http` one, and the URL is the location and `/oobi/{delegator}/witness/{witness}`,
+/// which is where keripy's witness serves the log.
+///
+/// It is an error where no URL is given and the rule gives none.
+pub fn delegator_oobi(
+    log: &Log,
+    endpoints: &Endpoints,
     delegator: &str,
-    oobi: Option<&str>,
-) -> Result<Value> {
-    let Some(url) = oobi else {
+    given: Option<&str>,
+) -> Result<String> {
+    let witnesses = match log.read(delegator)? {
+        Some(kel) => kel.state().map(|s| s.witnesses.clone()).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let at = |location: &str, witness: &str| {
+        format!(
+            "{}/oobi/{delegator}/witness/{witness}",
+            location.trim_end_matches('/')
+        )
+    };
+    let Some(url) = given else {
+        for witness in &witnesses {
+            let locations = endpoints.locations(witness)?;
+            for scheme in ["https", "http"] {
+                if let Some(location) = locations.iter().find(|e| e.scheme == scheme) {
+                    return Ok(at(&location.url, witness));
+                }
+            }
+        }
         return err(format!(
-            "the identifier is delegated: its document names an introduction (OOBI URL) to its delegator {delegator}, and none was given"
+            "the identifier is delegated: its document names an introduction (OOBI URL) to its delegator {delegator}. None was given, and no witness of the delegator has a signed location held to make one from"
         ));
     };
-    if Oobi::parse(url)?.id.as_deref() != Some(delegator) {
+    let oobi = Oobi::parse(url)?;
+    if oobi.id.as_deref() != Some(delegator) {
         return err(format!(
             "'{url}' is not an introduction to the delegator {delegator}"
         ));
     }
+    if let (Some("witness"), Some(witness)) = (oobi.role.as_deref(), oobi.eid.as_deref()) {
+        if !witnesses.iter().any(|w| w == witness) {
+            return err(format!(
+                "'{url}' names the witness {witness}, which is not a witness of the delegator {delegator}"
+            ));
+        }
+        let locations = endpoints.locations(witness)?;
+        if !locations.is_empty() && !locations.iter().any(|e| at(&e.url, witness) == url) {
+            return err(format!(
+                "'{url}' is not at a location that the witness {witness} signed"
+            ));
+        }
+    }
+    Ok(url.into())
+}
+
+/// The service that names where the delegator's log is found. Its `id` is the digest in the
+/// seal of the delegator's log that commits to the delegated inception: the digest of that
+/// event.
+fn delegator_service(held: &Held, kel: &openkeri::kel::Kel, delegator: &str) -> Result<Value> {
+    let url = delegator_oobi(held.log, held.endpoints, delegator, held.delegator_oobi)?;
     let Some(inception) = kel.event_at(0)? else {
         return err("the log has no inception");
     };

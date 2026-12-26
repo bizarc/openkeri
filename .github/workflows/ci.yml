@@ -57,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-json -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -72,7 +72,7 @@ jobs:
         run: 'cargo test --locked --features wasm --lib wasm::'
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-c -p openkeri-stress
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-webs -p openkeri-webs-net -p openkeri-json -p openkeri-c -p openkeri-stress
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -80,6 +80,13 @@ jobs:
       # openkeri-webs has no network code and reads no clock, so it builds there as it is.
       - name: Build openkeri-webs to WebAssembly
         run: cargo build --locked --target wasm32-unknown-unknown -p openkeri-webs
+
+      # The function the packages hold, with the operations of the sibling crates: its
+      # WebAssembly export run natively, and then built.
+      - name: Test the WebAssembly interface of openkeri-json
+        run: cargo test --locked -p openkeri-json --features wasm --lib
+      - name: Build openkeri-json to WebAssembly
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p openkeri-json --features wasm
 
   # The command line and the store it keeps, on Windows: the same tests as `check` runs.
   windows:

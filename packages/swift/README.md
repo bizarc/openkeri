@@ -18,7 +18,8 @@ print(inception["pre"]!.string!)
 
 `call` takes the name of an operation and its arguments, and gives a `JSON`. The
 operations are listed at
-[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/). A refusal
+[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
+did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenKERIError`. `callJSON` takes and gives JSON text.
 
 **`JSON` keeps the order of its fields**, and a Swift dictionary does not. A

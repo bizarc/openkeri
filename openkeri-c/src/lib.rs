@@ -1,9 +1,10 @@
-//! openkeri for C, and for each language that calls C: [`openkeri::api::call`] as one function.
+//! openkeri for C, and for each language that calls C: [`openkeri_json::call`] as one function.
 //!
 //! `include/openkeri.h` is the interface, and says what a caller may rely on. The operations are
-//! those of [`openkeri::api`].
+//! those of [`openkeri::api`] and of [`openkeri_json`], which adds the ones made from the
+//! sibling crates.
 //!
-//! The crate exists because `openkeri` forbids unsafe code, and C cannot be reached without it.
+//! The crate exists because `openkeri` and `openkeri-json` forbid unsafe code, and C cannot be reached without it.
 //! The unsafe code of the interface is all here: a string read from the caller's pointer, and an
 //! answer given out as a pointer and taken back.
 
@@ -65,7 +66,7 @@ pub unsafe extern "C" fn openkeri_call(
         // A panic may not cross into C. The crate means to have none: a caller that meets one
         // gets an answer, and has found a defect.
         (Ok(operation), Ok(arguments)) => catch_unwind(AssertUnwindSafe(|| {
-            openkeri::api::call(operation, arguments)
+            openkeri_json::call(operation, arguments)
         }))
         .unwrap_or_else(|_| refused("openkeri stopped inside this call, which is a defect in it")),
         (Err(why), _) | (_, Err(why)) => refused(&why),

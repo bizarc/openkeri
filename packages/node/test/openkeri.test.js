@@ -43,6 +43,18 @@ test("watchers are polled together", () => {
   assert.deepEqual(asked, { agreement: "unknown" });
 });
 
+test("a did:webs is resolved from its two files", () => {
+  const { did } = JSON.parse(by("a did:webs written").answer);
+  const files = JSON.parse(by("the two files of a did:webs").answer);
+  const { resolved, resolution } = call("webs.resolve", { did, did_json: files.did_json, keri_cesr: files.keri_cesr });
+  assert.equal(resolved, true);
+  assert.equal(resolution.didDocument.id, did);
+  assert.deepEqual(resolution.didDocument, files.document);
+  const other = call("webs.resolve", { did, did_json: files.did_json.replace("OKP", "EC"), keri_cesr: files.keri_cesr });
+  assert.equal(other.resolved, false);
+  assert.match(other.resolution.didResolutionMetadata.error.type, /INVALID_DID_DOCUMENT$/);
+});
+
 test("a worker has parties of its own", async () => {
   const party = new Party();
   const worker = new Worker(new URL("worker.js", import.meta.url), { workerData: { party: party.number, pre } });

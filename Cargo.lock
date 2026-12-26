@@ -1363,6 +1363,7 @@ name = "openkeri-c"
 version = "0.1.1"
 dependencies = [
  "openkeri",
+ "openkeri-json",
  "serde_json",
  "zeroize",
 ]
@@ -1382,6 +1383,18 @@ dependencies = [
  "rpassword",
  "serde_json",
  "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "openkeri-json"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "openkeri",
+ "openkeri-webs",
+ "serde_json",
+ "wasm-bindgen",
  "zeroize",
 ]
 

@@ -7,7 +7,7 @@ suspected vulnerability privately, through GitHub's
 not in a public issue.
 
 Include the version or commit, the crate (`openkeri`, `openkeri-store`, `openkeri-net`,
-`openkeri-serve`, `openkeri-vlei`, `openkeri-tsp`, `openkeri-webs`, `openkeri-webs-net` or `openkeri-c`), what you sent, what it accepted or refused, and what you expected. A stream or
+`openkeri-serve`, `openkeri-vlei`, `openkeri-tsp`, `openkeri-webs`, `openkeri-webs-net`, `openkeri-json` or `openkeri-c`), what you sent, what it accepted or refused, and what you expected. A stream or
 store file that shows it helps most. We aim to acknowledge a report within three working days.
 
 Only the latest release is supported.

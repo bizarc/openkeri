@@ -235,7 +235,7 @@ jobs:
         run: |
           cd packages/kotlin/openkeri-android/build/outputs/androidTest-results
           grep -rhoE '<testsuite [^>]*' . | tee suites
-          grep -q 'tests="9" failures="0" errors="0"' suites
+          grep -q 'tests="10" failures="0" errors="0"' suites
 
   # The jar with the library of each platform, and the Android package, as they are published.
   kotlin-whole:

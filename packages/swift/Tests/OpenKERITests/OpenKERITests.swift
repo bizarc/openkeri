@@ -49,6 +49,20 @@ func valuesAnswerAsTheLibraryDoes(_ one: Case) throws {
     }
 }
 
+@Test func aDidWebsIsResolvedFromItsTwoFiles() throws {
+    let did = Case.answer("a did:webs written", "did")
+    let files = try JSON(parsing: Case.all.first { $0.what == "the two files of a did:webs" }!.answer)
+    let got = try OpenKERI.call(
+        "webs.resolve",
+        ["did": JSON(did), "did_json": files["did_json"]!, "keri_cesr": files["keri_cesr"]!])
+    #expect(got["resolved"] == true)
+    #expect(got["resolution"]?["didDocument"] == files["document"])
+    let other = files["did_json"]!.string!.replacingOccurrences(of: "OKP", with: "EC")
+    let failed = try OpenKERI.call(
+        "webs.resolve", ["did": JSON(did), "did_json": JSON(other), "keri_cesr": files["keri_cesr"]!])
+    #expect(failed["resolved"] == false)
+}
+
 @Test func aLiteralKeepsItsOrder() throws {
     let one: JSON = ["d": "", "zebra": 1, "apple": 2, "mango": ["z": 1, "a": 2]]
     #expect(one.text == #"{"d":"","zebra":1,"apple":2,"mango":{"z":1,"a":2}}"#)

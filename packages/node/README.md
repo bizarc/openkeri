@@ -2,7 +2,7 @@
 
 KERI, ACDC and CESR in Node 20 or later: identifiers whose keys rotate, the
 credentials they issue, and the checks of both. The package is
-[`openkeri`](https://github.com/bizarc/openkeri) in WebAssembly, so one package
+[`openkeri`](https://github.com/bizarc/openkeri) with did:webs in WebAssembly, so one package
 serves each system, and it has no dependencies.
 
 ```js
@@ -18,7 +18,8 @@ console.log(pre);
 
 `call` takes the name of an operation and its arguments, and gives an object. The
 operations are listed at
-[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/). A refusal
+[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
+did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenkeriError`. `callJson` takes and gives JSON text. The types are in
 the package.
 

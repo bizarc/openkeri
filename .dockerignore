@@ -7,6 +7,7 @@
 !src
 !openkeri-c
 !openkeri-cli
+!openkeri-json
 !openkeri-net
 !openkeri-serve
 !openkeri-store

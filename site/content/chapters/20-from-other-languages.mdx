@@ -7,7 +7,7 @@ description: "One function, the name of an operation and its arguments as JSON, 
 
 The browser steps of the first part call one function: `call(operation, arguments)`. Each operation takes JSON and answers in JSON, so a language needs to bind one function and no types.
 
-The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python, Swift, and Kotlin and Java hold that library. The package for Node holds the WebAssembly build that the browser steps run.
+The sibling crate `openkeri-c` is that function for C: a shared library, a static library and one header. The packages for Python, Swift, and Kotlin and Java hold that library. The package for Node holds the same function in WebAssembly, as the browser steps run it. In the packages the function is that of the sibling crate `openkeri-json`, which adds the operations of did:webs.
 
 In this chapter you build the library from a clone of the repository. The [packages](/reference/packages/) page links to the install lines of each package.
 

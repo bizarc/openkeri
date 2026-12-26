@@ -23,7 +23,8 @@ println(inception.getValue("pre").jsonPrimitive.content)
 `call` takes the name of an operation and its arguments, and gives a `JsonObject`,
 which keeps the order of its fields: a digest is taken over it. The operations
 are listed at
-[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/). A refusal
+[docs.rs/openkeri](https://docs.rs/openkeri/latest/openkeri/api/), and those of
+did:webs at [docs.rs/openkeri-json](https://docs.rs/openkeri-json). A refusal
 throws an `OpenKeriException`. `callJson` takes and gives JSON text.
 
 A party keeps state: a controller, a witness, a watcher or a registrar.

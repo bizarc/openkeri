@@ -281,7 +281,7 @@ jobs:
         run: |
           cargo build --locked -p openkeri-cli
           openkeri="$PWD/target/debug/openkeri"
-          export OPENKERI_STORE="$RUNNER_TEMP/ours.redb" OPENKERI_PASSCODE="a passcode for the exchange"
+          export OPENKERI_STORE="$RUNNER_TEMP/ours.redb" OPENKERI_PASSCODE="ApasscodeForTheExchange0"
           "$openkeri" keeper new --tier test
           pre="$("$openkeri" id new acme --json | python -c 'import json,sys; print(json.load(sys.stdin)["pre"])')"
           "$openkeri" registry new acme reg

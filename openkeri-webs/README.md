@@ -18,9 +18,10 @@ v0.10.3: commit `2d84ef2b` of 11 August 2026 in
 revision can change a document this crate derives. A release of this crate names the revision
 it follows.
 
-**The first of four stages is built.** This version reads and writes an identifier, derives
-the document and its metadata from a log the caller holds, and transforms a document between
-its two forms. It does not resolve yet: see [What is not built](#what-is-not-built).
+**Two of four stages are built.** This version reads and writes an identifier, derives the
+document and its metadata from a log, issues and reads the designated aliases credential,
+writes the two files a controller publishes, and resolves an identifier from the bytes of the
+two files. It does not fetch them: see [What is not built](#what-is-not-built).
 
 The crate opens no connection and reads no clock, and it builds to WebAssembly. Its
 dependencies are [`openkeri`](../README.md) and `serde_json`.
@@ -68,6 +69,122 @@ fn main() -> openkeri::Result<()> {
     Ok(())
 }
 ```
+
+`document` takes the designated aliases as a list. [Publish and resolve](#publish-and-resolve)
+takes them from the credential.
+
+## Publish and resolve
+
+A controller designates its aliases in a credential, publishes two files, and anyone resolves
+the identifier from the bytes of those files.
+
+```rust
+use openkeri::endpoint::Endpoints;
+use openkeri::event::{incept, interact, seal, Event, Inception, Message};
+use openkeri::kel::Log;
+use openkeri::keys::{key_digest, Signer};
+use openkeri::tel::{self, Registries};
+use openkeri_webs::{aliases, publish, resolve, Controller, Did, Fault};
+
+fn main() -> openkeri::Result<()> {
+    let dt = "2026-12-25T10:00:00.000000+00:00";
+    let now = Signer::from_seed(&[1; 32], true);
+    let next = Signer::from_seed(&[2; 32], true);
+    let sign = |log: &mut Log, event: &Event| {
+        log.process(Message::new(event.clone(), vec![now.sign_indexed(&event.raw, 0)]))
+    };
+    let mut log = Log::new();
+    let icp = incept(&Inception::single(&now.public_key(), &key_digest(&next.public_key())))?;
+    sign(&mut log, &icp)?;
+    let did = Did::new("example.com", None, &[], icp.pre())?;
+
+    // A registry, anchored in the log, to record what the identifier issues and revokes.
+    let mut registries = Registries::new();
+    let vcp = tel::registry_incept(icp.pre(), "0ABhY2Rjc3BlY3dvcmtyYXdh")?;
+    let ixn1 = interact(icp.pre(), 1, icp.said(), vec![seal(vcp.pre(), 0, vcp.said())])?;
+    sign(&mut log, &ixn1)?;
+    registries.process(vcp.clone(), &log)?;
+
+    // The designated aliases credential: the did:webs and its did:web form. Then its issuance.
+    let ids = [did.to_string(), did.web()];
+    let credential = aliases::designate(icp.pre(), vcp.pre(), &ids, dt)?;
+    let iss = tel::issue(credential.said(), vcp.pre(), dt)?;
+    let ixn2 = interact(icp.pre(), 2, ixn1.said(), vec![seal(iss.pre(), 0, iss.said())])?;
+    sign(&mut log, &ixn2)?;
+    registries.process(iss, &log)?;
+
+    // The two files, to serve at did.document_url() and did.stream_url().
+    let endpoints = Endpoints::new();
+    let credentials = [credential];
+    let controller = Controller {
+        log: &log,
+        endpoints: &endpoints,
+        registries: &registries,
+        credentials: &credentials,
+        delegator_oobi: None,
+    };
+    let files = publish(&did, &controller)?;
+
+    // A resolver fetches both and gives their bytes. It holds nothing else.
+    let resolution = resolve(did.as_str(), Some(&files.did_json), Some(&files.keri_cesr));
+    assert_eq!(resolution.document.as_ref(), Some(&files.derived.document));
+    assert_eq!(resolution.to_json()["didDocumentMetadata"]["versionId"], "2");
+
+    // A document that the stream does not prove is refused, with an error of DID Resolution.
+    let theirs = files.did_json.iter().map(|b| if *b == b'x' { b'y' } else { *b }).collect::<Vec<u8>>();
+    let refused = resolve(did.as_str(), Some(&theirs), Some(&files.keri_cesr));
+    assert_eq!(refused.fault(), Some(Fault::InvalidDidDocument));
+    assert!(refused.document.is_none());
+    Ok(())
+}
+```
+
+### The designated aliases credential
+
+`aliases::designate` makes the credential the specification requires: an ACDC of keripy's
+version 1 form with the schema `EN6Oh5XSD5_q2Hgu-aqpdfbVepdpYpFlgz6zvJL5b_r5`, the rules
+section of that schema, and the list of identifiers in `ids`. It is in force once its registry
+has its issuance, anchored in the log, and until the registry has its revocation.
+`aliases::designated` gives the identifiers in force. `aliases::schema` is the schema's JSON,
+for a controller that serves it.
+
+### The two files
+
+`publish` gives `did.json`, the `did:web` form of the derived document, and `keri.cesr`, in
+the order the reference implementation writes it:
+
+1. the key event log of each delegator, from the root down, then the log of the identifier,
+   each event with its signatures and its witnesses' receipts;
+2. the signed replies behind each service;
+3. for each designated aliases credential in force or revoked: the events of its registry, its
+   own events, and the credential with the place of its issuance.
+
+### The procedure of a resolver
+
+`resolve` follows the eight steps of the specification's "Read (Resolve)". It gives a
+document only where every step holds:
+
+1. The text asked for is a `did:webs`.
+2. Both files were fetched, and neither is empty.
+3. Every message of `keri.cesr` verifies and is taken in, and no log has a fork.
+4. The identifier and its `did:web` form are in a designated aliases credential that the
+   identifier issued and did not revoke.
+5. The document is derived from the stream.
+6. `did.json` transforms to its `did:webs` form.
+7. The two documents are equal.
+8. The derived document is returned with its metadata.
+
+A failure is one of the errors of DID Resolution (W3C, Candidate Recommendation Draft of 30
+November 2026), with a `type` URL, a `title` and a `detail` in words:
+
+| Error | When |
+|---|---|
+| `INVALID_DID` | The text is not a `did:webs`. |
+| `METHOD_NOT_SUPPORTED` | The text is a DID of another method. |
+| `INVALID_DID_URL` | A parameter other than the two of this method, a parameter stated twice or with a value that cannot be read, or a fragment. |
+| `FEATURE_NOT_SUPPORTED` | A value of `transformKeys` other than `JsonWebKey` and `CesrKey`. |
+| `NOT_FOUND` | A file was not fetched or is empty, or the stream has no event with the `versionId` asked for. |
+| `INVALID_DID_DOCUMENT` | Every other failure: the stream does not verify, the identifier is not a designated alias, or `did.json` is not the document the stream gives. |
 
 ## The identifier
 
@@ -144,6 +261,24 @@ where the log abandoned its keys.
 from, the `controller` is not the `id`, or `alsoKnownAs` does not have the other form of the
 `id` exactly once.
 
+`resolve` gives no document where `keri.cesr` has:
+
+- bytes that are not a CESR stream, or a stream cut short;
+- an event whose digest or signatures do not hold, or that lacks the receipts of its
+  witnesses, or that waits for an event the stream does not have;
+- two events at one sequence number of the identifier or of a delegator above it;
+- a registry event with no anchor in the log, or a reply whose signature does not hold;
+- a message of any other kind, or a credential that is not one of designated aliases by the
+  identifier;
+- a designated aliases credential that is issued and is not what its schema allows: other
+  attributes than `d`, `dt` and `ids`, another rules section, a section given by its digest
+  alone, an identifier of another AID or of another method, or a registry that is not the
+  identifier's.
+
+It gives none where `did.json` is not JSON, is not a `did:web` document, is the document of
+another identifier, or differs from the derived document in any value. The order of the
+fields of a JSON object is not compared, and the order of each list is.
+
 ## Where the specification is silent or its examples differ
 
 Each of these is a choice of this crate. A later revision of the specification can settle one
@@ -164,6 +299,20 @@ another way.
   one. Here the caller gives the URL, and it must be an OOBI URL that names the delegator.
   The `id` is the digest in the delegator's seal, which is the digest of the delegated
   inception event.
+- **A `versionId` and the two files.** A web server has one `did.json`, the current one, and
+  the specification's steps would compare it with the document of an earlier event, which
+  differs after any rotation. Here the files are first held to each other as they stand now,
+  by all the steps. Then the identifier must have been a designated alias at the event asked
+  for, and the document returned is derived from the events up to it. A revocation after that
+  event does not count for that version.
+- **The errors.** DID Resolution has no error for a stream that does not verify, and the
+  specification names none. `INVALID_DID_DOCUMENT` is used, with the reason in `detail`. The
+  reference implementation writes `notVerified`, which is not an error of DID Resolution.
+- **Several designated aliases credentials.** Their lists are joined in the order of the
+  credentials' digests, and an identifier in two of them is listed once. The `did:keri` of
+  the identifier in a list is passed over, since every document has it.
+- **The delegator's URL when resolving.** The stream does not have it. A resolver takes it
+  from `did.json`, holds it to the rule above, and then compares the documents.
 - **The specification's own examples.** Two Ed25519 examples and two secp256k1 examples have
   coordinates that are not those of their keys, and one example identifier is not a valid
   CESR primitive. The tests take the key and the structure from each example and the correct
@@ -171,13 +320,10 @@ another way.
 
 ## What is not built
 
-- **The designated aliases as a credential.** The specification requires an unrevoked
-  designated aliases credential (an ACDC) in `keri.cesr`. This version takes the aliases as a
-  list from the caller and does not issue or verify the credential.
-- **Resolving.** Reading `did.json` and `keri.cesr`, verifying the stream and comparing the
-  two documents is the next stage, with the error results of DID Resolution.
 - **Fetching and serving.** A sibling crate will fetch the two files over HTTPS and serve
-  them. This crate stays without network code.
+  them, with commands in `openkeri-cli`. This crate stays without network code.
+- **An exchange with the reference implementation.** It is the next stage, in CI. Until then
+  no file made by keripy was read here.
 - **Other forms of `transformKeys`,** following an `equivalentId` to a new location, and
   asking watchers whether a log has a fork.
 - **`did:keri`.** The alias `did:keri:<identifier>` is written in each document, and the
@@ -189,15 +335,15 @@ another way.
   name resolves and the server has a certificate the resolver accepts. Whoever controls the
   name or the server can withhold the files or serve old ones. They cannot make a resolver
   accept a document the log does not prove.
-- **An old log verifies.** A server that serves a log without its latest events gives a
-  document that was once right. Witnesses and watchers detect that, and this crate does not
-  ask them.
+- **Old files verify.** A server that serves an old `did.json` with the `keri.cesr` of that
+  time gives a document that was once right: before a rotation, or before a revocation of
+  the alias. Witnesses and watchers detect that, and this crate does not ask them.
 
 ## Tests
 
 `cargo test -p openkeri-webs` derives the examples of the specification byte for byte, runs
 a refusal test for each rule above and the property tests. The fuzz target `webs` reads
-identifiers and documents. [`RESULTS.md`](RESULTS.md) has what was tested and what the tests
+identifiers and documents, and `webs_resolve` resolves changed files. [`RESULTS.md`](RESULTS.md) has what was tested and what the tests
 do not show.
 
 ## License

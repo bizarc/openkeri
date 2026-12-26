@@ -7,7 +7,10 @@ use common::*;
 use openkeri::endpoint::Endpoints;
 use openkeri::kel::KeyState;
 use openkeri::threshold::Threshold;
-use openkeri_webs::{document, to_web, to_webs, verification_methods, Asked, Did, Held, KeyFormat};
+use openkeri_webs::{
+    document, resolve, to_web, to_webs, verification_methods, Asked, Did, Held, KeyFormat,
+    Published,
+};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -235,5 +238,84 @@ proptest! {
         if let Ok(back) = to_webs(&changed) {
             prop_assert_ne!(back, derived);
         }
+    }
+}
+
+/// The files of an identifier with two rotations, a witness's URL and a designation, made once.
+fn published() -> &'static (String, Published) {
+    static FILES: std::sync::OnceLock<(String, Published)> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| {
+        let mut world = World::witnessed();
+        let w = &world.witnesses[0];
+        location(
+            &mut world.endpoints,
+            &world.s.log,
+            w,
+            "https",
+            "https://w1.example/",
+            T0,
+        );
+        let ids = world.s.aliases();
+        world.designate(&ids);
+        (world.s.did().to_string(), world.publish())
+    })
+}
+
+/// One change to bytes: a byte replaced, a byte put in, a byte taken out, or the rest cut off.
+fn changed(bytes: &[u8], at: prop::sample::Index, with: u8, how: u8) -> Vec<u8> {
+    let at = at.index(bytes.len());
+    let mut out = bytes.to_vec();
+    match how % 4 {
+        0 => out[at] = with,
+        1 => out.insert(at, with),
+        2 => {
+            out.remove(at);
+        }
+        _ => out.truncate(at),
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Whatever one change is made to either file, the resolution fails or gives the document
+    /// of the unchanged files: no change gives another document.
+    #[test]
+    fn no_changed_file_resolves_to_another_document(
+        stream in any::<bool>(),
+        at in any::<prop::sample::Index>(),
+        with in any::<u8>(),
+        how in any::<u8>(),
+    ) {
+        let (did, files) = published();
+        let (did_json, keri_cesr) = if stream {
+            (files.did_json.clone(), changed(&files.keri_cesr, at, with, how))
+        } else {
+            (changed(&files.did_json, at, with, how), files.keri_cesr.clone())
+        };
+        let resolution = resolve(did, Some(&did_json), Some(&keri_cesr));
+        match &resolution.document {
+            Some(document) => {
+                prop_assert_eq!(document, &files.derived.document);
+                prop_assert_eq!(resolution.metadata.as_ref(), Some(&files.derived.metadata));
+                prop_assert!(resolution.error.is_none());
+            }
+            None => prop_assert!(resolution.error.is_some() && resolution.metadata.is_none()),
+        }
+    }
+
+    /// No two texts, as the files, stop the resolver, and a failure has no document.
+    #[test]
+    fn no_bytes_stop_the_resolver(
+        asked in prop_oneof![any::<String>(), near()],
+        did_json in prop::option::of(prop::collection::vec(any::<u8>(), 0..200)),
+        keri_cesr in prop::option::of(prop::collection::vec(any::<u8>(), 0..200)),
+    ) {
+        let resolution = resolve(&asked, did_json.as_deref(), keri_cesr.as_deref());
+        prop_assert!(resolution.document.is_none() && resolution.error.is_some());
+        let (did, files) = published();
+        let resolution = resolve(did, did_json.as_deref(), Some(&files.keri_cesr));
+        prop_assert!(resolution.document.is_none());
     }
 }

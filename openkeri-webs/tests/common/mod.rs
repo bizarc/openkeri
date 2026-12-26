@@ -216,3 +216,146 @@ pub fn delegated() -> (Subject, String) {
     };
     (subject, delegator.pre)
 }
+
+/// An identifier with what its controller holds to publish it: its replies, a registry, and
+/// the designated aliases credentials it issued.
+pub struct World {
+    pub s: Subject,
+    /// The witnesses of the identifier, in the order of its log.
+    pub witnesses: Vec<Signer>,
+    pub endpoints: Endpoints,
+    pub registries: openkeri::tel::Registries,
+    pub registry: String,
+    pub credentials: Vec<openkeri::acdc::Credential>,
+}
+
+impl World {
+    /// An identifier with one key and no witnesses, and a registry.
+    pub fn new() -> Self {
+        Self::of(single(), vec![])
+    }
+
+    /// An identifier with one key and three witnesses, two of which must sign.
+    pub fn witnessed() -> Self {
+        let witnesses = vec![witness(61), witness(62), witness(63)];
+        let (now, next) = (signer(1), signer(101));
+        let mut terms = Inception::single(&now.public_key(), &key_digest(&next.public_key()));
+        terms.witnesses = witnesses.iter().map(Signer::public_key).collect();
+        terms.witness_threshold = 2;
+        let icp = incept(&terms).unwrap();
+        let mut log = Log::new();
+        let mut message = Message::new(icp.clone(), vec![now.sign_indexed(&icp.raw, 0)]);
+        for (i, w) in witnesses.iter().enumerate() {
+            message
+                .witness_signatures
+                .push(w.sign_indexed(&icp.raw, i as u32));
+        }
+        assert_eq!(log.process(message).unwrap(), Outcome::Accepted);
+        let s = Subject {
+            log,
+            pre: icp.pre().into(),
+            said: icp.said().into(),
+            now: vec![now],
+            next: vec![next],
+        };
+        Self::of(s, witnesses)
+    }
+
+    /// A delegated identifier, with its delegator's log beside its own.
+    pub fn delegated() -> (Self, String) {
+        let (s, delegator) = delegated();
+        (Self::of(s, vec![]), delegator)
+    }
+
+    pub fn of(s: Subject, witnesses: Vec<Signer>) -> Self {
+        let mut world = Self {
+            s,
+            witnesses,
+            endpoints: Endpoints::new(),
+            registries: openkeri::tel::Registries::new(),
+            registry: String::new(),
+            credentials: vec![],
+        };
+        let vcp = openkeri::tel::registry_incept(&world.s.pre, "0ABhY2Rjc3BlY3dvcmtyYXdh").unwrap();
+        world.anchor(vec![openkeri::event::seal(vcp.pre(), 0, vcp.said())]);
+        world.registry = vcp.pre().to_string();
+        world.registries.process(vcp, &world.s.log).unwrap();
+        world
+    }
+
+    /// An interaction event of the identifier with `seals`, signed and witnessed.
+    pub fn anchor(&mut self, seals: Vec<Value>) -> u128 {
+        let state = self.s.state();
+        let ixn = openkeri::event::interact(&self.s.pre, state.sn + 1, &state.said, seals).unwrap();
+        let mut message = Message::new(
+            ixn.clone(),
+            self.s
+                .now
+                .iter()
+                .enumerate()
+                .map(|(i, key)| key.sign_indexed(&ixn.raw, i as u32))
+                .collect(),
+        );
+        for (i, w) in self.witnesses.iter().enumerate() {
+            message
+                .witness_signatures
+                .push(w.sign_indexed(&ixn.raw, i as u32));
+        }
+        assert_eq!(self.s.log.process(message).unwrap(), Outcome::Accepted);
+        state.sn + 1
+    }
+
+    /// Issues a designated aliases credential for `ids`.
+    pub fn designate(&mut self, ids: &[String]) -> openkeri::acdc::Credential {
+        self.designate_at(ids, T0)
+    }
+
+    pub fn designate_at(&mut self, ids: &[String], dt: &str) -> openkeri::acdc::Credential {
+        let credential =
+            openkeri_webs::aliases::designate(&self.s.pre, &self.registry, ids, dt).unwrap();
+        self.issue(&credential);
+        credential
+    }
+
+    /// Issues any credential of the identifier in its registry.
+    pub fn issue(&mut self, credential: &openkeri::acdc::Credential) {
+        let iss = openkeri::tel::issue(credential.said(), &self.registry, T0).unwrap();
+        self.anchor(vec![openkeri::event::seal(iss.pre(), 0, iss.said())]);
+        self.registries.process(iss, &self.s.log).unwrap();
+        self.credentials.push(credential.clone());
+    }
+
+    pub fn revoke(&mut self, credential: &openkeri::acdc::Credential) {
+        let iss = openkeri::tel::issue(credential.said(), &self.registry, T0).unwrap();
+        let rev = openkeri::tel::revoke(credential.said(), &self.registry, iss.said(), T1).unwrap();
+        self.anchor(vec![openkeri::event::seal(rev.pre(), 1, rev.said())]);
+        self.registries.process(rev, &self.s.log).unwrap();
+    }
+
+    /// Designates the identifier at `example.com`, in both forms.
+    pub fn designated() -> Self {
+        Self::designated_as(signer(1))
+    }
+
+    /// The same for an identifier with another key.
+    pub fn designated_as(key: Signer) -> Self {
+        let mut world = Self::of(subject(vec![key], Threshold::Simple(1)), vec![]);
+        let ids = world.s.aliases();
+        world.designate(&ids);
+        world
+    }
+
+    pub fn controller(&self) -> openkeri_webs::Controller<'_> {
+        openkeri_webs::Controller {
+            log: &self.s.log,
+            endpoints: &self.endpoints,
+            registries: &self.registries,
+            credentials: &self.credentials,
+            delegator_oobi: None,
+        }
+    }
+
+    pub fn publish(&self) -> openkeri_webs::Published {
+        openkeri_webs::publish(&self.s.did(), &self.controller()).unwrap()
+    }
+}

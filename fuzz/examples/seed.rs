@@ -316,5 +316,6 @@ fn main() {
     corpus.put("tsp_payload", openkeri_fuzz::targets::tsp_payload_seeds());
     corpus.put("tsp_hop", openkeri_fuzz::targets::tsp_hop_seeds());
     corpus.put("tsp_wire", openkeri_fuzz::targets::tsp_wire_seeds());
+    corpus.put("webs", openkeri_fuzz::targets::webs_seeds());
     let _ = (Endpoints::new(), DT1, Message::parse_bytes(b""));
 }

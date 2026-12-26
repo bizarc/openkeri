@@ -1,6 +1,6 @@
 [package]
 name = "openkeri"
-version = "0.14.5"
+version = "0.14.6"
 edition = "2021"
 license = "Apache-2.0"
 description = "Key event logs, witness receipts, chained credentials and their registries (KERI, CESR, ACDC), validated from the bytes that a caller gives."
@@ -15,7 +15,7 @@ categories = ["cryptography", "authentication"]
 exclude = ["site/", "packages/", ".github/", "tools/", "Dockerfile", ".dockerignore", "fuzz/", "*.proptest-regressions", "tests/data/keri-kel/", "tests/keri_kel.rs", "tests/KERI-KEL.md", "tests/data/acdc-v2-keripy/", "tests/acdc_v2_keripy.rs", "tests/data/same-keys/", "tests/same_keys.rs", "tests/data/ml-dsa-65/", "tests/ml_dsa.rs", "tests/ml_dsa_keripy.rs"]
 
 [workspace]
-members = ["openkeri-c", "openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "openkeri-tsp", "openkeri-tsp-net", "openkeri-vlei", "tools/stress", "tools/timing"]
+members = ["openkeri-c", "openkeri-cli", "openkeri-net", "openkeri-serve", "openkeri-store", "openkeri-tsp", "openkeri-tsp-net", "openkeri-vlei", "openkeri-webs", "tools/stress", "tools/timing"]
 # The fuzz targets are a crate of their own, never built with these or published.
 exclude = ["fuzz"]
 

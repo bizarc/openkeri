@@ -19,6 +19,7 @@ openkeri = { path = ".." }
 openkeri-store = { path = "../openkeri-store" }
 openkeri-tsp = { path = "../openkeri-tsp" }
 openkeri-tsp-net = { path = "../openkeri-tsp-net" }
+openkeri-webs = { path = "../openkeri-webs" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 # The ML-DSA-65 experiment, fuzzed only where the build is also given `--cfg openkeri_unstable`
@@ -189,6 +190,13 @@ bench = false
 [[bin]]
 name = "tsp_wire"
 path = "fuzz_targets/tsp_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webs"
+path = "fuzz_targets/webs.rs"
 test = false
 doc = false
 bench = false

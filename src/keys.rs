@@ -560,6 +560,58 @@ pub fn key_digest_as(code: &str, public_key: &str) -> Result<String> {
     digest::digest(code, public_key.as_bytes())
 }
 
+/// The two coordinates of an ECDSA public key primitive, 32 bytes each: the point the primitive
+/// holds in its compressed form, written out in full. A JSON Web Key states a key on a curve
+/// this way. A key of another algorithm has no such point and is an error, and so are bytes
+/// that are no point of the curve.
+pub fn point(public_key: &str) -> Result<([u8; 32], [u8; 32])> {
+    let (algorithm, _) = Algorithm::of_key(public_key)?;
+    let (_, raw) = cesr::decode(public_key)?;
+    match algorithm {
+        #[cfg(feature = "secp256k1")]
+        Algorithm::Secp256k1 => coordinates(
+            k256::ecdsa::VerifyingKey::from_sec1_bytes(&raw)
+                .ok()
+                .map(|key| key.to_sec1_point(false).as_bytes().into()),
+            algorithm,
+        ),
+        #[cfg(feature = "secp256r1")]
+        Algorithm::Secp256r1 => coordinates(
+            p256::ecdsa::VerifyingKey::from_sec1_bytes(&raw)
+                .ok()
+                .map(|key| key.to_sec1_point(false).as_bytes().into()),
+            algorithm,
+        ),
+        #[allow(unreachable_patterns)]
+        Algorithm::Secp256k1 | Algorithm::Secp256r1 => {
+            let _ = raw;
+            not_built(algorithm)
+        }
+        other => err(format!(
+            "an {} public key is not a point with two coordinates",
+            other.name()
+        )),
+    }
+}
+
+/// The two coordinates in the full form of a point: one byte that names the form, then 32
+/// bytes each. `None` is a key whose bytes were no point of the curve.
+#[cfg(any(feature = "secp256k1", feature = "secp256r1"))]
+fn coordinates(full: Option<Box<[u8]>>, algorithm: Algorithm) -> Result<([u8; 32], [u8; 32])> {
+    full.as_deref()
+        .and_then(|full| {
+            let x = full.get(1..33)?.try_into().ok()?;
+            let y = full.get(33..65)?.try_into().ok()?;
+            (full.len() == 65).then_some((x, y))
+        })
+        .ok_or_else(|| {
+            crate::Error(format!(
+                "the bytes are not an {} public key",
+                algorithm.name()
+            ))
+        })
+}
+
 /// Whether `signature` over `message` is by the key in the primitive `public_key`, by the
 /// algorithm the key's code names.
 pub fn verify(public_key: &str, message: &[u8], signature: &[u8]) -> Result<bool> {

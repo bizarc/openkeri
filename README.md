@@ -522,3 +522,20 @@ has the forms and the rules a peer is held to.
 [`openkeri-tsp/README.md`](openkeri-tsp/README.md) has the guide, the rules a
 message is held to, and the points where the protocol's text is silent and the
 choice is this crate's.
+
+## did:webs
+
+This crate verifies a log and has no DID method. The sibling crate
+`openkeri-webs` builds the `did:webs` method (Trust over IP, draft v0.10.3): a
+KERI identifier with a web address in front of it, whose DID document a
+resolver derives from the log and does not take on trust from the web server.
+The first of four stages is built. It reads and writes an identifier, derives
+the document and its metadata from a log the caller holds, and transforms a
+document between its `did:webs` and `did:web` forms. It makes the examples of
+the specification again byte for byte, where they compute. It does not resolve
+yet: the designated aliases credential, the `keri.cesr` stream, fetching and
+serving over HTTPS and the exchange with the reference implementation are the
+later stages (roadmap row K28).
+[`openkeri-webs/README.md`](openkeri-webs/README.md) has the guide, what is
+refused, and the points where the specification is silent or its examples
+differ.

@@ -34,6 +34,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("tsp_payload", targets::tsp_payload),
     ("tsp_hop", targets::tsp_hop),
     ("tsp_wire", targets::tsp_wire),
+    ("webs", targets::webs),
 ];
 
 #[test]
@@ -354,4 +355,26 @@ fn the_tsp_wire_target_reads_addresses_frames_and_events() {
     assert!(frames(&seeds[8][1..]).1.unwrap().contains("longer than"));
     let (arrivals, fault) = events(&[&seeds[9][2..]], None);
     assert_eq!((arrivals.len(), fault), (1, None));
+}
+
+/// Each seed of the did:webs target is taken by it: the identifiers that are read and the ones
+/// that are refused, and the two documents, each of which one transformation takes.
+#[test]
+fn the_webs_target_reads_identifiers_and_transforms_documents() {
+    use openkeri_webs::{to_web, to_webs, Asked};
+    let seeds = targets::webs_seeds();
+    for seed in &seeds {
+        targets::webs(seed);
+    }
+    let read = |i: usize| std::str::from_utf8(&seeds[i][1..]).unwrap().to_string();
+    for i in 0..5 {
+        assert!(Asked::parse(&read(i)).is_ok(), "seed {i}");
+    }
+    for i in 5..8 {
+        assert!(Asked::parse(&read(i)).is_err(), "seed {i}");
+    }
+    let webs: serde_json::Value = serde_json::from_str(&read(8)).unwrap();
+    let web: serde_json::Value = serde_json::from_str(&read(9)).unwrap();
+    assert_eq!(to_web(&webs).unwrap()["id"], web["id"]);
+    assert!(to_webs(&web).is_ok() && to_web(&web).is_err());
 }

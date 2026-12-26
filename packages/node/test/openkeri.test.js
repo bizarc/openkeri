@@ -55,6 +55,16 @@ test("a did:webs is resolved from its two files", () => {
   assert.match(other.resolution.didResolutionMetadata.error.type, /INVALID_DID_DOCUMENT$/);
 });
 
+test("an HPKE cipher is sealed and opened", () => {
+  const keys = JSON.parse(by("the X25519 keys of a seed").answer);
+  const seal = { public: keys.public, plain: "é 漢 🔑", info: "i", aad: "a" };
+  const [first, second] = [call("hpke.seal", seal), call("hpke.seal", seal)];
+  assert.notEqual(first.cipher, second.cipher);
+  const open = { cipher: first.cipher, private: keys.private, info: "i", aad: "a" };
+  assert.deepEqual(call("hpke.open", open), { plain: "é 漢 🔑" });
+  assert.throws(() => call("hpke.open", { ...open, aad: undefined }), /does not open/);
+});
+
 test("a worker has parties of its own", async () => {
   const party = new Party();
   const worker = new Worker(new URL("worker.js", import.meta.url), { workerData: { party: party.number, pre } });

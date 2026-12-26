@@ -62,6 +62,9 @@
 //! | `salt.new` | | `salt` |
 //! | `salt.nonce` | `salt`, `path`, `tier` | `nonce` |
 //! | `cipher.encrypt` | `key` (a signing key), `secret` (a salt or seed primitive) | `cipher`, which only the key's holder opens (`party.keeper.decrypt`) |
+//! | `hpke.key` | `seed`, or `key` (a signing key) | `public`, and with a seed `private` |
+//! | `hpke.seal` | `public`, `plain`, and optionally `info`, `aad` | `cipher` |
+//! | `hpke.open` | `cipher`, `private`, and optionally `info`, `aad` | `plain` |
 //! | `keep.key` | `salt`, and optionally `stem`, `tier`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `path` |
 //! | `keep.passcode` | `passcode`, `tier` | `seed`, `key` |
 //! | `keep.derive` | `secret`, and optionally `stem`, `ridx`, `kidx`, `transferable`, `algorithm` | `seed`, `key`, `digest`, `path` |
@@ -98,6 +101,17 @@
 //! | `registrar.announce` | `sender`, `dt`, `route`, `metadata` | `message`, `said`, `metadata` |
 //! | `stream.annotate` | `stream` | `text` |
 //! | `stream.deannotate` | `text` | `stream` |
+//!
+//! The `hpke` operations seal and open in base mode of RFC 9180, by the suite the Trust
+//! Spanning Protocol names: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20Poly1305, in
+//! one call. `hpke.key` gives the X25519 keys that go with an Ed25519 seed (`A...`): `public`,
+//! a `C...` primitive that a cipher is sealed to, and `private`, an `O...` primitive that opens
+//! it. With `key`, a signing key (`D...` or `B...`), it gives the `public` of that key's
+//! holder. `hpke.seal` draws the bytes it uses once from the operating system, so two calls
+//! give two ciphers. `cipher` is a primitive of the `4F` family: the encapsulated key and then
+//! the ciphertext with its tag. `info` and `aad` are the two inputs HPKE binds a cipher to,
+//! empty where they are left out, and a cipher opens only under the same two. `plain`, `info`
+//! and `aad` are text or bytes, as a stream is.
 //!
 //! `keep.derive` and the `recovery` operations take `secret`, the bytes keys
 //! are derived from in URL-safe Base64, spaces left out (see

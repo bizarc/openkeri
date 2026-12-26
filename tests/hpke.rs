@@ -403,3 +403,127 @@ proptest! {
         }
     }
 }
+
+fn ask(operation: &str, arguments: serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&openkeri::api::call(operation, &arguments.to_string())).unwrap()
+}
+
+fn b64(bytes: &[u8]) -> serde_json::Value {
+    serde_json::json!({ "bytes": cesr::b64_encode(bytes) })
+}
+
+/// The JSON interface opens the cipher of RFC 9180's vector with the vector's private key, and
+/// what it seals opens again. The plaintext, `info` and associated data of the vector are text.
+#[test]
+fn the_interface_opens_the_vector_of_rfc_9180_and_what_it_seals() {
+    use serde_json::json;
+    let text = |hex: &str| String::from_utf8(unhex(hex)).unwrap();
+    let (info, aad, plain) = (text(RFC_INFO), text(RFC_AAD), text(RFC_PT));
+    assert_eq!(plain, "Beauty is truth, truth beauty");
+    let sealed = [unhex(RFC_ENC), unhex(RFC_CT)].concat();
+    let cipher = Primitive::variable('F', &sealed).unwrap().text().unwrap();
+    let open = json!({ "cipher": cipher, "private": private(RFC_SK_R), "info": info, "aad": aad });
+    assert_eq!(
+        ask("hpke.open", open.clone()),
+        json!({ "plain": plain, "ok": true })
+    );
+    // Text and bytes are one argument in two forms.
+    let mut as_bytes = open.clone();
+    as_bytes["info"] = b64(info.as_bytes());
+    as_bytes["aad"] = b64(aad.as_bytes());
+    assert_eq!(ask("hpke.open", as_bytes)["plain"], plain);
+
+    // Under other associated data, with none, and with another key, it does not open.
+    for (name, value) in [
+        ("aad", json!("Count-1")),
+        ("aad", json!(null)),
+        ("info", json!("")),
+        ("private", json!(pair(9).1)),
+    ] {
+        let mut other = open.clone();
+        other[name] = value;
+        let answer = ask("hpke.open", other);
+        assert_eq!(answer["ok"], false, "{name}");
+        assert!(answer["error"].as_str().unwrap().contains("does not open"));
+    }
+
+    // What the interface seals to the vector's public key opens with its private key, and two
+    // calls give two ciphers.
+    let seal = json!({ "public": public(RFC_PK_R), "plain": plain, "info": info, "aad": aad });
+    let (one, two) = (ask("hpke.seal", seal.clone()), ask("hpke.seal", seal));
+    assert_eq!(one["ok"], true, "{one}");
+    assert_ne!(one["cipher"], two["cipher"]);
+    // 77 bytes: the encapsulated key, the 29 of the plaintext and the tag.
+    assert!(one["cipher"].as_str().unwrap().starts_with("5F"));
+    for made in [one, two] {
+        let mut open = open.clone();
+        open["cipher"] = made["cipher"].clone();
+        assert_eq!(ask("hpke.open", open)["plain"], plain);
+    }
+}
+
+/// The keys of `hpke.key` are those of `cipher`, a plaintext that is not text comes back as
+/// bytes, and what cannot be read is refused.
+#[test]
+fn the_interface_gives_keys_and_refuses_what_it_cannot_read() {
+    use serde_json::json;
+    let seed = cesr::encode("A", &[3; 32]).unwrap();
+    let signing = openkeri::keys::Signer::from_seed(&[3; 32], true).public_key();
+    let (public, private) = pair(3);
+    let keys = ask("hpke.key", json!({ "seed": seed }));
+    assert_eq!(
+        keys,
+        json!({ "public": public, "private": private, "ok": true })
+    );
+    assert_eq!(
+        ask("hpke.key", json!({ "key": signing })),
+        json!({ "public": public, "ok": true })
+    );
+
+    // With no `info` and no associated data, and a plaintext that is not UTF-8.
+    let raw = [0xff, 0x00, 0xfe];
+    let sealed = ask("hpke.seal", json!({ "public": public, "plain": b64(&raw) }));
+    assert!(sealed["cipher"].as_str().unwrap().starts_with("4F"));
+    let opened = ask(
+        "hpke.open",
+        json!({ "cipher": sealed["cipher"], "private": private }),
+    );
+    assert_eq!(opened, json!({ "plain": b64(&raw), "ok": true }));
+    let empty = ask("hpke.seal", json!({ "public": public, "plain": "" }));
+    let opened = ask(
+        "hpke.open",
+        json!({ "cipher": empty["cipher"], "private": private }),
+    );
+    assert_eq!(opened["plain"], "");
+
+    for (operation, arguments) in [
+        ("hpke.key", json!({})),
+        ("hpke.key", json!({ "seed": seed, "key": signing })),
+        ("hpke.key", json!({ "key": public })),
+        ("hpke.key", json!({ "seed": signing })),
+        ("hpke.seal", json!({ "public": public })),
+        ("hpke.seal", json!({ "public": signing, "plain": "a" })),
+        ("hpke.seal", json!({ "public": private, "plain": "a" })),
+        ("hpke.seal", json!({ "public": public, "plain": 7 })),
+        (
+            "hpke.seal",
+            json!({ "public": public, "plain": "a", "aad": 7 }),
+        ),
+        ("hpke.open", json!({ "cipher": sealed["cipher"] })),
+        (
+            "hpke.open",
+            json!({ "cipher": sealed["cipher"], "private": public }),
+        ),
+        ("hpke.open", json!({ "cipher": public, "private": private })),
+        (
+            "hpke.open",
+            json!({ "cipher": format!("{}AAAA", sealed["cipher"].as_str().unwrap()), "private": private }),
+        ),
+    ] {
+        let answer = ask(operation, arguments.clone());
+        assert_eq!(answer["ok"], false, "{operation} {arguments}: {answer}");
+        // A refusal quotes no key.
+        let why = answer["error"].as_str().unwrap();
+        assert!(!why.contains(&private) && !why.contains(&seed), "{why}");
+    }
+}

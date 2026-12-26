@@ -187,6 +187,24 @@ fn a_private_key_that_opens_a_sealed_box() {
     });
 }
 
+/// An HPKE cipher of a secret, sealed and opened.
+#[cfg(feature = "hpke")]
+#[test]
+fn an_hpke_cipher_sealed_and_opened() {
+    let salt = text_of("0A", "hpke");
+    let seed = text_of("A", "hpke seed");
+    let public =
+        cipher::public_from_signing_key(&Signer::from_qb64(&seed, true).unwrap().public_key())
+            .unwrap();
+    let wanted = [primitive("salt", &salt), primitive("seed", &seed)];
+    leaves_none(&wanted, || {
+        let sealed = cipher::encrypt_hpke(&public, b"i", b"a", salt.as_bytes(), &[7; 32]).unwrap();
+        let private = cipher::private_from_seed(&seed).unwrap();
+        let opened = cipher::decrypt_hpke(&sealed, &private, b"i", b"a").unwrap();
+        assert_eq!(&opened[..], salt.as_bytes());
+    });
+}
+
 /// A keeper's life, with its secrets in the clear and then under protection: made, used,
 /// protected, written, read back, and every key erased.
 #[test]
@@ -345,7 +363,14 @@ fn the_json_interface_without_a_party() {
         &json!({ "passcode": code, "tier": "test" }),
     );
     let derived = call("keep.derive", &json!({ "secret": recovery }));
+    // An HPKE cipher of the salt, to the X25519 key that goes with the seed.
+    let x25519 = call("hpke.key", &json!({ "seed": seed }));
+    let sealed = call(
+        "hpke.seal",
+        &json!({ "public": x25519["public"], "plain": salt, "aad": "a" }),
+    );
     let wanted = [
+        primitive("X25519 private key", x25519["private"].as_str().unwrap()),
         primitive("salt", &salt),
         secret("passcode", &[code.as_bytes()]),
         secret(
@@ -372,6 +397,15 @@ fn the_json_interface_without_a_party() {
             (
                 "cipher.encrypt",
                 json!({ "key": from_salt["key"], "secret": salt }),
+            ),
+            ("hpke.key", json!({ "seed": seed })),
+            (
+                "hpke.seal",
+                json!({ "public": x25519["public"], "plain": salt }),
+            ),
+            (
+                "hpke.open",
+                json!({ "cipher": sealed["cipher"], "private": x25519["private"], "aad": "a" }),
             ),
         ],
     );
@@ -560,6 +594,8 @@ fn no_refusal_quotes_a_secret() {
                 ("recovery.key", "secret"),
                 ("codes.authorization", "secret"),
                 ("cipher.encrypt", "secret"),
+                ("hpke.key", "seed"),
+                ("hpke.open", "private"),
                 ("registry.blind", "salt"),
             ] {
                 let args = json!({

@@ -81,6 +81,9 @@ added `cipher::seal_base`, `open_base`, `encrypt_hpke` and `decrypt_hpke` (featu
 | Refusals: another key, `info` or associated data; each single bit of a cipher changed; fewer than 48 bytes; another code; text after the primitive; a key under another code; a key of small order | each is refused | `cargo test --test hpke` |
 | Properties, 64 cases each: what is sealed opens; one bit changed in the cipher, the `info` or the associated data does not; bytes that were never sealed do not open | hold | `cargo test --test hpke` |
 | Fuzzing: `small_parsers` gives its text to `decrypt_hpke` and its bytes to `open_base` | runs with the scheduled fuzzing; no long run was made for this change | `cargo fuzz run small_parsers` |
+| The JSON interface (`hpke.key`, `hpke.seal`, `hpke.open`), 26 December 2026: the cipher of RFC 9180's vector opens with the vector's private key; what `hpke.seal` makes opens, and two calls give two ciphers; other associated data, no `info` and another key are refused | hold | `cargo test --test hpke the_interface_opens` |
+| The JSON interface: the keys of `hpke.key` are those of `cipher`; a plaintext that is not UTF-8 comes back as bytes; thirteen calls that cannot be read are refused, and no refusal quotes a key | hold | `cargo test --test hpke the_interface_gives_keys` |
+| No secret is left in freed memory: by `encrypt_hpke` and `decrypt_hpke`, and by the three operations of the interface | hold | `cargo test --test wiped an_hpke_cipher`, `cargo test --test wiped the_json_interface_without_a_party` |
 
 ### Limits
 
@@ -91,6 +94,10 @@ added `cipher::seal_base`, `open_base`, `encrypt_hpke` and `decrypt_hpke` (featu
 - The protocol's vector was checked for the cipher alone: its envelope and its signature are not
   read by this crate.
 - The construction is the crate `hpke`'s. Its timing was not measured here.
+- `hpke.seal` draws its once-only bytes from the operating system, so no vector is made again through
+  the interface: the vector is opened there, and made again by `cipher::seal_base`.
+- The wiping test first failed on `hpke.open`: the answer was built with a copy of the plaintext, and
+  the first copy was freed as it was. The operation now builds the answer without the copy.
 
 ### The hybrid KEM, an experiment behind a flag
 

@@ -41,7 +41,8 @@ same KERI identifier, the resolver fetches both files of that identifier from it
 resolves it. The document is the new identifier's, and `Resolution::redirect` names it, as
 `redirect` in the `didResolutionMetadata` of the result. At most three redirects are followed.
 The stream of the new location is what proves the move: it must designate the new identifier,
-by the same steps as any resolution.
+by the same steps as any resolution. The identifier is read from the URL with the colon of a
+port as `%3A`, so a new location with a port is designated in that spelling.
 
 ### Watchers
 

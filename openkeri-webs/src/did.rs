@@ -145,6 +145,9 @@ impl Did {
     /// The identifier whose DID document is at `url`: the inverse of [`Did::document_url`].
     /// The URL is `https://`, a host with or without a port, a path whose last segment is a
     /// KERI identifier, and `/did.json`, with no query and no fragment.
+    ///
+    /// The colon before a port is written `%3A` in the identifier. An identifier that was
+    /// designated with `%3a` is another text, and is not the one this gives.
     pub fn of_document_url(url: &str) -> Result<Self> {
         let not = || {
             err(format!(

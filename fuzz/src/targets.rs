@@ -1933,7 +1933,8 @@ pub fn webs(data: &[u8]) {
                 let path: Vec<&str> = did.path().iter().map(String::as_str).collect();
                 let again = Did::new(did.host(), did.port(), &path, did.aid()).expect("its parts");
                 assert_eq!(again.document_url(), did.document_url());
-                assert_eq!(Did::of_document_url(&did.document_url()), Ok(did.clone()));
+                // The URL gives the identifier back, with the colon of a port as `%3A`.
+                assert_eq!(Did::of_document_url(&did.document_url()), Ok(again));
                 assert!(did.same_aid(&did.web()) && did.same_aid(text));
                 assert_eq!(Asked::parse(text).map(|asked| asked.did), Ok(did));
             }

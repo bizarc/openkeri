@@ -285,6 +285,14 @@ fn the_identifier_of_a_document_url() {
         let did = Did::parse(&text).unwrap();
         assert_eq!(Did::of_document_url(&did.document_url()).unwrap(), did);
     }
+    // Either spelling of a port's colon has one URL, and the URL gives the upper-case one.
+    let lower = Did::parse(&format!("did:webs:example.com%3a8443:{AID}")).unwrap();
+    assert_eq!(
+        Did::of_document_url(&lower.document_url())
+            .unwrap()
+            .as_str(),
+        format!("did:webs:example.com%3A8443:{AID}")
+    );
     for url in [
         format!("http://example.com/{AID}/did.json"),
         format!("https://example.com/{AID}/keri.cesr"),

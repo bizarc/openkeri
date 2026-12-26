@@ -130,6 +130,14 @@ fn an_address_is_a_url_of_one_of_four_schemes() {
             "a port is a number up to 65535",
         ),
         ("http://[::1/", "an IPv6 address ends with a bracket"),
+        (
+            "http://[example.com]/",
+            "the host in brackets is not an IPv6 address",
+        ),
+        (
+            "http://[::1%eth0]/",
+            "the host in brackets is not an IPv6 address",
+        ),
         ("http://[::1]80/", "an address has a port after its host"),
         ("http://exa mple.com/", "printable ASCII with no space"),
         (

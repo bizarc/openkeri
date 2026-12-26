@@ -75,6 +75,7 @@ debug assertions on for every crate through `RUSTFLAGS`, which overrides the pro
 | `tsp_message` | a message of the Trust Spanning Protocol in bytes and in text, an identifier, a `did:peer:4` | a panic; a message that opens and that the world did not sign |
 | `tsp_payload` | the fields of a payload of the Trust Spanning Protocol, signed and sealed as a good one: an invite, an accept, a decline, a padding message, a generic control message | a panic; a payload read by the reader of another type; a table with no relationships that takes anything but an invite or a padding message, or that a refusal changes |
 | `tsp_hop` | the fields of a nested or routed payload of the Trust Spanning Protocol, signed and sealed as a good one: the hop list, the padding and the message inside | a panic; a message taken inside that the world did not make; a table that changes |
+| `tsp_wire` | what a peer of a transport of the Trust Spanning Protocol sends, apart from any connection: an address, the frames of a connection over TCP or TLS, the events of a subscription | a panic; an address that does not read back as itself; a frame read that was not sent, or of a length that is not taken; events that differ with where the stream is cut, a message of no bytes, or an id that does not grow |
 
 The `never_accepts_*` targets recount signatures themselves, with `keys::verify`, and do not
 trust the log's own count (`src/oracle.rs`).

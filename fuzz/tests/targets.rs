@@ -33,6 +33,7 @@ const TARGETS: &[(&str, Target)] = &[
     ("tsp_message", targets::tsp_message),
     ("tsp_payload", targets::tsp_payload),
     ("tsp_hop", targets::tsp_hop),
+    ("tsp_wire", targets::tsp_wire),
 ];
 
 #[test]
@@ -300,4 +301,31 @@ fn the_tsp_hop_target_takes_a_nested_message_and_gives_a_routed_one_to_send_on()
     let last = changed.len() - 1;
     changed[last] = if changed[last] == b'A' { b'B' } else { b'A' };
     targets::tsp_hop(&changed);
+}
+
+/// Each seed of the transports' target is taken by it, and its faults are the ones a
+/// receiver reports.
+#[test]
+fn the_tsp_wire_target_reads_addresses_frames_and_events() {
+    use openkeri_tsp_net::parts::{events, frames};
+    let seeds = targets::tsp_wire_seeds();
+    for seed in &seeds {
+        targets::tsp_wire(seed);
+    }
+    assert!(openkeri_tsp_net::Address::parse(std::str::from_utf8(&seeds[0][1..]).unwrap()).is_ok());
+    assert!(
+        openkeri_tsp_net::Address::parse(std::str::from_utf8(&seeds[4][1..]).unwrap()).is_err()
+    );
+    assert_eq!(
+        frames(&seeds[5][1..]),
+        (vec![b"abc".to_vec(), b"de".to_vec()], None)
+    );
+    assert!(frames(&seeds[6][1..])
+        .1
+        .unwrap()
+        .contains("ended inside a message"));
+    assert!(frames(&seeds[7][1..]).1.unwrap().contains("no bytes"));
+    assert!(frames(&seeds[8][1..]).1.unwrap().contains("longer than"));
+    let (arrivals, fault) = events(&[&seeds[9][2..]], None);
+    assert_eq!((arrivals.len(), fault), (1, None));
 }

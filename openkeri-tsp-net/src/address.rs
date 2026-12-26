@@ -45,8 +45,8 @@ impl Address {
     /// Reads an address. The port is the scheme's own where an `http` or `https` URL gives
     /// none: 80 or 443. A `tcp` or `tls` URL gives its port, and has no path.
     ///
-    /// Refused: another scheme, a user or a password, a fragment, and any character outside
-    /// printable ASCII. An address may come from an identifier's document, which its
+    /// Refused: another scheme, a user or a password, a fragment, a host in brackets that is
+    /// no IPv6 address, and any character outside printable ASCII. An address may come from an identifier's document, which its
     /// controller wrote, and it goes into the head of a request.
     pub fn parse(url: &str) -> Result<Self> {
         if !url.bytes().all(|b| b.is_ascii_graphic()) {
@@ -91,6 +91,10 @@ impl Address {
         };
         if host.is_empty() || host.contains(['[', ']']) {
             return failed("an address has a host", url);
+        }
+        // Brackets are for an IPv6 address and nothing else, so that one host has one form.
+        if authority.starts_with('[') && host.parse::<std::net::Ipv6Addr>().is_err() {
+            return failed("the host in brackets is not an IPv6 address", url);
         }
         let framed = matches!(scheme, Scheme::Tcp | Scheme::Tls);
         let port = match (port, scheme) {

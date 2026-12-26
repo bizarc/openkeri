@@ -36,6 +36,11 @@
 
 #![forbid(unsafe_code)]
 
+/// The example of the guide, built and run as a test.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Guide;
+
 mod address;
 mod frame;
 mod http;
@@ -70,7 +75,7 @@ pub struct Limits {
     /// The most connections a receiver serves at once. One more is closed at once, and the
     /// receiver reports [`Event::Full`].
     pub connections: usize,
-    /// How long a connection with nothing on it is kept open by a receiver.
+    /// How long a connection over TCP or TLS with nothing on it is kept open by a receiver.
     pub idle: Duration,
     /// How long a message may take from its first byte until it is whole, and a TLS
     /// handshake or the head of an HTTP request from when the connection opens.

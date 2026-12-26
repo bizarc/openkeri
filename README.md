@@ -500,8 +500,13 @@ implementation: each of the two forms and ends a relationship the other
 began, accepts a nested relationship the other invited, and sends the other's
 routed message on.
 
-These are its three stages. Transports and the post-quantum algorithms are
-not built.
+These are its three stages. The post-quantum algorithms are not built.
+
+A second sibling crate, `openkeri-tsp-net`, sends and receives those messages
+over TCP, TLS, HTTP and HTTPS. The protocol's text defines no transport, so
+the forms on the wire are `tsp_sdk`'s, and CI exchanges messages over the
+wire with it both ways. [`openkeri-tsp-net/README.md`](openkeri-tsp-net/README.md)
+has the forms and the rules a peer is held to.
 [`openkeri-tsp/README.md`](openkeri-tsp/README.md) has the guide, the rules a
 message is held to, and the points where the protocol's text is silent and the
 choice is this crate's.

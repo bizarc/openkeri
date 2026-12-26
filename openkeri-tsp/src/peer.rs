@@ -195,8 +195,8 @@ pub fn resolve(long_form: &str) -> Result<Keys> {
 /// of type `tsp`, which is where [`long_form`] and `tsp_sdk` write it. This is the text's
 /// resolution of an identifier to a transport address, for this kind of identifier.
 ///
-/// The address is the controller's own word and nothing vouches for it: it is given as it
-/// is written, and whatever sends to it reads it with care.
+/// The controller of the identifier wrote the address and nothing vouches for it: it is
+/// given as it is written, and whatever sends to it reads it first.
 pub fn endpoint(long_form: &str) -> Result<String> {
     let document = document(long_form)?;
     let services = document["service"]

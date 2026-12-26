@@ -57,7 +57,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features wasm -- -D warnings
 
       - name: Lint the sibling crates
-        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
+        run: cargo clippy --locked --all-targets -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-c -p openkeri-stress -p openkeri-timing -- -D warnings
 
       # keripy's published vectors and the crate's own rules.
       - name: Test
@@ -72,7 +72,7 @@ jobs:
         run: 'cargo test --locked --features wasm --lib wasm::'
 
       - name: Test the sibling crates
-        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-c -p openkeri-stress
+        run: cargo test --locked -p openkeri-store -p openkeri-net -p openkeri-serve -p openkeri-cli -p openkeri-vlei -p openkeri-tsp -p openkeri-tsp-net -p openkeri-c -p openkeri-stress
 
       - name: Build to WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
@@ -2039,12 +2039,14 @@ jobs:
           git -C "$RUNNER_TEMP/tsp" fetch -q --depth 1 https://github.com/openwallet-foundation-labs/tsp "$TSP_SDK_COMMIT"
           git -C "$RUNNER_TEMP/tsp" checkout -q FETCH_HEAD
           cp tools/tsp/exchange.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_exchange.rs"
+          cp tools/tsp/wire.rs "$RUNNER_TEMP/tsp/tsp_sdk/examples/openkeri_wire.rs"
 
       - name: Build this crate's side and tsp_sdk's
         run: |
           cargo test --locked -p openkeri-tsp --test tsp_sdk --no-run
+          cargo test --locked -p openkeri-tsp-net --test tsp_sdk --no-run
           cd "$RUNNER_TEMP/tsp"
-          cargo build --locked -p tsp_sdk --example openkeri_exchange
+          cargo build --locked -p tsp_sdk --example openkeri_exchange --example openkeri_wire
 
       - name: tsp_sdk makes its identifiers, its messages, two invites, a nested invite and a routed message
         run: |
@@ -2065,6 +2067,20 @@ jobs:
 
       - name: This crate reads tsp_sdk's answers
         run: cargo test --locked -p openkeri-tsp --test tsp_sdk -- --ignored --nocapture this_crate_reads_tsp_sdks_answers
+
+      # The transports. tsp_sdk sends to openkeri-tsp-net's receiver over TCP, TLS, HTTP and
+      # HTTPS, and openkeri-tsp-net sends to tsp_sdk's receiver over TCP and TLS. The test
+      # starts tsp_sdk's side, once for each, with tsp_sdk's own test certificate.
+      - name: Messages cross the wire between openkeri-tsp-net and tsp_sdk
+        env:
+          OPENKERI_TSP_SDK: ${{ runner.temp }}/tsp
+          OPENKERI_TSP_WIRE: ${{ runner.temp }}/tsp/target/debug/examples/openkeri_wire
+        run: cargo test --locked -p openkeri-tsp-net --test tsp_sdk -- --ignored --nocapture
+
+      # The transport crate alone, with the features it asks for itself and none that
+      # another crate of the workspace turns on.
+      - name: openkeri-tsp-net builds alone
+        run: cargo build --locked -p openkeri-tsp-net
 
   # The KERIA and Signify-TS versions the `keria` job runs against: the ones GLEIF recommends
   # for vLEI issuers (KERIA 0.4.4, Signify-TS 0.4.1), and the newest of each where that is

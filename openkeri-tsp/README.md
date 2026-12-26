@@ -21,7 +21,8 @@ direct message goes from one identifier straight to another. A relationship is f
 invite and its accept, and an endpoint takes an application message only from a sender it has
 a relationship with. A nested message hides a second pair of identifiers inside a message of
 the first pair, and a routed message goes through intermediaries, which see neither end's
-content. Transports are not built. See [What is not built](#what-is-not-built).
+content. The sibling crate [`openkeri-tsp-net`](../openkeri-tsp-net/README.md) sends and
+receives a message over TCP, TLS, HTTP and HTTPS. See [What is not built](#what-is-not-built).
 
 ## Use
 
@@ -204,6 +205,11 @@ under the short form. The receiver reads the long form with `Message::sender`, r
 with `peer::resolve`, and gives those keys to `Table::receive`. The long form is read and
 written as the sender of an invite or an accept, and of no other message.
 
+`peer::endpoint` reads the transport address from a long form: the `uri` of its one service
+of type `tsp`, where `peer::long_form` and `tsp_sdk` write it. The controller of the
+identifier wrote that address and nothing vouches for it, so it is given as it is written.
+[`openkeri-tsp-net`](../openkeri-tsp-net/README.md) reads it as an address or refuses it.
+
 ## Nested and routed messages
 
 A nested message is a whole message inside the sealed payload of another, so that only the
@@ -313,17 +319,22 @@ last hop is the identifier by which the destination is known to the last interme
 - **The source.** `Table::set_route` keeps the way to a destination: the identifier of ours
   that the first intermediary knows, that intermediary, and the hops after it.
   `Table::route` then seals any message for that destination to the first intermediary.
-  `Table::invite_routed` makes an invite with a reply path, the end of the way back.
+  `Table::invite_routed` makes an invite with a reply path, the end of the way back. A
+  route may come from outside, in an out-of-band introduction for one, and `set_route`
+  holds it to the same rules whoever wrote it.
 - **An intermediary.** `Table::receive` gives `Event::Forward` for a routed message from a
   neighbour: the next hop, the hops after it, and the inner message, which is not taken
   apart. `Table::forward` makes the message for the next hop, and refuses unless the
   intermediary has a relationship with it. With no hops left, that message is a nested
   message to the destination. The table keeps nothing of what it passes on, and whether to
-  pass a message on at all is the caller's decision.
+  pass a message on at all is the caller's decision. Where the next hop is a public
+  identifier that is not yet a neighbour, the intermediary resolves it, invites it with
+  `Table::invite`, and sends on from then. `Table::sends_to` is whether it may.
 - **The destination.** The message arrives as a nested message from its own intermediary,
   and `Table::receive_nested` takes the inner message from its source. An invite that came
   with a reply path gives that path in `Event::Invited`, and the table keeps it until
-  `Table::set_route` sets the way back, with hops of the destination's own in front.
+  `Table::set_route_back` sets the way back: hops of the destination's own, and the reply
+  path after them.
 
 The inner message of a routed message is sealed from the source to the destination, or
 signed only where the source means the intermediaries to read it. To hide a pair of
@@ -386,9 +397,10 @@ to the table. Each rule has a test in `tests/relationships.rs` with a message th
 | Nested invite | It is signed only, names no receiver, and has no reply path and no referral. The relationship it came inside stands in both directions. |
 | Nested accept | It names its receiver, answers a nested invite of ours that still waits, and comes inside the relationship that invite went inside. Signed only, it answers no other invite. |
 | Nested relationship | Its messages come inside its outer relationship. Alone, or inside another, they are refused. The accept of a referral that went over a nested relationship comes inside the same outer one. |
-| Route | It is an intermediary and one identifier or more after it, at most 17 in all. The identifier it starts from has a relationship with the first intermediary. |
+| Route | It is an intermediary and one identifier or more after it, at most 17 in all, and none of them twice. It does not name the identifier it starts from, and names the destination only at its end. The identifier it starts from has a relationship with the first intermediary. |
+| Way back | An invite with a reply path was taken from that sender, and the path is still kept. One hop or more of the destination's own go in front of it, and the whole is held to the rules of a route. |
 | Routed message | It comes from a neighbour. One that came inside another message is refused. |
-| Sending on | The next hop is the first of the list, and the intermediary has a relationship with it that lets it send. |
+| Sending on | The next hop is the first of the list, and the intermediary has a relationship with it that lets it send: one that stands, or an invite of its own that waits. |
 
 ## Where the text is silent
 
@@ -415,20 +427,25 @@ implementation may choose otherwise:
 | How the invite of a nested relationship is declined. The one who declines has no nested identifier yet. | Over the outer relationship, by the digest of the invite, as a referral is. |
 | What is left of a nested relationship or a route when the relationship ends. | The path is kept, so that the decline that answers still goes by it. A new invite between the same two identifiers replaces it. |
 | Whether a message nested by an intermediary differs from one nested by an endpoint. The two have the same form. | Neither is trusted for the inner sender, which is verified from its own keys. A nested invite that an intermediary passed on would form a relationship nested inside the one with that intermediary, where only that intermediary could deliver its messages. |
+| What a route from outside is checked for. The text requires an implementation to deal with every case where out-of-band information "is not what it appears", and names no check. | A route with an identifier twice is refused, and so is one that names the identifier it starts from, or the destination before its end: each would send a message in a circle or back to its source. The hops are not resolved by the source. Each intermediary refuses a next hop it has no relationship with. |
+| How an intermediary forms the relationship with a public next hop. The text has it use "normal procedures". | By an invite of its own. It sends on once its invite is made, as any endpoint may send to one it has invited, and does not wait for the accept. |
 | Whether the accept of an invite with a reply path must go over it. | The table keeps the path and leaves the choice to the caller: `Table::route` sends over a route once one is set. |
 | What a generic control message is for. The text reserves the type to itself and defines no content for it. | The bytes are given to the caller and not read. It is held to the rules of an application message, and it comes sealed. `tsp_sdk` gives it to the caller the same way. |
 | Which digest a message has. The text allows SHA2-256 and Blake2b-256. | SHA2-256 under HPKE and Blake2b-256 under the sealed box, as `tsp_sdk` does. Either is read. |
 
 ## What is not built
 
-- **Finding a route.** A route is given to `Table::set_route`. How a source learns the way to
-  a destination, from an out-of-band introduction or otherwise, is the caller's.
+- **Discovering a route.** The text leaves it out of scope. A route is given to
+  `Table::set_route`, or made from a reply path by `Table::set_route_back`. How a source
+  learns the intermediaries of a destination, from an out-of-band introduction or otherwise,
+  is the caller's.
 - **ML-DSA-65 signatures and the MLKEM768-X25519 key encapsulation.** The text requires both
   of an implementation. An identifier with such a key is refused, and so is a message signed
   with one.
 - **More than 64 signing keys.** The text gives an Ed25519 signature one character for the
   index of its key, so only the first 64 keys of an identifier can sign.
-- **Transports.** A message is bytes. Carrying them is the caller's.
+- **Transports**, in this crate. A message is bytes here, and
+  [`openkeri-tsp-net`](../openkeri-tsp-net/README.md) sends and receives them.
 - **Resolving a `did:webs` or any identifier over a network.**
 
 ## Results

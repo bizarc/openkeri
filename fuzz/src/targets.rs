@@ -1366,8 +1366,13 @@ pub fn tsp_message(data: &[u8]) {
     if let Some(text) = text(data) {
         let _ = Vid::new(text);
         let _ = Message::parse_text(text);
+        // The address of a document is read whether or not its keys are.
+        let address = peer::endpoint(text);
         if let Ok(keys) = peer::resolve(text) {
             assert_eq!(peer::short_form(text).ok(), Some(keys.vid));
+            if let Ok(address) = address {
+                let _ = openkeri_tsp_net::Address::parse(&address);
+            }
         }
     }
     let Ok(message) = Message::parse(data) else {
@@ -1692,5 +1697,99 @@ pub fn tsp_seeds() -> Vec<Vec<u8>> {
     );
     seeds.push(world.long_form.clone().into_bytes());
     seeds.push(world.alice.vid.as_str().as_bytes().to_vec());
+    seeds
+}
+
+// ---- The transports of the Trust Spanning Protocol ----
+
+/// What a peer of a transport sends, apart from any connection. The first byte picks which:
+/// an address, the frames of a connection over TCP or TLS, or the events of a subscription.
+///
+/// An address that is read writes back as one that reads the same. Frames that are read are
+/// a head of the input, frame for frame, each of a length that is taken, and with no fault
+/// nothing is left. Events give the same however the stream is cut (the second byte is where),
+/// no message of no bytes, and ids that only grow.
+pub fn tsp_wire(data: &[u8]) {
+    use openkeri_tsp_net::parts::{events, frames};
+    use openkeri_tsp_net::{Address, Arrival, MAX_MESSAGE};
+    let Some((kind, rest)) = data.split_first() else {
+        return;
+    };
+    match kind % 3 {
+        0 => {
+            let Some(Ok(address)) = text(rest).map(Address::parse) else {
+                return;
+            };
+            assert!(address.path.starts_with('/'));
+            assert!(address.host.bytes().all(|b| b.is_ascii_graphic()));
+            assert!(address.path.bytes().all(|b| b.is_ascii_graphic()));
+            assert_eq!(Address::parse(&address.to_string()), Ok(address));
+        }
+        1 => {
+            let (read, fault) = frames(rest);
+            let mut again = Vec::new();
+            for frame in &read {
+                assert!(!frame.is_empty() && frame.len() <= MAX_MESSAGE);
+                again.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+                again.extend_from_slice(frame);
+            }
+            assert!(rest.starts_with(&again), "read what was not sent");
+            assert_eq!(fault.is_none(), again.len() == rest.len());
+        }
+        _ => {
+            let Some((cut, stream)) = rest.split_first() else {
+                return;
+            };
+            let after = (cut % 2 == 1).then_some(u64::from(*cut));
+            let whole = events(&[stream], after);
+            let at = usize::from(*cut).min(stream.len());
+            assert_eq!(events(&[&stream[..at], &stream[at..]], after), whole);
+            assert!(whole.1.is_none(), "a short stream has no line too long");
+            let mut last = after;
+            for arrival in whole.0 {
+                if let Arrival::Message { bytes, id, .. } = arrival {
+                    assert!(!bytes.is_empty());
+                    if let Some(id) = id {
+                        assert!(last.is_none_or(|last| id > last));
+                        last = Some(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Seeds for [`tsp_wire`]: addresses of each scheme, frames whole and cut short, and events
+/// with each kind of line.
+pub fn tsp_wire_seeds() -> Vec<Vec<u8>> {
+    let mut seeds: Vec<Vec<u8>> = Vec::new();
+    for address in [
+        "tcp://example.com:4000",
+        "tls://127.0.0.1:1",
+        "http://example.com/transport/did:peer:4zQm?x=1",
+        "https://[::1]:8443/a",
+        "http://user@example.com/",
+    ] {
+        seeds.push([&[0u8][..], address.as_bytes()].concat());
+    }
+    for frames in [
+        &b"\x00\x00\x00\x03abc\x00\x00\x00\x02de"[..],
+        b"\x00\x00\x00\x05he",
+        b"\x00\x00\x00\x00",
+        b"\x00\x80\x00\x01x",
+    ] {
+        seeds.push([&[1u8][..], frames].concat());
+    }
+    for (cut, events) in [
+        (
+            0u8,
+            &b": keep-alive\n\nretry: 1000\nid: 1\ndata: aGVsbG8\n\n"[..],
+        ),
+        (9, b"id:2\r\ndata:d29ybGQ\r\n\r\nid: 2\ndata: d29ybGQ\n\n"),
+        (3, b"id: 3\ndata: aGVs\ndata: bG8\n\nid: x\rdata: AAEC\r\r"),
+        (4, b"id: 5\ndata: aGVsbG8=\n\ndata\n\ndata: _-8"),
+    ] {
+        seeds.push([&[2u8, cut][..], events].concat());
+    }
     seeds
 }

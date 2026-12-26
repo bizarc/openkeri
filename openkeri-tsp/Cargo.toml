@@ -9,7 +9,7 @@ repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "tsp", "cesr", "hpke", "messaging"]
 categories = ["authentication", "cryptography"]
-exclude = ["tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs", "tests/tsp_sdk_pq.rs", "tests/pq.rs"]
+exclude = ["FOLLOW-UPS.md", "tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs", "tests/tsp_sdk_pq.rs", "tests/pq.rs"]
 
 [features]
 # An experiment, off by default, and outside the version guarantees: the post-quantum suite of

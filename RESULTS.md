@@ -81,13 +81,48 @@ added `cipher::seal_base`, `open_base`, `encrypt_hpke` and `decrypt_hpke` (featu
 
 ### Limits
 
-- One suite, to X25519 keys. The protocol's second suite (MLKEM768-X25519) is not built, and neither
-  are the other modes and suites of RFC 9180.
+- One suite, to X25519 keys. The protocol's second suite (MLKEM768-X25519) is an experiment behind a
+  flag, below. The other modes and suites of RFC 9180 are not built.
 - CESR names no suite for these codes. The suite is the Trust Spanning Protocol's, so a cipher that
   another program made with another suite under the same codes is refused here.
 - The protocol's vector was checked for the cipher alone: its envelope and its signature are not
   read by this crate.
 - The construction is the crate `hpke`'s. Its timing was not measured here.
+
+### The hybrid KEM, an experiment behind a flag
+
+**Result: with the flag, a cipher sealed to a key of MLKEM768-X25519 opens with the seed of that key,
+and with nothing else.** 25 December 2026, with rustc 1.98.0, on the change that added
+`cipher::seal_base_hybrid`, `open_base_hybrid`, `hybrid_public_from_seed` and `is_hybrid_public`
+(feature `ml-kem` with `--cfg openkeri_unstable`; roadmap row K27). The commands below are run with
+`RUSTFLAGS="--cfg openkeri_unstable"` and `--features ml-dsa,ml-kem`.
+
+| Check | Result | Command |
+|---|---|---|
+| A cipher of an empty plaintext, of one byte and of 1,000 bytes | each is the encapsulated key of 1,120 bytes, the plaintext's length and a tag of 16, and opens to the plaintext | `cargo test --test ml_kem a_cipher_opens` |
+| The same 64 bytes twice, and one bit changed in each half of them | the same cipher, and another encapsulation for each half | `cargo test --test ml_kem the_same_bytes` |
+| Another seed, other `info`, other associated data | none opens | `cargo test --test ml_kem a_cipher_does_not_open` |
+| One bit changed in the ML-KEM ciphertext, in the X25519 share, in the ciphertext and in the tag; a cipher cut short | none opens | `cargo test --test ml_kem a_changed_or_short` |
+| An X25519 share of zeros, which gives a shared secret of zeros with any key | refused | `cargo test --test ml_kem an_x25519_share` |
+| A public key one byte short, one byte long, empty, and with a coefficient out of range | each refused | `cargo test --test ml_kem a_public_key` |
+| Generated inputs, 64 cases each: any seed, 64 bytes, `info`, associated data and plaintext; any one bit of a cipher changed | each opens to the plaintext that went in, and no changed cipher opens | `cargo test --test ml_kem any_` |
+| The protocol's own vector: a seed with its public key, and a cipher that opens with that seed | the key is made again and the cipher opens | `cargo test -p openkeri-tsp --features pq --test pq`, in [openkeri-tsp's results](openkeri-tsp/RESULTS.md#the-post-quantum-suite-an-experiment-behind-a-flag) |
+| The crate's whole suite with both experiments built | 1,003 tests pass, none fail, 11 are ignored (they need a tool or a file that CI gives them) | `cargo test --features ml-dsa,ml-kem` |
+| A build without the flag | the functions are absent, and the crates `ml-kem` and `x-wing` are not built, whatever features it asks for | `cargo tree --features ml-kem -i x-wing`, which finds nothing |
+
+#### Limits
+
+- **The KEM's HPKE entry is an Internet-Draft** (KEM id `0x647a`). It may change before it is an RFC, and
+  a change is not a breaking change of this crate.
+- **No known answer from outside for an encapsulation.** The draft's test vectors were not run here: the
+  crate `hpke` runs them in its own tests. One cipher is pinned by its digest, which shows a change of
+  the libraries and nothing more. The exchange with `tsp_sdk` is in openkeri-tsp's results.
+- **No CESR code exists for a key of this KEM.** Keys are bytes here: 1,216 for a public key, 32 for
+  the seed that is the private key.
+- **Opening refuses an X25519 share that contributes nothing**, which the KEM's draft does not require.
+- **The crates `ml-kem` and `x-wing` were never independently audited**, by their READMEs. Their timing
+  was not measured here.
+- The JSON interface, the WebAssembly export and the language packages do not have the experiment.
 
 ## Leaving for another wallet
 

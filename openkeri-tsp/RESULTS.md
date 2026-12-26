@@ -23,7 +23,7 @@ the file the reference implementation generates them into ([`tests/data/README.m
 | The five relationship messages: an invite under each cipher, a referral, an accept, a decline | made again from the keys, the nonce and the 32 bytes of the one-time key, each is the appendix's message byte for byte. Read, each gives the digest, the nonce and the new identifier the file gives, and the referral's signature verifies under the new identifier's keys | the same |
 | The nested and the routed message | made again from the keys and the two one-time keys of each, the outer one and the inner one, each is the appendix's message byte for byte. Read, the nested one has no hops and the routed one the hop the file gives, and the inner message of each verifies under its own sender and opens to the bytes the file gives | the same |
 | The seven of those ten that are not application messages | the type is named and `Payload::application` refuses it | the same |
-| The message and the two identifiers with ML-DSA-65 and MLKEM768-X25519 keys | refused: those algorithms are not built | the same |
+| The message and the two identifiers with ML-DSA-65 and MLKEM768-X25519 keys | refused in an ordinary build, which does not have those algorithms. With the experiment built they are read: [the post-quantum suite](#the-post-quantum-suite-an-experiment-behind-a-flag) | the same |
 
 ### Limits
 
@@ -169,11 +169,69 @@ make, and on any change to the table.
 | `tsp_payload`, fixed, 61 seconds under libFuzzer, from the seeds | 67,845 runs, no finding | the same workflow, at commit `6519bfa` |
 | `tsp_hop`, its first run: 61 seconds under libFuzzer, from the seeds | 31,989 runs, no finding | the same workflow, at commit `68997ff` |
 
+## The post-quantum suite, an experiment behind a flag
+
+**Result: with the flag, the two identifiers and the message of Appendix A that have post-quantum keys
+resolve, verify and open, and messages of the suite cross both ways with `tsp_sdk`. Without the flag, every
+build refuses them.** 25 December 2026, with rustc 1.98.0 on macOS, on the change that added the module `pq`
+(feature `pq` with `--cfg openkeri_unstable`; roadmap row K27). The commands below are run with
+`RUSTFLAGS="--cfg openkeri_unstable"` and `--features pq`.
+
+| Check | Result | Command |
+|---|---|---|
+| The two identifiers of Appendix A with an ML-DSA-65 key and a key of the hybrid KEM | each resolves to the keys the file gives; the seed in the file gives the encryption key in the file, a known answer for the KEM's key generation; and the same keys and endpoint give the same `did:peer:4`, document and all | `cargo test -p openkeri-tsp --test pq the_identifiers` |
+| The message of Appendix A between them (`direct-hpke-base-pq`) | the ML-DSA-65 signature verifies, the cipher opens with the receiver's seed, and the payload under it is the one the file gives. It does not open with another seed | `cargo test -p openkeri-tsp --test pq the_message` |
+| Messages between two identifiers of the suite, and between one of them and one with Ed25519 and X25519 keys, each way: sealed, and signed only | each opens; the signature is of the sender's kind and the KEM of the receiver's; the same 32 bytes give the same message | `cargo test -p openkeri-tsp --test pq messages_cross` |
+| A relationship formed and used, a nested message, and an invite routed through an intermediary, all between identifiers of the suite | each is taken as with the other keys | `cargo test -p openkeri-tsp --test pq a_relationship` |
+| The signature: twice in its group, beside a signature with an index, one character changed, another key's, the other algorithm's under each kind of key, and under the indexed code that pull request 88 proposes | each refused | `cargo test -p openkeri-tsp --test pq an_ml_dsa_signature` |
+| The keys: an ML-DSA-65 key among several, a hybrid key of another length or out of range, a private key that is not a seed of 32 bytes | each refused | `cargo test -p openkeri-tsp --test pq keys_are_held` |
+| The KEM: a sealed box to a hybrid key, made or received; an X25519 cipher to the holder of a hybrid key and the reverse | each refused | `cargo test -p openkeri-tsp --test pq the_kem` |
+| The cipher: one character changed in the encapsulated key, in the ciphertext and in the tag, each signed anew; the same cipher under another receiver in the envelope | none opens | `cargo test -p openkeri-tsp --test pq a_changed_cipher` |
+| A `did:peer:4`: either key of either kind; a key of the right prefix and the wrong size; the multicodec table's own code for ML-DSA-65; the two prefixes exchanged | read, and each of the last three refused | `cargo test -p openkeri-tsp --test pq a_did_peer` |
+| A KERI identifier whose log has an ML-DSA-65 key | refused | `cargo test -p openkeri-tsp --test pq a_keri_identifier` |
+| Generated inputs, 24 cases each: any body, padding, one-time bytes and pair of parties; any one bit of a message changed | each message opens to the bytes that went in, and no changed message opens | `cargo test -p openkeri-tsp --test pq any_` |
+| The crate's whole suite with the experiment built | 96 tests pass, none fail, 6 are ignored (the five exchanges with `tsp_sdk`, which need its files, and the example of the guide's section on the suite, which an ordinary build cannot compile) | `cargo test -p openkeri-tsp --features pq` |
+| The fuzz crate with the experiment built: its 14 tests, among them `tsp_message` on the messages and the long form of a second world with these keys, and on changed copies | pass | `cargo test --manifest-path fuzz/Cargo.toml --features pq` |
+| `tsp_sdk` at commit `2b70806`, both ways. Each side made its own identifiers and gave the other their long forms. This crate to `tsp_sdk`: three sealed messages between identifiers of the suite, one of them empty, a signed one, one with an ML-DSA-65 signature to an X25519 key, and one with an Ed25519 signature to a hybrid key. `tsp_sdk` to this crate: one of each of those four kinds | each side resolved the other's identifiers and read every message of the other: 5 and 4 | `tools/tsp/pq.rs` inside a checkout of `tsp_sdk`, and `cargo test -p openkeri-tsp --features pq --test tsp_sdk_pq -- --ignored`; the `tsp` job of CI runs both on each change |
+| An ordinary build | the two identifiers are refused as having no Ed25519 key, and the message as signed under a code that is not read | `cargo test -p openkeri-tsp --test vectors` |
+
+### Limits
+
+- **The code is provisional in the text itself.** `1AAQ` and its place in the signature group may change:
+  pull request 88 of the protocol's repository, open on 25 December 2026, would move the signature to a code
+  with an index. keripy's table gives `1AAQ` to another primitive. The KEM's HPKE entry is an
+  Internet-Draft. A message of the suite is read by this crate with the flag and by `tsp_sdk` at that
+  commit, and that is all that was shown.
+- **The appendix's message was read, not made again.** The file gives no randomness for its encapsulation, and
+  its signing key is in an expanded form that openkeri does not import: a signer here is made from a seed.
+- **No known answer from outside for an encapsulation.** The test vectors of the KEM's draft were not run
+  here; the crate `hpke` runs them in its own tests. What was shown is that `tsp_sdk` opens what this crate
+  seals, and the reverse.
+- **`tsp_sdk` rests on the same crates**: `hpke` (0.14 there, 0.15 here), `x-wing`, `ml-kem` and `ml-dsa`
+  (a release candidate there). The exchange shows that the two agree on the protocol around them, and not
+  that the crates are right. For ML-DSA-65, openkeri's own results have NIST's and Wycheproof's vectors.
+- **Only direct messages were exchanged with `tsp_sdk` in this suite.** Relationships, nested and routed
+  messages with these keys were tested between two tables of this crate. Nothing in them depends on the
+  kind of key.
+- **Only `did:peer:4`.** A KERI identifier with these keys is refused, and no other method is resolved.
+- **The form of a hybrid key outside a message is this crate's own**, as are the 64 bytes of an
+  encapsulation made from the caller's 32, and the refusal of an X25519 share that contributes nothing
+  ([guide](README.md#the-post-quantum-suite-an-experiment)).
+- **The crates `ml-dsa`, `ml-kem` and `x-wing` were never independently audited**, by their READMEs. Timing
+  was not measured.
+- The exchange with `tsp_sdk` was run on macOS before the change was pushed. A libFuzzer run of
+  `tsp_message` with the suite is the `unstable` job of the `fuzz.yml` workflow, and no figure of it is
+  recorded here yet.
+
 ## Dependencies
 
 openkeri-tsp depends on `openkeri` with the features `hpke`, `sha2` and `blake2`, on `serde_json` and on `zeroize`. It
 adds no crate to the lock file: all three are in the build of `openkeri` already. It has no `unsafe` code and
 no build script.
+
+With the experiment built, `openkeri` brings in `ml-dsa` and `module-lattice`, and `hpke` brings in `ml-kem`,
+`x-wing`, `kem` and `turboshake`. No build without `--cfg openkeri_unstable` has any of the six
+([`DEPENDENCIES.md`](../DEPENDENCIES.md)).
 
 ## What was not checked
 

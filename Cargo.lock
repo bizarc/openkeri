@@ -1418,6 +1418,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkeri-tsp-net"
+version = "0.1.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "openkeri",
+ "openkeri-tsp",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "openkeri-vlei"
 version = "0.1.0"
 dependencies = [

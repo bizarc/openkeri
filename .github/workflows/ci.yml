@@ -244,6 +244,53 @@ jobs:
           python tools/ml-dsa/keripy_exchange.py make "$OPENKERI_ML_DSA_KERIPYS"
           cargo test --locked --features ml-dsa --test ml_dsa_keripy -- --ignored --nocapture this_crate_reads
 
+  # did:webs (roadmap row K28) against the reference implementation, did-webs-resolver at the
+  # release tools/webs/requirements.in names, over keripy 1.2. The reference makes an
+  # identifier and its two files, and openkeri-webs reads them; the command line publishes an
+  # identifier, and keripy and the reference read its files. The reference is behind the
+  # specification, so each side's did.json differs from the other's: both directions hold the
+  # difference to the known one and fail on any other.
+  did-webs-reference:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Every package comes by hash.
+      - name: Install the reference implementation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium23
+          pip install --require-hashes -r tools/webs/requirements.txt
+          pip show did-webs-resolver keri | grep -E "^(Name|Version):"
+
+      - name: This crate reads what the reference writes
+        run: |
+          export OPENKERI_WEBS_REFERENCE="$RUNNER_TEMP/reference"
+          python tools/webs/reference_exchange.py make "$OPENKERI_WEBS_REFERENCE"
+          cargo test --locked -p openkeri-webs --test reference -- --ignored --nocapture
+
+      - name: The reference reads what the command line publishes
+        run: |
+          cargo build --locked -p openkeri-cli
+          openkeri="$PWD/target/debug/openkeri"
+          export OPENKERI_STORE="$RUNNER_TEMP/ours.redb" OPENKERI_PASSCODE="a passcode for the exchange"
+          "$openkeri" keeper new --tier test
+          pre="$("$openkeri" id new acme --json | python -c 'import json,sys; print(json.load(sys.stdin)["pre"])')"
+          "$openkeri" registry new acme reg
+          did="did:webs:example.com:$pre"
+          "$openkeri" did webs alias acme "$did" --registry reg
+          "$openkeri" id rotate acme
+          "$openkeri" did webs publish acme "$did" --out "$RUNNER_TEMP/ours"
+          python tools/webs/reference_exchange.py check "$RUNNER_TEMP/ours" "$did"
+
   # Test plan item 6.1, the same keys everywhere. tests/same_keys.rs makes every vector in
   # tests/data/same-keys/ again, the costly Argon2id tiers too. Then the crate's WebAssembly,
   # built as the release builds it, and WebCrypto make the same keys in Node and in

@@ -1,0 +1,3 @@
+# The reference implementation of did:webs (GLEIF-IT/did-webs-resolver), at the release the
+# exchange in CI is held to, over keripy 1.2.
+did-webs-resolver==0.3.7

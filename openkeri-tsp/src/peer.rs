@@ -174,6 +174,49 @@ fn multikey(text: &str, prefix: [u8; 2], what: &str) -> Result<Vec<u8>> {
 /// The keys of a `did:peer:4` in its long form, under its short form as the identifier. The
 /// document is checked against the hash in the identifier first.
 pub fn resolve(long_form: &str) -> Result<Keys> {
+    let document = document(long_form)?;
+    let sign = multikey(
+        method(&document, "authentication")?,
+        ED25519,
+        "an Ed25519 key",
+    )?;
+    let encrypt = multikey(method(&document, "keyAgreement")?, X25519, "an X25519 key")?;
+    let keys = Keys {
+        vid: short_form(long_form)?,
+        signing: vec![cesr::encode(cesr::KEY, &sign)?],
+        threshold: Threshold::Simple(1),
+        encryption: Some(cesr::encode(cipher::PUBLIC, &encrypt)?),
+    };
+    keys.check()?;
+    Ok(keys)
+}
+
+/// The transport address of a `did:peer:4` in its long form: the `uri` of its one service
+/// of type `tsp`, which is where [`long_form`] and `tsp_sdk` write it. This is the text's
+/// resolution of an identifier to a transport address, for this kind of identifier.
+///
+/// The controller of the identifier wrote the address and nothing vouches for it: it is
+/// given as it is written, and whatever sends to it reads it first.
+pub fn endpoint(long_form: &str) -> Result<String> {
+    let document = document(long_form)?;
+    let services = document["service"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut found = services
+        .iter()
+        .filter(|s| s["type"].as_str() == Some("tsp"));
+    let (Some(service), None) = (found.next(), found.next()) else {
+        return err("a did:peer:4 has its address in exactly one service of type tsp");
+    };
+    match service["serviceEndpoint"]["uri"].as_str() {
+        Some(uri) => Ok(uri.to_string()),
+        None => err("the tsp service of the did:peer:4 has no uri"),
+    }
+}
+
+/// The document of a `did:peer:4` in its long form, checked against the hash in the
+/// identifier.
+fn document(long_form: &str) -> Result<Value> {
     if long_form.len() > LONGEST {
         return err(format!(
             "a did:peer:4 over {LONGEST} characters is not read"
@@ -192,22 +235,7 @@ pub fn resolve(long_form: &str) -> Result<Keys> {
     let Some(json) = bytes.strip_prefix(&JSON) else {
         return err("the document of the did:peer:4 is not JSON");
     };
-    let document: Value = serde_json::from_slice(json)
-        .or_else(|_| err("the document of the did:peer:4 is not JSON"))?;
-    let sign = multikey(
-        method(&document, "authentication")?,
-        ED25519,
-        "an Ed25519 key",
-    )?;
-    let encrypt = multikey(method(&document, "keyAgreement")?, X25519, "an X25519 key")?;
-    let keys = Keys {
-        vid: short_form(long_form)?,
-        signing: vec![cesr::encode(cesr::KEY, &sign)?],
-        threshold: Threshold::Simple(1),
-        encryption: Some(cesr::encode(cipher::PUBLIC, &encrypt)?),
-    };
-    keys.check()?;
-    Ok(keys)
+    serde_json::from_slice(json).or_else(|_| err("the document of the did:peer:4 is not JSON"))
 }
 
 #[cfg(test)]

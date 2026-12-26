@@ -26,8 +26,10 @@
 //!
 //! # What is not built
 //!
-//! - **No transport.** A message is bytes, and sending them is the caller's. A route is
-//!   given by the caller: finding one is not built.
+//! - **No transport.** A message is bytes here. The sibling crate `openkeri-tsp-net` sends
+//!   and receives them.
+//! - **No discovery of a route.** A route is given by the caller, or made from the reply
+//!   path of an invite. The text leaves discovery out of its scope.
 //! - **Ed25519 and X25519 only.** The text also requires ML-DSA-65 signatures and the
 //!   MLKEM768-X25519 key encapsulation. Neither is built, and an identifier with such a key is
 //!   refused.

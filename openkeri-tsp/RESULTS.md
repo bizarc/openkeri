@@ -17,7 +17,7 @@ the file the reference implementation generates them into ([`tests/data/README.m
 
 | What | Result | Command |
 |---|---|---|
-| The seven identifiers with Ed25519 and X25519 keys | each resolves to the keys the file gives, and the same keys and endpoint give the same `did:peer:4`, document and all | `cargo test -p openkeri-tsp --test vectors` |
+| The seven identifiers with Ed25519 and X25519 keys | each resolves to the keys the file gives, the address read from its document is the one the file gives, and the same keys and endpoint give the same `did:peer:4`, document and all | `cargo test -p openkeri-tsp --test vectors` |
 | The three direct messages: under the sealed box, under HPKE, signed only | made again from the keys and the 32 bytes of the one-time key, each is the appendix's message byte for byte | the same |
 | The ten messages signed with Ed25519: those three, five relationship messages, a nested and a routed message | the signature verifies, the cipher opens, and the payload is the one the file gives | the same |
 | The five relationship messages: an invite under each cipher, a referral, an accept, a decline | made again from the keys, the nonce and the 32 bytes of the one-time key, each is the appendix's message byte for byte. Read, each gives the digest, the nonce and the new identifier the file gives, and the referral's signature verifies under the new identifier's keys | the same |
@@ -62,7 +62,7 @@ repository's lock files.
 each accepted a nested relationship the other invited, and each sent the other's routed message on.** These
 rows are from the `tsp` job on Linux (`ubuntu-latest`), which passed at commit `68997ff`, and from a run on
 macOS (Apple silicon) with `tsp_sdk` built there from the same commit of `tsp_sdk`. The generic control
-message is from the run on macOS alone. The job repeats the whole
+message was exchanged in the job at commit `7799722`, and on macOS. The job repeats the whole
 exchange on each change.
 
 `tsp_sdk` names a `did:peer:4` by its long form in the invite that introduces it. The first run of the
@@ -98,9 +98,9 @@ changes one part of it, and names the reason for the refusal.
 | 12 tests of the envelope, the payload, the signature group, the receiver, the sender field and the application payload, with the form of an identifier | `cargo test -p openkeri-tsp --test refusals` |
 | 17 tests of relationships: a generic control message, which is taken only under a relationship and only sealed, read by its own reader and no other, and held to its layout; an application message before any invite, an accept that answers no invite that waits, a decline that names no digest of the relationship, a second and a replayed invite, two invites at once, a referral with and without a relationship and with a signature that does not verify, a relationship message in the clear, the layout and the digest of each message, the long form of a `did:peer:4`, and identifiers with three keys | `cargo test -p openkeri-tsp --test relationships` |
 | 6 tests of nested messages: a nested relationship formed inside one that stands and used nowhere else, the form of its invite and its accept, a nested message from a sender with no relationship, nesting inside a nested relationship down to the limit of depth and refused past it, a referral inside a nested relationship, and what an ended nested relationship leaves | `cargo test -p openkeri-tsp --test nested` |
-| 8 tests of routed messages: a relationship formed over a route of two intermediaries and answered over the reply path, a nested relationship over a route that the intermediaries cannot read, one intermediary for both ends, the form of a route, an intermediary that sends on only to a neighbour and keeps nothing, a destination that verifies the inner sender itself, whoever its intermediary is, the layout of a hop list, and a referral with a reply path | `cargo test -p openkeri-tsp --test routed` |
+| 9 tests of routed messages: a relationship formed over a route of two intermediaries and answered over the way back, which is made from the reply path and refused where no path is kept or no hop of ours is given, a nested relationship over a route that the intermediaries cannot read, one intermediary for both ends, the form of a route, with an identifier twice, the identifier it starts from, and the destination before its end each refused, an intermediary that invites a public next hop and then sends on, an intermediary that sends on only to a neighbour and keeps nothing, a destination that verifies the inner sender itself, whoever its intermediary is, the layout of a hop list, and a referral with a reply path | `cargo test -p openkeri-tsp --test routed` |
 | 7 tests with a KERI identifier of three keys under a weighted threshold: any two sign, one alone is refused by sender and by receiver, a rotation changes the keys that sign and the key that opens | `cargo test -p openkeri-tsp --test keri` |
-| 4 tests of `did:peer:4`: the hash, the size, and which documents are read | `cargo test -p openkeri-tsp --test peer` |
+| 5 tests of `did:peer:4`: the hash, the size, which documents are read, and the transport address, which is the `uri` of exactly one service of type `tsp` | `cargo test -p openkeri-tsp --test peer` |
 | 2 tests inside the crate of base58 and of what follows the hash | `cargo test -p openkeri-tsp --lib` |
 | The five examples of the guide, built and run | `cargo test -p openkeri-tsp --doc` |
 
@@ -145,7 +145,7 @@ again while it stands, is verified and changes nothing.
 ## Fuzzing
 
 The fuzz target `tsp_message` reads its input as a message in bytes and in text, as an identifier and as a
-`did:peer:4`. It stops on a panic, and on a message that opens and that its world did not sign: it counts the
+`did:peer:4`, for its keys and for its transport address. It stops on a panic, and on a message that opens and that its world did not sign: it counts the
 signed part from the end of the input itself, and compares it byte for byte with the nine messages the world
 made, five of them relationship messages ([`fuzz/README.md`](../fuzz/README.md)).
 

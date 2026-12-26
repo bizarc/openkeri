@@ -316,8 +316,43 @@ fn a_relationship_is_formed_over_a_route_and_answered_over_the_reply_path() {
             .route(&accept, via, &w.q1.keys, 0, Suite::Hpke, &[8; 32])
     });
     refused(early, "no route is set from");
-    let way = [vids(&[&w.q1]), reply_path].concat();
-    w.bob.set_route(&b2, &a2, &w.b1.keys.vid, &way).unwrap();
+    // The way back is his own hops and then the path she gave. With none of his own, or
+    // from a pair whose invite gave no path, no route is set.
+    let own = vids(&[&w.q1]);
+    refused(
+        w.bob.set_route_back(&b2, &a2, &w.b1.keys.vid, &[]),
+        "starts with an intermediary of ours",
+    );
+    refused(
+        w.bob
+            .set_route_back(&w.b1.keys.vid, &w.q1.keys.vid, &w.b1.keys.vid, &own),
+        "gave a reply path that is still kept",
+    );
+    let asked = w.bob.records.clone();
+    w.bob
+        .set_route_back(&b2, &a2, &w.b1.keys.vid, &own)
+        .unwrap();
+    let way = [own, reply_path].concat();
+    let set = Path::Routed {
+        via: w.b1.keys.vid.clone(),
+        hops: way.clone(),
+    };
+    assert_eq!(w.bob.records.path(&b2, &a2).unwrap(), Some(set));
+    // The route is set, so the reply path is no longer kept apart.
+    refused(
+        w.bob
+            .set_route_back(&b2, &a2, &w.b1.keys.vid, &vids(&[&w.q1])),
+        "gave a reply path that is still kept",
+    );
+    // A hop of his own that the path names again is refused, and the path stays kept.
+    let mut again = Ends {
+        records: asked.clone(),
+    };
+    refused(
+        again.set_route_back(&b2, &a2, &w.b1.keys.vid, &vids(&[&w.q1, &w.p0])),
+        "a route names no identifier twice",
+    );
+    assert_eq!(again.records, asked);
     let message = as_sender(&w.b1, |via| {
         w.bob
             .route(&accept, via, &w.q1.keys, 0, Suite::Hpke, &[8; 32])
@@ -531,12 +566,17 @@ fn a_route_is_held_to_its_form_and_to_the_relationship_with_its_first_hop() {
     let short = "a route is an intermediary and the identifier by which the destination is known";
     refused(w.alice.set_route(&a2, &b2, &via, &[]), short);
     refused(w.alice.set_route(&a2, &b2, &via, &vids(&[&w.p1])), short);
-    let long_way = [vids(&[&w.p1]), vec![w.q0.keys.vid.clone(); MAX_HOPS + 1]].concat();
+    let others = |n: usize| -> Vec<Vid> {
+        (0..n)
+            .map(|i| party(100 + i as u8).keys.vid.clone())
+            .collect()
+    };
+    let long_way = [vids(&[&w.p1]), others(MAX_HOPS + 1)].concat();
     refused(
         w.alice.set_route(&a2, &b2, &via, &long_way),
         "a route has at most 16 identifiers after the first intermediary",
     );
-    let longest = [vids(&[&w.p1]), vec![w.q0.keys.vid.clone(); MAX_HOPS]].concat();
+    let longest = [vids(&[&w.p1]), others(MAX_HOPS)].concat();
     assert!(w.alice.set_route(&a2, &b2, &via, &longest).is_ok());
     w.alice.records = held.clone();
     // The first hop is one that `via` has a relationship with.
@@ -549,6 +589,32 @@ fn a_route_is_held_to_its_form_and_to_the_relationship_with_its_first_hop() {
         "has not invited",
     );
     assert_eq!(w.alice.records, held);
+
+    // A route may come from outside, where nothing vouches for it. One that goes in a
+    // circle or back to us is not taken: no identifier twice, none of ours, and the
+    // destination nowhere but last.
+    for (hops, why) in [
+        (
+            vids(&[&w.p1, &w.q0, &w.p1, &w.b1]),
+            "a route names no identifier twice",
+        ),
+        (
+            vids(&[&w.p1, &w.q0, &w.q0]),
+            "a route names no identifier twice",
+        ),
+        (vids(&[&w.p1, &w.a2, &w.b1]), "which is ours"),
+        (vids(&[&w.p1, &w.a1, &w.b1]), "which is ours"),
+        (vids(&[&w.p1, &w.b2, &w.b1]), "names it before its end"),
+    ] {
+        refused(w.alice.set_route(&a2, &b2, &via, &hops), why);
+        assert_eq!(w.alice.records, held);
+    }
+    // The destination may be the last hop: the identifier its intermediary knows it by.
+    assert!(w
+        .alice
+        .set_route(&a2, &b2, &via, &vids(&[&w.p1, &w.q0, &w.b2]))
+        .is_ok());
+    w.alice.records = held.clone();
 
     // A routed message goes from the identifier and to the intermediary the route names.
     w.alice
@@ -903,4 +969,84 @@ fn a_referral_may_ask_for_its_accept_over_a_reply_path() {
     };
     assert_eq!(reply_path, back);
     referral.verify(&a2.keys).unwrap();
+}
+
+#[test]
+fn an_intermediary_forms_a_relationship_with_a_public_next_hop_and_then_sends_on() {
+    // P and Q are not neighbours yet. Alice is P's, and Bob is Q's.
+    let (a1, p0, p1) = (party(1), party(10), party(11));
+    let (q0, q1, b1) = (party(20), party(21), party(3));
+    let (a2, b2) = (party(2), party(4));
+    let (mut alice, mut p) = (Ends::default(), Ends::default());
+    let (mut q, mut bob) = (Ends::default(), Ends::default());
+    relate(&mut alice, &a1, &mut p, &p1);
+    relate(&mut q, &q1, &mut bob, &b1);
+
+    let inner = as_sender(&a2, |from| {
+        seal(from, &b2.keys, b"end to end", 0, Suite::Hpke, &[5; 32])
+    })
+    .unwrap();
+    let message = as_sender(&a1, |from| {
+        route(
+            from,
+            &p1.keys,
+            &vids(&[&q0, &b1]),
+            &inner,
+            0,
+            Suite::Hpke,
+            &[6; 32],
+        )
+    })
+    .unwrap();
+    let forward = forwarded(take(&mut p, &message, &a1, &p1));
+    assert_eq!(forward.next, q0.keys.vid);
+
+    // P has no relationship with the next hop, so nothing goes on yet.
+    assert!(!p.sends_to(&p0.keys.vid, &q0.keys.vid).unwrap());
+    let early = as_sender(&p0, |from| {
+        p.forward(&forward, from, &q0.keys, 0, Suite::Hpke, &[7; 32])
+    });
+    refused(early, "has not invited");
+    // Q takes no routed message from a sender it has no relationship with either.
+    let unknown = as_sender(&p0, |from| {
+        route(
+            from,
+            &q0.keys,
+            &vids(&[&b1]),
+            &inner,
+            0,
+            Suite::Hpke,
+            &[7; 32],
+        )
+    })
+    .unwrap();
+    refused(take(&mut q, &unknown, &p0, &q0), "has no relationship to");
+
+    // The next hop is public: P resolves it and invites it, as any relationship is formed.
+    // The one direction is enough to send the message on.
+    let invite = as_sender(&p0, |from| {
+        p.invite(from, &q0.keys, &[8; 16], 0, Suite::Hpke, &[8; 32])
+    })
+    .unwrap();
+    assert!(matches!(
+        take(&mut q, &invite, &p0, &q0).unwrap(),
+        Event::Invited { .. }
+    ));
+    assert!(p.sends_to(&p0.keys.vid, &q0.keys.vid).unwrap());
+    // Not the other way: Q has not invited P.
+    assert!(!q.sends_to(&q0.keys.vid, &p0.keys.vid).unwrap());
+    let on = as_sender(&p0, |from| {
+        p.forward(&forward, from, &q0.keys, 0, Suite::Hpke, &[9; 32])
+    })
+    .unwrap();
+
+    // Q sends it on to Bob, who finds Alice's message in it.
+    let forward = forwarded(take(&mut q, &on, &p0, &q0));
+    assert_eq!((&forward.next, forward.hops.len()), (&b1.keys.vid, 0));
+    let last = as_sender(&q1, |from| {
+        q.forward(&forward, from, &b1.keys, 0, Suite::Hpke, &[10; 32])
+    })
+    .unwrap();
+    let nested = arrived(take(&mut bob, &last, &q1, &b1));
+    assert_eq!(nested.bytes(), &inner[..]);
 }

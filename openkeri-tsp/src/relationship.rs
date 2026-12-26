@@ -738,7 +738,13 @@ impl<R: Relationships> Table<R> {
     ///
     /// Where their invite asked for answers over a reply path
     /// ([`Event::Invited`]), `hops` is the first hop of our choice, any more of ours, and
-    /// then that path.
+    /// then that path: [`Table::set_route_back`] puts the two together.
+    ///
+    /// A route may come from outside the protocol, where nothing vouches for it. The table
+    /// takes none that names an identifier twice, that names `local` or `via` as a hop, or
+    /// that names `remote` anywhere but last: such a route goes in a circle or back to us.
+    /// This is this crate's own rule. The text asks only that what came out of band is not
+    /// taken for what it appears to be.
     pub fn set_route(&mut self, local: &Vid, remote: &Vid, via: &Vid, hops: &[Vid]) -> Result<()> {
         if hops.len() < 2 {
             return err(
@@ -749,6 +755,23 @@ impl<R: Relationships> Table<R> {
             return err(format!(
                 "a route has at most {MAX_HOPS} identifiers after the first intermediary"
             ));
+        }
+        for (at, hop) in hops.iter().enumerate() {
+            if hops[..at].contains(hop) {
+                return err(format!(
+                    "a route names no identifier twice, and this one names {hop} twice"
+                ));
+            }
+            if hop == local || hop == via {
+                return err(format!(
+                    "a route goes away from us, and this one names {hop}, which is ours"
+                ));
+            }
+            if hop == remote && at + 1 != hops.len() {
+                return err(format!(
+                    "{remote} is the destination, and this route names it before its end"
+                ));
+            }
         }
         if let (Some(_), Some(Path::Nested { .. })) = (
             self.records.state(local, remote)?,
@@ -764,6 +787,41 @@ impl<R: Relationships> Table<R> {
             hops: hops.to_vec(),
         };
         self.records.set_path(local, remote, Some(path))
+    }
+
+    /// Sets the route from `local` to `remote` from the reply path of their invite, which
+    /// the table has kept: `ours`, the first intermediary and any more hops of our choice,
+    /// and then that path. The text has the one who answers put its own hops before the path
+    /// the invite gave. The whole is held to the rules of [`Table::set_route`], and where it
+    /// is refused the reply path stays kept.
+    pub fn set_route_back(
+        &mut self,
+        local: &Vid,
+        remote: &Vid,
+        via: &Vid,
+        ours: &[Vid],
+    ) -> Result<()> {
+        let Some(Path::Reply { hops }) = self.records.path(local, remote)? else {
+            return err(format!(
+                "no invite of {remote} to {local} gave a reply path that is still kept"
+            ));
+        };
+        if ours.is_empty() {
+            return err("the way back starts with an intermediary of ours, and none is given");
+        }
+        self.set_route(local, remote, via, &[ours, &hops[..]].concat())
+    }
+
+    /// Whether `local`, ours, may send to `remote`: our invite to them is out, answered or
+    /// not. It is what [`Table::forward`] asks of the next hop. Where an intermediary has no
+    /// such relationship and the next hop is public, the text has it resolve that identifier
+    /// and form the relationship as any other is formed, with [`Table::invite`], and then
+    /// send the message on.
+    pub fn sends_to(&self, local: &Vid, remote: &Vid) -> Result<bool> {
+        Ok(matches!(
+            self.records.state(local, remote)?,
+            Some(State::Invited { .. }) | Some(State::Both { .. })
+        ))
     }
 
     /// A routed message around `inner`, a whole message for a destination that

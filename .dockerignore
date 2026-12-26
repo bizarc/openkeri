@@ -11,6 +11,7 @@
 !openkeri-serve
 !openkeri-store
 !openkeri-tsp
+!openkeri-tsp-net
 !openkeri-vlei
 !tools/stress
 !tools/timing

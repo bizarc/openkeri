@@ -30,9 +30,10 @@
 //!   and receives them.
 //! - **No discovery of a route.** A route is given by the caller, or made from the reply
 //!   path of an invite. The text leaves discovery out of its scope.
-//! - **Ed25519 and X25519 only.** The text also requires ML-DSA-65 signatures and the
-//!   MLKEM768-X25519 key encapsulation. Neither is built, and an identifier with such a key is
-//!   refused.
+//! - **Ed25519 and X25519 only, in an ordinary build.** The text also requires ML-DSA-65
+//!   signatures and the MLKEM768-X25519 key encapsulation. Both are an experiment: the module
+//!   `pq`, which exists only in a build given the feature `pq` and `--cfg openkeri_unstable`.
+//!   In every other build an identifier with such a key is refused.
 //!
 //! # What is this crate's own
 //!
@@ -49,6 +50,8 @@ mod hop;
 pub mod keri;
 mod message;
 pub mod peer;
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+pub mod pq;
 mod relationship;
 mod vid;
 

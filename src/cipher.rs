@@ -173,13 +173,13 @@ pub fn decrypt(cipher: &str, private: &str) -> Result<Zeroizing<Vec<u8>>> {
 /// The caller's 32 bytes as the generator HPKE draws the encapsulation's keying material from
 /// (`ikmE` in RFC 9180). `drawn` counts what was asked for: sealing refuses unless it is 32.
 #[cfg(feature = "hpke")]
-struct OnceIkm {
-    bytes: Zeroizing<[u8; 32]>,
+struct OnceIkm<const N: usize = 32> {
+    bytes: Zeroizing<[u8; N]>,
     drawn: usize,
 }
 
 #[cfg(feature = "hpke")]
-impl hpke::rand_core::TryRng for OnceIkm {
+impl<const N: usize> hpke::rand_core::TryRng for OnceIkm<N> {
     type Error = std::convert::Infallible;
     fn try_next_u32(&mut self) -> std::result::Result<u32, Self::Error> {
         let mut b = [0u8; 4];
@@ -193,7 +193,7 @@ impl hpke::rand_core::TryRng for OnceIkm {
     }
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), Self::Error> {
         for slot in dest.iter_mut() {
-            *slot = self.bytes[self.drawn % 32];
+            *slot = self.bytes[self.drawn % N];
             self.drawn += 1;
         }
         Ok(())
@@ -201,7 +201,7 @@ impl hpke::rand_core::TryRng for OnceIkm {
 }
 
 #[cfg(feature = "hpke")]
-impl hpke::rand_core::TryCryptoRng for OnceIkm {}
+impl<const N: usize> hpke::rand_core::TryCryptoRng for OnceIkm<N> {}
 
 #[cfg(feature = "hpke")]
 type HpkeKem = hpke::kem::X25519HkdfSha256;
@@ -274,6 +274,105 @@ pub fn open_base(
     let enc = <HpkeKem as hpke::Kem>::EncappedKey::from_bytes(enc)
         .or_else(|_| err("the bytes are not an encapsulated key"))?;
     hpke::single_shot_open::<HpkeAead, HpkeKdf, HpkeKem>(
+        &hpke::OpModeR::Base,
+        &key,
+        &enc,
+        info,
+        ct,
+        aad,
+    )
+    .map(Zeroizing::new)
+    .or_else(|_| err("the cipher does not open with this key, info and associated data"))
+}
+
+/// The hybrid KEM MLKEM768-X25519 (X-Wing; HPKE KEM id `0x647a`), with the check that the
+/// X25519 part contributed to the shared secret.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+type HybridKem = hpke::kem::XWingRejectNonContrib;
+
+/// The sizes of a hybrid KEM's public key and of its encapsulated key, in bytes. Its private
+/// key is a seed of 32 bytes.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub const HYBRID_PUBLIC: usize = 1216;
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub const HYBRID_ENC: usize = 1120;
+
+/// The public key of the hybrid KEM whose private key is this seed: 1,216 bytes. No CESR code
+/// exists for either key, so both are bytes here.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub fn hybrid_public_from_seed(seed: &[u8; 32]) -> Result<Vec<u8>> {
+    use hpke::{Deserializable as _, Kem as _, Serializable as _};
+    let key = <HybridKem as hpke::Kem>::PrivateKey::from_bytes(seed)
+        .or_else(|_| err("the bytes are not the seed of a hybrid KEM key"))?;
+    Ok(HybridKem::sk_to_pk(&key).to_bytes().to_vec())
+}
+
+/// Whether the bytes are a public key of the hybrid KEM: 1,216 bytes whose ML-KEM part is in
+/// range.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub fn is_hybrid_public(public: &[u8]) -> bool {
+    use hpke::Deserializable as _;
+    <HybridKem as hpke::Kem>::PublicKey::from_bytes(public).is_ok()
+}
+
+/// HPKE's `SealBase` to a public key of the hybrid KEM MLKEM768-X25519, with HKDF-SHA256 and
+/// ChaCha20Poly1305 as in [`seal_base`]: the encapsulated key (1,120 bytes) and then the
+/// ciphertext with its tag. `once` is 64 bytes never used before: the randomness of the
+/// encapsulation, half for each part of the KEM.
+///
+/// Part of an experiment: built only with the feature `ml-kem` and `--cfg openkeri_unstable`,
+/// and outside the version guarantees.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub fn seal_base_hybrid(
+    public: &[u8],
+    info: &[u8],
+    aad: &[u8],
+    plain: &[u8],
+    once: &[u8; 64],
+) -> Result<Vec<u8>> {
+    use hpke::{Deserializable as _, Serializable as _};
+    let key = <HybridKem as hpke::Kem>::PublicKey::from_bytes(public)
+        .or_else(|_| err("the bytes are not a public key of the hybrid KEM: 1,216 bytes"))?;
+    let mut randomness = OnceIkm::<64> {
+        bytes: Zeroizing::new(*once),
+        drawn: 0,
+    };
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<HpkeAead, HpkeKdf, HybridKem>(
+        &hpke::OpModeS::Base,
+        &key,
+        info,
+        plain,
+        aad,
+        &mut randomness,
+    )
+    .or_else(|_| err("the plaintext could not be sealed to this key"))?;
+    if randomness.drawn != 64 {
+        return err("the encapsulation did not draw the 64 bytes once");
+    }
+    let mut sealed = enc.to_bytes().to_vec();
+    sealed.extend_from_slice(&ct);
+    Ok(sealed)
+}
+
+/// HPKE's `OpenBase` with the seed of a hybrid KEM key: the plaintext of what
+/// [`seal_base_hybrid`] made, under the same `info` and `aad`. It is wiped when dropped.
+#[cfg(all(openkeri_unstable, feature = "ml-kem"))]
+pub fn open_base_hybrid(
+    seed: &[u8; 32],
+    info: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    use hpke::Deserializable as _;
+    if sealed.len() < HYBRID_ENC + HPKE_TAG {
+        return err("a hybrid HPKE cipher is at least an encapsulated key and a tag: 1,136 bytes");
+    }
+    let key = <HybridKem as hpke::Kem>::PrivateKey::from_bytes(seed)
+        .or_else(|_| err("the bytes are not the seed of a hybrid KEM key"))?;
+    let (enc, ct) = sealed.split_at(HYBRID_ENC);
+    let enc = <HybridKem as hpke::Kem>::EncappedKey::from_bytes(enc)
+        .or_else(|_| err("the bytes are not an encapsulated key"))?;
+    hpke::single_shot_open::<HpkeAead, HpkeKdf, HybridKem>(
         &hpke::OpModeR::Base,
         &key,
         &enc,

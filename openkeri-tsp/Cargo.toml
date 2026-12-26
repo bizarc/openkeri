@@ -9,7 +9,17 @@ repository = "https://github.com/bizarc/openkeri"
 readme = "README.md"
 keywords = ["keri", "tsp", "cesr", "hpke", "messaging"]
 categories = ["authentication", "cryptography"]
-exclude = ["tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs"]
+exclude = ["tests/data/", "tests/vectors.rs", "tests/tsp_sdk.rs", "tests/tsp_sdk_pq.rs", "tests/pq.rs"]
+
+[features]
+# An experiment, off by default, and outside the version guarantees: the post-quantum suite of
+# the protocol, ML-DSA-65 signatures and HPKE with the hybrid KEM MLKEM768-X25519, for
+# did:peer:4. The feature alone changes nothing: the build must also be given
+# `--cfg openkeri_unstable`, which only whoever builds the final program can give.
+pq = ["openkeri/ml-dsa", "openkeri/ml-kem"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(openkeri_unstable)'] }
 
 [dependencies]
 openkeri = { path = "..", version = "0.14.4", default-features = false, features = ["hpke", "sha2", "blake2"] }

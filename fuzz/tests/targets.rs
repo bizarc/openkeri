@@ -228,6 +228,32 @@ fn the_tsp_target_takes_the_world_s_messages_and_nothing_opens_that_alice_did_no
     }
 }
 
+/// With the post-quantum suite built: the target takes that world's messages and its long
+/// form, and a changed byte anywhere opens nothing.
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+#[test]
+fn the_tsp_target_takes_the_post_quantum_world_s_messages() {
+    use openkeri_tsp::{peer, Message};
+    let world = targets::tsp_pq_world();
+    assert_eq!(peer::resolve(&world.long_form).unwrap(), world.alice);
+    for sent in &world.messages {
+        targets::tsp_message(sent);
+        let opened = Message::parse(sent).unwrap().open(&world.alice, None);
+        assert_eq!(
+            opened.is_ok(),
+            Message::parse(sent).unwrap().suite().is_none()
+        );
+        for at in [5, sent.len() / 2, sent.len() - 1] {
+            let mut changed = sent.clone();
+            changed[at] ^= 4;
+            targets::tsp_message(&changed);
+            let refused = Message::parse(&changed).and_then(|m| m.open(&world.alice, None));
+            assert!(refused.is_err(), "byte {at}");
+        }
+    }
+    assert!(targets::tsp_seeds().contains(&world.long_form.clone().into_bytes()));
+}
+
 /// Each seed of the payload target is taken by it, the first of them as an invite whose
 /// digest holds, and the same invite with one character of its nonce changed is refused.
 #[test]

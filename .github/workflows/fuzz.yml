@@ -99,9 +99,11 @@ jobs:
           path: fuzz.tar.gz
           retention-days: 3
 
-  # The ML-DSA-65 experiment (roadmap row K25), which the targets above are built without:
+  # The experiments, which the targets above are built without. ML-DSA-65 (roadmap row K25):
   # `cesr_primitive` built with the feature and the flag, and run from seeds that hold a key, a
-  # signature and indexed signatures of the experiment's codes.
+  # signature and indexed signatures of the experiment's codes. The post-quantum suite of the
+  # Trust Spanning Protocol (row K27): `tsp_message` built the same way, and run from seeds
+  # that hold messages and a `did:peer:4` with such keys.
   unstable:
     runs-on: ubuntu-latest
     env:
@@ -116,24 +118,27 @@ jobs:
       - name: Build the target with the experiment
         working-directory: fuzz
         run: |
-          cargo +"$NIGHTLY" fuzz build -O --sanitizer address --features ml-dsa cesr_primitive
+          cargo +"$NIGHTLY" fuzz build -O --sanitizer address --features pq cesr_primitive
+          cargo +"$NIGHTLY" fuzz build -O --sanitizer address --features pq tsp_message
           # The algorithm's name is in the target only where the flag reached its build.
           grep -q "ML-DSA-65" target/x86_64-unknown-linux-gnu/release/cesr_primitive
       - name: Seed the corpus
         working-directory: fuzz
-        run: cargo +"$NIGHTLY" run --locked --release --features ml-dsa --example seed
-      - name: Fuzz cesr_primitive with the experiment
+        run: cargo +"$NIGHTLY" run --locked --release --features pq --example seed
+      - name: Fuzz cesr_primitive and tsp_message with the experiments
         working-directory: fuzz
         run: |
           mkdir -p artifacts/unstable
-          target/x86_64-unknown-linux-gnu/release/cesr_primitive corpus/cesr_primitive \
-            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=10 -max_len=65536 \
-            -artifact_prefix=artifacts/unstable/ -print_final_stats=1
+          for t in cesr_primitive tsp_message; do
+            "target/x86_64-unknown-linux-gnu/release/$t" "corpus/$t" \
+              -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=10 -max_len=65536 \
+              -artifact_prefix=artifacts/unstable/ -print_final_stats=1
+          done
       - name: Keep what it found
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: finding-unstable-cesr_primitive
+          name: finding-unstable
           path: fuzz/artifacts/unstable/
           if-no-files-found: ignore
           retention-days: 30

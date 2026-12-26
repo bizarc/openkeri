@@ -39,6 +39,11 @@ hpke = ["dep:hpke", "x25519"]
 # nothing: the build must also be given `--cfg openkeri_unstable`, which only whoever builds the
 # final program can give, so no dependency turns the experiment on for another crate.
 ml-dsa = ["dep:ml-dsa"]
+# The same kind of experiment: HPKE base-mode ciphers with the hybrid KEM MLKEM768-X25519
+# (X-Wing), which the Trust Spanning Protocol requires and whose HPKE entry is still an
+# Internet-Draft. It too needs `--cfg openkeri_unstable`: without it the feature is `hpke`
+# and nothing more, and the KEM's crates are not built.
+ml-kem = ["hpke"]
 # Digests other than Blake3: Blake2b and Blake2s, SHA-2, SHA-3.
 blake2 = ["dep:blake2", "dep:digest"]
 sha2 = ["dep:sha2"]
@@ -93,6 +98,10 @@ sha1 = { version = "0.11", default-features = false, features = ["zeroize"], opt
 # Built only where the build is given `--cfg openkeri_unstable` and the feature `ml-dsa`.
 [target.'cfg(openkeri_unstable)'.dependencies]
 ml-dsa = { version = "0.1.3", optional = true, default-features = false, features = ["alloc", "zeroize"] }
+# The crate `hpke` again, with its hybrid KEM, which brings in `ml-kem` and `x-wing`: so no
+# build without the flag has them, whatever features it asks for. A build with the flag and
+# `hpke` has them whether or not it asks for `ml-kem`, which is what turns the code on.
+hpke = { version = "0.15.3", optional = true, default-features = false, features = ["mlkem"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(openkeri_unstable)'] }

@@ -92,24 +92,23 @@ fn hash(encoded_document: &str) -> Result<String> {
 
 /// The long form of a `did:peer:4` whose document names one Ed25519 signing key (`D...` or
 /// `B...`), one X25519 encryption key (`C...`) and one service of type `tsp` at `endpoint`.
+/// In a build with the experiment of the module `pq`, either key may be of the post-quantum
+/// kind: an ML-DSA-65 key (`2AAE...` or `2AAD...`), a key of the hybrid KEM.
 pub fn long_form(signing: &str, encryption: &str, endpoint: &str) -> Result<String> {
-    let (code, sign) = cesr::decode(signing)?;
-    if !matches!(code, "D" | "B") {
-        return err(format!("'{code}' is not an Ed25519 public key code"));
-    }
-    let encrypt = cesr::decode_as(cipher::PUBLIC, encryption)?;
+    let sign = signing_multikey(signing)?;
+    let encrypt = encryption_multikey(encryption)?;
     let document = json!({
         "@context": "https://www.w3.org/ns/did/v1",
         "verificationMethod": [
             {
                 "id": "#key-1",
                 "type": "Multikey",
-                "publicKeyMultibase": base58(&[&ED25519[..], &sign].concat()),
+                "publicKeyMultibase": base58(&sign),
             },
             {
                 "id": "#key-2",
                 "type": "Multikey",
-                "publicKeyMultibase": base58(&[&X25519[..], &encrypt].concat()),
+                "publicKeyMultibase": base58(&encrypt),
             },
         ],
         "authentication": ["#key-1"],
@@ -160,32 +159,86 @@ fn method<'a>(document: &'a Value, relationship: &str) -> Result<&'a str> {
     }
 }
 
-/// The 32 bytes of a Multikey of one type.
-fn multikey(text: &str, prefix: [u8; 2], what: &str) -> Result<Vec<u8>> {
-    let bytes = unbase58(text)?;
-    match bytes.strip_prefix(&prefix) {
-        Some(key) if key.len() == 32 => Ok(key.to_vec()),
-        _ => err(format!(
-            "the key is not {what}, the only kind this stage reads"
-        )),
+/// A signing key as the bytes of a Multikey: its multicodec prefix and the key.
+fn signing_multikey(signing: &str) -> Result<Vec<u8>> {
+    let (code, key) = cesr::decode(signing)?;
+    match code {
+        "D" | "B" => Ok([&ED25519[..], &key].concat()),
+        #[cfg(all(openkeri_unstable, feature = "pq"))]
+        "2AAE" | "2AAD" => Ok([&crate::pq::MULTICODEC_SIGNING[..], &key].concat()),
+        _ => err(format!("'{code}' is not {SIGNING_CODES}")),
     }
 }
+
+/// An encryption key as the bytes of a Multikey.
+fn encryption_multikey(encryption: &str) -> Result<Vec<u8>> {
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    if let Some(key) = crate::pq::public(encryption) {
+        return Ok([&crate::pq::MULTICODEC_ENCRYPTION[..], &key].concat());
+    }
+    let key = cesr::decode_as(cipher::PUBLIC, encryption)?;
+    Ok([&X25519[..], &key].concat())
+}
+
+#[cfg(not(all(openkeri_unstable, feature = "pq")))]
+const SIGNING_CODES: &str = "an Ed25519 public key code";
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+const SIGNING_CODES: &str = "an Ed25519 public key code or an ML-DSA-65 one";
+
+/// The key of a Multikey behind one prefix, where it has that prefix and `size` bytes.
+fn multikey(bytes: &[u8], prefix: &[u8], size: usize) -> Option<Vec<u8>> {
+    let key = bytes.strip_prefix(prefix)?;
+    (key.len() == size).then(|| key.to_vec())
+}
+
+/// The signing key of a document as a primitive.
+fn signing_key(document: &Value) -> Result<String> {
+    let bytes = unbase58(method(document, "authentication")?)?;
+    if let Some(key) = multikey(&bytes, &ED25519, 32) {
+        return cesr::encode(cesr::KEY, &key);
+    }
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    if let Some(key) = multikey(
+        &bytes,
+        &crate::pq::MULTICODEC_SIGNING,
+        crate::pq::SIGNING_KEY,
+    ) {
+        return cesr::encode("2AAE", &key);
+    }
+    err(format!("the key is not {SIGNING_KINDS}"))
+}
+
+/// The encryption key of a document, as [`Keys::encryption`] holds one.
+fn encryption_key(document: &Value) -> Result<String> {
+    let bytes = unbase58(method(document, "keyAgreement")?)?;
+    if let Some(key) = multikey(&bytes, &X25519, 32) {
+        return cesr::encode(cipher::PUBLIC, &key);
+    }
+    #[cfg(all(openkeri_unstable, feature = "pq"))]
+    if let Some(key) = bytes.strip_prefix(&crate::pq::MULTICODEC_ENCRYPTION) {
+        return crate::pq::encryption_key(key);
+    }
+    err(format!("the key is not {ENCRYPTION_KINDS}"))
+}
+
+#[cfg(not(all(openkeri_unstable, feature = "pq")))]
+const SIGNING_KINDS: &str = "an Ed25519 key, the only kind this stage reads";
+#[cfg(not(all(openkeri_unstable, feature = "pq")))]
+const ENCRYPTION_KINDS: &str = "an X25519 key, the only kind this stage reads";
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+const SIGNING_KINDS: &str = "an Ed25519 key or an ML-DSA-65 key";
+#[cfg(all(openkeri_unstable, feature = "pq"))]
+const ENCRYPTION_KINDS: &str = "an X25519 key or a key of the hybrid KEM";
 
 /// The keys of a `did:peer:4` in its long form, under its short form as the identifier. The
 /// document is checked against the hash in the identifier first.
 pub fn resolve(long_form: &str) -> Result<Keys> {
     let document = document(long_form)?;
-    let sign = multikey(
-        method(&document, "authentication")?,
-        ED25519,
-        "an Ed25519 key",
-    )?;
-    let encrypt = multikey(method(&document, "keyAgreement")?, X25519, "an X25519 key")?;
     let keys = Keys {
         vid: short_form(long_form)?,
-        signing: vec![cesr::encode(cesr::KEY, &sign)?],
+        signing: vec![signing_key(&document)?],
         threshold: Threshold::Simple(1),
-        encryption: Some(cesr::encode(cipher::PUBLIC, &encrypt)?),
+        encryption: Some(encryption_key(&document)?),
     };
     keys.check()?;
     Ok(keys)

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::services::Services;
 use common::*;
-use serde_json::Value;
+use serde_json::{json as value, Value};
 
 const SCHEMA: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -359,12 +359,162 @@ fn a_credential_of_a_registry_of_the_specification_is_granted_in_version_2() {
     assert_eq!(admitted["verified"], true, "{admitted}");
     assert_eq!(state_at(&carol), "issued");
 
+    // Another, which reaches bob as a file and not by a grant: bob holds its blocks and no salt.
+    ok(&openkeri(
+        &acme,
+        &[
+            "registry",
+            "new",
+            "acme",
+            "filed",
+            "--blindable",
+            "--wait",
+            "5",
+        ],
+    ));
+    let made = json(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "issue",
+            "acme",
+            "--registry",
+            "filed",
+            "--schema",
+            SPEC_SAID,
+            "--data",
+            LEI,
+            "--recipient",
+            &bob_pre,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    ));
+    let filed = text(&made["credential"]);
+    let export = dir.join("filed.cesr");
+    ok(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "export",
+            &filed,
+            "--out",
+            export.to_str().unwrap(),
+        ],
+    ));
+    ok(&openkeri(
+        &bob,
+        &["credential", "import", export.to_str().unwrap()],
+    ));
+    // With no salt to give, the grant lets carol read the state now and no later one.
+    let sent = json(&openkeri(
+        &bob,
+        &[
+            "exchange", "grant", "bob", &filed, "--to", "carol", "--json",
+        ],
+    ));
+    assert_eq!(sent["state_only"], true, "{sent}");
+    assert_eq!(sent["sealed_salt"], false, "{sent}");
+    read(&carol, "carol");
+    let admitted = json(&openkeri(
+        &carol,
+        &["exchange", "admit", "carol", &text(&sent["said"]), "--json"],
+    ));
+    assert_eq!(admitted["verified"], true, "{admitted}");
+    assert_eq!(admitted["disclosed"], 1, "{admitted}");
+
+    // acme gives bob the salt in a file. Another registry's salt is refused.
+    let salts = dir.join("salts.json");
+    ok(&openkeri(
+        &acme,
+        &[
+            "registry",
+            "salt",
+            "filed",
+            "--out",
+            salts.to_str().unwrap(),
+        ],
+    ));
+    let mut given: Value = serde_json::from_slice(&std::fs::read(&salts).unwrap()).unwrap();
+    let right = given["registrySalts"][0]["salt"].clone();
+    given["registrySalts"][0]["salt"] = value!("0AAAAAAAAAAAAAAAAAAAAAAA");
+    let wrong = dir.join("wrong.json");
+    std::fs::write(&wrong, given.to_string()).unwrap();
+    let no = openkeri(&bob, &["credential", "salts", wrong.to_str().unwrap()]);
+    assert!(refused(&no).contains("opens none"), "{}", refused(&no));
+    let took = json(&openkeri(
+        &bob,
+        &["credential", "salts", salts.to_str().unwrap(), "--json"],
+    ));
+    assert_eq!(took["salts"][0]["state"], "issued", "{took}");
+    assert!(!took.to_string().contains(right.as_str().unwrap()));
+    // With it bob reads a later update that comes without its block, and can seal it onward.
+    ok(&openkeri(
+        &acme,
+        &["credential", "revoke", "acme", &filed, "--wait", "5"],
+    ));
+    ok(&openkeri(
+        &acme,
+        &[
+            "credential",
+            "export",
+            &filed,
+            "--out",
+            export.to_str().unwrap(),
+        ],
+    ));
+    let bare = without_blocks(&std::fs::read(&export).unwrap());
+    std::fs::write(&export, bare).unwrap();
+    ok(&openkeri(
+        &bob,
+        &["credential", "import", export.to_str().unwrap()],
+    ));
+    let took = json(&openkeri(
+        &bob,
+        &["credential", "salts", salts.to_str().unwrap(), "--json"],
+    ));
+    assert_eq!(took["salts"][0]["state"], "revoked", "{took}");
+    let sent = json(&openkeri(
+        &bob,
+        &[
+            "exchange", "grant", "bob", &filed, "--to", "carol", "--json",
+        ],
+    ));
+    assert_eq!(sent["sealed_salt"], true, "{sent}");
+    // Asked to, it keeps the salt back though it holds it.
+    let sent = json(&openkeri(
+        &bob,
+        &[
+            "exchange",
+            "grant",
+            "bob",
+            &filed,
+            "--to",
+            "carol",
+            "--state-only",
+            "--json",
+        ],
+    ));
+    assert_eq!(sent["sealed_salt"], false, "{sent}");
+    assert_eq!(sent["state_only"], true, "{sent}");
+
     // A grant to an identifier whose log is not held cannot seal the salt to its key.
     let no = openkeri(
         &acme,
         &["exchange", "grant", "acme", &hidden, "--to", "carol"],
     );
     assert!(refused(&no).contains("not held"), "{}", refused(&no));
+}
+
+/// A stream without the blocks that open its blinded updates.
+fn without_blocks(stream: &[u8]) -> Vec<u8> {
+    let mut messages = openkeri::event::Message::parse_bytes(stream).unwrap();
+    messages.iter_mut().for_each(|m| m.blinded.clear());
+    messages
+        .iter()
+        .flat_map(|m| m.encode_bytes().unwrap())
+        .collect()
 }
 
 /// Gives one controller's log of an identifier to another.

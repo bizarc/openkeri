@@ -76,6 +76,9 @@ pub enum Registry {
     /// Publish a blindable registry's state again under a new blind, so that its use and its
     /// disuse are not seen.
     Refresh(RegistryRefresh),
+    /// Write a blindable registry's salt, to give to its credential's holder, who reads every
+    /// later state with it (`credential salts`). It is a secret.
+    Salt(RegistrySalt),
 }
 
 #[derive(Args)]
@@ -110,6 +113,15 @@ pub struct RegistryRefresh {
     name: String,
     #[command(flatten)]
     spreading: Spreading,
+}
+
+#[derive(Args)]
+pub struct RegistrySalt {
+    /// The registry's name, or its prefix.
+    name: String,
+    /// The file to write it to; without it, standard output.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -156,6 +168,9 @@ pub enum Cred {
     Export(Export),
     /// Take in a stream that holds credentials, with their issuers' logs and registries.
     Import(Import),
+    /// Take in the salts of credentials' blindable registries, as their issuers gave them, and
+    /// read with them every update held. Run again after later updates are taken in.
+    Salts(Salts),
 }
 
 #[derive(Args)]
@@ -270,6 +285,13 @@ pub struct Export {
 }
 
 #[derive(Args)]
+pub struct Salts {
+    /// A JSON map whose `registrySalts` lists maps of `registry`, `credential` and `salt`, as
+    /// `registry salt` writes it. `-` reads standard input.
+    file: PathBuf,
+}
+
+#[derive(Args)]
 pub struct Import {
     /// The stream, as `credential export` or `kli vc export --full` writes it. `-` reads
     /// standard input.
@@ -291,6 +313,7 @@ pub fn run_registry(command: Registry, global: &Global) -> Result<()> {
         Registry::Show(c) => registry_show(c, global),
         Registry::Rotate(c) => registry_rotate(c, global),
         Registry::Refresh(c) => registry_refresh(c, global),
+        Registry::Salt(c) => registry_salt(c, global),
     }
 }
 
@@ -303,6 +326,7 @@ pub fn run(command: Cred, global: &Global) -> Result<()> {
         Cred::Show(c) => show(c, global),
         Cred::Export(c) => export(c, global),
         Cred::Import(c) => import(c, global),
+        Cred::Salts(c) => salts(c, global),
     }
 }
 
@@ -1189,6 +1213,29 @@ fn kind_words(kind: &Value) -> &'static str {
     }
 }
 
+fn registry_salt(c: RegistrySalt, global: &Global) -> Result<()> {
+    let session = open_with_keys(global)?;
+    let (name, kept) = registry_named(&session, &c.name)?;
+    if kept["kind"] != "blindable" {
+        return fail(format!(
+            "the registry '{name}' is not blindable, so it has no salt: anyone reads its state"
+        ));
+    }
+    let credential = plain(&kept["state"]["credential"]);
+    if credential.is_empty() {
+        return fail(format!(
+            "the registry '{name}' states no credential yet, so its salt has no holder to go to"
+        ));
+    }
+    let salt = salt_of(&session, &kept)?;
+    let given = wipe::Json(json!({ "registrySalts": [
+        { "registry": kept["pre"], "credential": credential, "salt": salt.as_str() }
+    ] }));
+    let mut text = Zeroizing::new(wipe::json(&given).to_string());
+    text.push('\n');
+    write_out(c.out.as_ref(), text.as_bytes(), false)
+}
+
 fn registry_refresh(c: RegistryRefresh, global: &Global) -> Result<()> {
     let mut session = open_with_keys(global)?;
     let (name, mut kept) = registry_named(&session, &c.name)?;
@@ -1763,6 +1810,59 @@ pub(crate) fn read_export(file: &PathBuf) -> Result<(Vec<u8>, Option<Value>)> {
         }
     }
     Ok((raw, None))
+}
+
+/// Keeps the salts of credentials held, each sealed to the key the keeper holds for the secrets
+/// of this store, once it opens an update of its credential's registry.
+fn salts(c: Salts, global: &Global) -> Result<()> {
+    let mut session = open_with_keys(global)?;
+    let raw = Zeroizing::new(read_in(&c.file)?);
+    let given = serde_json::from_slice(&raw)
+        .map(wipe::Json)
+        .or_else(|e| fail(format!("{} is not JSON: {e}", c.file.display())))?;
+    let Some(entries) = given["registrySalts"].as_array() else {
+        return fail(format!("{} has no list 'registrySalts'", c.file.display()));
+    };
+    let mut kept_salts = Vec::new();
+    for entry in entries {
+        let (rd, said) = (plain(&entry["registry"]), plain(&entry["credential"]));
+        let Some(salt) = entry["salt"].as_str() else {
+            return fail(format!("the entry for the registry {rd} has no salt"));
+        };
+        let (mut kept, signed) = crate::exchange::held(&session, &said)?;
+        if kept["registry"] != rd.as_str() {
+            return fail(format!(
+                "the credential {said} is not of the registry {rd}, so the salt is not its"
+            ));
+        }
+        let opened = crate::exchange::disclose(&session, &rd, salt, &signed.credential)?;
+        if opened == 0 {
+            return fail(format!(
+                "the salt given for the registry {rd} opens none of its updates"
+            ));
+        }
+        kept["salt"] = json!({ "cipher": codes::seal(&mut session, salt)? });
+        session.put(CREDENTIAL, &said, &kept.to_string());
+        let state = held_state(&session, &said, &kept);
+        kept_salts.push(
+            json!({ "credential": said, "registry": rd, "disclosed": opened, "state": state }),
+        );
+    }
+    session.commit()?;
+    let mut answer = Map::new();
+    answer.insert("salts".into(), Value::Array(kept_salts));
+    print(global.json, answer, |a| {
+        let mut out = String::new();
+        for s in a["salts"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "credential {}: {}\n",
+                plain(&s["credential"]),
+                plain(&s["state"])
+            ));
+        }
+        out
+    });
+    Ok(())
 }
 
 fn revoke(c: Revoke, global: &Global) -> Result<()> {

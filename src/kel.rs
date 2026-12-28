@@ -112,7 +112,8 @@ pub enum Escrow {
     /// A signature or seal by an identifier whose log is not yet held as far as it names.
     Endorsement,
     /// A remote event for an identifier in which the validator has a part of its own. It waits for
-    /// the same event from a local source.
+    /// the same event from a local source, or until the validator gives that part up
+    /// ([`Log::disown`]).
     Misfit,
 }
 
@@ -1529,6 +1530,29 @@ impl Log {
             self.own_from.insert(pre.to_string(), self.order);
             self.touched_own = true;
         }
+    }
+
+    /// Names an identifier in which this validator has no part of its own any longer: one whose
+    /// keys it gave up, as when its controller rotated it to a wallet elsewhere. An event of that
+    /// identifier is then taken from any source, on the checks every event passes, and the remote
+    /// events that waited for a local copy ([`Escrow::Misfit`]) are tried again now. The events
+    /// held stay as they are.
+    ///
+    /// A non-transferable identifier is refused: it cannot be handed on, and where it is the
+    /// validator's own as a witness, the events it took before their receipts came hold only
+    /// while it is.
+    pub fn disown(&mut self, pre: &str) -> Result<()> {
+        if !keys::is_transferable(pre).unwrap_or(true) {
+            return err(format!(
+                "{pre} is non-transferable: it stays the validator's own"
+            ));
+        }
+        if self.own.remove(pre) {
+            self.own_from.remove(pre);
+            self.touched_own = true;
+            self.sweep();
+        }
+        Ok(())
     }
 
     /// Records that the ledger of the registrar backer `registrar` holds, for good, the entry

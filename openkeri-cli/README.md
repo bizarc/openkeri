@@ -524,7 +524,7 @@ with the error of DID Resolution in its message. It asks no watcher.
 | `exchange grant <id> <credential> [--to P] [--answers AGREE] [--state-only]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry; `--state-only` shows a blindable registry's state now, and gives no salt |
 | `exchange admit <id> <grant> [--trust ISSUER]...` | admits a grant once the credential verifies, and with `--trust` only where it leads back to an issuer you trust, as `credential verify` has it; holds the credential |
 | `exchange spurn <id> <said>` | refuses a message, which ends the exchange |
-| `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is |
+| `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, the note it came with, and whose turn it is |
 | `--note T`, `--version 1\|2` on each step | a note for the other party; the version of the messages, 1 as keripy sends them by default, and an answer in the version of what it answers |
 | `exchange join <group> <said>` | the controller's member signs a step of the exchange that another member proposed for the group |
 

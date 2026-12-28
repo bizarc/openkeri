@@ -481,3 +481,66 @@ fn changes_are_given_once() {
     assert_eq!(log.changes(&mut saved).unwrap().len(), 1);
     assert!(log.changes(&mut saved).unwrap().is_empty());
 }
+
+/// An identifier the validator gives up: its events are taken from any source again, on every
+/// other check, and a log opened from the store has given it up too.
+#[test]
+fn an_identifier_given_up_takes_remote_events_again() {
+    let icp = inception(1);
+    let pre = icp.pre().to_string();
+    let mut log = Stored::new(Log::new(), Memory::new()).unwrap();
+    log.update(|l| l.own(&pre)).unwrap();
+    log.update(|l| l.process_local(signed(icp.clone(), &signer(1))))
+        .unwrap()
+        .unwrap();
+
+    // While it is the validator's own, a remote rotation waits.
+    let rot = rotation(&pre, 1, 1, icp.said());
+    let outcome = log
+        .update(|l| l.receive(signed(rot.clone(), &signer(2)), Source::Remote))
+        .unwrap();
+    assert_eq!(outcome.unwrap(), Outcome::Escrowed(Escrow::Misfit));
+    assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 0);
+
+    // Given up, what waited is taken, and what comes next.
+    log.update(|l| l.disown(&pre)).unwrap().unwrap();
+    assert!(!log.owns(&pre));
+    assert!(log.escrowed().is_empty());
+    assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 1);
+    let next = rotation(&pre, 2, 2, rot.said());
+    // An event its keys did not sign is refused as before.
+    assert!(log
+        .update(|l| l.receive(signed(next.clone(), &signer(9)), Source::Remote))
+        .unwrap()
+        .is_err());
+    log.update(|l| l.receive(signed(next.clone(), &signer(3)), Source::Remote))
+        .unwrap()
+        .unwrap();
+    assert_eq!(log.kel(&pre).unwrap().state().unwrap().sn, 2);
+
+    // The store opens the same: given up, at the same event.
+    let (_, store) = log.into_parts();
+    let mut again = Stored::open(store, |s| Log::open(s)).unwrap();
+    assert!(!again.owns(&pre));
+    assert_eq!(again.kel(&pre).unwrap().state().unwrap().said, next.said());
+
+    // Taken on again, it counts from there.
+    again.update(|l| l.own(&pre)).unwrap();
+    let after = interact(&pre, 3, next.said(), vec![]).unwrap();
+    let outcome = again
+        .update(|l| l.receive(signed(after, &signer(3)), Source::Remote))
+        .unwrap();
+    assert_eq!(outcome.unwrap(), Outcome::Escrowed(Escrow::Misfit));
+    let (_, store) = again.into_parts();
+    let reopened = Log::open(&store).unwrap();
+    assert!(reopened.owns(&pre));
+    assert_eq!(reopened.escrowed().len(), 1);
+
+    // A witness's own identifier is not given up; one never the validator's own changes nothing.
+    let witness = Signer::from_seed(&[7; 32], false).public_key();
+    let mut log = Log::new();
+    log.own(&witness);
+    assert!(log.disown(&witness).is_err());
+    assert!(log.owns(&witness));
+    log.disown(&pre).unwrap();
+}

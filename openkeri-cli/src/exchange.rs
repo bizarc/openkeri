@@ -21,7 +21,10 @@
 //! they would pass through the other party's mailbox host. The grant carries instead the
 //! registry's salt, sealed to the other party's current key, in its attribute `salt` (an
 //! addition of openkeri's to keripy's grant): `admit` opens it with the keeper and reads the
-//! state with it. A copy of a set is not granted, as the exchange has no place for its proof.
+//! state with it. With `--state-only`, or where no salt is held, the grant carries in `blind`
+//! the nonce of the registry's latest update alone, sealed the same way: the other party reads
+//! the state now and no later one. A copy of a set is not granted, as the exchange has no place
+//! for its proof.
 //!
 //! A group of the controller's takes part as any identifier does. Its member signs each
 //! message and proposes it to the other members, as keripy's `/multisig/exn`; they sign it
@@ -134,6 +137,11 @@ pub struct Grant {
     /// The agree this answers, by its digest.
     #[arg(long)]
     answers: Option<String>,
+    /// For a credential of a blindable registry, let the other party read its state now and no
+    /// later one: the registry's salt, which opens every state to come, is not sent. A grant is
+    /// made this way too where the salt is not held.
+    #[arg(long)]
+    state_only: bool,
     #[command(flatten)]
     common: Common,
 }
@@ -658,7 +666,7 @@ fn apply(c: Apply, global: &Global) -> Result<()> {
 }
 
 /// A credential the controller holds, as it was signed or taken, with its record.
-fn held(session: &Session, said: &str) -> Result<(Value, Signed)> {
+pub(crate) fn held(session: &Session, said: &str) -> Result<(Value, Signed)> {
     let Some(kept) = record(session, CREDENTIAL, said)? else {
         return fail(format!("no credential {said} is held"));
     };
@@ -741,6 +749,7 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
         None => (going_to(&session, c.to.as_deref(), credential)?, None),
     };
     let mut attributes = Sad::new();
+    let mut state_only = false;
     if let Some(rd) = kept["registry"].as_str() {
         let mut registry = messages(
             &session,
@@ -748,12 +757,33 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
         )?;
         if registry.iter().any(|m| !m.blinded.is_empty()) {
             // The blocks would show the state to the other party's mailbox host: they stay
-            // here, and the salt that opens them goes sealed to the other party's key.
+            // here, and what opens them goes sealed to the other party's key: the salt, or the
+            // nonce of the latest update alone.
+            let latest = registry.iter().rev().find(|m| m.event.ilk() == "bup");
+            let now = latest
+                .and_then(|m| m.blinded.first())
+                .map(|b| Zeroizing::new(b.u.clone()));
             for m in &mut registry {
                 m.blinded.clear();
             }
-            let salt = registry_salt(&session, rd, &kept)?;
-            attributes.insert("salt".into(), json!(seal_to(&session, &to, &salt)?));
+            let salt = match c.state_only {
+                true => None,
+                false => registry_salt(&session, rd, &kept)?,
+            };
+            match (salt, now) {
+                (Some(salt), _) => {
+                    attributes.insert("salt".into(), json!(seal_to(&session, &to, &salt)?));
+                }
+                (None, Some(now)) => {
+                    attributes.insert("blind".into(), json!(seal_to(&session, &to, &now)?));
+                    state_only = true;
+                }
+                (None, None) => {
+                    return fail(format!(
+                        "the latest update of the registry {rd} is not opened here, so there is no state to show: take in the salt its issuer gave with 'openkeri credential salts', or a newer export"
+                    ))
+                }
+            }
         }
         // A registry as keripy keeps it: the grant embeds the event that issued the
         // credential and the key event that anchors it, as `kli ipex grant` does.
@@ -776,7 +806,7 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
         }
         before.extend(registry);
     }
-    let sealed = !attributes.is_empty();
+    let sealed = attributes.contains_key("salt");
     let event = match &agree {
         Some(agree) => {
             let format = format(&version_of(agree).to_string());
@@ -797,6 +827,7 @@ fn grant(c: Grant, global: &Global) -> Result<()> {
     let mut extra = send(&mut session, &pre, &to, &event, pathed, before)?;
     extra.insert("credential".into(), json!(c.credential));
     extra.insert("sealed_salt".into(), json!(sealed));
+    extra.insert("state_only".into(), json!(state_only));
     sent(session, global, "grant", &event, &to, extra)
 }
 
@@ -833,16 +864,19 @@ fn admit(c: Admit, global: &Global) -> Result<()> {
     // A credential of a blindable registry comes with the registry's salt sealed to this
     // identifier's key: it opens the updates taken without their blocks.
     let (credential, _) = ipex::credential(&grant)?;
-    let cipher = grant
-        .ked
-        .get("a")
-        .and_then(|a| a.get("salt"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let sealed = |label: &str| {
+        let held = grant.ked.get("a").and_then(|a| a.get(label));
+        held.and_then(Value::as_str).map(str::to_string)
+    };
+    let cipher = sealed("salt");
     let mut disclosed = None;
     if let (Some(cipher), Some(rd)) = (&cipher, credential.registry()) {
         let salt = open_sealed(&session, &pre, cipher)?;
         disclosed = Some(disclose(&session, rd, &salt, &credential)?);
+    } else if let (Some(blind), Some(rd)) = (sealed("blind"), credential.registry()) {
+        // Or with the nonce of the registry's latest update alone.
+        let blind = open_sealed(&session, &pre, &blind)?;
+        disclosed = Some(disclose_latest(&session, rd, &blind, &credential)?);
     }
     let report = session.call(
         "party.admit",
@@ -894,23 +928,27 @@ fn admit(c: Admit, global: &Global) -> Result<()> {
 
 // ---- the salt of a blindable registry ----
 
-/// The salt of a blindable registry: the controller's own, where it keeps the registry, or the
-/// one a grant sealed to one of its identifiers, opened with the keeper.
-fn registry_salt(session: &Session, rd: &str, credential: &Value) -> Result<Zeroizing<String>> {
+/// The salt of a blindable registry: the controller's own, where it keeps the registry; the one
+/// a grant sealed to one of its identifiers; or the one the issuer gave apart (`credential
+/// salts`). Each is opened with the keeper. None where no salt is held.
+fn registry_salt(
+    session: &Session,
+    rd: &str,
+    credential: &Value,
+) -> Result<Option<Zeroizing<String>>> {
     if let Some((_, registry)) = registries(session)?
         .into_iter()
         .find(|(_, r)| r["pre"] == rd && !r["salt"].is_null())
     {
-        return salt_of(session, &registry);
+        return salt_of(session, &registry).map(Some);
     }
     match (
         credential["salt"]["cipher"].as_str(),
         credential["salt"]["to"].as_str(),
     ) {
-        (Some(cipher), Some(to)) => open_sealed(session, to, cipher),
-        _ => fail(format!(
-            "the salt of the blindable registry {rd} is not held, and without it the other party cannot read the credential's state: give it with 'openkeri credential export'"
-        )),
+        (Some(cipher), Some(to)) => open_sealed(session, to, cipher).map(Some),
+        (Some(cipher), None) => crate::codes::unseal(session, cipher).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -952,7 +990,7 @@ fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<S
     ) {
         Ok(answer) => Ok(Zeroizing::new(plain(&answer["plain"]))),
         Err(e) => fail(format!(
-            "the salt the grant carries does not open with the keys of {signer}: {}",
+            "what opens the credential's state does not open with the keys of {signer}: {}",
             e.0
         )),
     }
@@ -960,19 +998,18 @@ fn open_sealed(session: &Session, pre: &str, cipher: &str) -> Result<Zeroizing<S
 
 /// Opens with the salt the blinded updates of a registry that state the credential: unbound,
 /// or bound to one of the key events of its recipient. Gives how many opened.
-fn disclose(session: &Session, rd: &str, salt: &str, credential: &Credential) -> Result<u64> {
+pub(crate) fn disclose(
+    session: &Session,
+    rd: &str,
+    salt: &str,
+    credential: &Credential,
+) -> Result<u64> {
     let mut args =
         wipe::Json(json!({ "registry": rd, "salt": salt, "credentials": [credential.said()] }));
     let mut opened = session.call("party.disclose", Value::clone(&args))?["disclosed"]
         .as_u64()
         .unwrap_or(0);
-    let events = match credential.recipient() {
-        Some(recipient) => crate::id::state(session, recipient)
-            .map(|s| s["events"].as_array().cloned().unwrap_or_default())
-            .unwrap_or_default(),
-        None => vec![],
-    };
-    for event in events {
+    for event in recipient_events(session, credential) {
         args["bound_sn"] = event["sn"].clone();
         args["bound_said"] = event["said"].clone();
         opened += session.call("party.disclose", Value::clone(&args))?["disclosed"]
@@ -980,6 +1017,52 @@ fn disclose(session: &Session, rd: &str, salt: &str, credential: &Credential) ->
             .unwrap_or(0);
     }
     Ok(opened)
+}
+
+/// The key events of a credential's recipient that are held: a blinded update may be bound to one.
+fn recipient_events(session: &Session, credential: &Credential) -> Vec<Value> {
+    credential
+        .recipient()
+        .and_then(|recipient| crate::id::state(session, recipient).ok())
+        .and_then(|s| s["events"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// Opens the latest blinded update of a registry with its nonce. Gives how many opened: one or
+/// none.
+fn disclose_latest(
+    session: &Session,
+    rd: &str,
+    blind: &str,
+    credential: &Credential,
+) -> Result<u64> {
+    let registry = messages(
+        session,
+        json!({ "registry": rd, "credential": credential.said() }),
+    )?;
+    let Some(latest) = registry.iter().rev().find(|m| m.event.ilk() == "bup") else {
+        return Ok(0);
+    };
+    let mut args = wipe::Json(json!({
+        "block": latest.event.ked.get("b"), "nonce": blind,
+        "credentials": [credential.said()], "states": ["issued", "revoked"],
+    }));
+    let mut bounds = vec![Value::Null];
+    bounds.extend(recipient_events(session, credential));
+    for event in bounds {
+        if !event.is_null() {
+            args["bound_sn"] = event["sn"].clone();
+            args["bound_said"] = event["said"].clone();
+        }
+        let found = crate::party::call("registry.unblind", Value::clone(&args))?;
+        if found["found"] == true {
+            let block = json!({ "registry": rd, "attachment": found["attachment"] });
+            return Ok(session.call("party.disclose", block)?["disclosed"]
+                .as_u64()
+                .unwrap_or(0));
+        }
+    }
+    Ok(0)
 }
 
 // ---- a group's messages ----

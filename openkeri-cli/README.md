@@ -359,6 +359,8 @@ to the delegator's mailbox) and `delegation finish <group>` go on with it.
 | `registry new <id> <name> --spec` | a registry of the ACDC specification (`rip`, `upd`), each credential's state in the open; its credentials are in version 2 |
 | `registry new <id> <name> --blindable` | a registry of the ACDC specification for one credential (`rip`, `bup`), its state hidden in blocks |
 | `registry refresh <name>` | publishes a blindable registry's state again under a new blind |
+| `registry salt <name> [--out FILE]` | writes a blindable registry's salt, a secret, for its credential's holder |
+| `credential salts <file>` | takes in such salts, reads the state of each credential with them, and keeps them sealed |
 | `credential issue <id> --registry R --schema S --data JSON [--recipient P] [--edges JSON] [--rules JSON]` | issues, anchors and publishes a credential |
 | `credential issue ... --private` | a private credential: a nonce at its top and another in its attributes |
 | `credential issue <id> --copies N [--registry R] ...` | a set of N copies issued at once, each private and unlinkable to the others, anchored by one value |
@@ -408,6 +410,12 @@ the states they hold. An earlier version kept the salt in the clear. Such
 a store works as before, and the next command that changes the registry,
 such as `registry refresh`, seals the salt. A copy of the old record may
 stay in unused parts of the file, and in any backup.
+
+`registry salt <registry> --out FILE` writes the salt, a secret, for the
+credential's holder: a JSON map whose `registrySalts` lists `registry`,
+`credential` and `salt`. The holder runs `credential salts FILE`, which
+reads the state with it and keeps it sealed. Run it again once later
+updates are taken in, to read those.
 
 `--private` gives a credential a nonce at its top and another in its
 attributes, as keripy's `kli vc create --private` does, so that neither
@@ -513,7 +521,7 @@ with the error of DID Resolution in its message. It asks no watcher.
 | `exchange apply <id> --to P --schema S [--attributes JSON]` | asks another party for a credential of a schema |
 | `exchange offer <id> <credential> [--to P] [--answers APPLY] [--metadata]` | offers a credential held; `--metadata` offers its metadata form, for a credential of version 2 |
 | `exchange agree <id> <offer>` | agrees to an offer, which commits the identifier to its rules |
-| `exchange grant <id> <credential> [--to P] [--answers AGREE]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry |
+| `exchange grant <id> <credential> [--to P] [--answers AGREE] [--state-only]` | gives a credential held, with proof of its issuance, after the issuer's log and the credential's registry; `--state-only` shows a blindable registry's state now, and gives no salt |
 | `exchange admit <id> <grant> [--trust ISSUER]...` | admits a grant once the credential verifies, and with `--trust` only where it leads back to an issuer you trust, as `credential verify` has it; holds the credential |
 | `exchange spurn <id> <said>` | refuses a message, which ends the exchange |
 | `exchange list`, `exchange show <said>` | the messages sent and received, the thread of each, and whose turn it is |
@@ -536,6 +544,15 @@ current key. This attribute is openkeri's own addition to keripy's grant.
 it, and keeps the salt sealed with the credential. A holder that passes
 the credential on seals the salt again, to the next party's key. The
 salt is sealed to one key, so it goes to an identifier with one key.
+
+Whoever has the salt reads every later state too. `--state-only` gives
+less: the grant holds, in its attribute `blind`, only the nonce of the
+registry's latest update, sealed the same way. The other party reads the
+state now, as the specification has a state disclosed, and no later one.
+Use it for a party that only checks the credential. A credential whose
+salt is not held is always granted this way, such as one whose issuer
+derives its nonces from no salt, which the specification allows. `blind`
+is openkeri's own addition too.
 
 A copy of a set is shown with its proof, which the exchange has no place
 for, so it is not granted: give it with `credential export`.

@@ -1231,6 +1231,8 @@ pub fn held_messages(session: &Session) -> Result<Vec<Value>> {
         let (turn, next) = turn(session, m)?;
         m["turn"] = json!(turn);
         m["next"] = json!(next);
+        let event = event_of(m)?;
+        m["note"] = json!(event.ked.get("a").and_then(|a| a.get("m")));
         if let Some(map) = m.as_object_mut() {
             map.remove("event");
         }
@@ -1296,6 +1298,11 @@ fn show(c: Show, global: &Global) -> Result<()> {
         }
         if m["credential"].is_string() {
             rows.push(("credential", plain(&m["credential"])));
+        }
+        // The other party wrote the note: nothing in it may act on the terminal.
+        let note = plain(&m["note"]).replace(char::is_control, " ");
+        if m["note"].is_string() && !note.trim().is_empty() {
+            rows.push(("note", note));
         }
         rows.push(("turn", plain(&m["turn"])));
         for next in m["next"].as_array().into_iter().flatten() {

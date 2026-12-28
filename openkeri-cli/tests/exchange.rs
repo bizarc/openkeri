@@ -204,6 +204,27 @@ fn an_issuer_and_a_holder_go_through_every_step_of_the_exchange() {
         "{shown}"
     );
 
+    // The note of a message is shown, and cannot act on the terminal.
+    let noted = send(
+        &acme,
+        &[
+            "apply",
+            "acme",
+            "--to",
+            "bob",
+            "--schema",
+            SCHEMA_SAID,
+            "--note",
+            "Code 4821\u{1b}[2J",
+        ],
+    );
+    read(&bob, "bob");
+    let shown = json(&openkeri(&bob, &["exchange", "show", &noted, "--json"]));
+    assert_eq!(shown["message"]["note"], "Code 4821\u{1b}[2J");
+    let shown = openkeri(&bob, &["exchange", "show", &noted]);
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains("Code 4821 [2J"), "{shown}");
+
     // A grant may start an exchange; bob refuses this one, and it cannot then be admitted.
     let second = issue();
     let grant = send(&acme, &["grant", "acme", &second]);

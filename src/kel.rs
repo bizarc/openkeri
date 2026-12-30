@@ -36,7 +36,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{json, Value};
@@ -318,6 +318,10 @@ pub struct Kel {
     superseded: Vec<Message>,
     superseded_seen: Vec<(u128, Option<String>)>,
     superseded_from: Vec<(u64, Source)>,
+    /// Where each seal is first anchored, in a log held whole in memory: by the seal's digest,
+    /// the place of its event in `entries` and the seal's place in that event's list. Empty
+    /// where `past` holds the index.
+    sealed: HashMap<[u8; 32], (usize, usize)>,
     /// The rest of the log, where it is read through its store.
     past: Option<Past>,
 }
@@ -479,7 +483,28 @@ impl Kel {
             let found = past.sealed(&seal.to_json())?.and_then(|s| s.first);
             return Ok(found.filter(|at| at.sn < self.length()));
         }
-        Ok(self.entries.iter().find_map(|e| {
+        let Some(&(at, place)) = self.sealed.get(seal_digest(&seal.to_json()).as_bytes()) else {
+            return Ok(None);
+        };
+        // The index is a way to the place and no more: what is found there is read as a search
+        // reads it. Two seals with one digest would share a place, and the search then decides.
+        let found = self.entries.get(at).filter(|e| {
+            let anchor = e.message.event.anchors().get(place);
+            anchor.and_then(Seal::of).as_ref() == Some(seal)
+        });
+        Ok(match found {
+            Some(e) => Some(Anchor {
+                sn: e.state.sn,
+                said: e.state.said.clone(),
+                place,
+            }),
+            None => self.searched(seal),
+        })
+    }
+
+    /// The same, of the events in memory, by reading each from the first.
+    fn searched(&self, seal: &Seal) -> Option<Anchor> {
+        self.entries.iter().find_map(|e| {
             let place = e
                 .message
                 .event
@@ -491,7 +516,7 @@ impl Kel {
                 said: e.state.said.clone(),
                 place,
             })
-        }))
+        })
     }
 
     /// Every seal the accepted events anchor, with the sequence number of its event. The
@@ -651,6 +676,16 @@ impl Kel {
             past.push(&entry, superseded)?;
         }
         self.seen += 1;
+        if self.past.is_none() {
+            // The first place of each seal stays: an event that anchors one again adds nothing.
+            let at = self.entries.len();
+            for (place, anchor) in entry.message.event.anchors().iter().enumerate() {
+                if let Some(seal) = Seal::of(anchor) {
+                    let digest = seal_digest(&seal.to_json());
+                    self.sealed.entry(*digest.as_bytes()).or_insert((at, place));
+                }
+            }
+        }
         self.entries.push(entry);
         if self.past.is_some() && self.entries.len() > RECENT {
             self.entries.remove(0);
@@ -677,6 +712,9 @@ impl Kel {
             self.superseded_seen.push((entry.first_seen, entry.seen_at));
             self.superseded_from.push((entry.order, entry.source));
         }
+        // The first event that anchors a seal stays where it is before those taken out, and any
+        // other is among them.
+        self.sealed.retain(|_, (at, _)| *at < resident);
         Ok(seen)
     }
 
@@ -789,6 +827,11 @@ impl Sealed {
 /// The digest a value anchored in an event is found by. Two values that are equal have one,
 /// whatever the order of their fields.
 fn seal_key(value: &Value) -> String {
+    seal_digest(value).to_hex().to_string()
+}
+
+/// That digest, as its bytes.
+fn seal_digest(value: &Value) -> blake3::Hash {
     fn write(value: &Value, out: &mut String) {
         match value {
             Value::Object(map) => {
@@ -816,7 +859,7 @@ fn seal_key(value: &Value) -> String {
     }
     let mut text = String::new();
     write(value, &mut text);
-    blake3::hash(text.as_bytes()).to_hex().to_string()
+    blake3::hash(text.as_bytes())
 }
 
 /// The records of the index, by their second key part, after the identifier.
@@ -3677,5 +3720,207 @@ impl Forks {
         };
         let record = record_of(&value, &pre, 0)?;
         Ok(Some((pre, record)))
+    }
+}
+
+#[cfg(test)]
+mod seal_index {
+    //! The index of the seals of a log held in memory gives what a search from the first event
+    //! gives: the same event, and the same place in its list.
+
+    use super::*;
+    use crate::event::{incept, interact, rotate, seal, Inception, Rotation};
+    use crate::keys::{key_digest, Signer};
+
+    fn signer(n: u8) -> Signer {
+        Signer::from_seed(&[n; 32], true)
+    }
+
+    fn take(log: &mut Log, event: Event, key: u8) -> Outcome {
+        let signature = signer(key).sign_indexed(&event.raw, 0);
+        log.process(Message::new(event, vec![signature])).unwrap()
+    }
+
+    fn start() -> (Log, String) {
+        let key = signer(1).public_key();
+        let icp = incept(&Inception::single(
+            &key,
+            &key_digest(&signer(2).public_key()),
+        ))
+        .unwrap();
+        let (mut log, pre) = (Log::new(), icp.pre().to_string());
+        assert_eq!(take(&mut log, icp, 1), Outcome::Accepted);
+        (log, pre)
+    }
+
+    fn anchor(log: &mut Log, pre: &str, key: u8, data: Vec<Value>) {
+        let kel = log.kel(pre).unwrap();
+        let state = kel.state().unwrap();
+        let ixn = interact(pre, state.sn + 1, &state.said, data).unwrap();
+        assert_eq!(take(log, ixn, key), Outcome::Accepted);
+    }
+
+    /// A rotation to the second key in place of the event at `sn` and all after it.
+    fn recover(log: &mut Log, pre: &str, sn: u128) -> Outcome {
+        let kel = log.kel(pre).unwrap();
+        let prior = kel.state_at(sn - 1).unwrap().unwrap();
+        let rot = rotate(&Rotation {
+            pre: pre.into(),
+            sn,
+            prior: prior.said.clone(),
+            keys: vec![signer(2).public_key()],
+            threshold: Threshold::Simple(1),
+            next: vec![key_digest(&signer(3).public_key())],
+            next_threshold: Threshold::Simple(1),
+            witness_threshold: 0,
+            cuts: vec![],
+            adds: vec![],
+            data: vec![],
+            delegated: false,
+            config: vec![],
+        })
+        .unwrap();
+        take(log, rot, 2)
+    }
+
+    fn digest(n: usize) -> String {
+        format!("EDigest{n:037}")
+    }
+
+    fn a_digest(n: usize) -> Value {
+        json!({ "d": digest(n) })
+    }
+
+    /// Every seal the log anchors or once anchored, and some it never did, is found by the index
+    /// where the search finds it. The index holds each seal the log anchors once, and nothing of
+    /// an event that is gone.
+    fn agrees(log: &Log, pre: &str, absent: &[Seal]) {
+        let kel = log.kel(pre).unwrap();
+        let events = kel
+            .entries
+            .iter()
+            .map(|e| &e.message)
+            .chain(&kel.superseded);
+        let anchored: Vec<Seal> = events
+            .flat_map(|m| m.event.anchors().iter().filter_map(Seal::of))
+            .collect();
+        for seal in anchored.iter().chain(absent) {
+            assert_eq!(kel.place_of(seal).unwrap(), kel.searched(seal), "{seal:?}");
+        }
+        let held: BTreeSet<String> = kel
+            .seals()
+            .map(|s| seal_key(&s.unwrap().1.to_json()))
+            .collect();
+        assert_eq!(kel.sealed.len(), held.len());
+        assert!(kel.sealed.values().all(|(at, _)| *at < kel.entries.len()));
+    }
+
+    #[test]
+    fn the_index_gives_the_place_a_search_gives() {
+        let (mut log, pre) = start();
+        let twice = seal(&pre, 0, &digest(900));
+        let seal_twice = Seal::of(&twice).unwrap();
+        // Field maps that are data: the labels of a seal and one more, and those of no kind.
+        let more = json!({"i": pre, "s": "0", "d": digest(901), "x": "more"});
+        let other = json!({"name": digest(902)});
+        let absent = [
+            Seal::Digest { d: digest(999) },
+            Seal::Digest { d: digest(902) },
+            Seal::Event {
+                i: pre.clone(),
+                s: 0,
+                d: digest(901),
+            },
+            Seal::Source {
+                s: 0,
+                d: digest(900),
+            },
+            Seal::Root { rd: digest(1) },
+        ];
+        anchor(&mut log, &pre, 1, vec![a_digest(1), twice.clone()]);
+        anchor(&mut log, &pre, 1, vec![more, a_digest(2), other]);
+        anchor(
+            &mut log,
+            &pre,
+            1,
+            vec![twice.clone(), a_digest(3), twice.clone(), a_digest(3)],
+        );
+        anchor(&mut log, &pre, 1, vec![a_digest(4)]);
+        anchor(&mut log, &pre, 1, vec![a_digest(5), a_digest(1)]);
+        agrees(&log, &pre, &absent);
+        let place = |log: &Log, seal: &Seal| {
+            let found = log.kel(&pre).unwrap().place_of(seal).unwrap();
+            found.map(|a| (a.sn, a.place))
+        };
+        // The first event that anchors it, and the first place in that event's list.
+        assert_eq!(place(&log, &seal_twice), Some((1, 1)));
+        assert_eq!(place(&log, &Seal::Digest { d: digest(1) }), Some((1, 0)));
+        assert_eq!(place(&log, &Seal::Digest { d: digest(2) }), Some((2, 1)));
+        assert_eq!(place(&log, &Seal::Digest { d: digest(3) }), Some((3, 1)));
+        for seal in &absent {
+            assert_eq!(place(&log, seal), None, "{seal:?}");
+        }
+
+        // A recovery takes the events from 3 on out: the seals only they anchored are gone, and
+        // the one anchored before them too stays where it was.
+        assert_eq!(recover(&mut log, &pre, 3), Outcome::Recovered(3));
+        agrees(&log, &pre, &absent);
+        assert_eq!(place(&log, &seal_twice), Some((1, 1)));
+        assert_eq!(place(&log, &Seal::Digest { d: digest(1) }), Some((1, 0)));
+        for gone in [3, 4, 5] {
+            let seal = Seal::Digest { d: digest(gone) };
+            assert_eq!(place(&log, &seal), None);
+            assert!(log.kel(&pre).unwrap().superseded_anchor(&seal).unwrap());
+        }
+        let kel = log.kel(&pre).unwrap();
+        assert!(kel.superseded_anchor(&seal_twice).unwrap());
+        assert!(!kel
+            .superseded_anchor(&Seal::Digest { d: digest(2) })
+            .unwrap());
+
+        // What the recovery took out is anchored afresh, and found at its new place.
+        anchor(&mut log, &pre, 2, vec![a_digest(6), a_digest(3), twice]);
+        agrees(&log, &pre, &absent);
+        assert_eq!(place(&log, &Seal::Digest { d: digest(3) }), Some((4, 1)));
+        assert_eq!(place(&log, &seal_twice), Some((1, 1)));
+        let kel = log.kel(&pre).unwrap();
+        assert!(kel
+            .superseded_anchor(&Seal::Digest { d: digest(3) })
+            .unwrap());
+    }
+
+    /// A recovery that takes out the first event that anchors a seal takes the seal out, though
+    /// a later event anchored it again: that one is gone too.
+    #[test]
+    fn a_recovery_takes_out_every_anchoring_after_it() {
+        let (mut log, pre) = start();
+        let twice = seal(&pre, 0, &digest(900));
+        anchor(&mut log, &pre, 1, vec![a_digest(1)]);
+        anchor(&mut log, &pre, 1, vec![twice.clone()]);
+        anchor(&mut log, &pre, 1, vec![twice.clone()]);
+        assert_eq!(recover(&mut log, &pre, 2), Outcome::Recovered(2));
+        agrees(&log, &pre, &[]);
+        let kel = log.kel(&pre).unwrap();
+        assert_eq!(kel.place_of(&Seal::of(&twice).unwrap()).unwrap(), None);
+        assert_eq!(kel.anchor_of(&pre, 0, &digest(900)).unwrap(), None);
+        assert_eq!(kel.sealed.len(), 1);
+    }
+
+    /// Two seals that the index holds under one digest are told apart by the search: the index
+    /// is read as a way to a place, and what is there decides.
+    #[test]
+    fn a_place_that_holds_another_seal_falls_back_to_the_search() {
+        let (mut log, pre) = start();
+        anchor(&mut log, &pre, 1, vec![a_digest(1)]);
+        anchor(&mut log, &pre, 1, vec![a_digest(2)]);
+        let (one, two) = (Seal::Digest { d: digest(1) }, Seal::Digest { d: digest(2) });
+        let mut kel = (*log.kel(&pre).unwrap()).clone();
+        // As if the second seal had the digest of the first, and came after it.
+        let first = kel.sealed[seal_digest(&one.to_json()).as_bytes()];
+        kel.sealed
+            .insert(*seal_digest(&two.to_json()).as_bytes(), first);
+        assert_eq!(kel.place_of(&two).unwrap(), kel.searched(&two));
+        assert_eq!(kel.place_of(&two).unwrap().map(|a| a.sn), Some(2));
+        assert_eq!(kel.place_of(&one).unwrap().map(|a| a.sn), Some(1));
     }
 }

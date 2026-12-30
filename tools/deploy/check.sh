@@ -19,6 +19,16 @@ fail() {
   exit 1
 }
 
+# Whether a line of what a command printed starts with the given text. The command ends before
+# the search starts: a search that stops at the first match, on a pipe, would close the pipe
+# on a command that still has lines to print, and the command would then fail.
+prints() {
+  local wanted="$1" printed
+  shift
+  printed="$("$@")" || return 1
+  grep -q "^${wanted}" <<< "${printed}"
+}
+
 healthy() {
   local status
   status="$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' "$1")" || true
@@ -39,14 +49,14 @@ trap 'clean_compose; rm -rf "${work}"' EXIT
 "${compose[@]}" up --detach --wait --wait-timeout 180 \
   || { "${compose[@]}" logs >&2; fail "compose: the witness did not turn healthy"; }
 healthy http://127.0.0.1:5642/health
-curl --silent --fail --max-time 10 http://127.0.0.1:9642/metrics | grep -q '^openkeri_store_commits' \
+prints openkeri_store_commits curl --silent --fail --max-time 10 http://127.0.0.1:9642/metrics \
   || fail "compose: the counters have no openkeri_store_commits"
 "${compose[@]}" exec -T witness "${serve}" backup config.json /data/witness.backup
 "${compose[@]}" cp witness:/data/witness.backup "${work}/witness.backup"
 [[ -s "${work}/witness.backup" ]] || fail "compose: the backup is empty"
-"${compose[@]}" exec -T witness "${serve}" store config.json | grep -q '^commits' \
+prints commits "${compose[@]}" exec -T witness "${serve}" store config.json \
   || fail "compose: the store was not listed"
-"${compose[@]}" exec -T witness "${serve}" escrow config.json | grep -q '^0 waiting messages' \
+prints '0 waiting messages' "${compose[@]}" exec -T witness "${serve}" escrow config.json \
   || fail "compose: the escrow was not listed"
 container="$("${compose[@]}" ps --quiet witness)"
 "${compose[@]}" stop --timeout 30 > /dev/null
@@ -107,9 +117,9 @@ done
 healthy http://127.0.0.1:5642/health
 sudo systemctl start openkeri-witness-backup.service || { log; fail "systemd: the backup failed"; }
 sudo test -s /var/lib/openkeri/witness.backup || fail "systemd: the backup is empty"
-sudo -u openkeri "${serve}" store /etc/openkeri/witness.json | grep -q '^commits' \
+prints commits sudo -u openkeri "${serve}" store /etc/openkeri/witness.json \
   || fail "systemd: the store was not listed"
-sudo -u openkeri "${serve}" escrow /etc/openkeri/witness.json | grep -q '^0 waiting messages' \
+prints '0 waiting messages' sudo -u openkeri "${serve}" escrow /etc/openkeri/witness.json \
   || fail "systemd: the escrow was not listed"
 sudo systemctl is-active --quiet openkeri-witness-backup.timer || fail "systemd: the timer is not active"
 sudo systemctl reload openkeri-witness.service

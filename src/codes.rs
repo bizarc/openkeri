@@ -308,11 +308,14 @@ pub fn base32_encode(bytes: &[u8]) -> String {
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(character(buffer >> bits) as char);
+            // The character is ASCII, so the mask changes nothing. With it the compiler knows so
+            // here, and `push` writes one byte without a look at how many the character takes:
+            // neither a branch nor the length of the text follows what is written.
+            out.push((character(buffer >> bits) & 0x7f) as char);
         }
     }
     if bits > 0 {
-        out.push(character(buffer << (5 - bits)) as char);
+        out.push((character(buffer << (5 - bits)) & 0x7f) as char);
     }
     out
 }

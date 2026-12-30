@@ -29,7 +29,7 @@ why = 'The slice asks whether a character starts where the code ends. The text i
 
 [[allow]]
 file = 'src/cesr.rs'
-line = 'out.push(character(n >> (18 - 6 * i)) as char);'
+line = 'out.push((character(n >> (18 - 6 * i)) & 0x7f) as char);'
 sort = "always the same way"
 why = '`push` asks how many bytes the character takes. It is ASCII, so it takes one.'
 
@@ -82,7 +82,7 @@ why = 'Whether the text is base32 is told to the caller. A whole secret always i
 
 [[allow]]
 file = 'src/codes.rs'
-line = 'out.push(character(buffer >> bits) as char);'
+line = 'out.push((character(buffer >> bits) & 0x7f) as char);'
 sort = "always the same way"
 why = '`push` asks how many bytes the character takes. It is ASCII, so it takes one.'
 
@@ -143,6 +143,13 @@ line = 'assert_eq!(self.is_some.unwrap_u8(), 1);'
 case = "sign"
 sort = "always the same way"
 why = 'Whether a number that is not zero has an inverse. It always does.'
+
+[[allow]]
+file = 'ctutils-0.4.9/src/choice.rs'
+line = 'self.to_u8() != 0'
+case = "sign, secp256"
+sort = "by design"
+why = 'The same branch of RFC 6979 as the next entry, where the compiler places it in the line that turns the comparison into a `bool`.'
 
 [[allow]]
 file = 'rfc6979-0.6.0/src/lib.rs'

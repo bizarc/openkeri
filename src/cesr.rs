@@ -86,7 +86,10 @@ pub fn b64_encode(bytes: &[u8]) -> String {
             | *chunk.get(2).unwrap_or(&0) as u32;
         let chars = chunk.len() + 1;
         for i in 0..chars {
-            out.push(character(n >> (18 - 6 * i)) as char);
+            // The character is ASCII, so the mask changes nothing. With it the compiler knows so
+            // here, and `push` writes one byte without a look at how many the character takes:
+            // neither a branch nor the length of the text follows what is written.
+            out.push((character(n >> (18 - 6 * i)) & 0x7f) as char);
         }
     }
     out
